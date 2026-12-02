@@ -1,0 +1,3 @@
+# Third-party software
+Cazy AI dynamically links Qt 6 Widgets, Core, GUI and Network and uses Qt platform plugins. Qt is available under commercial or open-source licenses. This starter uses the LGPL-compatible dynamic-link distribution of Qt. Review exact Qt module licenses and notices before wider distribution; users may replace Qt libraries. Corresponding source: https://download.qt.io/archive/qt/6.8/6.8.3/ and https://github.com/qt/qtbase. Qt licensing: https://www.qt.io/licensing/open-source-lgpl-obligations.
+Windows runtime DLLs are redistributed under applicable Microsoft Visual Studio redistribution terms. Inno Setup builds the installer: https://jrsoftware.org/isinfo.php. No FFmpeg, AI models, CUDA runtime or effects are bundled.

@@ -1,0 +1,3 @@
+#pragma once
+#define CAZY_VERSION "@PROJECT_VERSION@"
+#define CAZY_RELEASE_REPO "@CAZY_RELEASE_REPO@"
