@@ -44,13 +44,13 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         emit failed("This timeline exceeds the current local planning context limit.");
         return;
     }
-    discover({11435, 11434}, serialized, instruction);
+    discover({11436, 11435, 11434}, serialized, instruction);
 }
 
 void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& context, const QString& instruction)
 {
     if (ports.isEmpty()) {
-        emit failed("No local Ollama model was found on port 11435 or 11434.");
+        emit failed("No local Ollama model was found on ports 11436, 11435, or 11434.");
         return;
     }
     const int port = ports.first();

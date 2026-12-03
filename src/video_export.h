@@ -39,7 +39,7 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, Probe, GpuCapture, GpuRender, Render, Assemble };
+    enum class Step { Idle, Probe, GpuCapture, GpuRender, Render, Assemble, Transfer };
     struct Streams { int video = -1; int audio = -1; bool still = false; };
     struct Layer {
         EditClip clip;
@@ -86,4 +86,5 @@ private:
     qint64 glStart = 0;
     qint64 glLength = 0;
     std::unique_ptr<QTemporaryDir> temporary;
+    std::unique_ptr<QTemporaryDir> delivery;
 };

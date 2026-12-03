@@ -38,3 +38,7 @@ The next combined milestone is a longer editing workflow with linked audio and v
 | **4. AI Action Engine** | Give AI programmatic access to timeline, effects, audio, project, and render commands. Validate targets and values, surface the proposed edits, and apply accepted changes through undoable operations. | A saved project can replay the same validated edit actions with the same result, and a user can inspect or undo those actions in the editor. |
 | **5. Cazy Intelligence** | Add scene recognition, beat synchronization, automatic edit suggestions, and natural-language commands through the action engine. | A user request can produce a reviewable sequence of cuts and beat-aligned choices from real footage that the user can adjust in the editor. |
 | **6. Autonomous Editing** | Let the director plan an edit, execute it, review the resulting sequence, revise the project, and render the finished video. | A request such as “Turn this gameplay into a cinematic edit” produces an editable project and a finished render, with the edit history available for review and revision. |
+
+## Storage infrastructure
+
+The dual-drive layout, migration status and remaining resource-management work are tracked in [STORAGE_ARCHITECTURE.md](STORAGE_ARCHITECTURE.md). It supports the creative-engine roadmap without replacing it.

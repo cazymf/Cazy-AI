@@ -96,6 +96,12 @@ void Updater::install() {
     QCryptographicHash verify(QCryptographicHash::Sha256);
     if(!installer.open(QIODevice::ReadOnly) || installer.size()!=expectedSize || !verify.addData(&installer) || verify.result()!=expectedHash) { error("Installer integrity check failed"); return; }
     installer.close();
-    if(!QProcess::startDetached(downloadedPath,QStringList{})) { error("Could not start the installer"); return; }
+    QStringList arguments;
+    QDir deployment(QCoreApplication::applicationDirPath());
+    if (deployment.dirName().compare("Application", Qt::CaseInsensitive) == 0 && deployment.cdUp()
+        && deployment.dirName().compare("CazyAI", Qt::CaseInsensitive) == 0) {
+        arguments << ("/DIR=" + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()));
+    }
+    if (!QProcess::startDetached(downloadedPath, arguments)) { error("Could not start the installer"); return; }
     QCoreApplication::quit();
 }

@@ -1,6 +1,9 @@
 #include "creative_tools.h"
 #include "edit_project.h"
 #include "local_edit_planner.h"
+#include "storage_paths.h"
+#include <QSettings>
+#include <QDir>
 #include "video_export.h"
 
 #include <QApplication>
@@ -61,7 +64,20 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     if (!VideoExport::isAvailable())
         return 77;
-    QTemporaryDir output;
+    QTemporaryDir settingsDirectory;
+    app.setOrganizationName("CazyCreativeTest");
+    app.setApplicationName("CazyCreativeTest");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+    const auto primary = qEnvironmentVariable("CAZY_TEST_PRIMARY");
+    QString storageError;
+    if (!primary.isEmpty() && !saveCazyStorageConfig({primary, {}, 0}, storageError)) {
+        std::fprintf(stderr, "%s\n", qPrintable(storageError));
+        return 1;
+    }
+    const auto exportRoot = qEnvironmentVariable("CAZY_TEST_EXPORT_ROOT");
+    QTemporaryDir output(exportRoot.isEmpty() ? QDir::tempPath() + "/CazyCreativeTest-XXXXXX"
+        : QDir(exportRoot).filePath("CazyCreativeTest-XXXXXX"));
     if (qEnvironmentVariableIsSet("CAZY_KEEP_TEST_RENDERS")) {
         output.setAutoRemove(false);
         std::fprintf(stdout, "Test renders: %s\n", qPrintable(output.path()));

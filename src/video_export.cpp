@@ -1,4 +1,6 @@
 #include "video_export.h"
+#include "storage_paths.h"
+#include <QStorageInfo>
 #include "creative_tools.h"
 
 #include <QColor>
@@ -394,7 +396,9 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     std::stable_sort(layers.begin(), layers.end(),
                      [](const Layer& a, const Layer& b) { return a.clip.track < b.clip.track; });
 
-    temporary = std::make_unique<QTemporaryDir>(output.dir().filePath(".CazyAI-export-XXXXXX"));
+    const auto scratch = cazyTempDirectory();
+    temporary = std::make_unique<QTemporaryDir>((scratch.isEmpty() ? output.dir() : QDir(scratch)).filePath(".CazyAI-export-XXXXXX"));
+    delivery.reset();
     if (!temporary->isValid()) {
         finish(false, tr("Could not create a temporary folder in the export location."));
         return;
@@ -994,7 +998,22 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
 void VideoExport::publishOutput()
 {
     std::error_code error;
-    const auto staged = temporary->filePath("output.mp4");
+    if (step != Step::Transfer) {
+        const auto sourceVolume = QStorageInfo(temporary->path()).device();
+        const auto destinationVolume = QStorageInfo(QFileInfo(destination).absolutePath()).device();
+        if (sourceVolume != destinationVolume) {
+            delivery = std::make_unique<QTemporaryDir>(QFileInfo(destination).absoluteDir().filePath(".CazyAI-deliver-XXXXXX"));
+            if (!delivery->isValid()) {
+                finish(false, tr("Could not prepare a delivery folder on the export drive."));
+                return;
+            }
+            launch(Step::Transfer, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-i", temporary->filePath("output.mp4"), "-map", "0", "-c", "copy", "-movflags", "+faststart",
+                delivery->filePath("output.mp4")});
+            return;
+        }
+    }
+    const auto staged = (delivery ? delivery : temporary)->filePath("output.mp4");
     // Publish the completed file with one same-filesystem rename.
     std::filesystem::rename(staged.toStdU16String(), destination.toStdU16String(), error);
     if (error) {
@@ -1010,6 +1029,7 @@ void VideoExport::finish(bool success, const QString& detail)
     const QString message = detail;
     step = Step::Idle;
     temporary.reset();
+    delivery.reset();
     layers.clear();
     windows.clear();
     streamCache.clear();

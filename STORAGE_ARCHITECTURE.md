@@ -1,0 +1,24 @@
+# Cazy AI storage architecture
+
+## Drive roles
+
+The primary workspace on this workstation is `G:\CazyAI` on NVMe. It contains Application, Development, Models, Dependencies, SDKs, Plugins, Effects, Shaders, Transitions, Presets, Cache, Temp, Projects, ActiveAssets, Build and Logs. The verified Git checkout is `Development\Cazy-AI`, the portable Qt, FFmpeg, SDK and packaging bundle is `Development\BuildEnvironment`, and fresh build outputs are under `Build`. Shared Visual Studio Build Tools and the NVIDIA driver remain system-managed.
+
+The archive workspace is `F:\CazyAI_Storage` on HDD. It contains ModelLibrary, AssetLibrary, StockFootage, AudioLibrary, SoundEffects, Music, Textures, Templates, LUTs, ArchivedProjects, FinishedExports and Backups. Existing projects retain their original media references. Copying a source into the managed cache does not alter those references or delete the source.
+
+## Current behavior
+
+- **Settings → Storage and Resources** persists the primary and secondary workspace and free-space reserve. It detects missing/read-only folders, shows capacity and reports Windows seek-penalty media type when the device exposes it. The reserve defaults to 100 GiB.
+- New project dialogs start in the primary Projects directory. Preview and updater downloads use the primary Cache directory. Restart after changing the preview-cache location.
+- Rendering uses primary Temp when available. A different-volume final MP4 is remuxed without re-encoding to a temporary directory beside its destination and atomically published there. If no primary Temp is available, rendering falls back to the output volume.
+- **Settings → Stage an asset on primary storage** offers explicit background staging from another drive. It hashes the source, reuses an existing verified copy when possible, checks the reserve before a new copy, and publishes using an atomic file commit. The original remains in place.
+- The local planner checks the dedicated loopback endpoint on port 11436 first. Its Ollama instance uses the active primary model store and leaves other Ollama services and global settings alone. Secondary Ollama manifests/blobs are an archive and are not exposed by that running endpoint.
+- A build running from the `CazyAI\Application` layout passes its directory to the verified installer when applying an update. The existing Inno per-user registration remains responsible for ordinary installed updates. Resource folders are siblings of the binaries and settings are stored separately.
+
+## Migration verification and limits
+
+The stable application payload on G: was copied and smoke-tested. The registered installation remains on F: because the attempted installer relocation was blocked by automatic approval. A separate portable development copy on G: was also smoke-tested and configured for both drives. No stable release was replaced.
+
+Windows build, startup, relocated storage, checksum staging and duplicate reuse, project round-trip, GPU shader sweep, preview/final rendering, G-to-F output and local model inference were verified. The OpenFX SDK reference fixture can be built separately. Ordinary installation/updater migration against the registered application still needs verification.
+
+Pending work includes automatic asset staging and access scoring, eviction and crash-recovery cleanup, per-category usage and active-transfer dashboards, and a full model manager for discovery, download, provider selection and RAM/VRAM scheduling. The existing originals are deliberately retained until a verified cutover and cleanup are authorized.

@@ -2,5 +2,24 @@
 
 #include <QString>
 
+struct CazyStorageConfig {
+    QString primary;
+    QString secondary;
+    qint64 reserveBytes = 100LL * 1024 * 1024 * 1024;
+};
+
+CazyStorageConfig cazyStorageConfig();
+bool saveCazyStorageConfig(const CazyStorageConfig& config, QString& error);
 QString cazyCacheDirectory();
 QString cazyProjectsDirectory();
+QString cazyTempDirectory();
+QString cazyExportsDirectory();
+QString cazyStorageMedia(const QString& folder);
+
+struct CazyStagedAsset {
+    QString file;
+    QString error;
+    bool reused;
+};
+
+CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config);

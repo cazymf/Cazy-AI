@@ -64,3 +64,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 1. Fetch `development` and `main`, inspect the worktree, and resume on `development`. Read [ROADMAP.md](ROADMAP.md) before starting the next editor milestone.
 2. Add stable clip targets to `src/creative_tools.*`, extend registered timeline commands, and add parameter keyframes and separate reference tests for the next effect family.
 3. Extend the isolated OpenFX reference host to accept Cazy AI frame buffers and enumerate supported filter contexts and parameters. Measure frame transfer and compare preview/export output before enabling external plugins. Extend the GL worker with typed uniform values, optional texture inputs, and layering beyond the topmost track. Keep broader linked editing, audio, typography, and AI milestones in the master catalog.
+
+## Dual-drive checkpoint
+
+- Primary development and active model storage moved to the NVMe workspace. The existing toolchain was reused and the development build, GPU shader sweep, local Qwen inference, and G-to-F preview/export checks passed.
+- Added configurable storage roots and reserve, primary scratch with atomic secondary delivery, a Storage and Resources dialog, and explicit verified background staging. See [STORAGE_ARCHITECTURE.md](STORAGE_ARCHITECTURE.md).
+- Application payloads were smoke-tested on the primary drive. Installer registration still points at the earlier installation after an automatic approval rejection. Production updater cutover and full model/cache management are open.
+- Resume by verifying this branch from the NVMe checkout, then continue the OpenFX frame adapter and shader parameter work. Implement automatic cache placement and eviction as separate tested milestones.

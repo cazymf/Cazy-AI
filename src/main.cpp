@@ -16,6 +16,10 @@
 #include <QComboBox>
 #include <QClipboard>
 #include <QCheckBox>
+#include <QDesktopServices>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include <QStorageInfo>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -256,6 +260,108 @@ private:
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
     }
 
+    void stageAsset(QAction* action)
+    {
+        const auto source = QFileDialog::getOpenFileName(this, "Choose a file to stage");
+        if (source.isEmpty())
+            return;
+        const auto config = cazyStorageConfig();
+        auto* watcher = new QFutureWatcher<CazyStagedAsset>(this);
+        action->setEnabled(false);
+        statusBar()->showMessage("Staging an asset in the background…");
+        connect(watcher, &QFutureWatcher<CazyStagedAsset>::finished, this, [this, watcher, action] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            action->setEnabled(true);
+            if (!result.error.isEmpty()) {
+                QMessageBox::warning(this, "Stage asset", result.error);
+                return;
+            }
+            statusBar()->showMessage(result.reused ? "Asset already available on the primary drive." : "Verified asset staged.", 8000);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(result.file).absolutePath()));
+        });
+        watcher->setFuture(QtConcurrent::run(stageCazyAsset, source, config));
+    }
+
+    void editStorage()
+    {
+        const auto current = cazyStorageConfig();
+        QDialog dialog(this);
+        dialog.setWindowTitle("Storage and Resources");
+        auto* form = new QFormLayout(&dialog);
+        auto* primary = new QLineEdit(current.primary, &dialog);
+        auto* secondary = new QLineEdit(current.secondary, &dialog);
+        auto* reserve = new QSpinBox(&dialog);
+        reserve->setRange(0, 100000);
+        reserve->setValue(int(qMin<qint64>(100000, current.reserveBytes / (1024LL * 1024 * 1024))));
+        reserve->setSuffix(" GiB");
+        auto* status = new QLabel(&dialog);
+        status->setWordWrap(true);
+        const auto update = [primary, secondary, reserve, status] {
+            const auto line = [](const QString& folder) {
+                if (folder.trimmed().isEmpty())
+                    return QString("System default");
+                const QStorageInfo info(folder.trimmed());
+                if (!QFileInfo(folder.trimmed()).isDir() || !info.isValid() || !info.isReady())
+                    return QString("Drive or directory unavailable");
+                constexpr auto gib = 1024.0 * 1024 * 1024;
+                const auto mediaType = cazyStorageMedia(folder.trimmed());
+                return (mediaType.isEmpty() ? QString() : mediaType + " · ")
+                    + QString("%1 GiB free of %2 GiB%3").arg(info.bytesAvailable() / gib, 0, 'f', 1)
+                    .arg(info.bytesTotal() / gib, 0, 'f', 1).arg(info.isReadOnly() ? " · read-only" : "");
+            };
+            const QStorageInfo primaryDrive(primary->text().trimmed());
+            const bool belowReserve = !primary->text().trimmed().isEmpty() && primaryDrive.isValid() && primaryDrive.isReady()
+                && primaryDrive.bytesAvailable() < reserve->value() * 1024LL * 1024 * 1024;
+            status->setText("Primary · " + line(primary->text()) + "\nSecondary · " + line(secondary->text())
+                + (belowReserve ? "\nPrimary is below the configured free-space reserve." : ""));
+        };
+        const auto row = [this, &dialog, form](const QString& title, QLineEdit* field) {
+            auto* widgets = new QWidget(&dialog);
+            auto* layout = new QHBoxLayout(widgets);
+            layout->setContentsMargins(0, 0, 0, 0);
+            auto* browse = new QPushButton("Browse…", widgets);
+            auto* openPath = new QPushButton("Open", widgets);
+            layout->addWidget(field, 1);
+            layout->addWidget(browse);
+            layout->addWidget(openPath);
+            form->addRow(title, widgets);
+            connect(browse, &QPushButton::clicked, &dialog, [this, field] {
+                const auto path = QFileDialog::getExistingDirectory(this, "Choose a storage folder", field->text());
+                if (!path.isEmpty())
+                    field->setText(path);
+            });
+            connect(openPath, &QPushButton::clicked, &dialog, [field] {
+                if (QFileInfo(field->text()).isDir())
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(field->text()));
+            });
+        };
+        row("Primary workspace", primary);
+        row("Secondary archive", secondary);
+        form->addRow("Primary free-space reserve", reserve);
+        form->addRow(status);
+        auto* timer = new QTimer(&dialog);
+        connect(timer, &QTimer::timeout, &dialog, update);
+        connect(primary, &QLineEdit::textChanged, &dialog, update);
+        connect(secondary, &QLineEdit::textChanged, &dialog, update);
+        connect(reserve, &QSpinBox::valueChanged, &dialog, update);
+        timer->start(2000);
+        update();
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            QString error;
+            if (saveCazyStorageConfig({primary->text().trimmed(), secondary->text().trimmed(),
+                reserve->value() * 1024LL * 1024 * 1024}, error))
+                dialog.accept();
+            else
+                QMessageBox::warning(&dialog, "Storage and Resources", error);
+        });
+        if (dialog.exec() == QDialog::Accepted)
+            statusBar()->showMessage("Storage settings saved. Restart to move the preview cache.", 8000);
+    }
+
     void buildMenus()
     {
         auto* file = menuBar()->addMenu("&File");
@@ -287,6 +393,10 @@ private:
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
+        auto* settingsMenu = menuBar()->addMenu("&Settings");
+        settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
+        auto* stageAction = settingsMenu->addAction("Stage an asset on primary storage…");
+        connect(stageAction, &QAction::triggered, this, [this, stageAction] { stageAsset(stageAction); });
         auto* help = menuBar()->addMenu("&Help");
         help->addAction("Check for updates", this, [this] { updater.check(true); });
         help->addAction("About Cazy AI", this, [this] {
@@ -1151,7 +1261,7 @@ private:
         settings.masterVolume = project.masterVolume;
         settings.trackVolumes = project.trackVolumes;
         auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
-            QDir(cazyProjectsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
+            QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
             "MP4 video (*.mp4)");
         if (path.isEmpty())
             return;
@@ -1326,6 +1436,13 @@ int main(int argc, char** argv)
         return runGlTransitionWorker(app.arguments().mid(2));
     app.setOrganizationName("CazyAI");
     app.setApplicationName("CazyAI");
+    if (app.arguments().value(1) == "--configure-storage") {
+        if (app.arguments().size() != 4)
+            return 2;
+        QString error;
+        return saveCazyStorageConfig({app.arguments().at(2), app.arguments().at(3),
+            cazyStorageConfig().reserveBytes}, error) ? 0 : 3;
+    }
     app.setApplicationVersion(CAZY_VERSION);
     const bool smoke = app.arguments().contains("--smoke-test");
     if (smoke && !QSslSocket::supportsSsl())
