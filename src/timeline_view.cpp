@@ -116,6 +116,12 @@ void TimelineView::setClips(const QList<EditClip>& clips)
     rebuildRows();
 }
 
+void TimelineView::setBeatMarkers(QList<qint64> beats)
+{
+    beatMarkers = std::move(beats);
+    viewport()->update();
+}
+
 void TimelineView::setEditRange(qint64 start, qint64 end)
 {
     rangeStart = start;
@@ -328,6 +334,9 @@ qint64 TimelineView::snapDelta(qint64 start, std::optional<qint64> end, int skip
         };
         use(0);
         use(playheadMs);
+        auto beat = std::lower_bound(beatMarkers.cbegin(), beatMarkers.cend(), edge - limit);
+        for (; beat != beatMarkers.cend() && *beat <= edge + limit; ++beat)
+            use(*beat);
         auto it = std::lower_bound(snapPoints.cbegin(), snapPoints.cend(), QPair<qint64, int>{edge - limit, -1});
         for (; it != snapPoints.cend() && it->first <= edge + limit; ++it) {
             if (it->second != skip)
@@ -476,6 +485,12 @@ void TimelineView::paintEvent(QPaintEvent*)
             painter.fillRect(QRectF(left, 0, right - left, rulerHeight), QColor("#53478a"));
             painter.fillRect(QRectF(left, rulerHeight, right - left, height - rulerHeight), QColor(144, 120, 230, 38));
         }
+    }
+    painter.setPen(QColor("#e4b46f"));
+    auto beat = std::lower_bound(beatMarkers.cbegin(), beatMarkers.cend(), leftTime);
+    for (; beat != beatMarkers.cend() && *beat <= rightTime; ++beat) {
+        const auto x = qRound(positionAt(*beat));
+        painter.drawLine(x, rulerHeight - 10, x, rulerHeight);
     }
     const double marker = positionAt(playheadMs);
     if (marker >= gutterWidth && marker < width) {

@@ -2,6 +2,7 @@
 #include "edit_project.h"
 #include "local_edit_planner.h"
 #include "preview_monitor.h"
+#include "music_analysis.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
 #include <QSettings>
@@ -215,6 +216,53 @@ int main(int argc, char** argv)
     const auto path = [&](const QString& name) { return output.filePath(name); };
     if (!output.isValid())
         return 1;
+    const auto musicMode = app.arguments().indexOf("--music-release");
+    if (musicMode >= 0) {
+        EditClip music;
+        music.path = app.arguments().value(musicMode + 1);
+        music.endMs = music.sourceDurationMs = 10000;
+        music.track = -1;
+        QPromise<MusicAnalysisResult> job;
+        job.start();
+        const auto analysis = analyzeMusic(music, job);
+        job.finish();
+        if (!analysis.error.isEmpty() || analysis.music.bpm < 117 || analysis.music.bpm > 123
+            || analysis.music.beats.size() < 14 || analysis.music.bassHits.size() < 10) {
+            std::fprintf(stderr, "Music analysis %.2f BPM, %lld beats, %lld bass hits: %s\n", analysis.music.bpm,
+                static_cast<long long>(analysis.music.beats.size()), static_cast<long long>(analysis.music.bassHits.size()),
+                qPrintable(analysis.error));
+            return 34;
+        }
+        music.music = analysis.music;
+        EditClip picture;
+        picture.title = "Beat-cut verification";
+        picture.endMs = 10000;
+        EditProject musicProject;
+        musicProject.media = {music.path};
+        musicProject.clips = {picture, music};
+        int selection = 0;
+        QString error;
+        if (!applyCreativeBatch(musicProject, selection,
+                directCopilotCommand("Cut this section on beat", {0, 500, 9000}), error)
+            || musicProject.clips.size() < 10 || musicProject.clips.last() != music)
+            return 35;
+        EditProject reopened;
+        const auto saved = path("music.cazyai");
+        if (!musicProject.save(saved, error) || !EditProject::load(saved, reopened, error) || reopened != musicProject)
+            return 36;
+        const ExportSettings fullSettings{320, 180, 30, 20, false};
+        auto rangeSettings = fullSettings;
+        rangeSettings.rangeStartMs = 1000;
+        rangeSettings.rangeDurationMs = 400;
+        if (!render(reopened.clips, path("beats-export.mp4"), fullSettings)
+            || !render(reopened.clips, path("beats-preview.mp4"), rangeSettings))
+            return 37;
+        const auto delta = ::error(frame(path("beats-export.mp4"), path("beats-export.png"), "1.000"),
+            frame(path("beats-preview.mp4"), path("beats-preview.png")));
+        std::printf("Detected %.2f BPM and applied %lld beat cuts; preview/export mean difference %.3f\n",
+            analysis.music.bpm, static_cast<long long>(reopened.clips.size() - 2), delta);
+        return delta < 6 ? 0 : 38;
+    }
     const auto gameplayMode = app.arguments().indexOf("--gameplay-release");
     if (gameplayMode >= 0)
         return verifyGameplay(app.arguments().value(gameplayMode + 1), output);
@@ -272,7 +320,7 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 12)
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 14)
         return 3;
     EditProject project;
     project.media = {base.path};

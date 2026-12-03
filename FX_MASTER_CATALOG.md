@@ -239,7 +239,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Adjustment layers | Not started |
 | Compound clips | Not started |
 | Graph editor | Not started |
-| Custom Bézier curves | Not started |
+| Custom BÃ©zier curves | Not started |
 | Speed ramps | Not started |
 | Optical flow interpolation | Not started |
 | Freeze frames | Not started |
@@ -263,7 +263,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Capability | Status |
 | --- | --- |
 | Custom masks | Not started |
-| Bézier masks | Not started |
+| BÃ©zier masks | Not started |
 | Animated masks | Not started |
 | Mask expansion | Not started |
 | Object tracking | Not started |
@@ -288,11 +288,11 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Capability | Status |
 | --- | --- |
 | Waveform visualization | Not started |
-| Beat detection | Not started |
-| BPM analysis | Not started |
-| Transient detection | Not started |
-| Automatic beat markers | Not started |
-| Beat-synchronized cuts and effects | Not started |
+| Beat detection | Tested |
+| BPM analysis | Tested |
+| Transient detection | Tested |
+| Automatic beat markers | Tested |
+| Beat-synchronized cuts and effects | In development |
 | Audio-reactive animation | Not started |
 | Volume automation | Not started |
 | Equalizer | Not started |
@@ -347,7 +347,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Video content understanding | Not started |
 | Automatic reframing | Not started |
 | Shot selection | Not started |
-| Automatic beat synchronization | Not started |
+| Automatic beat synchronization | In development |
 | Automatic effect selection | Not started |
 | Intelligent transition selection | Not started |
 | Upscaling and restoration | Not started |
@@ -431,8 +431,10 @@ OpenFX hosting is **In development**. The Windows reference worker renders calle
 
 `blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
 
-Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects → Copy tool manifest** for the current descriptors.
+Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects â†’ Copy tool manifest** for the current descriptors.
 
 Timeline tools `clip.move`, `clip.trim`, `clip.split`, `clip.remove`, and `effects.clear` are **Tested**. An optional `clipIndex` refers to the zero-based clip order immediately before each action. The complete batch either applies as one undo step or leaves the project unchanged.
 
-**Effects → Plan edits with local AI** connects to a running Ollama service on loopback port 11435 or 11434. It sends timeline metadata and the tool manifest, then offers the generated JSON for review and execution. The planner receives no media frames or source file paths.
+**Effects â†’ Plan edits with local AI** connects to a running Ollama service on loopback port 11435 or 11434. It sends timeline metadata and the tool manifest, then offers the generated JSON for review and execution. The planner receives no media frames or source file paths.
+
+Beat tracking, BPM and transient detection use local librosa analysis. Source-relative beats persist with the clip and inform timeline snap points and cut commands. A synthetic 120 BPM source verified detected beats, editable cuts, project reopen and shared rendering. Automated effect synchronization and musical-drop detection remain open.

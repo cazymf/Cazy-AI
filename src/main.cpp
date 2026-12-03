@@ -5,6 +5,7 @@
 #include "gl_transition_renderer.h"
 #include "local_edit_planner.h"
 #include "motion_tracking.h"
+#include "music_analysis.h"
 #include "model_inventory.h"
 #include "preview_monitor.h"
 #include "sequence_preview.h"
@@ -133,6 +134,8 @@ public:
     {
         if (assetTransfer)
             assetTransfer->cancel();
+        if (musicJob)
+            musicJob->cancel();
         monitor->clear();
         if (persistent) {
             QSettings settings;
@@ -540,6 +543,7 @@ private:
                 statusBar()->showMessage("Set a range start before the end.", 5000);
             }
         });
+        copilot->addAction("Analyze selected clip audio…", this, &Studio::analyzeSelectedMusic);
         copilot->addAction("Clear edit range", this, [this] {
             copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
             showCopilotRange();
@@ -574,6 +578,41 @@ private:
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
+    }
+
+    void analyzeSelectedMusic()
+    {
+        if (!hasSelection() || project.clips[selected].isTitle() || musicJob) {
+            statusBar()->showMessage("Select a clip with audio. Only one analysis can run at a time.", 5000);
+            return;
+        }
+        const auto index = selected;
+        const auto clip = project.clips[index];
+        auto* watcher = new QFutureWatcher<MusicAnalysisResult>(this);
+        musicJob = watcher;
+        statusBar()->showMessage("Analyzing the selected clip's music…");
+        connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip] {
+            if (!watcher->isCanceled()) {
+                const auto result = watcher->result();
+                if (!result.error.isEmpty()) {
+                    statusBar()->showMessage(result.error, 10000);
+                } else if (index < project.clips.size() && project.clips[index] == clip) {
+                    auto next = project;
+                    next.clips[index].music = result.music;
+                    commit("Analyze music", std::move(next), selected);
+                    statusBar()->showMessage(QString("%1 BPM · %2 beats · %3 transients · %4 bass hits")
+                        .arg(result.music.bpm, 0, 'f', 1).arg(result.music.beats.size())
+                        .arg(result.music.transients.size()).arg(result.music.bassHits.size()), 8500);
+                } else {
+                    statusBar()->showMessage("The music clip changed during analysis. Run analysis again.", 7000);
+                }
+            }
+            musicJob = nullptr;
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([clip](QPromise<MusicAnalysisResult>& job) {
+            job.addResult(analyzeMusic(clip, job));
+        }));
     }
 
     void showCopilotRange()
@@ -1530,6 +1569,7 @@ private:
             targetTrack = 0;
         timeline->setTrackCounts(project.videoTracks, project.audioTracks);
         timeline->setClips(project.clips);
+        timeline->setBeatMarkers(timelineBeats(project));
         timeline->setSelectedClip(hasSelection() ? selected : -1);
         if (hasSelection()) {
             const auto& clip = project.clips[selected];
@@ -1625,6 +1665,7 @@ private:
     QAction* cancelStageAction = nullptr;
     QLabel* transferLabel = nullptr;
     QUndoStack history;
+    QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     CopilotContext copilotContext;
     bool persistent;
     bool sourceMode = false;

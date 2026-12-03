@@ -8,9 +8,10 @@ set(CMAKE_AUTORCC ON)
 option(CAZY_EXPERIMENTAL "Build the standalone experimental edition" OFF)
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
+set(CAZY_MUSIC_SOURCES src/music_analysis.cpp tools/copilot/copilot.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
-  ${CAZY_GL_SOURCES}
+  ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES}
   src/main.cpp
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
@@ -46,9 +47,9 @@ add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   src/edit_commands.cpp src/edit_project.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h src/preview_monitor.cpp src/preview_monitor.h
-  src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES})
+  src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
-target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::Multimedia Qt6::MultimediaWidgets)
+target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
 add_test(NAME creative-render COMMAND CazyCreativeTest)
 set_tests_properties(creative-render PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 100)
 add_executable(CazyGlTest tests/gl_transition_test.cpp ${CAZY_GL_SOURCES})

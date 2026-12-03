@@ -47,6 +47,16 @@ struct CreativeEffect {
     bool operator==(const CreativeEffect&) const = default;
 };
 
+struct ClipMusic {
+    static constexpr int maxMarkers = 8192;
+    double bpm = 0;
+    QList<qint64> beats;
+    QList<qint64> transients;
+    QList<qint64> bassHits;
+
+    bool operator==(const ClipMusic&) const = default;
+};
+
 struct EditClip {
     QString path;
     qint64 startMs = 0;
@@ -80,6 +90,7 @@ struct EditClip {
     double maskFeather = 0.0;
     ClipEffect effect = ClipEffect::None;
     QList<CreativeEffect> creativeEffects;
+    ClipMusic music;
     QString transitionStyle;
     qint64 transitionMs = 0;
     qint64 transitionOffsetMs = 0;

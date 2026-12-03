@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <limits>
+#include <algorithm>
 
 namespace {
 constexpr qint64 projectFileLimit = 16 * 1024 * 1024;
@@ -93,6 +94,16 @@ QJsonObject encodeClip(const EditClip& clip)
     }
     if (!stack.isEmpty())
         result.insert("creativeEffects", stack);
+    if (clip.music != ClipMusic{}) {
+        const auto encodeTimes = [](const QList<qint64>& times) {
+            QJsonArray values;
+            for (const auto time : times)
+                values.append(time);
+            return values;
+        };
+        result.insert("music", QJsonObject{{"bpm", clip.music.bpm}, {"beats", encodeTimes(clip.music.beats)},
+            {"transients", encodeTimes(clip.music.transients)}, {"bassHits", encodeTimes(clip.music.bassHits)}});
+    }
     if (!clip.transitionStyle.isEmpty()) {
         result.insert("transition", QJsonObject{{"style", clip.transitionStyle}, {"durationMs", clip.transitionMs},
             {"offsetMs", clip.transitionOffsetMs}});
@@ -183,6 +194,22 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
             }
         }
     }
+    if (data.contains("music")) {
+        const auto music = data.value("music").toObject();
+        clip.music.bpm = music.value("bpm").toDouble(-1);
+        const auto readTimes = [&music](const QString& key) -> QList<qint64> {
+            const auto values = music.value(key);
+            if (!values.isArray() || values.toArray().size() > ClipMusic::maxMarkers)
+                return {-1};
+            QList<qint64> times;
+            for (const auto& value : values.toArray())
+                times.append(value.toInteger(-1));
+            return times;
+        };
+        clip.music.beats = readTimes("beats");
+        clip.music.transients = readTimes("transients");
+        clip.music.bassHits = readTimes("bassHits");
+    }
     clip.title = data.value("title").toString();
     clip.titleColor = data.value("titleColor").toString("#ffffff");
     clip.titleSize = data.value("titleSize").toInt(72);
@@ -207,6 +234,20 @@ bool validClip(const EditClip& c, const EditProject& project)
         || c.timelineEndMs() > EditProject::maxTimelineMs)
         return false;
 
+    const auto validTimes = [](const QList<qint64>& times) {
+        if (times.size() > ClipMusic::maxMarkers)
+            return false;
+        qint64 prior = -1;
+        for (const auto time : times) {
+            if (time <= prior || time > EditProject::maxMediaMs)
+                return false;
+            prior = time;
+        }
+        return true;
+    };
+    if (!between(c.music.bpm, 0, 400) || (c.isTitle() && c.music != ClipMusic{})
+        || !validTimes(c.music.beats) || !validTimes(c.music.transients) || !validTimes(c.music.bassHits))
+        return false;
     const auto duration = c.durationMs();
     const auto validFade = [duration](qint64 value, const ClipFade& anchor) {
         if (value < 0 || value > duration)
@@ -350,4 +391,16 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
     project = std::move(loaded);
     error.clear();
     return true;
+}
+
+QList<qint64> timelineBeats(const EditProject& project)
+{
+    QList<qint64> times;
+    for (const auto& clip : project.clips)
+        for (const auto source : clip.music.beats)
+            if (source >= clip.startMs && source < clip.endMs)
+                times.append(clip.timelineStartMs + qRound64((source - clip.startMs) / clip.speed));
+    std::sort(times.begin(), times.end());
+    times.erase(std::unique(times.begin(), times.end()), times.end());
+    return times;
 }

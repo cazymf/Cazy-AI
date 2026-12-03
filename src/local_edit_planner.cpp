@@ -7,6 +7,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <algorithm>
 
 LocalEditPlanner::LocalEditPlanner(QObject* parent) : QObject(parent)
 {
@@ -23,6 +24,10 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "history.redo"}}};
     if (command == "cut here" || command == "split here" || command == "split at the playhead")
         return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
+    if ((command == "cut this section on beat" || command == "cut this section on the beat"
+        || command == "cut on beats") && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
+        return {QJsonObject{{"tool", "clip.cutAtBeats"}, {"parameters", QJsonObject{
+            {"startMs", context.rangeStartMs}, {"endMs", context.rangeEndMs}}}}};
     if (context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs) {
         const bool cut = command == "cut this section" || command == "delete selected region";
         if (cut || command == "keep only this section" || command == "trim to selected region")
@@ -56,6 +61,14 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         {"registry", creativeManifest()}};
     if (editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs)
         context.insert("selectedRange", QJsonObject{{"startMs", editor.rangeStartMs}, {"endMs", editor.rangeEndMs}});
+    const auto beats = timelineBeats(project);
+    const auto first = std::lower_bound(beats.cbegin(), beats.cend(),
+        editor.rangeStartMs >= 0 ? editor.rangeStartMs : qMax<qint64>(0, editor.playheadMs - 15000));
+    QJsonArray nearbyBeats;
+    for (auto beat = first; beat != beats.cend() && nearbyBeats.size() < 128; ++beat)
+        nearbyBeats.append(*beat);
+    if (!nearbyBeats.isEmpty())
+        context.insert("detectedBeatTimesMs", nearbyBeats);
     const auto serialized = QJsonDocument(context).toJson(QJsonDocument::Compact);
     if (serialized.size() > 24'000) {
         emit failed("This timeline exceeds the current local planning context limit.");

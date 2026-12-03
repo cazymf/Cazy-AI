@@ -143,3 +143,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The editing copilot now sees the playhead and a timeline range set by the editor. The action registry supports unambiguous timestamp and track targets, timeline-range trims and cuts, existing transition duration, and the current motion-trail control. Direct commands support cutting at the playhead, cutting or retaining a marked range, and undo and redo through the editor history.
 - Windows Release and five CTest checks passed. The real editor exercised scoped edits, preserved a separate track, and replayed undo/redo. Render tests checked timestamp targeting, rejected an ambiguous overlap, and exported a shortened transition. The local Qwen planner still generated and rendered its test edit.
 - Next, analyze source audio with a local beat tracker, persist the resulting source-relative timestamps, and let the same action registry split footage on detected beats. Continuous retiming, optical flow and advanced lyrics remain open.
+
+## Source audio and beat edit checkpoint
+
+- Added optional local librosa analysis using an isolated workspace Python environment. The existing FFmpeg decodes the clip for BPM, beat, transient and low-frequency onset analysis. Project files retain markers as source timestamps, so the timeline projects them through trim, move and speed changes.
+- The shared registry can split a selected video range on detected beats or move a selected clip's user-specified impact timestamp to the nearest beat. The timeline shows beat marks and uses them when snapping. A synthetic 120 BPM test measured 120.19 BPM, created 17 edits, round-tripped the project, and verified a 0.031 mean preview/export pixel difference.
+- Next, connect this and the existing scoped command registry to a persistent docked AI Director chat. Beat-aware animation, musical-drop detection, continuous retiming and automatic lyrics are later tasks.

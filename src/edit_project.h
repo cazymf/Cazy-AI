@@ -24,3 +24,5 @@ struct EditProject {
     bool save(const QString& path, QString& error) const;
     static bool load(const QString& path, EditProject& project, QString& error);
 };
+
+QList<qint64> timelineBeats(const EditProject& project);

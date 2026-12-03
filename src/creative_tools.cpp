@@ -159,7 +159,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration };
+    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact };
 
 struct EditParameter {
     const char* name;
@@ -191,6 +191,11 @@ const QList<EditTool>& editingTools()
         {"clip.cutRange", "Remove a range from the target clip while keeping the rest at its original timeline position",
             EditOperation::CutRange, {{"startMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.cutAtBeats", "Split the target video clip at detected beats within this timeline range",
+            EditOperation::CutAtBeats, {{"startMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+             {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.alignImpact", "Move the clip so a user-specified impact time lines up with the nearest detected beat",
+            EditOperation::AlignImpact, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
         {"transition.duration", "Change the duration of the clip's existing library transition",
@@ -291,6 +296,49 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         } else {
             trimClip(clip, out, clip.endMs, end);
         }
+        break;
+    }
+    case EditOperation::CutAtBeats: {
+        const auto start = settings.value("startMs").toInteger();
+        const auto end = settings.value("endMs").toInteger();
+        if (clip.track < 0 || start < clip.timelineStartMs || end > clip.timelineEndMs() || end <= start) {
+            error = "Choose a beat-cut range inside a video clip.";
+            return false;
+        }
+        auto beats = timelineBeats(project);
+        beats.removeIf([&](qint64 beat) {
+            return beat < start || beat >= end || beat <= clip.timelineStartMs || beat >= clip.timelineEndMs();
+        });
+        if (beats.isEmpty() || beats.size() > 256) {
+            error = "Choose a range with 1 to 256 detected beats.";
+            return false;
+        }
+        for (auto beat = beats.crbegin(); beat != beats.crend(); ++beat) {
+            if (!splitClip(project, target, *beat)) {
+                error = "A detected beat would leave a fragment shorter than 40 source milliseconds.";
+                return false;
+            }
+        }
+        if (selection > target)
+            selection += int(beats.size());
+        break;
+    }
+    case EditOperation::AlignImpact: {
+        const auto impact = settings.value("impactMs").toInteger();
+        const auto beats = timelineBeats(project);
+        if (clip.track < 0 || beats.isEmpty() || impact < clip.timelineStartMs || impact >= clip.timelineEndMs()) {
+            error = "Choose an impact time inside a video clip and analyze the music first.";
+            return false;
+        }
+        const auto nearest = std::min_element(beats.cbegin(), beats.cend(), [impact](qint64 first, qint64 second) {
+            return qAbs(first - impact) < qAbs(second - impact);
+        });
+        const auto start = clip.timelineStartMs + *nearest - impact;
+        if (start < 0 || start + clip.durationMs() > EditProject::maxTimelineMs) {
+            error = "The nearest beat would place the clip outside the timeline.";
+            return false;
+        }
+        clip.timelineStartMs = start;
         break;
     }
     case EditOperation::MotionBlur:

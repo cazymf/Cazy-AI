@@ -21,6 +21,7 @@ public:
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
     void setEditRange(qint64 start, qint64 end);
+    void setBeatMarkers(QList<qint64> beats);
 
 signals:
     void clipSelected(int index);
@@ -99,6 +100,7 @@ private:
     qint64 duration = 0;
     qint64 extendedEnd = 0;
     qint64 playheadMs = 0;
+    QList<qint64> beatMarkers;
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
     double requestedScale = 0.055;
