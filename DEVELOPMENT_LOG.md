@@ -269,3 +269,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Playback → Preview quality and frame rate has an Auto mode based on the monitor pixels and project aspect ratio. It caps the render at the project canvas and debounces monitor size changes without changing the export format.
 - Workspace → Reset workspace layout restores the Qt editor's default docking layout. Windows Release and all six CTest checks passed, including landscape, portrait and native-size caps for Auto preview.
 - Modified monitor sizing, sequence preview, workspace controls and the renderer test. Next, verify the isolated RealBasicVSR run and continue track layout and exact Studio editor export recipes. The upgraded experimental installer still depends on full verified parity.
+
+## RealBasicVSR Windows CUDA checkpoint
+
+- Installed and tested the author's RealBasicVSR source, checkpoint and a separate Python 3.11 CUDA 11.8 runtime. The engine and model cache use the active drive. The official checkpoint stays in the archive model library. Qt resolves the managed files when the user selects RealBasicVSR with blank custom fields.
+- The bridge maps the Studio-supplied hyphenated inference option to the actual official Python CLI's underscore spelling. The pinned Studio Quality Lab files and the RealBasicVSR algorithm remain verbatim.
+- Windows Release and all six CTest checks passed. The Qt Quality Lab development build restored a local 480 × 270 gameplay excerpt to 1920 × 1080, 30 fps with H.264 NVENC. It retained the original AAC audio with alignment within one output frame. Sustained and high-resolution restoration remain unverified.
+- EGVSR still needs its video adapter and confirmation of the supplied checkpoint's use terms. Next, continue exact Studio timeline export pipelines, track-header layout and the separate Studio workflows in the parity inventory. Keep the new experimental installer and AI Copilot resumption gated on verified parity.

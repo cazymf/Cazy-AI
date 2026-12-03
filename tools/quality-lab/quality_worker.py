@@ -100,6 +100,18 @@ def main():
     target = Path(request["output"]).resolve()
     if source == target or (target.exists() and os.path.samefile(source, target)):
         raise ValueError("Choose an output different from the source video.")
+    if opts.restoration_model == "RealBasicVSR":
+        os.environ.setdefault("TORCH_HOME", str(studio_state / "torch"))
+        os.environ.setdefault("MPLCONFIGDIR", str(studio_state / "matplotlib"))
+        creative_run = quality._creative_run
+
+        def run_realbasicvsr_compatible(arguments, *args, **kwargs):
+            if len(arguments) > 1 and Path(arguments[1]).name == "inference_realbasicvsr.py":
+                arguments = [item.replace("--max-seq-len=", "--max_seq_len=", 1)
+                             if item.startswith("--max-seq-len=") else item for item in arguments]
+            return creative_run(arguments, *args, **kwargs)
+
+        quality._creative_run = run_realbasicvsr_compatible
     if legacy:
         if opts.encoder == "CPU x264":
             engine.get_ffmpeg = lambda: str(cached_legacy)

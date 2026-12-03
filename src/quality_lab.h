@@ -20,7 +20,8 @@ public:
     explicit QualityLab(QWidget* parent = nullptr);
     ~QualityLab() override;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
-    bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {});
+    bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
+        bool restore = false);
 
 private:
     void chooseSource();

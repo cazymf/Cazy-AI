@@ -48,6 +48,20 @@ QString legacyFFmpeg()
             return path;
     return {};
 }
+
+QJsonObject managedRealBasicVsr(const CazyStorageConfig& storage)
+{
+    if (!QDir::isAbsolutePath(storage.primary) || !QDir::isAbsolutePath(storage.secondary))
+        return {};
+    const QDir dependencies(QDir(storage.primary).filePath("Dependencies/QualityLab"));
+    const auto repo = dependencies.filePath("RealBasicVSR");
+    const auto python = dependencies.filePath("RealBasicVSRPython/Scripts/python.exe");
+    const auto weights = QDir(storage.secondary).filePath("ModelLibrary/QualityLab/RealBasicVSR/RealBasicVSR.pth");
+    if (!QFileInfo(QDir(repo).filePath("inference_realbasicvsr.py")).isFile()
+        || !QFileInfo(python).isFile() || !QFileInfo(weights).isFile())
+        return {};
+    return {{"restoration_repo", repo}, {"restoration_python", python}, {"restoration_weights", weights}};
+}
 }
 
 QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirectory())
@@ -294,7 +308,7 @@ void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
     useEditorEffects->setVisible(bool(editorEffects));
 }
 
-bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects)
+bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)
 {
     persist = false;
     if (!effects.isEmpty()) {
@@ -312,7 +326,7 @@ bool QualityLab::verifyRender(const QString& input, const QString& output, const
         return !isBusy() && worker.exitCode() == 0;
     };
     source = input;
-    setSettings({{"preset", "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
+    setSettings({{"preset", restore ? "Clean" : "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
     start("probe", {}, false, true);
     if (!wait())
         return false;
@@ -320,6 +334,9 @@ bool QualityLab::verifyRender(const QString& input, const QString& output, const
     if (!QDir().mkpath(testScratch))
         return false;
     setSettings({{"duration", 1.5}, {"customScratch", testScratch}});
+    if (restore)
+        setSettings({{"restoration_model", "RealBasicVSR"}, {"restoration_repo", ""}, {"restoration_python", ""},
+            {"restoration_weights", ""}, {"duration", .25}, {"fps", 30}});
     start("render", output);
     return wait() && QFileInfo(output).size() > 1000 && progress->value() == 100
         && timing->text().startsWith("Render time ");
@@ -418,6 +435,15 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     }
     auto values = settings();
+    const auto config = cazyStorageConfig();
+    if (values.value("restoration_model") == QStringLiteral("RealBasicVSR")
+        && values.value("restoration_repo").toString().isEmpty() && values.value("restoration_python").toString().isEmpty()
+        && values.value("restoration_weights").toString().isEmpty()) {
+        const auto managed = managedRealBasicVsr(config);
+        setSettings(managed);
+        for (auto item = managed.constBegin(); item != managed.constEnd(); ++item)
+            values.insert(item.key(), item.value());
+    }
     const auto scratch = values.take("customScratch").toString().trimmed();
     QString scratchPath = workspace.path();
     if (!scratch.isEmpty() && mode == "render") {
@@ -433,7 +459,6 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         }
         scratchPath = customScratch->path();
     }
-    const auto config = cazyStorageConfig();
     const auto compatibilityTool = legacyFFmpeg();
     const auto effects = editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
     const QJsonObject request{{"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},

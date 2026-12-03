@@ -2745,11 +2745,13 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
-    if (app.arguments().value(1) == "--quality-lab-test" || app.arguments().value(1) == "--quality-lab-fx-test") {
+    if (app.arguments().value(1) == "--quality-lab-test" || app.arguments().value(1) == "--quality-lab-fx-test"
+        || app.arguments().value(1) == "--quality-lab-restoration-test") {
         QualityLab lab;
         const auto fx = app.arguments().value(1) == "--quality-lab-fx-test"
             ? studioFxProfiles().value("Cinematic / Soft Glow").toArray() : QJsonArray{};
-        return app.arguments().size() == 4 && lab.verifyRender(app.arguments().at(2), app.arguments().at(3), fx) ? 0 : 6;
+        const auto restore = app.arguments().value(1) == "--quality-lab-restoration-test";
+        return app.arguments().size() == 4 && lab.verifyRender(app.arguments().at(2), app.arguments().at(3), fx, restore) ? 0 : 6;
     }
     if (app.arguments().contains("--copilot-smoke-test")) {
         Studio studio(false);
