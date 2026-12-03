@@ -1,5 +1,6 @@
 #include "build_config.h"
 #include "clip_inspector.h"
+#include "creative_tools.h"
 #include "edit_commands.h"
 #include "motion_tracking.h"
 #include "preview_monitor.h"
@@ -11,6 +12,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QClipboard>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -19,6 +21,9 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QLineEdit>
 #include <QImageReader>
 #include <QKeySequence>
 #include <QLabel>
@@ -264,6 +269,13 @@ private:
         edit->addAction(redo);
         edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
+        auto* effects = menuBar()->addMenu("&Effects");
+        effects->addAction("Browse effects…", this, &Studio::browseEffects);
+        effects->addAction("Apply JSON actions…", this, &Studio::applyCreativeJson);
+        effects->addAction("Copy tool manifest", this, [] {
+            QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
+        });
+        effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
         auto* help = menuBar()->addMenu("&Help");
@@ -271,6 +283,113 @@ private:
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
+    }
+
+    void applyCreativeActions(const QJsonArray& actions)
+    {
+        if (!hasSelection() || actions.isEmpty())
+            return;
+        auto next = project;
+        auto& clip = next.clips[selected];
+        QString error;
+        for (const auto& action : actions) {
+            if (!executeCreativeAction(clip, action.toObject(), error)) {
+                QMessageBox::warning(this, "Creative actions", error);
+                return;
+            }
+        }
+        commit("Apply creative effects", std::move(next), selected);
+    }
+
+    void applyCreativeJson()
+    {
+        if (!hasSelection()) {
+            statusBar()->showMessage("Select a clip on the timeline first.", 5000);
+            return;
+        }
+        bool accepted = false;
+        const auto input = QInputDialog::getMultiLineText(this, "Apply creative actions", "JSON action or array",
+            {}, &accepted);
+        if (!accepted)
+            return;
+        const auto doc = QJsonDocument::fromJson(input.toUtf8());
+        if (doc.isNull()) {
+            QMessageBox::warning(this, "Creative actions", "Enter a valid JSON object or array.");
+            return;
+        }
+        applyCreativeActions(doc.isArray() ? doc.array() : QJsonArray{doc.object()});
+    }
+
+    void browseEffects()
+    {
+        if (!hasSelection()) {
+            statusBar()->showMessage("Select a clip on the timeline first.", 5000);
+            return;
+        }
+        QDialog browser(this);
+        browser.setWindowTitle("Creative effects");
+        auto* layout = new QVBoxLayout(&browser);
+        auto* search = new QLineEdit(&browser);
+        search->setPlaceholderText("Search effects");
+        auto* list = new QListWidget(&browser);
+        const auto& tools = creativeTools();
+        for (int i = 0; i < tools.size(); ++i) {
+            const auto& tool = tools[i];
+            auto* row = new QListWidgetItem(QString("%1 · %2").arg(tool.category, tool.description), list);
+            row->setData(Qt::UserRole, i);
+        }
+        layout->addWidget(search);
+        layout->addWidget(list);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &browser);
+        layout->addWidget(buttons);
+        connect(search, &QLineEdit::textChanged, &browser, [list](const QString& query) {
+            for (int i = 0; i < list->count(); ++i)
+                list->item(i)->setHidden(!list->item(i)->text().contains(query, Qt::CaseInsensitive));
+        });
+        connect(buttons, &QDialogButtonBox::accepted, &browser, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &browser, &QDialog::reject);
+        connect(list, &QListWidget::itemDoubleClicked, &browser, &QDialog::accept);
+        list->setCurrentRow(0);
+        if (browser.exec() != QDialog::Accepted || !list->currentItem() || list->currentItem()->isHidden())
+            return;
+        const auto& tool = tools[list->currentItem()->data(Qt::UserRole).toInt()];
+        QJsonObject settings;
+        if (*tool.parameter) {
+            bool accepted = false;
+            const auto value = QInputDialog::getDouble(this, tool.description, tool.parameter, tool.defaultValue,
+                tool.minimum, tool.maximum, tool.integral ? 0 : 4, &accepted);
+            if (!accepted)
+                return;
+            settings.insert(tool.parameter, value);
+        }
+        applyCreativeActions({QJsonObject{{"tool", tool.id}, {"parameters", settings}}});
+    }
+
+    void manageEffects()
+    {
+        if (!hasSelection() || project.clips[selected].creativeEffects.isEmpty())
+            return;
+        auto next = project;
+        auto& stack = next.clips[selected].creativeEffects;
+        QStringList choices;
+        for (int i = 0; i < stack.size(); ++i)
+            choices << QString("%1. %2").arg(i + 1).arg(stack[i].id);
+        bool accepted = false;
+        const auto item = QInputDialog::getItem(this, "Effect stack", "Effect", choices, 0, false, &accepted);
+        if (!accepted)
+            return;
+        const int row = int(choices.indexOf(item));
+        const QStringList operations{"Move earlier", "Move later", "Remove"};
+        const auto operation = QInputDialog::getItem(this, "Effect stack", "Action", operations, 0, false, &accepted);
+        if (!accepted)
+            return;
+        if (operation == operations[2])
+            stack.removeAt(row);
+        else {
+            const auto to = qBound(0, row + (operation == operations[0] ? -1 : 1), int(stack.size()) - 1);
+            stack.move(row, to);
+        }
+        commit("Edit effect stack", std::move(next), selected);
     }
 
     void wirePreview()

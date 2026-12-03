@@ -45,8 +45,13 @@ Development continues on `development`. The latest stable updater release is v0.
 
 ## Current tasks and exact next steps
 
-There is no unfinished release work at this checkpoint.
+The master creative-engine program is active on `development`. v0.3.1 remains the stable update.
+
+- This checkpoint adds 22 registered FFmpeg operations, a searchable categorized browser, ordered clip stacks, project persistence, validated selected-clip JSON batches with undo, and manifest export. Modified files include `src/creative_tools.*`, `src/edit_clip.h`, `src/edit_project.cpp`, `src/main.cpp`, and `src/video_export.cpp`.
+- Local Windows MSVC build passed startup, relocated storage, and `creative-render`. The render check exercised every registered tool in one stack, round-tripped the project, and compared decoded preview-range and export frames. CI runs this test with the installed, pinned FFmpeg.
+- No model weights or new dependencies were downloaded. [FX master catalog](FX_MASTER_CATALOG.md) [Third-party research and dependency catalog](THIRD_PARTY_CATALOG.md)
+- Known limitations include static parameters for new effects, selected-clip actions only, software processing for the new filters, and no AI model loop or external plugin host yet.
 
 1. Fetch `development` and `main`, inspect the worktree, and resume on `development`. Read [ROADMAP.md](ROADMAP.md) before starting the next editor milestone.
-2. Start the linked audio and video edit milestone by reviewing clip persistence in `src/edit_clip.h` and `src/edit_project.cpp`, and move, trim, and split behavior in `src/main.cpp` and `src/edit_commands.cpp`. Define a link representation that keeps older clips unlinked by default.
-3. Verify that moving and trimming a linked pair preserves its audio and video timing through undo, save, reopen, preview, and export. Add the results here and push that milestone checkpoint.
+2. Extend `src/creative_tools.*` with operation-level dispatch and stable clip targets, then register the existing timeline commands with transactional undo. Add parameter keyframes and separate reference tests for the next effect family.
+3. Prototype a licensed OpenFX CPU filter in an isolated Windows host or an existing compatible adapter. Measure frame transfer and compare its preview/export frames before adding it to the app. Keep broader linked editing, audio, typography, and AI milestones in the master catalog.

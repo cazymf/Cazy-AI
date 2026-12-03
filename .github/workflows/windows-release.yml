@@ -126,6 +126,14 @@ jobs:
           } finally { $env:PATH=$oldPath }
           $hash=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  CazyAI-Setup.exe" | Set-Content dist/CazyAI-Setup.exe.sha256 -Encoding ascii
+      - name: Verify shared creative rendering
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'CazyAI-Install-Test/tools/ffmpeg'
+          if (!(Test-Path -LiteralPath (Join-Path $tools 'ffmpeg.exe'))) { throw 'Missing installed FFmpeg' }
+          $env:PATH = "$tools;$env:PATH"
+          & build/CazyCreativeTest.exe
+          if ($LASTEXITCODE -ne 0) { throw "Creative render verification failed: $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:
           name: CazyAI-Windows-Setup

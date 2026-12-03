@@ -1,4 +1,5 @@
 #include "video_export.h"
+#include "creative_tools.h"
 
 #include <QColor>
 #include <QCoreApplication>
@@ -583,6 +584,31 @@ void VideoExport::render()
                                                     "format=gbrp") + processed);
                 inputVideo = processed + edges;
                 filters = {QStringLiteral("alphamerge,format=gbrap")};
+            }
+            if (!clip.creativeEffects.isEmpty()) {
+                const auto rgb = label("fxcolor", i);
+                const auto alpha = label("fxalpha", i);
+                const auto matte = label("fxmatte", i);
+                const auto painted = label("fxpainted", i);
+                QStringList color{"format=yuv444p"};
+                QStringList mask{"alphaextract"};
+                for (const auto& effect : clip.creativeEffects) {
+                    const auto filter = creativeFilter(effect);
+                    if (filter.isEmpty()) {
+                        finish(false, tr("The clip contains an invalid creative effect."));
+                        return;
+                    }
+                    color << filter;
+                    if (filter == "hflip" || filter == "vflip")
+                        mask << filter;
+                }
+                color << "format=gbrp";
+                filters << "format=gbrap" << "split=2";
+                graph << (inputVideo + filters.join(',') + rgb + alpha);
+                graph << (rgb + color.join(',') + painted);
+                graph << (alpha + mask.join(',') + matte);
+                inputVideo = painted + matte;
+                filters = {"alphamerge", "format=gbrap"};
             }
             filters += transformFilters(clip, settings, filterStart);
             filters << QStringLiteral("format=yuva420p");

@@ -33,6 +33,12 @@ struct ClipFade {
     bool operator==(const ClipFade&) const = default;
 };
 
+struct CreativeEffect {
+    QString id;
+    double value = 0;
+    bool operator==(const CreativeEffect&) const = default;
+};
+
 struct EditClip {
     QString path;
     qint64 startMs = 0;
@@ -65,6 +71,7 @@ struct EditClip {
     double maskHeight = 1.0;
     double maskFeather = 0.0;
     ClipEffect effect = ClipEffect::None;
+    QList<CreativeEffect> creativeEffects;
     QString title;
     QString titleColor = "#ffffff";
     int titleSize = 72;

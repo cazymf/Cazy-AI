@@ -10,6 +10,7 @@ qt_add_executable(CazyAI WIN32
   src/main.cpp
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
+  src/creative_tools.cpp
   src/edit_project.cpp
   src/motion_tracking.cpp src/motion_tracking.h
   src/preview_monitor.cpp src/preview_monitor.h
@@ -33,3 +34,9 @@ set_target_properties(CazyAIStorageTest PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/storage-test/CazyAI/App>"
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
+add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
+  src/edit_project.cpp src/video_export.cpp src/video_export.h)
+target_include_directories(CazyCreativeTest PRIVATE src)
+target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets)
+add_test(NAME creative-render COMMAND CazyCreativeTest)
+set_tests_properties(creative-render PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 100)

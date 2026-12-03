@@ -1,4 +1,5 @@
 #include "edit_project.h"
+#include "creative_tools.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -77,6 +78,11 @@ QJsonObject encodeClip(const EditClip& clip)
     recordFade("audioOut", clip.audioOutFade);
     if (!fadeAnchors.isEmpty())
         result.insert("fadeAnchors", fadeAnchors);
+    QJsonArray stack;
+    for (const auto& effect : clip.creativeEffects)
+        stack.append(QJsonObject{{"id", effect.id}, {"value", effect.value}});
+    if (!stack.isEmpty())
+        result.insert("creativeEffects", stack);
     return result;
 }
 
@@ -135,6 +141,17 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     clip.maskHeight = number("maskHeight", 1);
     clip.maskFeather = number("maskFeather");
     clip.effect = static_cast<ClipEffect>(data.value("effect").toInt());
+    if (schema >= 4 && data.contains("creativeEffects")) {
+        const auto stack = data.value("creativeEffects");
+        if (!stack.isArray() || stack.toArray().size() > 32) {
+            clip.creativeEffects.append(CreativeEffect{});
+        } else {
+            for (const auto& entry : stack.toArray()) {
+                const auto item = entry.toObject();
+                clip.creativeEffects.append({item.value("id").toString(), item.value("value").toDouble(qQNaN())});
+            }
+        }
+    }
     clip.title = data.value("title").toString();
     clip.titleColor = data.value("titleColor").toString("#ffffff");
     clip.titleSize = data.value("titleSize").toInt(72);
@@ -143,6 +160,11 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
+    if (c.creativeEffects.size() > 32 || (!c.creativeEffects.isEmpty() && c.path.isEmpty()))
+        return false;
+    for (const auto& effect : c.creativeEffects)
+        if (!validCreativeEffect(effect))
+            return false;
     if ((c.path.isEmpty() && !c.isTitle()) || (c.isTitle() && (c.startMs != 0 || c.track < 0))
         || !project.containsTrack(c.track) || c.startMs < 0 || c.endMs <= c.startMs
         || c.endMs > EditProject::maxMediaMs || c.sourceDurationMs < 0
@@ -210,7 +232,7 @@ bool EditProject::save(const QString& path, QString& error) const
         edits.append(encodeClip(clip));
     }
     QJsonObject object{
-        {"format", "cazy-ai"}, {"schema", 3}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
+        {"format", "cazy-ai"}, {"schema", 4}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
         {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
     };
     QJsonObject volumes;
@@ -248,12 +270,12 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
     const auto object = QJsonDocument::fromJson(file.readAll()).object();
     const auto schema = object.value("schema").toInt();
     error = "The file is not a supported Cazy AI project.";
-    if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > 3
+    if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > 4
         || !object.value("media").isArray() || (schema >= 2 && !object.value("clips").isArray()))
         return false;
 
     EditProject loaded;
-    if (schema == 3) {
+    if (schema >= 3) {
         loaded.videoTracks = object.value("videoTracks").toInt(-1);
         loaded.audioTracks = object.value("audioTracks").toInt(-1);
         loaded.masterVolume = object.value("masterVolume").toDouble(1);

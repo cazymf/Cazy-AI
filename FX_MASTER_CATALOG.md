@@ -1,0 +1,426 @@
+# Creative engine master catalog
+
+Statuses are **Not started**, **In development**, **Implemented**, **Tested**, and **Blocked**. Parentheticals limit the coverage of a tested entry. A tested subset leaves the rest of that capability open. The registered effects have a shared FFmpeg render test using an ordered stack, save/reopen, and a preview-range comparison.
+
+## Motion and camera
+
+| Capability | Status |
+| --- | --- |
+| Directional blur (horizontal and vertical) | Tested |
+| Camera rotation and tilt (2D rotation only) | Tested |
+| Dynamic zoom (scale keyframes) | Tested |
+| Motion trails | Tested |
+| Frame blending | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Optical flow motion blur | Not started |
+| RSMB-style motion blur | Not started |
+| Radial blur | Not started |
+| Zoom blur | Not started |
+| Vector motion blur | Not started |
+| Camera shake | Not started |
+| Camera tracking | Not started |
+| Handheld motion simulation | Not started |
+| 3D camera movement | Not started |
+| Parallax | Not started |
+| Ghosting and motion echoes | Not started |
+| Velocity-based effects | Not started |
+| Smooth acceleration and deceleration | Not started |
+
+## Glow and lighting
+
+| Capability | Status |
+| --- | --- |
+| Edge glow | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Advanced bloom | Not started |
+| Anamorphic glow | Not started |
+| Deep glow | Not started |
+| Neon glow | Not started |
+| Light rays | Not started |
+| God rays | Not started |
+| Lens flares | Not started |
+| Light leaks | Not started |
+| Strobe lighting | Not started |
+| Dynamic exposure flashes | Not started |
+| Light streaks | Not started |
+| Volumetric lighting simulation | Not started |
+| Reflective lighting | Not started |
+| Animated shadows | Not started |
+
+## Distortion
+
+| Capability | Status |
+| --- | --- |
+| RGB displacement (opposed red/blue horizontal shift) | Tested |
+| Lens distortion | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Turbulent displacement | Not started |
+| Wave distortion | Not started |
+| Ripple distortion | Not started |
+| Heat distortion | Not started |
+| Mesh warping | Not started |
+| Fisheye | Not started |
+| Bulge and pinch | Not started |
+| Swirl | Not started |
+| Liquify | Not started |
+| Perspective distortion | Not started |
+| Displacement maps | Not started |
+| Shockwave distortion | Not started |
+| Stretch and smear | Not started |
+| Pixel displacement | Not started |
+
+## Glitch and retro
+
+| Capability | Status |
+| --- | --- |
+| RGB splitting | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Datamosh-style effects | Not started |
+| Digital corruption | Not started |
+| VHS | Not started |
+| CRT | Not started |
+| Scanlines | Not started |
+| Signal interference | Not started |
+| Pixel sorting | Not started |
+| Compression artifacts | Not started |
+| Screen tearing | Not started |
+| Chromatic aberration | Not started |
+| Analog noise | Not started |
+| Retro film | Not started |
+| Frame skipping | Not started |
+| Digital jitter | Not started |
+
+## Color and cinematic
+
+| Capability | Status |
+| --- | --- |
+| Vibrance | Tested |
+| Contrast adaptive sharpening | Tested |
+| Debanding | Tested |
+| Denoising (chroma only) | Tested |
+| Film grain | Tested |
+| Cinematic vignette (adjustable angle) | Tested |
+| Color isolation (red only) | Tested |
+
+| Capability | Status |
+| --- | --- |
+| RGB curves | Not started |
+| Hue and saturation curves | Not started |
+| Color wheels | Not started |
+| Lift gamma and gain | Not started |
+| Highlights and shadows | Not started |
+| White balance | Not started |
+| Selective color | Not started |
+| 3D LUT import | Not started |
+| HDR tone mapping | Not started |
+| Clarity and texture enhancement | Not started |
+| Cinematic depth of field | Not started |
+| Halation | Not started |
+| Film emulation | Not started |
+| Gradient mapping | Not started |
+| Duotone and tritone | Not started |
+| Automatic color matching | Not started |
+
+## Stylization
+
+| Capability | Status |
+| --- | --- |
+| Edge detection (legacy edge glow) | Tested |
+| Mosaic | Tested |
+| Mirror and symmetry (flip only) | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Anime-style processing | Not started |
+| Cel shading | Not started |
+| Cartoon effects | Not started |
+| Comic book effects | Not started |
+| Posterization | Not started |
+| Pencil and sketch effects | Not started |
+| Painting effects | Not started |
+| Neon outlines | Not started |
+| Silhouette effects | Not started |
+| Halftone | Not started |
+| Pixel art | Not started |
+| Kaleidoscope | Not started |
+| Embossing | Not started |
+| Holographic effects | Not started |
+
+## Particles and energy
+
+| Capability | Status |
+| --- | --- |
+| Particle emitters | Not started |
+| Sparks | Not started |
+| Fire | Not started |
+| Smoke | Not started |
+| Fog | Not started |
+| Snow | Not started |
+| Rain | Not started |
+| Dust | Not started |
+| Embers | Not started |
+| Lightning | Not started |
+| Energy trails | Not started |
+| Shockwaves | Not started |
+| Aura effects | Not started |
+| Magic circles | Not started |
+| Floating particles | Not started |
+| Particle explosions | Not started |
+| Particle attraction and repulsion | Not started |
+
+## Transitions
+
+| Capability | Status |
+| --- | --- |
+| Slide (one direction) | Tested |
+| Cross dissolve | Tested |
+| Duration control for existing presets | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Zoom in and out | Not started |
+| Whip pan | Not started |
+| Spin | Not started |
+| Camera shake | Not started |
+| Motion blur | Not started |
+| Push | Not started |
+| Swipe | Not started |
+| Warp | Not started |
+| Morph | Not started |
+| RGB glitch | Not started |
+| Datamosh-style transition | Not started |
+| Flash | Not started |
+| Light leak | Not started |
+| Exposure transition | Not started |
+| Ripple | Not started |
+| Shockwave | Not started |
+| Mask reveal | Not started |
+| Shape reveal | Not started |
+| Iris | Not started |
+| Luma wipe | Not started |
+| Gradient wipe | Not started |
+| Particle dissolve | Not started |
+| Liquid transition | Not started |
+| Page curl | Not started |
+| 3D cube | Not started |
+| 3D flip | Not started |
+| Perspective rotation | Not started |
+| Dip to black or white | Not started |
+| Custom shader transitions | Not started |
+| Configurable direction intensity easing motion blur and synchronization across applicable transitions | Not started |
+
+## Timeline and animation
+
+| Capability | Status |
+| --- | --- |
+| Clip trimming and splitting | Tested |
+| Transform controls | Tested |
+| Position scale rotation and opacity | Tested |
+| Blending modes | Tested |
+| Effect stacking and reordering | Tested |
+| Undo and redo | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Keyframes for all applicable parameters (transform only) | In development |
+
+| Capability | Status |
+| --- | --- |
+| Unlimited practical video and audio layers | Not started |
+| Nested compositions | Not started |
+| Adjustment layers | Not started |
+| Compound clips | Not started |
+| Graph editor | Not started |
+| Custom Bézier curves | Not started |
+| Speed ramps | Not started |
+| Optical flow interpolation | Not started |
+| Freeze frames | Not started |
+| Reverse playback | Not started |
+| Looping | Not started |
+| Time remapping | Not started |
+| Motion paths | Not started |
+| Parenting and grouping | Not started |
+| Reusable presets | Not started |
+| Reusable compositions | Not started |
+
+## Masking and compositing
+
+| Capability | Status |
+| --- | --- |
+| Rectangle and ellipse masks | Tested |
+| Mask feathering | Tested |
+| Motion tracking (point only) | Tested |
+| Multilayer compositing | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Custom masks | Not started |
+| Bézier masks | Not started |
+| Animated masks | Not started |
+| Mask expansion | Not started |
+| Object tracking | Not started |
+| Rotoscoping | Not started |
+| Background removal | Not started |
+| Chroma key | Not started |
+| Luma key | Not started |
+| Alpha mattes | Not started |
+| Depth-based compositing | Not started |
+| Subject isolation | Not started |
+| Perspective correction | Not started |
+| Planar tracking | Not started |
+
+## Audio
+
+| Capability | Status |
+| --- | --- |
+| Limiter (master output) | Tested |
+| Time stretching (constant rate) | Tested |
+| Audio crossfades | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Waveform visualization | Not started |
+| Beat detection | Not started |
+| BPM analysis | Not started |
+| Transient detection | Not started |
+| Automatic beat markers | Not started |
+| Beat-synchronized cuts and effects | Not started |
+| Audio-reactive animation | Not started |
+| Volume automation | Not started |
+| Equalizer | Not started |
+| Compressor | Not started |
+| Reverb | Not started |
+| Echo | Not started |
+| Noise reduction | Not started |
+| Pitch shifting | Not started |
+| Automatic ducking | Not started |
+| Vocal and instrumental separation | Not started |
+| Automatic sound-effect placement and synchronization | Not started |
+
+## Text and typography
+
+| Capability | Status |
+| --- | --- |
+| Basic titles | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Advanced text editor | Not started |
+| Arabic and RTL verification | Not started |
+| Animated typography | Not started |
+| Per-character animation | Not started |
+| Word-by-word animation | Not started |
+| Kinetic typography | Not started |
+| Typewriter effects | Not started |
+| Text tracking | Not started |
+| Text masking | Not started |
+| Text gradients | Not started |
+| Text glow | Not started |
+| Text distortion | Not started |
+| 3D-style text | Not started |
+| Automatic subtitles | Not started |
+| Animated captions | Not started |
+| Lyric synchronization | Not started |
+| Reusable text presets | Not started |
+
+## AI creative intelligence
+
+| Capability | Status |
+| --- | --- |
+| Scene detection | Not started |
+| Object recognition | Not started |
+| Subject segmentation | Not started |
+| Depth estimation | Not started |
+| Face and subject tracking | Not started |
+| Speech recognition | Not started |
+| Automatic captioning | Not started |
+| Audio analysis | Not started |
+| Gameplay highlight recognition | Not started |
+| Video content understanding | Not started |
+| Automatic reframing | Not started |
+| Shot selection | Not started |
+| Automatic beat synchronization | Not started |
+| Automatic effect selection | Not started |
+| Intelligent transition selection | Not started |
+| Upscaling and restoration | Not started |
+| Frame interpolation | Not started |
+| Automatic cinematic editing | Not started |
+| Natural-language editing commands | Not started |
+| AI-generated editing plans | Not started |
+| AI review and refinement | Not started |
+
+## AI-controllable tools
+
+| Capability | Status |
+| --- | --- |
+| Unique IDs descriptions categories parameter definitions ranges defaults input/output compatibility keyframe support flags execution validation errors and undo for registered tools | Tested |
+| Ordered JSON actions | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Registry coverage for all editing operations | In development |
+
+| Capability | Status |
+| --- | --- |
+| Automatic preview evaluation and refinement | Not started |
+| Model invocation from the editor | Not started |
+
+## Technical
+
+| Capability | Status |
+| --- | --- |
+| C++20 | Tested |
+| Qt 6 | Tested |
+| FFmpeg integration | Tested |
+| Shared preview/export pipeline | Tested |
+| CUDA compositing where eligible | Tested |
+| NVENC | Tested |
+| Cached proxy segments and prefetch | Tested |
+| RTX 4080 validation | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Broader modular rendering and multithreading optimization | In development |
+
+| Capability | Status |
+| --- | --- |
+| NVDEC verification | Not started |
+| ONNX Runtime integration | Not started |
+| TensorRT integration | Not started |
+| OpenCV integration | Not started |
+| Optical flow processing | Not started |
+| Shader-based effects | Not started |
+| Dedicated GPU resource management | Not started |
+| Hardware-aware quality profiles | Not started |
+
+## Effect management
+
+| Capability | Status |
+| --- | --- |
+| Categories | Tested |
+| Search | Tested |
+| Adjustable parameters | Tested |
+| Effect stacking | Tested |
+| AI-accessible effect metadata | Tested |
+
+| Capability | Status |
+| --- | --- |
+| Favorites | Not started |
+| Saved presets | Not started |
+| Live browser thumbnails | Not started |
+| Balanced and maximum-quality profiles | Not started |
+| Custom user presets | Not started |
+
+## Registered tools in this checkpoint
+
+`blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
+
+Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects → Copy tool manifest** for the current descriptors.

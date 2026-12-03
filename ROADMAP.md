@@ -21,6 +21,8 @@ The v0.3.1 maintenance patch keeps new projects and cache files beside a relocat
 
 ## Phases 1–3 — Editing workstation
 
+The complete creative-engine backlog and verification status live in [FX_MASTER_CATALOG.md](FX_MASTER_CATALOG.md). Research and license decisions live in [THIRD_PARTY_CATALOG.md](THIRD_PARTY_CATALOG.md). Extend the shared renderer and action registry together. Use the packaged FFmpeg filter inventory first, then evaluate reusable effect ecosystems against preview/export parity, Windows support, GPU performance and redistribution terms.
+
 | Phase | Remaining work | Finish criteria |
 | --- | --- | --- |
 | **1. Native Editing Engine** | Refine frame-accurate navigation and trimming, multi-clip operations, linked audio/video sync, and ripple behavior across tracks. Improve source relinking and editing long projects. | A mixed-media project can be assembled, revised, saved, reopened, and exported with cuts, gaps, audio sync, and undo history behaving predictably during editing. |

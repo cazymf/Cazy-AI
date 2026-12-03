@@ -1,0 +1,21 @@
+#pragma once
+#include "edit_clip.h"
+#include <QJsonObject>
+
+struct CreativeTool {
+    const char* id;
+    const char* description;
+    const char* category;
+    const char* parameter;
+    double minimum;
+    double maximum;
+    double defaultValue;
+    const char* filter;
+    bool integral = false;
+};
+
+const QList<CreativeTool>& creativeTools();
+QJsonObject creativeManifest();
+bool validCreativeEffect(const CreativeEffect& effect);
+QString creativeFilter(const CreativeEffect& effect);
+bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error);
