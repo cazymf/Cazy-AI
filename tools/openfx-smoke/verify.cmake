@@ -1,0 +1,12 @@
+file(MAKE_DIRECTORY "${OUTPUT}")
+file(REMOVE "${OUTPUT}/Output.0.ppm" "${OUTPUT}/Output.1.ppm" "${OUTPUT}/hostDemoPluginCache.xml")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "OFX_PLUGIN_PATH=${PLUGINS}" "${HOST}"
+  WORKING_DIRECTORY "${OUTPUT}" RESULT_VARIABLE code TIMEOUT 30)
+if(NOT code EQUAL 0 OR NOT EXISTS "${OUTPUT}/Output.0.ppm" OR NOT EXISTS "${OUTPUT}/Output.1.ppm")
+  message(FATAL_ERROR "OpenFX host failed to produce the bundled plugin's reference frames")
+endif()
+file(STRINGS "${OUTPUT}/Output.0.ppm" header LIMIT_COUNT 5)
+list(GET header 4 pixel)
+if(NOT pixel MATCHES "^255[ \t]+255[ \t]+255")
+  message(FATAL_ERROR "The OpenFX invert plugin did not return the expected white pixel: ${pixel}")
+endif()

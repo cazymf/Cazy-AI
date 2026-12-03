@@ -43,6 +43,15 @@ jobs:
           if ($LASTEXITCODE) { throw 'Compile failed' }
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE) { throw 'Test failed' }
+      - name: Verify OpenFX reference host
+        shell: pwsh
+        run: |
+          cmake -S tools/openfx-smoke -B build/openfx-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { throw 'OpenFX configure failed' }
+          cmake --build build/openfx-smoke
+          if ($LASTEXITCODE) { throw 'OpenFX build failed' }
+          ctest --test-dir build/openfx-smoke --output-on-failure
+          if ($LASTEXITCODE) { throw 'OpenFX reference render failed' }
       - name: Bundle Qt and app-local Microsoft runtime
         shell: pwsh
         run: |
