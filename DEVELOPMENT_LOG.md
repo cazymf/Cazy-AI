@@ -77,3 +77,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Storage and Resources now discovers installed and loaded models across the same trusted loopback Ollama ports as the local planner. Search and refresh show each local service, model size, loaded state and reported VRAM without loading or downloading weights. Updated the inventory widget, shared request settings and editor wiring.
 - Windows build and four app tests passed. A separate Qt integration check exercised the inventory against the active NVMe Ollama service and verified search across a refresh. The relocated OpenFX reference target rebuilt from existing source and passed its reference render.
 - Provider discovery beyond Ollama, offline library indexing, model transfer, downloads and scheduling remain open. Next, pass real RGBA frames to the isolated OpenFX worker and verify the output before wiring preview and export.
+
+## OpenFX frame transfer checkpoint
+
+- The isolated Windows SDK fixture worker now accepts a real top-down RGBA frame per invocation and returns the plugin-rendered RGBA buffer. The new worker driver and generated SDK clip adapter use caller dimensions, square pixels and explicit Source and Output buffers.
+- Rebuilt the host and fixture from existing dependency sources copied to the NVMe. Reference CTest passed exact RGBA comparison at a non-PAL resolution, rejection of a mismatched byte count and refusal to overwrite a valid output.
+- The fixture still uses a CPU effect at frame zero. Next, add persistent worker sessions, enumerate opt-in filter capabilities and parameters, and measure frame transfer before connecting OpenFX to the shared preview and export path.

@@ -8,6 +8,8 @@ cmake --build build/openfx-smoke
 ctest --test-dir build/openfx-smoke --output-on-failure
 ```
 
-The check builds the pinned ASWF HostSupport library and its invert fixture. It runs the host against the build tree's fixture bundle and verifies the rendered pixel. It leaves the example's PAL frame generator in place. There is no timeline adapter or system-wide plugin installation.
+The check builds the pinned ASWF HostSupport library and its invert fixture. It sends a 3 × 2 RGBA frame to the Windows worker and compares every output byte. It also checks invalid frame sizes and refuses to overwrite an existing output.
 
-The generated host source uses the current fixture identifier and excludes the SDK's default Windows plugin directories. Keep external plugin discovery opt-in and out of the editor process when adding a production adapter.
+Set `OFX_PLUGIN_PATH` to the trusted fixture directory from the build tree, then run `CazyOfxHostCheck WIDTH HEIGHT input.rgba output.rgba`. The worker reads and writes one tightly packed, top-down, 8-bit RGBA frame. In the worker, the source is frame 0 at scale 1 and uses square pixels. The official invert fixture processes all four channels. The worker tests this CPU path independently of the editor.
+
+The generated host source excludes the SDK's default Windows plugin directories. Keep external plugin discovery opt-in and out of the editor process when adding a production adapter. The test worker supports the SDK fixture only. Timeline dispatch, parameter mapping and persistent worker sessions are future work.

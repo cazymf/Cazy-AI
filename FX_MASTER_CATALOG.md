@@ -427,7 +427,7 @@ The legacy GL ports include CrossWarp, Crosshatch, Cube, Doorway, Dreamy, Hexago
 
 The 450 compatible upstream two-input MIT shaders are **Tested** for direct OpenGL compilation and rendering with defaults on the RTX 4080. The same registry exposes them with the `gpu.` prefix. GPU CrossWarp, Cube and Swirl also passed timeline rendering, including a sampled preview/export comparison. External textures, arbitrary custom shaders, shader parameter animation and OpenFX hosting remain open.
 
-OpenFX hosting is **In development**. The Windows reference host renders the SDK's invert plugin in an isolated fixture directory. Production plugin discovery, parameter mapping, and shared timeline rendering remain open.
+OpenFX hosting is **In development**. The Windows reference worker renders caller-supplied, tightly packed RGBA frames with the SDK's invert plugin and checks every output byte from the isolated fixture. Production plugin discovery, parameter mapping, and shared timeline rendering remain open.
 
 `blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
 

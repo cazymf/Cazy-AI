@@ -46,19 +46,61 @@ set(bundle "${CMAKE_CURRENT_BINARY_DIR}/fixtures/CazyOfxInvert.ofx.bundle/Conten
 set_target_properties(CazyOfxInvert PROPERTIES PREFIX "" SUFFIX ".ofx"
   RUNTIME_OUTPUT_DIRECTORY "$<1:${bundle}>" LIBRARY_OUTPUT_DIRECTORY "$<1:${bundle}>")
 
-file(GLOB examples "${ofx_source}/HostSupport/examples/hostDemo*.cpp")
-set(demo "${ofx_source}/HostSupport/examples/hostDemo.cpp")
-list(REMOVE_ITEM examples "${demo}")
-file(READ "${demo}" demo_text)
-string(REPLACE "net.sf.openfx:invertPlugin" "net.sf.openfx.invertPlugin" demo_text "${demo_text}")
-set(patched_demo "${CMAKE_CURRENT_BINARY_DIR}/hostDemo.cpp")
-file(WRITE "${patched_demo}" "${demo_text}")
-list(APPEND examples "${patched_demo}")
-add_executable(CazyOfxHostCheck ${examples})
-target_include_directories(CazyOfxHostCheck PRIVATE "${ofx_source}/HostSupport/examples")
+set(examples "${ofx_source}/HostSupport/examples")
+function(replace_sdk_text variable old replacement)
+  string(FIND "${${variable}}" "${old}" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "The pinned OpenFX example changed: ${old}")
+  endif()
+  string(REPLACE "${old}" "${replacement}" patched "${${variable}}")
+  set("${variable}" "${patched}" PARENT_SCOPE)
+endfunction()
+
+# Retain the SDK host suites and provide a single full-frame Source and Output.
+file(READ "${examples}/hostDemoClipInstance.cpp" clip_text)
+string(FIND "${clip_text}" "  const double    kPalPixelAspect" example_start)
+string(FIND "${clip_text}" "    // render scale x and y of 1.0" example_end)
+if(example_start LESS 0 OR example_end LESS_EQUAL example_start)
+  message(FATAL_ERROR "The pinned SDK clip implementation changed")
+endif()
+string(SUBSTRING "${clip_text}" 0 "${example_start}" clip_head)
+string(SUBSTRING "${clip_text}" "${example_end}" -1 clip_tail)
+string(CONCAT clip_text "#include \"frame_input.h\"\n#include <algorithm>\n" "${clip_head}" [=[
+  MyImage::MyImage(MyClipInstance &clip, OfxTime, int)
+    : OFX::Host::ImageEffect::Image(clip)
+    , _data(new OfxRGBAColourB[frameInput.pixels.size()]{})
+  {
+    if (clip.getName() == "Source")
+      std::copy(frameInput.pixels.begin(), frameInput.pixels.end(), _data);
+    const OfxRectI kPalRegionPixels{0, 0, frameInput.width, frameInput.height};
+]=] "${clip_tail}")
+replace_sdk_text(clip_text "    delete _data;" "    delete[] _data;")
+replace_sdk_text(clip_text "kPalSizeXPixels * sizeof(OfxRGBAColourB)" "frameInput.width * sizeof(OfxRGBAColourB)")
+replace_sdk_text(clip_text "return kPalPixelAspect;" "return 1.0;")
+replace_sdk_text(clip_text "v.x2 = 768;" "v.x2 = frameInput.width;")
+replace_sdk_text(clip_text "v.y2 = 576;" "v.y2 = frameInput.height;")
+replace_sdk_text(clip_text "    if(_name == \"Output\") {" [=[
+    if (time != 0 || (_name != "Output" && _name != "Source"))
+      return nullptr;
+    if(_name == "Output") {]=])
+
+file(READ "${examples}/hostDemoEffectInstance.cpp" effect_text)
+string(PREPEND effect_text "#include \"frame_input.h\"\n")
+replace_sdk_text(effect_text "xSize = 768;" "xSize = frameInput.width;")
+replace_sdk_text(effect_text "ySize = 576;" "ySize = frameInput.height;")
+replace_sdk_text(effect_text "return double(768)/double(720);" "return 1.0;")
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hostDemoClipInstance.cpp" "${clip_text}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hostDemoEffectInstance.cpp" "${effect_text}")
+add_executable(CazyOfxHostCheck worker.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/hostDemoClipInstance.cpp"
+  "${CMAKE_CURRENT_BINARY_DIR}/hostDemoEffectInstance.cpp"
+  "${examples}/hostDemoHostDescriptor.cpp" "${examples}/hostDemoParamInstance.cpp")
+target_include_directories(CazyOfxHostCheck PRIVATE "${examples}" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(CazyOfxHostCheck PRIVATE OfxHost)
+target_compile_features(CazyOfxHostCheck PRIVATE cxx_std_20)
 if(MSVC)
-  target_compile_options(CazyOfxHostCheck PRIVATE /FIsstream /FIcrtdbg.h)
+  target_compile_options(CazyOfxHostCheck PRIVATE /FIsstream)
 endif()
 enable_testing()
 add_test(NAME openfx-reference-render COMMAND "${CMAKE_COMMAND}"
