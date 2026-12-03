@@ -107,3 +107,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Storage and Resources now shows Ollama models from managed primary and archive disk stores even when the archive has no running server. The Qt worker reads legacy Ollama manifests and checks each unique blob's presence and declared size. Search includes both disk and live-service rows.
 - All four Windows app tests passed, including malformed manifests, shared digests and incomplete blobs. A local Qt integration check loaded both managed drives and the live primary Ollama service, then exercised search and refresh.
 - Next, add verified model promotion and relocation using provider-supported paths and stream checksums. Add provider discovery beyond Ollama and resource scheduling. Offline listing currently covers the legacy store format used by the installed runtime, and does not hash model weights during refresh.
+
+## Verified model transfer checkpoint
+
+- Storage and Resources can copy a selected offline Ollama model from archive to primary or from primary to archive. The worker checks free space, hashes each blob, reuses only verified existing content and publishes the tag after verifying the blobs. Transfer progress is visible and cancellation preserves the source and any previously verified blobs.
+- The Windows build and four CTest checks passed, including model reserve refusal, successful transfer and reuse, and rejection of same-size corrupt data. The current portable development binary passed startup on the SSD.
+- Cache eviction and download/provider scheduling remain open. The next creative milestone is to reuse one OpenFX plugin instance for multiple editor frames, then connect the worker to the shared render graph.

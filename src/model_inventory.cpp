@@ -48,27 +48,107 @@ public:
         layout->addWidget(models);
         status = new QLabel(this);
         layout->addWidget(status);
+        auto* transfers = new QHBoxLayout;
+        copy = new QPushButton("Copy selected model", this);
+        copy->setEnabled(false);
+        cancel = new QPushButton("Cancel copy", this);
+        cancel->setEnabled(false);
+        auto* transferText = new QLabel(this);
+        transferText->setTextFormat(Qt::PlainText);
+        transferText->setWordWrap(true);
+        transferStatus = transferText;
+        transfers->addWidget(copy);
+        transfers->addWidget(cancel);
+        transfers->addStretch();
+        layout->addLayout(transfers);
+        layout->addWidget(transferStatus);
+        connect(copy, &QPushButton::clicked, this, [this] { copyModel(); });
+        connect(cancel, &QPushButton::clicked, this, [this] {
+            if (copying)
+                copying->cancel();
+        });
+        connect(models, &QTreeWidget::currentItemChanged, this, [this] { updateCopyButton(); });
         connect(search, &QLineEdit::textChanged, this, [this] { applySearch(); });
         connect(refresh, &QPushButton::clicked, this, [this] { reload(); });
         reload();
     }
 
+    ~ModelInventory() override
+    {
+        if (copying)
+            copying->cancel();
+    }
+
 private:
+    int selectedDiskIndex() const
+    {
+        const auto* row = models->currentItem();
+        if (!row || row->isHidden())
+            return -1;
+        const auto index = row->data(0, Qt::UserRole);
+        return index.isValid() ? index.toInt() : -1;
+    }
+
+    void updateCopyButton()
+    {
+        const auto index = selectedDiskIndex();
+        const bool valid = index >= 0 && index < diskModels.size();
+        copy->setEnabled(valid && pending == 0 && !copying && diskModels[index].status == "Files present");
+        copy->setText(valid ? (diskModels[index].archived ? "Copy to primary disk" : "Copy to archive")
+            : "Copy selected model");
+    }
+
+    void copyModel()
+    {
+        const auto index = selectedDiskIndex();
+        if (pending != 0 || copying || index < 0 || index >= diskModels.size())
+            return;
+        transferStatus->setText("Verifying model files…");
+        const auto model = diskModels[index];
+        const auto config = cazyStorageConfig();
+        auto* watcher = new QFutureWatcher<CazyModelCopy>(this);
+        copying = watcher;
+        updateCopyButton();
+        refresh->setEnabled(false);
+        cancel->setEnabled(true);
+        connect(watcher, &QFutureWatcher<CazyModelCopy>::progressValueChanged, this, [this](int percent) {
+            transferStatus->setText(QString("Verifying and copying · %1%").arg(percent));
+        });
+        connect(watcher, &QFutureWatcher<CazyModelCopy>::finished, this, [this, watcher] {
+            const auto result = watcher->isCanceled() ? CazyModelCopy{false, "Model copy cancelled."} : watcher->result();
+            transferStatus->setText(result.message);
+            copying = nullptr;
+            cancel->setEnabled(false);
+            watcher->deleteLater();
+            if (result.copied)
+                reload();
+            else {
+                refresh->setEnabled(true);
+                updateCopyButton();
+            }
+        });
+        watcher->setFuture(QtConcurrent::run([model, config](QPromise<CazyModelCopy>& job) {
+            job.addResult(copyCazyDiskModel(model, config, job));
+        }));
+    }
+
     void reload()
     {
         models->clear();
+        diskModels.clear();
         refresh->setEnabled(false);
         status->setText("Checking local Ollama services…");
         online = 0;
         pending = cazyOllamaPorts().size() + 1;
         auto* disk = new QFutureWatcher<QList<CazyDiskModel>>(this);
         connect(disk, &QFutureWatcher<QList<CazyDiskModel>>::finished, this, [this, disk] {
-            const auto entries = disk->result();
-            diskCount = entries.size();
-            for (const auto& model : entries) {
+            diskModels = disk->result();
+            for (int index = 0; index < diskModels.size(); ++index) {
+                const auto& model = diskModels[index];
                 auto* row = new QTreeWidgetItem(models, {model.name, model.location,
                     modelSize(model.bytes), model.status, QStringLiteral("—")});
                 row->setToolTip(0, model.manifest);
+                row->setData(0, Qt::UserRole, index);
             }
             applySearch();
             disk->deleteLater();
@@ -128,15 +208,17 @@ private:
             auto* row = models->topLevelItem(i);
             row->setHidden(!row->text(0).contains(query, Qt::CaseInsensitive));
         }
+        updateCopyButton();
     }
 
     void finished()
     {
         if (--pending != 0)
             return;
-        refresh->setEnabled(true);
+        refresh->setEnabled(!copying);
+        updateCopyButton();
         status->setText(QString("%1 disk entries · %2 local Ollama services")
-            .arg(diskCount).arg(online));
+            .arg(diskModels.size()).arg(online));
     }
 
     QNetworkAccessManager network;
@@ -144,8 +226,12 @@ private:
     QPushButton* refresh = nullptr;
     QTreeWidget* models = nullptr;
     QLabel* status = nullptr;
+    QLabel* transferStatus = nullptr;
+    QPushButton* copy = nullptr;
+    QPushButton* cancel = nullptr;
+    QList<CazyDiskModel> diskModels;
+    QFutureWatcher<CazyModelCopy>* copying = nullptr;
     qsizetype pending = 0;
-    qsizetype diskCount = 0;
     int online = 0;
 };
 }

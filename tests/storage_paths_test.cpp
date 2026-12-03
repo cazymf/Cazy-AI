@@ -2,6 +2,7 @@
 #include "ollama_storage.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
@@ -60,7 +61,7 @@ int main(int argc, char** argv)
     const auto ollama = QDir(archive.filePath("ModelLibrary/Ollama"));
     const auto tags = ollama.filePath("manifests/registry.ollama.ai/library/fixture");
     const auto blobs = ollama.filePath("blobs");
-    const auto digest = QByteArray(64, 'a');
+    const auto digest = QCryptographicHash::hash("blob", QCryptographicHash::Sha256).toHex();
     const QByteArray layer = "{\"digest\":\"sha256:" + digest + "\",\"size\":4}";
     const QByteArray manifest = "{\"config\":" + layer + ",\"layers\":[" + layer + "]}";
     if (!QDir().mkpath(tags) || !QDir().mkpath(blobs)
@@ -74,8 +75,24 @@ int main(int argc, char** argv)
         || localModels[1].location != "Archive disk" || localModels[1].bytes != 4
         || localModels[1].status != "Files present")
         return 16;
+    const auto copyModel = [&](const CazyStorageConfig& config) {
+        QPromise<CazyModelCopy> copy;
+        copy.start();
+        const auto result = copyCazyDiskModel(localModels[1], config, copy);
+        copy.finish();
+        return result.copied;
+    };
+    const auto targetBlob = primary.filePath("Models/Ollama/blobs/sha256-" + QString::fromLatin1(digest));
+    const auto targetManifest = primary.filePath("Models/Ollama/manifests/registry.ollama.ai/library/fixture/present");
+    if (copyModel({primary.path(), archive.path(), std::numeric_limits<qint64>::max()}) || QFile::exists(targetManifest))
+        return 18;
+    if (!copyModel({primary.path(), archive.path(), 0}) || !QFile::exists(targetManifest)
+        || !copyModel({primary.path(), archive.path(), 0}) || !QFile::exists(localModels[1].manifest))
+        return 19;
+    if (!writeFixture(targetBlob, "bad!") || copyModel({primary.path(), archive.path(), 0}))
+        return 20;
     if (!writeFixture(QDir(blobs).filePath("sha256-" + QString::fromLatin1(digest)), "bad")
-        || cazyDiskModels({primary.path(), archive.path()}).at(1).status != "Missing or incomplete files")
+        || cazyDiskModels({primary.path(), archive.path()}).last().status != "Missing or incomplete files")
         return 17;
     const auto outside = qEnvironmentVariable("CAZY_TEST_SECONDARY");
     if (!outside.isEmpty()) {
