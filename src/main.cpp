@@ -287,26 +287,18 @@ private:
 
     void applyCreativeActions(const QJsonArray& actions)
     {
-        if (!hasSelection() || actions.isEmpty())
-            return;
         auto next = project;
-        auto& clip = next.clips[selected];
+        auto selection = selected;
         QString error;
-        for (const auto& action : actions) {
-            if (!executeCreativeAction(clip, action.toObject(), error)) {
-                QMessageBox::warning(this, "Creative actions", error);
-                return;
-            }
+        if (!applyCreativeBatch(next, selection, actions, error)) {
+            QMessageBox::warning(this, "Creative actions", error);
+            return;
         }
-        commit("Apply creative effects", std::move(next), selected);
+        commit("Apply creative actions", std::move(next), selection);
     }
 
     void applyCreativeJson()
     {
-        if (!hasSelection()) {
-            statusBar()->showMessage("Select a clip on the timeline first.", 5000);
-            return;
-        }
         bool accepted = false;
         const auto input = QInputDialog::getMultiLineText(this, "Apply creative actions", "JSON action or array",
             {}, &accepted);

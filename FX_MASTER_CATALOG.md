@@ -424,3 +424,5 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 `blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
 
 Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects → Copy tool manifest** for the current descriptors.
+
+Timeline tools `clip.move`, `clip.trim`, `clip.split`, `clip.remove`, and `effects.clear` are **Tested**. An optional `clipIndex` refers to the zero-based clip order immediately before each action. The complete batch either applies as one undo step or leaves the project unchanged.

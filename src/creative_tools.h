@@ -1,6 +1,9 @@
 #pragma once
 #include "edit_clip.h"
 #include <QJsonObject>
+#include <QJsonArray>
+
+struct EditProject;
 
 struct CreativeTool {
     const char* id;
@@ -19,3 +22,4 @@ QJsonObject creativeManifest();
 bool validCreativeEffect(const CreativeEffect& effect);
 QString creativeFilter(const CreativeEffect& effect);
 bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error);
+bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& actions, QString& error);

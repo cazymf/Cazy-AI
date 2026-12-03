@@ -76,11 +76,28 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size())
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 5)
         return 3;
     EditProject project;
     project.media = {base.path};
     project.clips = {edited};
+    auto batchProject = project;
+    int selection = 0;
+    const QJsonObject move{{"tool", "clip.move"}, {"clipIndex", 0},
+        {"parameters", QJsonObject{{"timelineMs", 100}, {"track", 1}}}};
+    const QJsonObject trim{{"tool", "clip.trim"},
+        {"parameters", QJsonObject{{"inMs", 100}, {"outMs", 800}}}};
+    const QJsonObject split{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", 400}}}};
+    const QJsonObject clear{{"tool", "effects.clear"}, {"clipIndex", 1}};
+    const QJsonObject remove{{"tool", "clip.remove"}, {"clipIndex", 0},
+        {"parameters", QJsonObject{{"ripple", true}}}};
+    if (applyCreativeBatch(batchProject, selection, {move, QJsonObject{{"tool", "clip.remove"}, {"clipIndex", 9}}}, detail)
+        || batchProject != project || selection != 0)
+        return 9;
+    if (!applyCreativeBatch(batchProject, selection, {move, trim, split, clear, remove}, detail)
+        || batchProject.clips.size() != 1 || !batchProject.clips.first().creativeEffects.isEmpty()
+        || batchProject.clips.first().track != 1 || batchProject.clips.first().timelineStartMs != 100 || selection != -1)
+        return 10;
     EditProject restored;
     if (!project.save(path("test.cazyai"), detail) || !EditProject::load(path("test.cazyai"), restored, detail)
         || restored != project)
