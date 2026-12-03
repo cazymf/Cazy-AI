@@ -263,3 +263,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Quality Lab can explicitly apply the current editor project's Studio Visual FX stack to a standalone source render and still comparison. The existing standalone mode leaves the option off by default. The Check AI setup command uses the original add-on and restoration preflight checks.
 - Windows Release and six CTest checks passed. The standalone TikTok Master render matched the previous checkpoint byte for byte. A separate opted-in Studio Visual FX render produced different output on the same footage. Preflight recognized both installed Vulkan add-ons and reported the missing EGVSR adapter and checkpoint.
 - Modified the Quality Lab Qt dialog, its worker bridge and the editor entry point. Next, verify optional RealBasicVSR using its official model and the isolated Windows CUDA environment, then continue with the independent Studio editor workflows.
+
+## Monitor Auto preview and workspace reset checkpoint
+
+- Playback → Preview quality and frame rate has an Auto mode based on the monitor pixels and project aspect ratio. It caps the render at the project canvas and debounces monitor size changes without changing the export format.
+- Workspace → Reset workspace layout restores the Qt editor's default docking layout. Windows Release and all six CTest checks passed, including landscape, portrait and native-size caps for Auto preview.
+- Modified monitor sizing, sequence preview, workspace controls and the renderer test. Next, verify the isolated RealBasicVSR run and continue track layout and exact Studio editor export recipes. The upgraded experimental installer still depends on full verified parity.

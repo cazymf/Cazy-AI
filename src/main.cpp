@@ -191,6 +191,8 @@ public:
         wireJobs();
         history.setUndoLimit(100);
         connect(&history, &QUndoStack::cleanChanged, this, &Studio::updateTitle);
+        defaultWorkspaceState = saveState();
+        defaultWorkspaceSize = size();
         if (persistent) {
             QSettings settings;
             restoreGeometry(settings.value("window/geometry").toByteArray());
@@ -824,6 +826,12 @@ private:
         player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
         auto* workspaces = menuBar()->addMenu("&Workspace");
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
+        workspaces->addAction("Reset workspace layout", this, [this] {
+            restoreState(defaultWorkspaceState);
+            resize(defaultWorkspaceSize);
+            directorDock->show();
+            directorDock->raise();
+        });
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
         workspaces->addAction("Quality Lab…", this, [this] {
@@ -1270,6 +1278,16 @@ private:
         scrub.setSingleShot(true);
         scrub.setInterval(170);
         connect(&scrub, &QTimer::timeout, this, [this] { requestPreview(false); });
+        previewResize.setSingleShot(true);
+        previewResize.setInterval(180);
+        connect(monitor, &PreviewMonitor::monitorResized, this, [this] {
+            if (previewSettings.longEdge < 0)
+                previewResize.start();
+        });
+        connect(&previewResize, &QTimer::timeout, this, [this] {
+            if (!playback && !sourceMode && previewSettings.longEdge < 0)
+                requestPreview(false);
+        });
         connect(&preview, &SequencePreview::rendering, this, [this] {
             if (!sourceMode)
                 previewTitle->setText("Rendering timeline preview…");
@@ -1891,10 +1909,18 @@ private:
 
     void requestPreview(bool playing)
     {
-        if (!sourceMode && playhead < project.durationMs())
+        if (!sourceMode && playhead < project.durationMs()) {
+            auto options = previewSettings;
+            if (options.longEdge < 0)
+                options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
+            if (options != effectivePreviewSettings) {
+                effectivePreviewSettings = options;
+                ++revision;
+            }
             preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing,
-                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings,
+                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, options,
                 project.studioFx, project.studioMotion);
+        }
     }
 
     qint64 displayDuration() const
@@ -2038,6 +2064,7 @@ private:
         auto* form = new QFormLayout(&dialog);
         auto* quality = new QComboBox(&dialog);
         quality->addItem("480p proxy", 854);
+        quality->addItem("Auto (match the monitor)", -1);
         quality->addItem("720p", 1280);
         quality->addItem("1080p", 1920);
         quality->addItem("1440p", 2560);
@@ -2065,7 +2092,6 @@ private:
             settings.setValue("preview/longEdge", next.longEdge);
             settings.setValue("preview/maxFps", next.maxFps);
         }
-        ++revision;
         if (!sourceMode) {
             stopPlayback();
             requestPreview(false);
@@ -2651,6 +2677,9 @@ private:
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     CopilotContext copilotContext;
     PreviewSettings previewSettings;
+    PreviewSettings effectivePreviewSettings;
+    QByteArray defaultWorkspaceState;
+    QSize defaultWorkspaceSize;
     bool matchingCanvas = false;
     bool checkingGameplayAudio = false;
     bool persistent;
@@ -2666,6 +2695,7 @@ private:
     quint64 revision = 0;
     quint64 trackingRevision = 0;
     QTimer scrub;
+    QTimer previewResize;
     QListWidget* library = nullptr;
     TimelineView* timeline = nullptr;
     PreviewMonitor* monitor = nullptr;

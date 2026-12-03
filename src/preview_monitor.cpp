@@ -259,6 +259,12 @@ void PreviewMonitor::clearFraming()
         setLook(look);
 }
 
+void PreviewMonitor::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    emit monitorResized();
+}
+
 void PreviewMonitor::cue()
 {
     const auto status = player.mediaStatus();

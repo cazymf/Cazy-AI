@@ -28,6 +28,10 @@ public:
 signals:
     void cueReady();
     void framingEdited(const ClipTransform& transform);
+    void monitorResized();
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void cue();

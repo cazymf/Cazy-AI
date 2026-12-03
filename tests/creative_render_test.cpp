@@ -209,6 +209,10 @@ int main(int argc, char** argv)
         || matchCanvasToSource(initial, {2560, 1440}, 119.88) != ProjectCanvas{2560, 1440, 120, CanvasMode::Blurred, 37, 62}
         || matchCanvasToSource(initial, {1918, 816}, 0) != ProjectCanvas{1920, 1080, 60, CanvasMode::Blurred, 37, 62})
         return 1;
+    if (automaticPreviewLongEdge(initial, {640, 360}) != 640
+        || automaticPreviewLongEdge(ProjectCanvas{1080, 1920, 60}, {480, 320}) != 320
+        || automaticPreviewLongEdge(initial, {3840, 2160}) != 1920)
+        return 1;
     QApplication app(argc, argv);
     if (!VideoExport::isAvailable())
         return 77;

@@ -42,6 +42,16 @@ ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions,
     return canvas;
 }
 
+int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPixels)
+{
+    const QSize native(canvas.width, canvas.height);
+    if (native.isEmpty() || monitorPixels.isEmpty())
+        return 854;
+    const auto inside = native.scaled(QSize(qMax(160, monitorPixels.width()), qMax(90, monitorPixels.height())),
+        Qt::KeepAspectRatio);
+    return qMin(qMax(native.width(), native.height()), qMax(inside.width(), inside.height()));
+}
+
 SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     : QObject(parent), cacheDirectory(QDir(directory).filePath("cazy-preview-XXXXXX"))
 {

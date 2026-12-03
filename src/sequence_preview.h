@@ -15,6 +15,7 @@ struct PreviewSettings {
 };
 
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps);
+int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPixels);
 
 class SequencePreview final : public QObject {
     Q_OBJECT
