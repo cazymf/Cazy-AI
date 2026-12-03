@@ -123,6 +123,12 @@ int main(int argc, char** argv)
     const QJsonObject clear{{"tool", "effects.clear"}, {"clipIndex", 1}};
     const QJsonObject remove{{"tool", "clip.remove"}, {"clipIndex", 0},
         {"parameters", QJsonObject{{"ripple", true}}}};
+    auto presetClip = base;
+    auto badPreset = creativePreset(edited);
+    badPreset.insert("actions", QJsonArray{QJsonObject{{"tool", "style.flip"}}, remove});
+    if (applyCreativePreset(presetClip, badPreset, detail) || presetClip != base
+        || !applyCreativePreset(presetClip, creativePreset(edited), detail) || presetClip != edited)
+        return 12;
     if (applyCreativeBatch(batchProject, selection, {move, QJsonObject{{"tool", "clip.remove"}, {"clipIndex", 9}}}, detail)
         || batchProject != project || selection != 0)
         return 9;

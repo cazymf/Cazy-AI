@@ -23,3 +23,5 @@ bool validCreativeEffect(const CreativeEffect& effect);
 QString creativeFilter(const CreativeEffect& effect);
 bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error);
 bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& actions, QString& error);
+QJsonObject creativePreset(const EditClip& clip);
+bool applyCreativePreset(EditClip& clip, const QJsonObject& preset, QString& error);

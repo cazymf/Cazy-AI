@@ -254,3 +254,35 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
     error.clear();
     return true;
 }
+
+QJsonObject creativePreset(const EditClip& clip)
+{
+    QJsonArray actions;
+    for (const auto& effect : clip.creativeEffects) {
+        const auto* tool = findTool(effect.id);
+        if (!tool || !validCreativeEffect(effect))
+            return {};
+        QJsonObject parameters;
+        if (*tool->parameter)
+            parameters.insert(tool->parameter, effect.value);
+        actions.append(QJsonObject{{"tool", effect.id}, {"parameters", parameters}});
+    }
+    return {{"format", "cazyfx"}, {"version", 1}, {"actions", actions}};
+}
+
+bool applyCreativePreset(EditClip& clip, const QJsonObject& preset, QString& error)
+{
+    const auto actions = preset.value("actions").toArray();
+    if (preset.value("format") != QStringLiteral("cazyfx") || preset.value("version").toInt() != 1
+        || actions.isEmpty() || actions.size() > 32) {
+        error = "This file is not a supported effect preset.";
+        return false;
+    }
+    auto next = clip;
+    for (const auto& action : actions) {
+        if (!executeCreativeAction(next, action.toObject(), error))
+            return false;
+    }
+    clip = std::move(next);
+    return true;
+}

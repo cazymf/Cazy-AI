@@ -14,11 +14,13 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QClipboard>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QInputDialog>
@@ -39,6 +41,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -278,6 +281,8 @@ private:
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
         });
         effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
+        effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
+        effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
@@ -375,20 +380,45 @@ private:
         auto* search = new QLineEdit(&browser);
         search->setPlaceholderText("Search effects");
         auto* list = new QListWidget(&browser);
+        QSettings preferences;
+        auto favorites = preferences.value("effects/favorites").toStringList();
         const auto& tools = creativeTools();
         for (int i = 0; i < tools.size(); ++i) {
             const auto& tool = tools[i];
             auto* row = new QListWidgetItem(QString("%1 · %2").arg(tool.category, tool.description), list);
             row->setData(Qt::UserRole, i);
         }
+        auto* favoriteOnly = new QCheckBox("Favorites only", &browser);
+        auto* favorite = new QPushButton("Toggle favorite", &browser);
         layout->addWidget(search);
+        layout->addWidget(favoriteOnly);
         layout->addWidget(list);
+        layout->addWidget(favorite);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &browser);
         layout->addWidget(buttons);
-        connect(search, &QLineEdit::textChanged, &browser, [list](const QString& query) {
-            for (int i = 0; i < list->count(); ++i)
-                list->item(i)->setHidden(!list->item(i)->text().contains(query, Qt::CaseInsensitive));
+        const auto filter = [&] {
+            for (int i = 0; i < list->count(); ++i) {
+                auto* item = list->item(i);
+                const auto& tool = tools[item->data(Qt::UserRole).toInt()];
+                const bool saved = favorites.contains(tool.id);
+                const auto description = QString("%1 · %2").arg(tool.category, tool.description);
+                item->setText(saved ? QStringLiteral("★ ") + description : description);
+                item->setHidden(!description.contains(search->text(), Qt::CaseInsensitive)
+                    || (favoriteOnly->isChecked() && !saved));
+            }
+        };
+        connect(search, &QLineEdit::textChanged, &browser, filter);
+        connect(favoriteOnly, &QCheckBox::toggled, &browser, filter);
+        connect(favorite, &QPushButton::clicked, &browser, [&] {
+            if (!list->currentItem() || list->currentItem()->isHidden())
+                return;
+            const QString id = tools[list->currentItem()->data(Qt::UserRole).toInt()].id;
+            if (!favorites.removeOne(id))
+                favorites.append(id);
+            preferences.setValue("effects/favorites", favorites);
+            filter();
         });
+        filter();
         connect(buttons, &QDialogButtonBox::accepted, &browser, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &browser, &QDialog::reject);
         connect(list, &QListWidget::itemDoubleClicked, &browser, &QDialog::accept);
@@ -406,6 +436,49 @@ private:
             settings.insert(tool.parameter, value);
         }
         applyCreativeActions({QJsonObject{{"tool", tool.id}, {"parameters", settings}}});
+    }
+
+    void saveEffectPreset()
+    {
+        if (!hasSelection() || project.clips[selected].creativeEffects.isEmpty()) {
+            statusBar()->showMessage("Select a clip with a creative effect stack.", 5000);
+            return;
+        }
+        auto file = QFileDialog::getSaveFileName(this, "Save effect preset", cazyProjectsDirectory(),
+            "Cazy AI effect preset (*.cazyfx.json)");
+        if (file.isEmpty())
+            return;
+        if (!file.endsWith(".cazyfx.json", Qt::CaseInsensitive))
+            file += ".cazyfx.json";
+        const auto bytes = QJsonDocument(creativePreset(project.clips[selected])).toJson();
+        QSaveFile target(file);
+        if (!target.open(QIODevice::WriteOnly) || target.write(bytes) != bytes.size() || !target.commit())
+            QMessageBox::warning(this, "Save effect preset", target.errorString());
+    }
+
+    void loadEffectPreset()
+    {
+        if (!hasSelection()) {
+            statusBar()->showMessage("Select a clip on the timeline first.", 5000);
+            return;
+        }
+        const auto file = QFileDialog::getOpenFileName(this, "Apply effect preset", cazyProjectsDirectory(),
+            "Cazy AI effect preset (*.cazyfx.json)");
+        if (file.isEmpty())
+            return;
+        QFile source(file);
+        if (!source.open(QIODevice::ReadOnly) || source.size() > 64 * 1024) {
+            QMessageBox::warning(this, "Apply effect preset", "The preset could not be read or exceeds 64 KB.");
+            return;
+        }
+        const auto preset = QJsonDocument::fromJson(source.read(64 * 1024 + 1)).object();
+        auto next = project;
+        QString error;
+        if (!applyCreativePreset(next.clips[selected], preset, error)) {
+            QMessageBox::warning(this, "Apply effect preset", error);
+            return;
+        }
+        commit("Apply effect preset", std::move(next), selected);
     }
 
     void manageEffects()

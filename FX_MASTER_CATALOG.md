@@ -413,11 +413,11 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Favorites | Not started |
-| Saved presets | Not started |
+| Favorites (local browser preferences) | Implemented |
+| Saved presets (creative effect stacks) | Tested |
 | Live browser thumbnails | Not started |
 | Balanced and maximum-quality profiles | Not started |
-| Custom user presets | Not started |
+| Custom user presets (creative effect stacks) | Tested |
 
 ## Registered tools in this checkpoint
 

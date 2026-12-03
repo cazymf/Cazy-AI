@@ -53,6 +53,7 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The second checkpoint registers clip move, trim, split, removal with optional ripple, and stack clear. Actions accept an explicit zero-based clip index or use the current selection. A batch stages its work atomically and the app commits it as one undo step. Automated tests cover edits and rollback after an invalid target.
 - The local planner reuses an existing Ollama model over loopback, constrains its response to structured actions, and allows review before applying the validated batch. The optional `CazyCreativeTest --local-plan` check used the installed `qwen2.5-coder:7b` model. No runtime or weights are distributed.
 - Known limitations include static parameters for new effects, clip indices tied to the current project order, software processing for the new filters, and no frame-aware AI review loop or external plugin host yet.
+- The browser now supports local favorites. Ordered creative stacks can be saved as portable JSON presets and reapplied through the same effect validation. The preset test verifies order and parameters and rejects timeline commands atomically.
 
 1. Fetch `development` and `main`, inspect the worktree, and resume on `development`. Read [ROADMAP.md](ROADMAP.md) before starting the next editor milestone.
 2. Add stable clip targets to `src/creative_tools.*`, extend registered timeline commands, and add parameter keyframes and separate reference tests for the next effect family.
