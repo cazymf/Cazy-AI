@@ -257,3 +257,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Quality Lab now preserves the last successful render recipe when footage changes and across sessions. Current source trims stay independent of saved recipes. The dialog supports a custom scratch directory and opening the most recent successful export. The managed active drive remains the default scratch path.
 - Windows Release and six CTest checks passed. A Qt Quality Lab run using a custom scratch directory produced exactly the same SHA-256 as its prior TikTok Master verification export. The independent codec sweep verified libx264, HEVC NVENC and AV1 NVENC alongside the existing H.264 NVENC. CPU Optical Flow and optical-flow Fluid Motion rendered with the original engine.
 - Modified only the Qt Quality Lab options and its verification entry point. Next, connect the optional editor FX overlay to Quality Lab's original renderer and verify its restoration preflight. Full Editor export pipeline parity still gates installation.
+
+## Quality Lab FX overlay and setup check
+
+- Quality Lab can explicitly apply the current editor project's Studio Visual FX stack to a standalone source render and still comparison. The existing standalone mode leaves the option off by default. The Check AI setup command uses the original add-on and restoration preflight checks.
+- Windows Release and six CTest checks passed. The standalone TikTok Master render matched the previous checkpoint byte for byte. A separate opted-in Studio Visual FX render produced different output on the same footage. Preflight recognized both installed Vulkan add-ons and reported the missing EGVSR adapter and checkpoint.
+- Modified the Quality Lab Qt dialog, its worker bridge and the editor entry point. Next, verify optional RealBasicVSR using its official model and the isolated Windows CUDA environment, then continue with the independent Studio editor workflows.

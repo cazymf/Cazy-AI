@@ -827,8 +827,10 @@ private:
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
         workspaces->addAction("Quality Lab…", this, [this] {
-            if (!qualityLab)
+            if (!qualityLab) {
                 qualityLab = new QualityLab(this);
+                qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
+            }
             qualityLab->show();
             qualityLab->raise();
             qualityLab->activateWindow();
@@ -2713,9 +2715,11 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
-    if (app.arguments().value(1) == "--quality-lab-test") {
+    if (app.arguments().value(1) == "--quality-lab-test" || app.arguments().value(1) == "--quality-lab-fx-test") {
         QualityLab lab;
-        return app.arguments().size() == 4 && lab.verifyRender(app.arguments().at(2), app.arguments().at(3)) ? 0 : 6;
+        const auto fx = app.arguments().value(1) == "--quality-lab-fx-test"
+            ? studioFxProfiles().value("Cinematic / Soft Glow").toArray() : QJsonArray{};
+        return app.arguments().size() == 4 && lab.verifyRender(app.arguments().at(2), app.arguments().at(3), fx) ? 0 : 6;
     }
     if (app.arguments().contains("--copilot-smoke-test")) {
         Studio studio(false);

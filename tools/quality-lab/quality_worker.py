@@ -59,6 +59,18 @@ def main():
     if legacy:
         cached_legacy = Path(legacy)
         quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
+    mode = request["mode"]
+    values = request.get("settings", {})
+    if mode == "preflight":
+        addons = quality.local_addons(root)
+        report = [f"{name}: {'available' if addons.get(name) else 'setup required'}" for name in ("RIFE", "Real-ESRGAN")]
+        model = values.get("restoration_model", "Off")
+        if model != "Off":
+            setup = quality.creative_vsr_preflight(model, values.get("restoration_repo", ""),
+                values.get("restoration_weights", ""), values.get("restoration_python", ""))
+            report.append(model + ": " + setup["message"])
+        emit("preflight", text="\n".join(report))
+        return
     cancelled = threading.Event()
     threading.Thread(target=cancellation, args=(cancelled,), daemon=True).start()
     source = Path(request["source"]).resolve(strict=True)
@@ -66,7 +78,7 @@ def main():
     if info.kind != "video" or info.width <= 0 or info.height <= 0:
         raise ValueError("Quality Lab needs a readable video source.")
     opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
-    merged = {**quality.encode_settings(opts), **request.get("settings", {})}
+    merged = {**quality.encode_settings(opts), **values}
     merged["scratch_dir"] = str(scratch)
     opts = quality.decode_settings(merged)
     opts.start = float(merged.get("start", 0))
@@ -74,12 +86,13 @@ def main():
     if not all(math.isfinite(value) for value in (opts.start, opts.duration)):
         raise ValueError("Start and duration must be finite.")
     opts.validate()
-    mode = request["mode"]
+    visual_fx = request.get("visualFx") or None
     if mode == "probe":
         emit("probe", info=quality.media_summary(info), settings=quality.encode_settings(opts))
         return
     if mode == "compare":
-        original, enhanced = quality.compare_images(str(source), opts.start, opts, request["previewDirectory"])
+        original, enhanced = quality.compare_images(str(source), opts.start, opts, request["previewDirectory"],
+                                                    visual_fx_stack=visual_fx)
         emit("compare", original=original, enhanced=enhanced)
         return
     if mode != "render":
@@ -113,7 +126,7 @@ def main():
         quality.render_quality(str(source), str(intermediate), opts,
             status=lambda text: emit("status", text=text), cancel=cancelled,
             root=str(root), sample=request.get("sample", False),
-            progress=progress)
+            progress=progress, visual_fx_stack=visual_fx)
         emit("delivery", text="Delivering the export...")
         publish(intermediate, target, cancelled)
     emit("complete", output=str(target), elapsed=engine.export_clock(time.monotonic() - estimate.started))

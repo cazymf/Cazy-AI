@@ -3,6 +3,7 @@
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEventLoop>
@@ -140,18 +141,22 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* savePreset = new QPushButton("Save preset…", controls);
     auto* loadPreset = new QPushButton("Load preset…", controls);
     auto* importPreset = new QPushButton("Import Studio presets…", controls);
+    auto* preflight = new QPushButton("Check AI setup", controls);
     openOutput = new QPushButton("Open last export", controls);
     auto* compare = new QPushButton("Compare stills", controls);
     auto* sample = new QPushButton("Render sample…", controls);
     auto* exportVideo = new QPushButton("Render video…", controls);
     exportVideo->setProperty("primary", true);
     auto* saved = new QHBoxLayout;
-    for (auto* button : {savePreset, loadPreset, importPreset})
+    for (auto* button : {savePreset, loadPreset, importPreset, preflight})
         saved->addWidget(button);
     for (auto* button : {compare, sample, exportVideo, openOutput})
         actions->addWidget(button);
     options->addLayout(saved);
     options->addLayout(actions);
+    useEditorEffects = new QCheckBox("Apply the current project's Studio Visual FX", controls);
+    useEditorEffects->hide();
+    options->addWidget(useEditorEffects);
     layout->addWidget(controls, 1);
     status = new QLabel("Ready", this);
     status->setWordWrap(true);
@@ -177,6 +182,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     });
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
+    connect(preflight, &QPushButton::clicked, this, [this] { start("preflight"); });
     connect(preset, &QComboBox::activated, this, [this] {
         if (!source.isEmpty())
             start("probe", {}, false, true);
@@ -282,9 +288,19 @@ QualityLab::~QualityLab()
     }
 }
 
-bool QualityLab::verifyRender(const QString& input, const QString& output)
+void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
+{
+    editorEffects = std::move(provider);
+    useEditorEffects->setVisible(bool(editorEffects));
+}
+
+bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects)
 {
     persist = false;
+    if (!effects.isEmpty()) {
+        setEditorEffectsProvider([effects] { return effects; });
+        useEditorEffects->setChecked(true);
+    }
     const auto wait = [this] {
         if (!isBusy())
             return false;
@@ -379,7 +395,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
-    if (source.isEmpty() || !workspace.isValid() || !VideoExport::isAvailable()) {
+    if ((source.isEmpty() && mode != "preflight") || !workspace.isValid() || !VideoExport::isAvailable()) {
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;
     }
@@ -419,11 +435,12 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     }
     const auto config = cazyStorageConfig();
     const auto compatibilityTool = legacyFFmpeg();
+    const auto effects = editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
     const QJsonObject request{{"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
         {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
-        {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}};
+        {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
     QSaveFile job(workspace.filePath("job.json"));
     const auto bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
     if (!job.open(QIODevice::WriteOnly) || job.write(bytes) != bytes.size() || !job.commit()) {
@@ -454,7 +471,9 @@ void QualityLab::readResults()
 void QualityLab::handleResult(const QJsonObject& response)
 {
     const auto event = response.value("event").toString();
-    if (event == "probe") {
+    if (event == "preflight") {
+        status->setText(response.value("text").toString());
+    } else if (event == "probe") {
         auto recipe = response.value("settings").toObject();
         recipe.remove("start");
         recipe.remove("duration");

@@ -2,12 +2,15 @@
 
 #include <QDialog>
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <memory>
+#include <functional>
 
+class QCheckBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -16,7 +19,8 @@ class QualityLab final : public QDialog {
 public:
     explicit QualityLab(QWidget* parent = nullptr);
     ~QualityLab() override;
-    bool verifyRender(const QString& input, const QString& output);
+    void setEditorEffectsProvider(std::function<QJsonArray()> provider);
+    bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {});
 
 private:
     void chooseSource();
@@ -37,6 +41,7 @@ private:
     QString lastOutput;
     bool hasRecipe = false;
     bool persist = true;
+    std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;
     QLabel* status = nullptr;
     QLabel* timing = nullptr;
@@ -44,5 +49,6 @@ private:
     QProgressBar* progress = nullptr;
     QPushButton* cancel = nullptr;
     QPushButton* openOutput = nullptr;
+    QCheckBox* useEditorEffects = nullptr;
     QWidget* controls = nullptr;
 };
