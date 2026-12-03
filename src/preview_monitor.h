@@ -20,10 +20,14 @@ public:
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
     void showStill(QImage frame);
     void clear();
+    void setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
+        const QSize& sourceSize = {});
+    void clearFraming();
     bool isLoading() const { return seekPending; }
 
 signals:
     void cueReady();
+    void framingEdited(const ClipTransform& transform);
 
 private:
     void cue();
@@ -40,4 +44,5 @@ private:
     qint64 pendingPosition = 0;
     bool seekPending = false;
     bool playPending = false;
+    bool framing = false;
 };

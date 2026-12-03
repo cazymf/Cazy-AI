@@ -227,3 +227,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Native export makes the template's original numeric quality choice available. Pipeline and sampling metadata are preserved for the remaining exact Studio Editor render migration. Source media and trim values remain independent of templates.
 - Windows Release and five CTest checks passed. The creative renderer suite covered legacy-style application, creation of an editable caption, omission of caption wording when saving, and project save/reopen.
 - Next, add mouse-based caption and foreground controls in the preview, then timeline waveforms and explicit gameplay audio links.
+
+## Direct text and foreground framing checkpoint
+
+- The preview's Edit framing mode allows direct moves and corner resizing of selected captions and footage. The overlay follows the project canvas, source aspect where known, crop and current transform. Clips without animation receive a static change. Animated clips preserve other keyframes and add or update the current one. Each gesture is undoable.
+- Windows Release and six CTest checks passed. The editor framing check sent actual mouse events to the preview, verified position and scale at a 500 ms keyframe, and exercised undo and redo.
+- Modified the Qt preview/editor and Windows test registration. Next, port Studio's timeline audio waveforms and explicit gameplay audio links.

@@ -49,6 +49,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProgressDialog>
@@ -286,6 +287,72 @@ public:
             && executeDirectCopilot("Redo", {}) && project.clips.size() == 3;
     }
 
+    bool verifyFramingEdits()
+    {
+        EditProject fixture;
+        EditClip title;
+        title.title = "Editable title";
+        title.endMs = 2000;
+        title.track = 1;
+        title.keyframes = {{0, title.transform}, {1500, title.transform}};
+        fixture.clips = {title};
+        open(fixture, {});
+        selectClip(0);
+        seek(500);
+        scrub.stop();
+        framingButton->setChecked(true);
+        QImage backdrop(1280, 720, QImage::Format_RGB32);
+        backdrop.fill(Qt::black);
+        monitor->showStill(std::move(backdrop));
+        auto* surface = monitor->findChild<QWidget*>("canvas-framing-surface");
+        if (!surface || !surface->isVisible())
+            return false;
+        const QPointF from(surface->rect().center());
+        const auto to = from + QPointF(37, 22);
+        const auto send = [surface](QEvent::Type event, const QPointF& point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent motion(event, point, surface->mapToGlobal(point.toPoint()), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(surface, &motion);
+        };
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        const auto edited = project;
+        const auto keys = edited.clips.first().keyframes;
+        if (keys.size() != 3 || keys[1].timeMs != 500 || keys[1].transform.x <= 0 || keys[1].transform.y <= 0)
+            return false;
+        history.undo();
+        if (project != fixture)
+            return false;
+        history.redo();
+        if (project != edited)
+            return false;
+        history.undo();
+        scrub.stop();
+        QImage resizedBackdrop(1280, 720, QImage::Format_RGB32);
+        resizedBackdrop.fill(Qt::black);
+        monitor->showStill(std::move(resizedBackdrop));
+        const auto drawing = surface->grab();
+        const auto pixels = drawing.toImage();
+        const auto ratio = drawing.devicePixelRatio();
+        const auto ink = QColor("#d2bdff");
+        QPointF handle;
+        for (int y = qRound((from.y() + 6) * ratio); y + 2 < pixels.height() && handle.isNull(); ++y) {
+            for (int x = qRound((from.x() + 15) * ratio); x + 2 < pixels.width() && handle.isNull(); ++x) {
+                if (pixels.pixelColor(x, y) == ink && pixels.pixelColor(x + 2, y) == ink
+                    && pixels.pixelColor(x, y + 2) == ink && pixels.pixelColor(x + 2, y + 2) == ink)
+                    handle = QPointF(x + 1, y + 1) / ratio;
+            }
+        }
+        if (handle.isNull())
+            return false;
+        const auto outward = from + 1.5 * (handle - from);
+        send(QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, outward, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, outward, Qt::LeftButton, Qt::NoButton);
+        const auto resized = project.clips.first().keyframes;
+        return resized.size() == 3 && resized[1].transform.scale > 1 && resized[1].transform.x == 0;
+    }
+
 protected:
     void closeEvent(QCloseEvent* event) override
     {
@@ -315,12 +382,16 @@ private:
         auto* controls = new QHBoxLayout;
         monitor = new PreviewMonitor;
         previewTitle = new QLabel("Timeline preview");
+        framingButton = new QPushButton("Edit framing");
+        framingButton->setCheckable(true);
+        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner to resize.");
         play = new QPushButton("Play");
         play->setMinimumWidth(74);
         slider = new QSlider(Qt::Horizontal);
         slider->setRange(0, 100000);
         clock = new QLabel;
         controls->addWidget(play);
+        controls->addWidget(framingButton);
         controls->addWidget(slider, 1);
         controls->addWidget(clock);
         layout->addWidget(previewTitle);
@@ -328,6 +399,17 @@ private:
         layout->addLayout(controls);
         setCentralWidget(body);
         connect(play, &QPushButton::clicked, this, &Studio::togglePlayback);
+        connect(framingButton, &QPushButton::toggled, this, [this](bool enabled) {
+            if (enabled && hasSelection()) {
+                const auto& clip = project.clips[selected];
+                if (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
+                    seek(clip.timelineStartMs);
+                else if (playback)
+                    seek(playhead);
+            }
+            refreshFraming();
+        });
+        connect(monitor, &PreviewMonitor::framingEdited, this, &Studio::applyFraming);
         connect(slider, &QSlider::valueChanged, this, [this](int value) {
             const auto position = qRound64(displayDuration() * (value / double(slider->maximum())));
             if (sourceMode)
@@ -1753,6 +1835,59 @@ private:
 
     bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
 
+    void refreshFraming()
+    {
+        if (!framingButton->isChecked() || sourceMode || playback || !hasSelection()) {
+            monitor->clearFraming();
+            return;
+        }
+        const auto& clip = project.clips[selected];
+        const auto local = playhead - clip.timelineStartMs;
+        if (clip.track < 0 || local < 0 || local >= clip.durationMs()) {
+            monitor->clearFraming();
+            return;
+        }
+        const auto path = clip.path;
+        if (!clip.isTitle() && !framingSources.contains(path)) {
+            framingSources.insert(path, QSize{});
+            if (isStillImage(path)) {
+                QImageReader reader(resolveCazyAsset(path, cazyStorageConfig()));
+                framingSources.insert(path, reader.size());
+            } else {
+                auto* probe = new QFutureWatcher<SourceFormat>(this);
+                connect(probe, &QFutureWatcher<SourceFormat>::finished, this, [this, probe, path] {
+                    framingSources.insert(path, probe->result().size);
+                    probe->deleteLater();
+                    refreshFraming();
+                });
+                probe->setFuture(QtConcurrent::run(readSourceFormat, QStringList{path}, cazyStorageConfig()));
+            }
+        }
+        monitor->setFraming(clip, transformAt(clip, local), project.canvas, framingSources.value(path));
+    }
+
+    void applyFraming(const ClipTransform& transform)
+    {
+        if (!framingButton->isChecked() || sourceMode || playback || !hasSelection())
+            return;
+        auto next = project;
+        auto& clip = next.clips[selected];
+        const auto local = playhead - clip.timelineStartMs;
+        if (clip.track < 0 || local < 0 || local >= clip.durationMs())
+            return;
+        if (clip.keyframes.isEmpty()) {
+            clip.transform = transform;
+        } else {
+            const auto key = std::lower_bound(clip.keyframes.begin(), clip.keyframes.end(), local,
+                [](const TransformKeyframe& keyframe, qint64 time) { return keyframe.timeMs < time; });
+            if (key != clip.keyframes.end() && key->timeMs == local)
+                key->transform = transform;
+            else
+                clip.keyframes.insert(key, {local, transform});
+        }
+        commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
+    }
+
     void updateControls()
     {
         const auto* player = monitor->transport();
@@ -1770,6 +1905,8 @@ private:
         duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning());
+        framingButton->setEnabled(hasSelection() && project.clips[selected].track >= 0);
+        refreshFraming();
         updateTime();
     }
 
@@ -2455,6 +2592,7 @@ private:
     QSlider* slider = nullptr;
     QPushButton* append = nullptr;
     QPushButton* play = nullptr;
+    QPushButton* framingButton = nullptr;
     QPushButton* cut = nullptr;
     QPushButton* duplicate = nullptr;
     QPushButton* remove = nullptr;
@@ -2466,6 +2604,7 @@ private:
     VideoExport exporter;
     SequencePreview preview;
     MotionTracking tracking;
+    QHash<QString, QSize> framingSources;
 };
 
 int main(int argc, char** argv)
@@ -2500,6 +2639,12 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--copilot-smoke-test")) {
         Studio studio(false);
         return studio.verifyCopilotEdits() && studio.verifyDirectorChat() ? 0 : 4;
+    }
+    if (app.arguments().contains("--framing-smoke-test")) {
+        Studio studio(false);
+        studio.show();
+        QApplication::processEvents();
+        return studio.verifyFramingEdits() ? 0 : 7;
     }
     if (app.arguments().value(1) == "--director-live-test") {
         Studio studio(false);

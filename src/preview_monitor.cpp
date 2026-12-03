@@ -1,30 +1,156 @@
 #include "preview_monitor.h"
 
 #include <QLabel>
+#include <QFontMetricsF>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QStackedLayout>
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <QVideoWidget>
+#include <cmath>
+#include <functional>
 
 namespace {
 class ImagePreview final : public QWidget {
 public:
     void setFrame(QImage next) { frame = std::move(next); update(); }
+    void setFraming(const QSize& size, const QSizeF& unscaled, const ClipTransform& next)
+    {
+        if (gesture == Gesture::None) {
+            canvas = size;
+            content = unscaled;
+            transform = next;
+            update();
+        }
+    }
+    void clearFraming()
+    {
+        canvas = {};
+        gesture = Gesture::None;
+        unsetCursor();
+        update();
+    }
+    std::function<void(const ClipTransform&)> finished;
 
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.fillRect(rect(), QColor("#090c12"));
-        if (frame.isNull())
+        const auto display = stage();
+        if (display.isEmpty())
             return;
-        const auto fitted = frame.size().scaled(size(), Qt::KeepAspectRatio);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(QRect(QPoint((width() - fitted.width()) / 2, (height() - fitted.height()) / 2), fitted), frame);
+        if (!frame.isNull()) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(display, frame);
+        }
+        if (canvas.isEmpty())
+            return;
+        const auto outline = target(display);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(QColor("#d2bdff"), 2));
+        painter.drawPolygon(outline);
+        painter.setBrush(QColor("#d2bdff"));
+        painter.drawEllipse(center(display), 4, 4);
+        painter.drawRoundedRect(handle(outline), 2, 2);
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        const auto display = stage();
+        if (event->button() != Qt::LeftButton || canvas.isEmpty() || display.isEmpty())
+            return;
+        const auto outline = target(display);
+        const auto position = event->position();
+        if (handle(outline).adjusted(-4, -4, 4, 4).contains(position)) {
+            gesture = Gesture::Scale;
+            setCursor(Qt::SizeFDiagCursor);
+        } else if (outline.containsPoint(position, Qt::OddEvenFill) || QLineF(position, center(display)).length() <= 10) {
+            gesture = Gesture::Move;
+            setCursor(Qt::SizeAllCursor);
+        } else {
+            return;
+        }
+        anchor = position;
+        origin = transform;
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (gesture == Gesture::None)
+            return;
+        const auto display = stage();
+        if (display.isEmpty())
+            return;
+        if (gesture == Gesture::Move) {
+            const auto delta = event->position() - anchor;
+            transform.x = qBound(-2.0, origin.x + delta.x() / display.width(), 2.0);
+            transform.y = qBound(-2.0, origin.y + delta.y() / display.height(), 2.0);
+        } else {
+            const auto pivot = center(display);
+            const auto ratio = QLineF(pivot, event->position()).length() / qMax(8.0, QLineF(pivot, anchor).length());
+            transform.scale = qBound(.05, origin.scale * ratio, 4.0);
+        }
+        update();
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::LeftButton || gesture == Gesture::None)
+            return;
+        gesture = Gesture::None;
+        unsetCursor();
+        if (finished && origin != transform)
+            finished(transform);
+        event->accept();
     }
 
 private:
+    enum class Gesture { None, Move, Scale };
+
+    QRectF stage() const
+    {
+        const auto aspect = canvas.isEmpty() ? frame.size() : canvas;
+        if (aspect.isEmpty())
+            return {};
+        const auto fit = aspect.scaled(size(), Qt::KeepAspectRatio);
+        return QRectF(QPointF((width() - fit.width()) / 2.0, (height() - fit.height()) / 2.0), QSizeF(fit));
+    }
+
+    QPointF center(const QRectF& display) const
+    {
+        return display.center() + QPointF(display.width() * transform.x, display.height() * transform.y);
+    }
+
+    QPolygonF target(const QRectF& display) const
+    {
+        const auto pivot = center(display);
+        const auto scale = transform.scale * display.height() / canvas.height();
+        const auto w = qMax(24.0, content.width() * scale) / 2;
+        const auto h = qMax(18.0, content.height() * scale) / 2;
+        QTransform rotation;
+        rotation.translate(pivot.x(), pivot.y());
+        rotation.rotate(transform.rotation);
+        return rotation.map(QPolygonF{{-w, -h}, {w, -h}, {w, h}, {-w, h}});
+    }
+
+    QRectF handle(const QPolygonF& outline) const
+    {
+        const auto corner = outline.at(2);
+        const auto x = qBound(7.0, corner.x(), qMax(7.0, width() - 7.0));
+        const auto y = qBound(7.0, corner.y(), qMax(7.0, height() - 7.0));
+        return {x - 5, y - 5, 10, 10};
+    }
+
     QImage frame;
+    QSize canvas;
+    QSizeF content;
+    ClipTransform transform;
+    ClipTransform origin;
+    QPointF anchor;
+    Gesture gesture = Gesture::None;
 };
 }
 
@@ -38,6 +164,8 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     views->addWidget(empty);
     views->addWidget(video);
     views->addWidget(image);
+    image->setObjectName("canvas-framing-surface");
+    static_cast<ImagePreview*>(image)->finished = [this](const ClipTransform& transform) { emit framingEdited(transform); };
     video->setAspectRatioMode(Qt::KeepAspectRatio);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, &PreviewMonitor::showFrame);
     player.setAudioOutput(&audio);
@@ -97,6 +225,40 @@ void PreviewMonitor::showStill(QImage frame)
     views->setCurrentWidget(image);
 }
 
+void PreviewMonitor::setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
+    const QSize& sourceSize)
+{
+    const QSize canvasSize(canvas.width, canvas.height);
+    QSizeF content = canvasSize;
+    if (clip.isTitle()) {
+        auto font = image->font();
+        font.setWeight(QFont::DemiBold);
+        font.setPixelSize(qMax(1, qRound(clip.titleSize * canvas.height / 1080.0)));
+        const qreal margin = qRound(canvas.width * .045);
+        content = QFontMetricsF(font).boundingRect(QRectF(margin, 0, canvas.width - 2 * margin, canvas.height),
+            Qt::AlignCenter | Qt::TextWordWrap, clip.title).size();
+    } else if (sourceSize.isValid() && canvas.mode != CanvasMode::Fill) {
+        const QSize cropped(qMax(1, qRound(sourceSize.width() * (1 - clip.cropLeft - clip.cropRight))),
+            qMax(1, qRound(sourceSize.height() * (1 - clip.cropTop - clip.cropBottom))));
+        content = cropped.scaled(canvasSize, Qt::KeepAspectRatio);
+    }
+    static_cast<ImagePreview*>(image)->setFraming(canvasSize, content, transform);
+    if (!framing) {
+        framing = true;
+        setLook(look);
+    }
+}
+
+void PreviewMonitor::clearFraming()
+{
+    if (!framing)
+        return;
+    framing = false;
+    static_cast<ImagePreview*>(image)->clearFraming();
+    if (player.hasVideo())
+        setLook(look);
+}
+
 void PreviewMonitor::cue()
 {
     const auto status = player.mediaStatus();
@@ -123,14 +285,14 @@ void PreviewMonitor::setLook(ClipLook effect)
         views->setCurrentWidget(empty);
         return;
     }
-    views->setCurrentWidget(look == ClipLook::Normal ? static_cast<QWidget*>(video) : image);
-    if (look != ClipLook::Normal && !seekPending)
+    views->setCurrentWidget(look == ClipLook::Normal && !framing ? static_cast<QWidget*>(video) : image);
+    if ((look != ClipLook::Normal || framing) && !seekPending)
         showFrame(video->videoSink()->videoFrame());
 }
 
 void PreviewMonitor::showFrame(const QVideoFrame& frame)
 {
-    if (look == ClipLook::Normal || !frame.isValid())
+    if ((look == ClipLook::Normal && !framing) || !frame.isValid())
         return;
     const bool portrait = frame.rotation() == QtVideo::Rotation::Clockwise90
         || frame.rotation() == QtVideo::Rotation::Clockwise270;
@@ -143,7 +305,7 @@ void PreviewMonitor::showFrame(const QVideoFrame& frame)
         QVideoFrame copy(frame);
         copy.paint(&painter, QRectF(QPointF(), QSizeF(size)), {});
     }
-    for (int y = 0; y < filtered.height(); ++y) {
+    for (int y = 0; look != ClipLook::Normal && y < filtered.height(); ++y) {
         auto* pixels = reinterpret_cast<QRgb*>(filtered.scanLine(y));
         for (int x = 0; x < filtered.width(); ++x) {
             const auto pixel = pixels[x];
