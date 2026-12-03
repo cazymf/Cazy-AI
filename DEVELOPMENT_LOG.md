@@ -276,3 +276,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The bridge maps the Studio-supplied hyphenated inference option to the actual official Python CLI's underscore spelling. The pinned Studio Quality Lab files and the RealBasicVSR algorithm remain verbatim.
 - Windows Release and all six CTest checks passed. The Qt Quality Lab development build restored a local 480 × 270 gameplay excerpt to 1920 × 1080, 30 fps with H.264 NVENC. It retained the original AAC audio with alignment within one output frame. Sustained and high-resolution restoration remain unverified.
 - EGVSR still needs its video adapter and confirmation of the supplied checkpoint's use terms. Next, continue exact Studio timeline export pipelines, track-header layout and the separate Studio workflows in the parity inventory. Keep the new experimental installer and AI Copilot resumption gated on verified parity.
+
+## Combined studio and shader regression checkpoint
+
+- Windows Release and all six CTest checks passed. The full OpenGL sweep compiled and rendered all 450 catalog shaders on the RTX 4080. The Studio FX sweep rendered all 22 effects and 12 profiles, verified the sampled preview/export frame, and rendered the Cinematic Soft Glow stack together with a native CrossWarp transition.
+- The isolated G-drive development shortcut points at the verified build. The source Studio checkout is clean. GitHub main and the registered Cazy AI editions stay on their existing checkpoints.
+- Next, migrate the exact Studio editor render recipes and verify them against the pinned original source. The parity inventory identifies additional older Studio workflows, track controls, mixed-language verification and EGVSR. The experimental installer and Copilot/multimodal resumption remain gated on verified parity.

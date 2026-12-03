@@ -415,6 +415,20 @@ int main(int argc, char** argv)
             return 44;
         const auto difference = error(frame(path("fx-full.mp4"), path("fx-full.png"), "0.067"),
             frame(path("fx-preview.mp4"), path("fx-preview.png"), "0.067"));
+        auto transition = saved;
+        auto incoming = base;
+        incoming.timelineStartMs = 1000;
+        incoming.look = ClipLook::Warm;
+        transition.clips.append(incoming);
+        int focus = 1;
+        const QJsonArray actions{QJsonObject{{"tool", "transition.library"}, {"parameters",
+            QJsonObject{{"style", "gpu.CrossWarp"}, {"durationMs", 400}}}}};
+        if (!applyCreativeBatch(transition, focus, actions, detail))
+            return 44;
+        fx.rangeStartMs = 800;
+        fx.rangeDurationMs = 500;
+        if (!render(transition.clips, path("fx-shader.mp4"), fx))
+            return 44;
         std::printf("Rendered 22 Studio effects and 12 profiles. Preview/export mean error %.3f.\n", difference);
         return difference < 6.0 ? 0 : 45;
     }
