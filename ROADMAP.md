@@ -1,0 +1,36 @@
+# Cazy AI roadmap
+
+Cazy AI is a native C++ and Qt editing workstation for Windows. The goal is to produce a finished video through the editor and eventually let an AI director operate the same editing tools.
+
+Phases 1–3 advance together. Each editor milestone connects a timeline capability to its preview, effects, and export behavior. Phases 4–6 begin after the editing workstation is ready.
+
+## Editor checkpoints
+
+### v0.2.0 — First complete editing workflow
+
+Import audio and video, trim, split, and reorder on a single track, adjust clip speed and volume, apply warm or monochrome looks, preview the sequence, and save or reopen a project. Export was fixed at 1080p/30 H.264/AAC MP4, with NVIDIA hardware encoding and a software fallback.
+
+### v0.3.0 — Multitrack editing and shared rendering
+
+- Video, audio, and still-image import, with overlapping tracks, gaps, drag placement, snapping, edge trimming, split, track-local ripple delete, and undo/redo. Projects from v0.1 and v0.2 open in the newer editor.
+- Clip volume, pan, and audio fades, plus separate track and master gain in the mixer.
+- Titles, transform keyframes, crop, basic color adjustments, rectangle and ellipse masks, blend modes, motion blur, and a small effects library. Transition presets include Cross dissolve, Slide from right, and Fade out / in. Point tracking can move an overlapping title or clip on a higher track.
+- Adaptive 480p preview sections use the same composition pipeline as export and prepare upcoming sections during playback. Preview can pause while a section renders. Compatible layers can composite on NVIDIA CUDA, and NVENC can encode the output. Software paths cover unsupported operations or hardware. Export is H.264/AAC MP4 with 720p through 4K, frame rate up to 60 fps, and quality options.
+
+## Phases 1–3 — Editing workstation
+
+| Phase | Remaining work | Finish criteria |
+| --- | --- | --- |
+| **1. Native Editing Engine** | Refine frame-accurate navigation and trimming, multi-clip operations, linked audio/video sync, and ripple behavior across tracks. Improve source relinking and editing long projects. | A mixed-media project can be assembled, revised, saved, reopened, and exported with cuts, gaps, audio sync, and undo history behaving predictably during editing. |
+| **2. GPU Rendering Engine** | Reduce waits on multilayer previews and heavy footage. Extend GPU coverage for effects and blends, improve decode and cache use, and broaden export and color controls. | Stress-test sustained preview and export on representative layered projects. Verify visible composition, timing, and audio against the preview, and verify software fallback when acceleration is unavailable. |
+| **3. Effects Library** | Expand transitions, text and overlays, grading, masks, blend modes, and shader effects. Improve motion blur controls and add more robust tracking with correction when a point is lost. | Build and reopen a sequence that combines transitions, grades, animated layers, masks, and a tracked overlay, then verify those edits survive preview and export. |
+
+The next combined milestone is a longer editing workflow with linked audio and video, layered effects, and a preview that stays responsive as the sequence changes. The editor is ready for AI integration when the three finish criteria hold together on the same kinds of projects.
+
+## Phases 4–6 — AI Director
+
+| Phase | Scope | Finish criteria |
+| --- | --- | --- |
+| **4. AI Action Engine** | Give AI programmatic access to timeline, effects, audio, project, and render commands. Validate targets and values, surface the proposed edits, and apply accepted changes through undoable operations. | A saved project can replay the same validated edit actions with the same result, and a user can inspect or undo those actions in the editor. |
+| **5. Cazy Intelligence** | Add scene recognition, beat synchronization, automatic edit suggestions, and natural-language commands through the action engine. | A user request can produce a reviewable sequence of cuts and beat-aligned choices from real footage that the user can adjust in the editor. |
+| **6. Autonomous Editing** | Let the director plan an edit, execute it, review the resulting sequence, revise the project, and render the finished video. | A request such as “Turn this gameplay into a cinematic edit” produces an editable project and a finished render, with the edit history available for review and revision. |

@@ -1,0 +1,9 @@
+# Cazy AI development checkpoints
+
+GitHub is the source of truth. Start by reviewing the working tree, fetching the remote branches, and reading `DEVELOPMENT_LOG.md` and `ROADMAP.md`. Resume from the latest checkpoint on `development`. Preserve changes from other contributors.
+
+- Write source changes to the checkout as you work. Before a major implementation, save and checkpoint any unfinished work on `development`.
+- After each completed feature or meaningful milestone, update the development log in the same checkpoint, inspect the complete diff, commit it on `development`, and push it to `origin/development`. Verify the remote commit. When stopping with unfinished work, record it as unfinished, including the last successful check, known failures, and the first step to take on resumption.
+- Keep `DEVELOPMENT_LOG.md` current with completed features, current tasks, known bugs or limitations, modified files, build status, and exact next steps. Update `ROADMAP.md` when scope, status, or priorities change.
+- Before committing, check for credentials, tokens, private media or paths, unrelated files, and model weights. Keep those out of Git. Record checks and results without copying private logs into the repo.
+- Keep `main` for stable releases. Open a pull request from `development` and require a passing Windows build and smoke test before merging tested release changes. Never overwrite a published tag or its release files. The app updater reads stable GitHub releases.
