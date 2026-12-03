@@ -32,6 +32,12 @@ bool between(double x, double low, double high)
 
 bool validProjectSettings(const EditProject& project)
 {
+    const auto& canvas = project.canvas;
+    if (canvas.width < 16 || canvas.width > 7680 || canvas.width % 2
+        || canvas.height < 16 || canvas.height > 4320 || canvas.height % 2
+        || !between(canvas.fps, 1, 120) || !between(int(canvas.mode), 0, int(CanvasMode::Blurred))
+        || !between(canvas.blur, 0, 100) || !between(canvas.brightness, 0, 150))
+        return false;
     if (!between(project.videoTracks, 1, EditProject::maxTracks)
         || !between(project.audioTracks, 1, EditProject::maxTracks) || !between(project.masterVolume, 0, 2))
         return false;
@@ -309,6 +315,10 @@ bool EditProject::save(const QString& path, QString& error) const
         {"format", "cazy-ai"}, {"schema", 4}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
         {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
     };
+    if (canvas != ProjectCanvas{}) {
+        object.insert("canvas", QJsonObject{{"width", canvas.width}, {"height", canvas.height},
+            {"fps", canvas.fps}, {"mode", int(canvas.mode)}, {"blur", canvas.blur}, {"brightness", canvas.brightness}});
+    }
     if (!directorHistory.isEmpty()) {
         QJsonArray messages;
         if (directorHistory.size() > DirectorMessage::maxHistory) {
@@ -360,6 +370,14 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         return false;
 
     EditProject loaded;
+    if (object.contains("canvas")) {
+        const auto canvas = object.value("canvas").toObject();
+        if (canvas.isEmpty())
+            return false;
+        loaded.canvas = {canvas.value("width").toInt(-1), canvas.value("height").toInt(-1),
+            canvas.value("fps").toInt(-1), CanvasMode(canvas.value("mode").toInt(-1)),
+            canvas.value("blur").toInt(-1), canvas.value("brightness").toInt(-1)};
+    }
     if (schema >= 3) {
         loaded.videoTracks = object.value("videoTracks").toInt(-1);
         loaded.audioTracks = object.value("audioTracks").toInt(-1);

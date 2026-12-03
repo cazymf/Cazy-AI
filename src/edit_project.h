@@ -14,6 +14,7 @@ struct EditProject {
 
     QStringList media;
     QList<EditClip> clips;
+    ProjectCanvas canvas;
     QList<DirectorMessage> directorHistory;
     int videoTracks = 2;
     int audioTracks = 2;

@@ -57,6 +57,18 @@ struct ClipMusic {
     bool operator==(const ClipMusic&) const = default;
 };
 
+enum class CanvasMode { Fit, Fill, Blurred };
+
+struct ProjectCanvas {
+    int width = 1920;
+    int height = 1080;
+    int fps = 30;
+    CanvasMode mode = CanvasMode::Fit;
+    int blur = 50;
+    int brightness = 85;
+    bool operator==(const ProjectCanvas&) const = default;
+};
+
 struct EditClip {
     QString path;
     qint64 startMs = 0;

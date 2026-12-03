@@ -174,9 +174,12 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
                        .arg(number(1.0 - clip.cropLeft - clip.cropRight), number(1.0 - clip.cropTop - clip.cropBottom),
                             number(clip.cropLeft), number(clip.cropTop));
     }
-    filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease:"
-                              "force_divisible_by=2:reset_sar=1:flags=bicubic")
-                   .arg(settings.width).arg(settings.height);
+    const bool fill = settings.canvas.mode == CanvasMode::Fill && !clip.isTitle();
+    filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=%3:"
+                              "force_divisible_by=2:reset_sar=1:flags=%4")
+                   .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease", fill ? "lanczos" : "bicubic");
+    if (fill)
+        filters << QStringLiteral("crop=%1:%2").arg(settings.width).arg(settings.height);
     filters += colorFilters(clip);
     switch (clip.effect) {
     case ClipEffect::None: break;
@@ -548,7 +551,7 @@ void VideoExport::render()
         const auto preroll = qMin(source, qint64(qMax(0, layer.clip.motionBlurFrames - 1)));
         renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll});
     }
-    gpuComposite = gpuEnabled
+    gpuComposite = gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
         && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
             return layer.clip.track >= 0 && (layer.clip.isTitle() || streamCache.value(layer.clip.path).video >= 0);
         })
@@ -635,8 +638,31 @@ void VideoExport::render()
             filters << QStringLiteral("trim=start_frame=%1:end_frame=%2").arg(blurTransform ? 0 : layer.prerollFrames)
                            .arg(layer.frames + layer.prerollFrames);
             filters << QStringLiteral("setpts=PTS-STARTPTS");
-            filters += imageFilters(clip, settings, filterStart);
             QString inputVideo = inputStream(streams.video);
+            QString backgroundVideo;
+            if (settings.canvas.mode == CanvasMode::Blurred && clip.track == 0 && !clip.isTitle()) {
+                const auto bgSource = label("canvasSource", i);
+                inputVideo = label("canvasForeground", i);
+                graph << (inputStream(streams.video) + filters.join(',') + ",split=2" + bgSource + inputVideo);
+                filters.clear();
+                const double shrink = qMin(1.0, 360.0 / qMin(settings.width, settings.height));
+                const int bw = qMax(2, 2 * qRound(settings.width * shrink / 2));
+                const int bh = qMax(2, 2 * qRound(settings.height * shrink / 2));
+                const auto sigma = qMin(bw, bh) * .065 * settings.canvas.blur / 100;
+                const auto luma = number(settings.canvas.brightness / 100.0);
+                auto background = QString("scale=%1:%2:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                    "crop=%1:%2,setsar=1,format=yuv420p").arg(bw).arg(bh);
+                if (sigma > 0)
+                    background += ",gblur=sigma=" + number(sigma);
+                background += QString(",lutyuv=y='clip((val-16)*%1+16,16,235)',scale=%2:%3:flags=bilinear")
+                    .arg(luma).arg(settings.width).arg(settings.height);
+                if (blurTransform)
+                    background += QString(",trim=start_frame=%1").arg(layer.prerollFrames);
+                background += QString(",settb=1/%1,setpts=PTS-STARTPTS+%2,format=yuva420p").arg(fps).arg(layer.firstFrame);
+                backgroundVideo = label("canvasBackground", i);
+                graph << (bgSource + background + backgroundVideo);
+            }
+            filters += imageFilters(clip, settings, filterStart);
             if (clip.effect == ClipEffect::EdgeGlow) {
                 const auto matte = label("matte", i);
                 const auto edges = label("edges", i);
@@ -718,6 +744,11 @@ void VideoExport::render()
                 }
                 backdrop = label("xfbackdrop", i);
                 graph << (base + "split=2" + under + backdrop);
+            }
+            if (!backgroundVideo.isEmpty()) {
+                const auto composedBackground = label("canvasFilled", i);
+                graph << (backdrop + backgroundVideo + normalOverlay("x=0:y=0", false) + composedBackground);
+                backdrop = composedBackground;
             }
             if (clip.blend == BlendMode::Normal) {
                 graph << (backdrop + layerVideo + normalOverlay(position, gpuComposite) + output);

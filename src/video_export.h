@@ -18,6 +18,7 @@ struct ExportSettings {
     qint64 rangeDurationMs = 0;
     double masterVolume = 1.0;
     QHash<int, double> trackVolumes;
+    ProjectCanvas canvas;
 };
 
 class VideoExport final : public QObject {

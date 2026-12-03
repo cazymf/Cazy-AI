@@ -115,6 +115,7 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
 
     EditProject project;
     project.media = {source};
+    project.canvas = {1080, 1920, 60, CanvasMode::Blurred, 50, 85};
     EditClip first;
     first.path = source;
     first.sourceDurationMs = 6000;
@@ -152,7 +153,7 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
         });
     QObject::connect(&preview, &SequencePreview::unavailable, &monitor,
         [](const QString& reason) { std::fprintf(stderr, "%s\n", qPrintable(reason)); });
-    if (!plays(monitor, {854, 480}, [&] { preview.request(reopened.clips, duration, 1, 0, true, 1); }))
+    if (!plays(monitor, {480, 854}, [&] { preview.request(reopened.clips, duration, 1, 0, true, 1, {}, reopened.canvas); }))
         return 25;
     preview.cancel();
 
@@ -160,6 +161,7 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
     settings.width = 1080;
     settings.height = 1920;
     settings.fps = 60;
+    settings.canvas = reopened.canvas;
     const auto full = output.filePath("Gameplay Vertical 1080x1920 60fps.mp4");
     if (!render(reopened.clips, full, settings))
         return 26;
@@ -364,6 +366,21 @@ int main(int argc, char** argv)
     if (validateCopilotPlan(correction, 0, bad, correctionError))
         return 42;
 
+    ExportSettings canvasSettings{180, 320, 30, 20, false};
+    canvasSettings.canvas = {180, 320, 30, CanvasMode::Blurred, 50, 85};
+    if (!render({base}, path("portrait-blur.mp4"), canvasSettings))
+        return 43;
+    canvasSettings.canvas.mode = CanvasMode::Fit;
+    if (!render({base}, path("portrait-fit.mp4"), canvasSettings))
+        return 44;
+    const auto blurred = frame(path("portrait-blur.mp4"), path("portrait-blur.png"));
+    const auto fitted = frame(path("portrait-fit.mp4"), path("portrait-fit.png"));
+    if (blurred.isNull() || fitted.isNull() || blurred.size() != QSize(180, 320)
+        || error(blurred, fitted) < 14.0)
+        return 45;
+    canvasSettings.canvas.mode = CanvasMode::Fill;
+    if (!render({base}, path("portrait-fill.mp4"), canvasSettings))
+        return 46;
     auto edited = base;
     QString detail;
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};

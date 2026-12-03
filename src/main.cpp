@@ -655,6 +655,7 @@ private:
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
         auto* workspaces = menuBar()->addMenu("&Workspace");
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
+        workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Quality Lab…", this, [this] {
             if (!qualityLab)
                 qualityLab = new QualityLab(this);
@@ -1636,7 +1637,7 @@ private:
     void requestPreview(bool playing)
     {
         if (!sourceMode && playhead < project.durationMs())
-            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes);
+            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes, project.canvas);
     }
 
     qint64 displayDuration() const
@@ -1678,6 +1679,56 @@ private:
         updateTime();
     }
 
+    void configureCanvas()
+    {
+        static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
+            {1080, 1920}, {1440, 2560}, {2160, 3840}};
+        QDialog dialog(this);
+        dialog.setWindowTitle("Project canvas");
+        auto* form = new QFormLayout(&dialog);
+        auto* size = new QComboBox(&dialog);
+        int chosen = -1;
+        for (const auto& format : formats) {
+            size->addItem(QString("%1 × %2").arg(format.width()).arg(format.height()), format);
+            if (format == QSize(project.canvas.width, project.canvas.height))
+                chosen = size->count() - 1;
+        }
+        if (chosen < 0) {
+            size->addItem(QString("%1 × %2").arg(project.canvas.width).arg(project.canvas.height),
+                QSize(project.canvas.width, project.canvas.height));
+            chosen = size->count() - 1;
+        }
+        size->setCurrentIndex(chosen);
+        auto* fit = new QComboBox(&dialog);
+        fit->addItems({"Fit inside canvas", "Fill and crop", "Blurred video background"});
+        fit->setCurrentIndex(int(project.canvas.mode));
+        auto* rate = new QSpinBox(&dialog);
+        rate->setRange(1, 120);
+        rate->setValue(project.canvas.fps);
+        auto* blur = new QSpinBox(&dialog);
+        blur->setRange(0, 100);
+        blur->setValue(project.canvas.blur);
+        auto* brightness = new QSpinBox(&dialog);
+        brightness->setRange(0, 150);
+        brightness->setValue(project.canvas.brightness);
+        form->addRow("Frame size", size);
+        form->addRow("Frame rate", rate);
+        form->addRow("Framing", fit);
+        form->addRow("Background blur", blur);
+        form->addRow("Background brightness (%)", brightness);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        auto next = project;
+        const auto dimensions = size->currentData().toSize();
+        next.canvas = {dimensions.width(), dimensions.height(), rate->value(), CanvasMode(fit->currentIndex()),
+            blur->value(), brightness->value()};
+        commit("Change project canvas", std::move(next), selected);
+    }
+
     void exportProject()
     {
         if (project.clips.isEmpty() || exporter.isRunning())
@@ -1696,8 +1747,13 @@ private:
             form->addRow(label, box);
             return box;
         };
-        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 × 1920 (vertical)"}, 1);
-        auto* rate = options("Frames per second", {"24", "25", "30", "50", "60"}, 2);
+        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 × 1920 (vertical)", "Project canvas"},
+            project.canvas == ProjectCanvas{} ? 1 : 5);
+        auto* rate = options("Frames per second", {"24", "25", "30", "50", "60", "120"}, 2);
+        const auto canvasRate = QString::number(project.canvas.fps);
+        if (rate->findText(canvasRate) < 0)
+            rate->addItem(canvasRate);
+        rate->setCurrentText(canvasRate);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -1709,7 +1765,10 @@ private:
         const int heights[] = {720, 1080, 1440, 2160};
         const int qualities[] = {16, 20, 27};
         ExportSettings settings;
-        if (size->currentIndex() == 4) {
+        if (size->currentIndex() == 5) {
+            settings.width = project.canvas.width;
+            settings.height = project.canvas.height;
+        } else if (size->currentIndex() == 4) {
             settings.width = 1080;
             settings.height = 1920;
         } else {
@@ -1720,6 +1779,7 @@ private:
         settings.quality = qualities[quality->currentIndex()];
         settings.preferHardware = encoder->currentIndex() == 0;
         settings.masterVolume = project.masterVolume;
+        settings.canvas = project.canvas;
         settings.trackVolumes = project.trackVolumes;
         auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
             QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
