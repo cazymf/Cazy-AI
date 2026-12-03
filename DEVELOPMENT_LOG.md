@@ -251,3 +251,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Edit → Detach gameplay audio checks the selected clip's streams and puts the original audio on a separate track while preserving trim, speed, volume, pan and fades. Relink gameplay audio works from either layer and joins split parts by their original link. Duplicated clips have independent audio.
 - Windows Release and six CTest checks passed. A known source with game audio exported with equivalent audio level before and after detachment. Tests also covered save/reopen, Studio link import, relinking split parts, and no duplicate source audio.
 - Modified edit commands, project import and persistence, editor controls, waveform routing and the shared render mixer. Next, finish Quality Lab recipe persistence, custom scratch and recent output without changing the original processing settings.
+
+## Quality Lab storage preferences and codec verification
+
+- Quality Lab now preserves the last successful render recipe when footage changes and across sessions. Current source trims stay independent of saved recipes. The dialog supports a custom scratch directory and opening the most recent successful export. The managed active drive remains the default scratch path.
+- Windows Release and six CTest checks passed. A Qt Quality Lab run using a custom scratch directory produced exactly the same SHA-256 as its prior TikTok Master verification export. The independent codec sweep verified libx264, HEVC NVENC and AV1 NVENC alongside the existing H.264 NVENC. CPU Optical Flow and optical-flow Fluid Motion rendered with the original engine.
+- Modified only the Qt Quality Lab options and its verification entry point. Next, connect the optional editor FX overlay to Quality Lab's original renderer and verify its restoration preflight. Full Editor export pipeline parity still gates installation.

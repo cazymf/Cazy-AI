@@ -3,6 +3,7 @@
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QEventLoop>
 #include <QDoubleSpinBox>
@@ -99,7 +100,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         fields.insert(key, edit);
         form->addRow(caption, row);
         connect(browse, &QPushButton::clicked, row, [this, edit, directory] {
-            const auto chosen = directory ? QFileDialog::getExistingDirectory(this, "Choose model folder", edit->text())
+            const auto chosen = directory ? QFileDialog::getExistingDirectory(this, "Choose folder", edit->text())
                 : QFileDialog::getOpenFileName(this, "Choose local file", edit->text());
             if (!chosen.isEmpty())
                 edit->setText(chosen);
@@ -131,6 +132,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     path("Restoration repository", "restoration_repo", true);
     path("Restoration weights", "restoration_weights", false);
     path("Restoration Python", "restoration_python", false);
+    path("Scratch folder (optional)", "customScratch", true);
     number("Start", "start");
     number("Duration (0 = rest of source)", "duration");
 
@@ -138,6 +140,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* savePreset = new QPushButton("Save preset…", controls);
     auto* loadPreset = new QPushButton("Load preset…", controls);
     auto* importPreset = new QPushButton("Import Studio presets…", controls);
+    openOutput = new QPushButton("Open last export", controls);
     auto* compare = new QPushButton("Compare stills", controls);
     auto* sample = new QPushButton("Render sample…", controls);
     auto* exportVideo = new QPushButton("Render video…", controls);
@@ -145,7 +148,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* saved = new QHBoxLayout;
     for (auto* button : {savePreset, loadPreset, importPreset})
         saved->addWidget(button);
-    for (auto* button : {compare, sample, exportVideo})
+    for (auto* button : {compare, sample, exportVideo, openOutput})
         actions->addWidget(button);
     options->addLayout(saved);
     options->addLayout(actions);
@@ -174,7 +177,16 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     });
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
-    connect(preset, &QComboBox::activated, this, [this] { if (!source.isEmpty()) start("probe"); });
+    connect(preset, &QComboBox::activated, this, [this] {
+        if (!source.isEmpty())
+            start("probe", {}, false, true);
+        else
+            hasRecipe = false;
+    });
+    connect(openOutput, &QPushButton::clicked, this, [this] {
+        if (!QFileInfo(lastOutput).isFile() || !QDesktopServices::openUrl(QUrl::fromLocalFile(lastOutput)))
+            status->setText("The last export could not be opened.");
+    });
     connect(compare, &QPushButton::clicked, this, [this] { start("compare"); });
     connect(sample, &QPushButton::clicked, this, [this] { chooseDestination(true); });
     connect(exportVideo, &QPushButton::clicked, this, [this] { chooseDestination(false); });
@@ -190,6 +202,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             status->setText(worker.errorString());
             controls->setEnabled(true);
             cancel->setEnabled(false);
+            customScratch.reset();
         }
     });
     connect(&worker, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
@@ -200,6 +213,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (code != 0 || exit != QProcess::NormalExit)
             timing->hide();
         timingExpiry.stop();
+        customScratch.reset();
         controls->setEnabled(true);
         cancel->setEnabled(false);
     });
@@ -210,7 +224,10 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             return;
         QSettings store;
         store.beginGroup("qualityLab/presets");
-        store.setValue(QString::fromLatin1(name.toUtf8().toHex()), QJsonDocument(settings()).toJson(QJsonDocument::Compact));
+        auto recipe = settings();
+        recipe.remove("start");
+        recipe.remove("duration");
+        store.setValue(QString::fromLatin1(name.toUtf8().toHex()), QJsonDocument(recipe).toJson(QJsonDocument::Compact));
         status->setText("Quality Lab preset saved.");
     });
     connect(loadPreset, &QPushButton::clicked, this, [this] {
@@ -225,8 +242,13 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         }
         bool accepted = false;
         const auto name = QInputDialog::getItem(this, "Load Quality Lab preset", "Preset", names, 0, false, &accepted);
-        if (accepted)
-            setSettings(QJsonDocument::fromJson(store.value(QString::fromLatin1(name.toUtf8().toHex())).toByteArray()).object());
+        if (accepted) {
+            auto recipe = QJsonDocument::fromJson(store.value(QString::fromLatin1(name.toUtf8().toHex())).toByteArray()).object();
+            recipe.remove("start");
+            recipe.remove("duration");
+            setSettings(recipe);
+            hasRecipe = true;
+        }
     });
     connect(importPreset, &QPushButton::clicked, this, [this] {
         const auto original = QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("CazyStudio/render_presets.json");
@@ -241,6 +263,14 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
                 store.setValue(QString::fromLatin1(item.key().toUtf8().toHex()), QJsonDocument(item.value().toObject()).toJson(QJsonDocument::Compact));
         status->setText(QString("Imported %1 Quality Lab presets.").arg(studio.size()));
     });
+    const QSettings store;
+    auto recipe = QJsonDocument::fromJson(store.value("qualityLab/lastRecipe").toByteArray()).object();
+    recipe.remove("start");
+    recipe.remove("duration");
+    hasRecipe = !recipe.isEmpty();
+    setSettings(recipe);
+    lastOutput = store.value("qualityLab/lastOutput").toString();
+    openOutput->setEnabled(QFileInfo(lastOutput).isFile());
 }
 
 QualityLab::~QualityLab()
@@ -254,6 +284,7 @@ QualityLab::~QualityLab()
 
 bool QualityLab::verifyRender(const QString& input, const QString& output)
 {
+    persist = false;
     const auto wait = [this] {
         if (!isBusy())
             return false;
@@ -265,10 +296,14 @@ bool QualityLab::verifyRender(const QString& input, const QString& output)
         return !isBusy() && worker.exitCode() == 0;
     };
     source = input;
-    start("probe");
+    setSettings({{"preset", "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
+    start("probe", {}, false, true);
     if (!wait())
         return false;
-    setSettings({{"duration", 1.5}});
+    const auto testScratch = workspace.filePath("verified-scratch");
+    if (!QDir().mkpath(testScratch))
+        return false;
+    setSettings({{"duration", 1.5}, {"customScratch", testScratch}});
     start("render", output);
     return wait() && QFileInfo(output).size() > 1000 && progress->value() == 100
         && timing->text().startsWith("Render time ");
@@ -323,6 +358,7 @@ void QualityLab::chooseSource()
         "Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)");
     if (!file.isEmpty()) {
         source = file;
+        setSettings({{"start", 0}, {"duration", 0}});
         start("probe");
     }
 }
@@ -339,7 +375,7 @@ void QualityLab::chooseDestination(bool sample)
         start("render", target.endsWith(".mp4", Qt::CaseInsensitive) ? target : target + ".mp4", sample);
 }
 
-void QualityLab::start(const QString& mode, const QString& destination, bool sample)
+void QualityLab::start(const QString& mode, const QString& destination, bool sample, bool usePreset)
 {
     if (isBusy())
         return;
@@ -365,18 +401,34 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         status->setText("Could not create the Quality Lab cache folder.");
         return;
     }
-    const auto values = settings();
+    auto values = settings();
+    const auto scratch = values.take("customScratch").toString().trimmed();
+    QString scratchPath = workspace.path();
+    if (!scratch.isEmpty() && mode == "render") {
+        if (!QDir::isAbsolutePath(scratch) || !QFileInfo(scratch).isDir()) {
+            status->setText("Choose an existing local scratch folder.");
+            return;
+        }
+        customScratch = std::make_unique<QTemporaryDir>(QDir(scratch).filePath(".cazy-quality-XXXXXX"));
+        if (!customScratch->isValid()) {
+            status->setText("Could not create a workspace in the selected scratch folder.");
+            customScratch.reset();
+            return;
+        }
+        scratchPath = customScratch->path();
+    }
     const auto config = cazyStorageConfig();
     const auto compatibilityTool = legacyFFmpeg();
     const QJsonObject request{{"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
-        {"preset", values.value("preset")}, {"settings", mode == "probe" ? QJsonObject{} : values},
+        {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
-        {"scratch", workspace.path()}, {"privateState", state}, {"previewDirectory", workspace.path()}};
+        {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}};
     QSaveFile job(workspace.filePath("job.json"));
     const auto bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
     if (!job.open(QIODevice::WriteOnly) || job.write(bytes) != bytes.size() || !job.commit()) {
         status->setText("Could not prepare the Quality Lab settings.");
+        customScratch.reset();
         return;
     }
     buffer.clear();
@@ -403,7 +455,11 @@ void QualityLab::handleResult(const QJsonObject& response)
 {
     const auto event = response.value("event").toString();
     if (event == "probe") {
-        setSettings(response.value("settings").toObject());
+        auto recipe = response.value("settings").toObject();
+        recipe.remove("start");
+        recipe.remove("duration");
+        setSettings(recipe);
+        hasRecipe = true;
         media->setText(QFileInfo(source).fileName() + " · " + response.value("info").toString());
         status->setText("Source analyzed.");
     } else if (event == "progress") {
@@ -427,6 +483,16 @@ void QualityLab::handleResult(const QJsonObject& response)
         if (event != "status")
             timing->hide();
     } else if (event == "complete") {
+        if (persist) {
+            auto recipe = settings();
+            recipe.remove("start");
+            recipe.remove("duration");
+            lastOutput = response.value("output").toString();
+            QSettings store;
+            store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
+            store.setValue("qualityLab/lastOutput", lastOutput);
+            openOutput->setEnabled(QFileInfo(lastOutput).isFile());
+        }
         progress->setValue(100);
         status->setText("Quality Lab export complete · " + response.value("output").toString());
         timing->setText(QString("Render time %1").arg(response.value("elapsed").toString()));
