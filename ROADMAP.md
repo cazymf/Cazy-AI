@@ -50,3 +50,7 @@ The verified private test build is documented in [EXPERIMENTAL_RELEASE.md](EXPER
 ## Editing copilot priority
 
 Feature work resumed after the experimental checkpoint. Finish scoped, undoable natural-language edits first. Then connect source-audio analysis and editable beat markers to cuts, sync, transitions, and effect timing. Build smooth retiming and interpolation into the shared renderer before adding beat-aware speed commands. Integrate local transcription and editable timed lyrics, then expand typography controls and word and character animation. Continue to track full FX coverage and defer autonomous montage planning and refinement until these individual commands work reliably.
+
+## Studio manual editing migration
+
+The [Studio parity inventory](CAZY_STUDIO_PARITY.md) tracks the released Studio features against the Qt editor. Quality Lab is the first migration milestone, followed by project canvas and project/template compatibility, direct preview editing, audio workflows, and remaining FX and rendering parity. An experimental install follows verified parity. The unfinished local vision pipeline remains in the creative engine plan.

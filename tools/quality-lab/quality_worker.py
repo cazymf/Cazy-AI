@@ -1,0 +1,116 @@
+"""Local JSON-lines bridge for the pinned Cazy Studio Quality Lab renderer."""
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+
+import engine
+import quality_engine as quality
+
+
+def emit(event, **data):
+    print(json.dumps({"event": event, **data}, ensure_ascii=True), flush=True)
+
+
+def cancellation(event):
+    for line in sys.stdin:
+        if line.strip() == "cancel":
+            event.set()
+            return
+
+
+def publish(source, target, cancelled):
+    target = Path(target)
+    with tempfile.NamedTemporaryFile(prefix=".cazy-quality-", suffix=".mp4",
+                                     dir=target.parent, delete=False) as stage:
+        staged = Path(stage.name)
+        try:
+            with Path(source).open("rb") as frames:
+                while block := frames.read(4 * 1024 * 1024):
+                    if cancelled.is_set():
+                        raise RuntimeError("Quality Lab render cancelled.")
+                    stage.write(block)
+            stage.close()
+            if cancelled.is_set():
+                raise RuntimeError("Quality Lab render cancelled.")
+            os.replace(staged, target)
+        finally:
+            stage.close()
+            staged.unlink(missing_ok=True)
+
+
+def main():
+    request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    ffmpeg = request["ffmpeg"]
+    ffprobe = request["ffprobe"]
+    engine.get_ffmpeg = lambda: ffmpeg
+    engine.get_ffprobe = lambda: ffprobe
+    root = Path(request["primary"])
+    scratch = Path(request["scratch"])
+    tempfile.tempdir = str(scratch)
+    studio_state = Path(request["privateState"])
+    os.environ["LOCALAPPDATA"] = str(studio_state)
+    legacy = request.get("legacyFFmpeg")
+    if legacy:
+        cached_legacy = Path(legacy)
+        quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
+    cancelled = threading.Event()
+    threading.Thread(target=cancellation, args=(cancelled,), daemon=True).start()
+    source = Path(request["source"]).resolve(strict=True)
+    info = engine.probe(str(source))
+    if info.kind != "video" or info.width <= 0 or info.height <= 0:
+        raise ValueError("Quality Lab needs a readable video source.")
+    opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
+    merged = {**quality.encode_settings(opts), **request.get("settings", {})}
+    merged["scratch_dir"] = str(scratch)
+    opts = quality.decode_settings(merged)
+    opts.start = float(merged.get("start", 0))
+    opts.duration = float(merged.get("duration", 0))
+    if not all(math.isfinite(value) for value in (opts.start, opts.duration)):
+        raise ValueError("Start and duration must be finite.")
+    opts.validate()
+    mode = request["mode"]
+    if mode == "probe":
+        emit("probe", info=quality.media_summary(info), settings=quality.encode_settings(opts))
+        return
+    if mode == "compare":
+        original, enhanced = quality.compare_images(str(source), opts.start, opts, request["previewDirectory"])
+        emit("compare", original=original, enhanced=enhanced)
+        return
+    if mode != "render":
+        raise ValueError("Unknown Quality Lab operation.")
+    target = Path(request["output"]).resolve()
+    if source == target or (target.exists() and os.path.samefile(source, target)):
+        raise ValueError("Choose an output different from the source video.")
+    if legacy:
+        if opts.encoder == "CPU x264":
+            engine.get_ffmpeg = lambda: str(cached_legacy)
+        else:
+            select_encoder = quality._select_nvenc_ffmpeg
+
+            def select_with_local_fallback(ffmpeg, encoder, status=None, cancel=None):
+                executable, usable, note = select_encoder(ffmpeg, encoder, status=status, cancel=cancel)
+                return (executable, usable, note) if usable else (str(cached_legacy), False, note)
+
+            quality._select_nvenc_ffmpeg = select_with_local_fallback
+    with tempfile.TemporaryDirectory(prefix="cazy-lab-", dir=scratch) as working:
+        intermediate = Path(working) / "quality.mp4"
+        quality.render_quality(str(source), str(intermediate), opts,
+            status=lambda text: emit("status", text=text), cancel=cancelled,
+            root=str(root), sample=request.get("sample", False),
+            progress=lambda percent, stage, *_: emit("progress", percent=min(99, percent), text=stage))
+        emit("status", text="Delivering the exportâ€¦")
+        publish(intermediate, target, cancelled)
+    emit("complete", output=str(target))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
+        emit("error", text=str(error))
+        sys.exit(1)

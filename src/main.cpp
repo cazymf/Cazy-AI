@@ -9,6 +9,7 @@
 #include "music_analysis.h"
 #include "model_inventory.h"
 #include "preview_monitor.h"
+#include "quality_lab.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
 #include "timeline_view.h"
@@ -292,7 +293,7 @@ private:
         auto* body = new QWidget;
         auto* layout = new QVBoxLayout(body);
         body->setMinimumWidth(195);
-        auto* add = new QPushButton("Import mediaÃ¢â‚¬Â¦");
+        auto* add = new QPushButton("Import media…");
         add->setProperty("primary", true);
         library = new QListWidget;
         library->setTextElideMode(Qt::ElideMiddle);
@@ -326,8 +327,8 @@ private:
         trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
         auto* tracks = new QPushButton("Tracks");
         tracks->setMenu(trackMenu);
-        auto* title = new QPushButton("Add titleÃ¢â‚¬Â¦");
-        auto* transition = new QPushButton("TransitionÃ¢â‚¬Â¦");
+        auto* title = new QPushButton("Add title…");
+        auto* transition = new QPushButton("Transition…");
         cut = new QPushButton("Split");
         remove = new QPushButton("Remove");
         ripple = new QPushButton("Ripple delete");
@@ -335,7 +336,7 @@ private:
         auto* snap = new QPushButton("Snap");
         snap->setCheckable(true);
         snap->setChecked(true);
-        exportButton = new QPushButton("Export MP4Ã¢â‚¬Â¦");
+        exportButton = new QPushButton("Export MP4…");
         exportButton->setProperty("primary", true);
         for (auto* button : {tracks, title, transition, cut, remove, ripple, snap})
             row->addWidget(button);
@@ -393,10 +394,10 @@ private:
         assetTransfer = watcher;
         stageAction->setEnabled(false);
         cancelStageAction->setEnabled(true);
-        transferLabel->setText("Checking media cacheÃ¢â‚¬Â¦");
+        transferLabel->setText("Checking media cache…");
         transferLabel->show();
         connect(watcher, &QFutureWatcher<CazyStagedAsset>::progressValueChanged, this, [this, source](int percent) {
-            transferLabel->setText(QString("Staging %1 Ã‚Â· %2%").arg(QFileInfo(source).fileName()).arg(percent));
+            transferLabel->setText(QString("Staging %1 · %2%").arg(QFileInfo(source).fileName()).arg(percent));
         });
         connect(watcher, &QFutureWatcher<CazyStagedAsset>::finished, this, [this, watcher, manual] {
             const bool cancelled = watcher->isCanceled();
@@ -459,21 +460,21 @@ private:
                     return QString("Drive or directory unavailable");
                 constexpr auto gib = 1024.0 * 1024 * 1024;
                 const auto mediaType = cazyStorageMedia(folder.trimmed());
-                return (mediaType.isEmpty() ? QString() : mediaType + " Ã‚Â· ")
+                return (mediaType.isEmpty() ? QString() : mediaType + " · ")
                     + QString("%1 GiB free of %2 GiB%3").arg(info.bytesAvailable() / gib, 0, 'f', 1)
-                    .arg(info.bytesTotal() / gib, 0, 'f', 1).arg(info.isReadOnly() ? " Ã‚Â· read-only" : "");
+                    .arg(info.bytesTotal() / gib, 0, 'f', 1).arg(info.isReadOnly() ? " · read-only" : "");
             };
             const QStorageInfo primaryDrive(primary->text().trimmed());
             const bool belowReserve = !primary->text().trimmed().isEmpty() && primaryDrive.isValid() && primaryDrive.isReady()
                 && primaryDrive.bytesAvailable() < reserve->value() * 1024LL * 1024 * 1024;
-            status->setText("Primary Ã‚Â· " + line(primary->text()) + "\nSecondary Ã‚Â· " + line(secondary->text())
+            status->setText("Primary · " + line(primary->text()) + "\nSecondary · " + line(secondary->text())
                 + (belowReserve ? "\nPrimary is below the configured free-space reserve." : ""));
         };
         const auto row = [this, &dialog, form](const QString& title, QLineEdit* field) {
             auto* widgets = new QWidget(&dialog);
             auto* layout = new QHBoxLayout(widgets);
             layout->setContentsMargins(0, 0, 0, 0);
-            auto* browse = new QPushButton("BrowseÃ¢â‚¬Â¦", widgets);
+            auto* browse = new QPushButton("Browse…", widgets);
             auto* openPath = new QPushButton("Open", widgets);
             layout->addWidget(field, 1);
             layout->addWidget(browse);
@@ -507,7 +508,7 @@ private:
         connect(scan, &QPushButton::clicked, &dialog, [scan, usage, primary, secondary] {
             scan->setEnabled(false);
             usage->setVisible(true);
-            usage->setPlainText("Measuring storageÃ¢â‚¬Â¦");
+            usage->setPlainText("Measuring storage…");
             auto* watcher = new QFutureWatcher<QList<CazyResourceUsage>>(usage);
             connect(watcher, &QFutureWatcher<QList<CazyResourceUsage>>::finished, usage, [watcher, scan, usage] {
                 constexpr auto gib = 1024.0 * 1024 * 1024;
@@ -517,10 +518,10 @@ private:
                 for (const auto& item : watcher->result()) {
                     total += qMax<qint64>(0, item.bytes);
                     partial |= item.partial;
-                    lines.append(item.category + " Ã‚Â· " + (item.bytes < 0 ? QString("Unavailable")
+                    lines.append(item.category + " · " + (item.bytes < 0 ? QString("Unavailable")
                         : QString("%1 GiB%2").arg(item.bytes / gib, 0, 'f', 2).arg(item.partial ? " (partial)" : "")));
                 }
-                lines.prepend(QString("Measured folder usage Ã‚Â· %1 GiB%2").arg(total / gib, 0, 'f', 2)
+                lines.prepend(QString("Measured folder usage · %1 GiB%2").arg(total / gib, 0, 'f', 2)
                     .arg(partial ? " (partial)" : ""));
                 usage->setPlainText(lines.join('\n'));
                 scan->setEnabled(true);
@@ -604,12 +605,12 @@ private:
     {
         auto* file = menuBar()->addMenu("&File");
         file->addAction("New project", QKeySequence::New, this, [this] { if (confirmDiscard()) open({}, {}); });
-        file->addAction("Open projectÃ¢â‚¬Â¦", QKeySequence::Open, this, &Studio::openProject);
+        file->addAction("Open project…", QKeySequence::Open, this, &Studio::openProject);
         file->addAction("Save project", QKeySequence::Save, this, [this] { saveProject(); });
-        file->addAction("Save project asÃ¢â‚¬Â¦", QKeySequence::SaveAs, this, [this] { saveProject(true); });
+        file->addAction("Save project as…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
         file->addSeparator();
-        file->addAction("Import mediaÃ¢â‚¬Â¦", QKeySequence("Ctrl+I"), this, &Studio::importMedia);
-        file->addAction("Export MP4Ã¢â‚¬Â¦", QKeySequence("Ctrl+E"), this, &Studio::exportProject);
+        file->addAction("Import media…", QKeySequence("Ctrl+I"), this, &Studio::importMedia);
+        file->addAction("Export MP4…", QKeySequence("Ctrl+E"), this, &Studio::exportProject);
         auto* edit = menuBar()->addMenu("&Edit");
         auto* undo = history.createUndoAction(this, "Undo");
         undo->setShortcuts(QKeySequence::Undo);
@@ -618,9 +619,9 @@ private:
         redo->setShortcuts(QKeySequence::Redo);
         edit->addAction(redo);
         edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
-        edit->addAction("Audio mixerÃ¢â‚¬Â¦", this, &Studio::adjustMix);
+        edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
-        copilot->addAction("Edit with local AIÃ¢â‚¬Â¦", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
+        copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
         copilot->addAction("Set range start at playhead", this, [this] {
             copilotContext.rangeStartMs = playhead;
             if (copilotContext.rangeEndMs <= playhead)
@@ -635,26 +636,38 @@ private:
                 statusBar()->showMessage("Set a range start before the end.", 5000);
             }
         });
-        copilot->addAction("Analyze selected clip audioÃ¢â‚¬Â¦", this, &Studio::analyzeSelectedMusic);
+        copilot->addAction("Analyze selected clip audio…", this, &Studio::analyzeSelectedMusic);
         copilot->addAction("Clear edit range", this, [this] {
             copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
             showCopilotRange();
         });
         auto* effects = menuBar()->addMenu("&Effects");
-        effects->addAction("Browse effectsÃ¢â‚¬Â¦", this, &Studio::browseEffects);
-        effects->addAction("Apply JSON actionsÃ¢â‚¬Â¦", this, &Studio::applyCreativeJson);
+        effects->addAction("Browse effects…", this, &Studio::browseEffects);
+        effects->addAction("Apply JSON actions…", this, &Studio::applyCreativeJson);
         effects->addAction("Copy tool manifest", this, [] {
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
         });
-        effects->addAction("Manage selected clip effectsÃ¢â‚¬Â¦", this, &Studio::manageEffects);
-        effects->addAction("Save effect stack as presetÃ¢â‚¬Â¦", this, &Studio::saveEffectPreset);
-        effects->addAction("Apply effect presetÃ¢â‚¬Â¦", this, &Studio::loadEffectPreset);
-        effects->addAction("Plan edits with local AIÃ¢â‚¬Â¦", this, &Studio::planCreativeEdits);
+        effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
+        effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
+        effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
+        effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
+        auto* workspaces = menuBar()->addMenu("&Workspace");
+        workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
+        workspaces->addAction("Quality Lab…", this, [this] {
+            if (!qualityLab)
+                qualityLab = new QualityLab(this);
+            qualityLab->show();
+            qualityLab->raise();
+            qualityLab->activateWindow();
+        });
+        workspaces->addAction("AI Director", this, &Studio::planCreativeEdits);
+        workspaces->addAction("Effects…", this, &Studio::browseEffects);
+        workspaces->addAction("Resources…", this, &Studio::editStorage);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
-        settingsMenu->addAction("Storage and ResourcesÃ¢â‚¬Â¦", this, &Studio::editStorage);
-        stageAction = settingsMenu->addAction("Stage an asset on primary storageÃ¢â‚¬Â¦", this, &Studio::stageAsset);
+        settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
+        stageAction = settingsMenu->addAction("Stage an asset on primary storage…", this, &Studio::stageAsset);
         cancelStageAction = settingsMenu->addAction("Cancel pending asset transfers", this, [this] {
             pendingArchiveAssets.clear();
             if (assetTransfer)
@@ -682,7 +695,7 @@ private:
         const auto clip = project.clips[index];
         auto* watcher = new QFutureWatcher<MusicAnalysisResult>(this);
         musicJob = watcher;
-        statusBar()->showMessage("Analyzing the selected clip's musicÃ¢â‚¬Â¦");
+        statusBar()->showMessage("Analyzing the selected clip's music…");
         connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip] {
             if (!watcher->isCanceled()) {
                 const auto result = watcher->result();
@@ -694,7 +707,7 @@ private:
                     auto next = project;
                     next.clips[index].music = result.music;
                     commit("Analyze music", std::move(next), selected);
-                    statusBar()->showMessage(QString("%1 BPM Ã‚Â· %2 beats Ã‚Â· %3 transients Ã‚Â· %4 bass hits")
+                    statusBar()->showMessage(QString("%1 BPM · %2 beats · %3 transients · %4 bass hits")
                         .arg(result.music.bpm, 0, 'f', 1).arg(result.music.beats.size())
                         .arg(result.music.transients.size()).arg(result.music.bassHits.size()), 8500);
                 } else {
@@ -775,11 +788,11 @@ private:
     {
         auto context = QString("Playhead %1").arg(timeText(playhead));
         if (hasSelection())
-            context += QString(" Â· Clip %1 Â· %2").arg(selected).arg(
+            context += QString(" · Clip %1 · %2").arg(selected).arg(
                 project.clips[selected].isTitle() ? project.clips[selected].title.left(80)
                     : QFileInfo(project.clips[selected].path).fileName().left(80));
         if (copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs)
-            context += " Â· " + timeText(copilotContext.rangeStartMs) + "â€“" + timeText(copilotContext.rangeEndMs);
+            context += " · " + timeText(copilotContext.rangeStartMs) + "–" + timeText(copilotContext.rangeEndMs);
         director->setContext(context);
     }
 
@@ -860,7 +873,7 @@ private:
         directorSnapshot = project;
         directorSelection = selected;
         director->setBusy(true);
-        director->setActivity("Preparing the editing requestâ€¦");
+        director->setActivity("Preparing the editing request…");
         connect(planner, &LocalEditPlanner::activity, director, &DirectorChat::setActivity);
         connect(planner, &LocalEditPlanner::planned, this, [this, planner](const QJsonArray& actions, const QString& model) {
             directorPlanner = nullptr;
@@ -891,7 +904,7 @@ private:
             return;
         }
         QString error;
-        director->setActivity("Applying editsâ€¦");
+        director->setActivity("Applying edits…");
         const auto actions = directorProposal;
         if (!applyCreativeActions(actions, &error, directorSelection)) {
             director->setActivity(error);
@@ -935,7 +948,7 @@ private:
         const auto& tools = creativeTools();
         for (int i = 0; i < tools.size(); ++i) {
             const auto& tool = tools[i];
-            auto* row = new QListWidgetItem(QString("%1 Ã‚Â· %2").arg(tool.category, tool.description), list);
+            auto* row = new QListWidgetItem(QString("%1 · %2").arg(tool.category, tool.description), list);
             row->setData(Qt::UserRole, i);
         }
         auto* favoriteOnly = new QCheckBox("Favorites only", &browser);
@@ -951,8 +964,8 @@ private:
                 auto* item = list->item(i);
                 const auto& tool = tools[item->data(Qt::UserRole).toInt()];
                 const bool saved = favorites.contains(tool.id);
-                const auto description = QString("%1 Ã‚Â· %2").arg(tool.category, tool.description);
-                item->setText(saved ? QStringLiteral("Ã¢Ëœâ€¦ ") + description : description);
+                const auto description = QString("%1 · %2").arg(tool.category, tool.description);
+                item->setText(saved ? QStringLiteral("★ ") + description : description);
                 item->setHidden(!description.contains(search->text(), Qt::CaseInsensitive)
                     || (favoriteOnly->isChecked() && !saved));
             }
@@ -1045,7 +1058,7 @@ private:
         if (!accepted)
             return;
         const int row = int(choices.indexOf(item));
-        const QStringList operations{"Move earlier", "Move later", "Remove", "Edit keyframesÃ¢â‚¬Â¦"};
+        const QStringList operations{"Move earlier", "Move later", "Remove", "Edit keyframes…"};
         const auto operation = QInputDialog::getItem(this, "Effect stack", "Action", operations, 0, false, &accepted);
         if (!accepted)
             return;
@@ -1086,7 +1099,7 @@ private:
         connect(&scrub, &QTimer::timeout, this, [this] { requestPreview(false); });
         connect(&preview, &SequencePreview::rendering, this, [this] {
             if (!sourceMode)
-                previewTitle->setText("Rendering timeline previewÃ¢â‚¬Â¦");
+                previewTitle->setText("Rendering timeline preview…");
         });
         connect(&preview, &SequencePreview::unavailable, this, [this](const QString& reason) {
             playback = false;
@@ -1100,7 +1113,7 @@ private:
                     return;
                 proxyStart = start;
                 proxyDuration = duration;
-                previewTitle->setText("Timeline preview Ã‚Â· 480p");
+                previewTitle->setText("Timeline preview · 480p");
                 monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
                 updateControls();
             });
@@ -1171,7 +1184,7 @@ private:
         });
         connect(&updater, &Updater::progress, this, [this](qint64 bytes, qint64 total) {
             if (total > 0)
-                statusBar()->showMessage(QString("Downloading update Ã‚Â· %1%").arg(100 * bytes / total));
+                statusBar()->showMessage(QString("Downloading update · %1%").arg(100 * bytes / total));
         });
         connect(&updater, &Updater::failed, this, [this](const QString& message, bool interactive) {
             if (interactive)
@@ -1190,7 +1203,7 @@ private:
         connect(inspector, &ClipInspector::trackRequested, this, &Studio::trackMotion);
         connect(&tracking, &MotionTracking::finished, this, &Studio::applyMotion);
         connect(&tracking, &MotionTracking::progressChanged, this, [this](int percent) {
-            statusBar()->showMessage(QString("Tracking motion Ã‚Â· %1%").arg(percent));
+            statusBar()->showMessage(QString("Tracking motion · %1%").arg(percent));
         });
     }
 
@@ -1214,7 +1227,7 @@ private:
         stopPlayback();
         sourceMode = true;
         stillSource.clear();
-        previewTitle->setText("Source Ã‚Â· " + QFileInfo(path).fileName());
+        previewTitle->setText("Source · " + QFileInfo(path).fileName());
         previewedSource = path;
         previewedMedia = resolveCazyAsset(path, cazyStorageConfig());
         if (isStillImage(path)) {
@@ -1305,7 +1318,7 @@ private:
         kind->addItems({"Cross dissolve", "Slide from right", "Fade out / in"});
         const auto styles = libraryTransitions();
         for (const auto& style : styles)
-            kind->addItem("Library Ã‚Â· " + style);
+            kind->addItem("Library · " + style);
         auto* duration = new QSpinBox(&dialog);
         duration->setRange(100, int(qMin<qint64>(10'000, maxDuration)));
         duration->setValue(int(qMin<qint64>(500, maxDuration)));
@@ -1683,7 +1696,7 @@ private:
             form->addRow(label, box);
             return box;
         };
-        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 Ãƒâ€” 1920 (vertical)"}, 1);
+        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 × 1920 (vertical)"}, 1);
         auto* rate = options("Frames per second", {"24", "25", "30", "50", "60"}, 2);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
@@ -1719,7 +1732,7 @@ private:
         progress->setValue(0);
         progress->show();
         cancelExport->show();
-        statusBar()->showMessage("Exporting timelineÃ¢â‚¬Â¦");
+        statusBar()->showMessage("Exporting timeline…");
         exporter.start(project.clips, path, settings);
         updateControls();
     }
@@ -1778,7 +1791,7 @@ private:
     void updateTitle()
     {
         const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
-        setWindowTitle(name + "[*] Ã‚Â· " CAZY_EDITION " v" CAZY_DISPLAY_VERSION);
+        setWindowTitle(name + "[*] · " CAZY_EDITION " v" CAZY_DISPLAY_VERSION);
         setWindowModified(!history.isClean() || directorMessages != savedDirectorMessages);
     }
 
@@ -1874,6 +1887,7 @@ private:
     QAction* cancelStageAction = nullptr;
     QLabel* transferLabel = nullptr;
     QUndoStack history;
+    QualityLab* qualityLab = nullptr;
     DirectorChat* director = nullptr;
     QDockWidget* directorDock = nullptr;
     LocalEditPlanner* directorPlanner = nullptr;
@@ -1942,6 +1956,10 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
+    if (app.arguments().value(1) == "--quality-lab-test") {
+        QualityLab lab;
+        return app.arguments().size() == 4 && lab.verifyRender(app.arguments().at(2), app.arguments().at(3)) ? 0 : 6;
+    }
     if (app.arguments().contains("--copilot-smoke-test")) {
         Studio studio(false);
         return studio.verifyCopilotEdits() && studio.verifyDirectorChat() ? 0 : 4;

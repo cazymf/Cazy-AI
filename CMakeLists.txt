@@ -12,7 +12,7 @@ set(CAZY_MUSIC_SOURCES src/music_analysis.cpp tools/copilot/copilot.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES}
-  src/main.cpp src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  src/main.cpp src/quality_lab.cpp src/quality_lab.h tools/quality-lab/quality_lab.qrc src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
   src/creative_tools.cpp

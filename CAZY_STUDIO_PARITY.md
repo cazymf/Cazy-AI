@@ -1,0 +1,49 @@
+# Cazy Studio parity
+
+Reference is Cazy Studio v0.4.29, commit 86fef0e5b16dceaaeb82cdd15da2962006fd63d6. This inventory uses the released source files, repository tests and release history. Studio's release binaries, settings, projects, assets and git checkout are reference inputs.
+
+| Studio capability | Cazy AI state | Remaining migration or verification |
+| --- | --- | --- |
+| Quality Lab standalone source import, source resolution/FPS/audio probing, trim, sample and full render | Integrated in a native Qt workspace using the exact pinned Studio backend | Verify cancellation on long jobs and corrupt media recovery |
+| Clean, Smooth, Ultra and TikTok Master | Integrated from the original preset function | Verify every combination with optional addons |
+| Output sizes Source through 4K landscape and 4K vertical, Source/30/60/120/240 fps, fill/crop and fit/bars | Integrated in the standalone workspace | Editor project canvas and preview format are separate |
+| Exact denoise, Lanczos, sharpening, brightness/contrast/saturation controls and original encoder/mux settings | Integrated in the standalone workspace | Compare broader sources, codecs, and edge cases |
+| Temporal mix, adaptive smoothing, native Fluid Motion, optical-flow Fluid Motion, virtual shutter and scene-cut guard | Integrated using Studio filter code | Verify each mode in sustained real-world jobs |
+| CPU Optical Flow, RIFE AI interpolation, RIFE Fluid Motion, Real-ESRGAN Anime/General and AI sampling controls | Backend and controls available | RIFE/Real-ESRGAN require matching local executables and weights before testing |
+| RealBasicVSR and EGVSR restoration and companion runtimes | Backend and controls available | Verify complete local runtime, repository, model and audio alignment |
+| H.264 NVENC, x264, HEVC NVENC and AV1 NVENC choices and encoder probe | Integrated in Quality Lab | Verify each available codec and fallback independently |
+| A/B spatial images, progress, status, cancellation, saved recipes, import of Studio recipes | Integrated in Quality Lab | Studio ETA/rate, advanced engine preflight and overlay of the Editor Visual FX stack remain open |
+| Quality Lab last-used recipe, custom scratch, recent output and open exported file | Partial | Add explicit controls or equivalent workspace behavior. Current scratch is routed by the storage manager |
+| Source playback, import media library, standard project operations, seeking, playback and preview audio | Existing Cazy AI | Verify direct Studio project imports and preview performance options |
+| Video and audio tracks, drag placement, trim, cut, split, delete, ripple, layers, undo and redo | Existing Cazy AI with its own multitrack engine | Add Studio duplicate and linked/detached game audio workflows and compare dedicated track controls |
+| Source matching, timeline zoom, preview quality and FPS selection, direct timeline audio waveforms | Partial | Port Studio source-match policy, advanced preview controls and waveform rendering |
+| Speed, gain, pan, basic fades, track and master mix | Existing Cazy AI with per-clip and track controls | Port natural slow motion recipe, music segment controls, offsets and additional audio routing |
+| Photo and video canvas, portrait templates, fit/fill, blurred source background, brightness and foreground frame handles | Partial | Quality Lab supports portrait crop and bars. Port Studio project canvas, blurred background recipe and manual framing interaction |
+| Text/caption entry, clipboard and multiline text, direct select, drag and corner resize, visual monitor placements | Partial | Basic movable, scalable Cazy AI title clips exist. Add direct canvas editing and carry Studio text defaults |
+| Arabic text with RTL shaping and fallback rendering | Pending verification | Compare mixed Arabic, Latin, punctuation and numbers in preview and export |
+| Studio Visual FX stack, parameter UI, live preview, named profiles and imported .cube LUTs | Partial | Existing Cazy registry covers overlapping effects. Port Studio's remaining profiles, grading/filter recipes and LUT handling without replacing Cazy’s stack |
+| Vector Motion presets, dense optical flow, virtual shutter, scene protection and ghost guard | Partial | Reuse Studio vector motion path. The existing Cazy AI trail blur and standalone Fluid Motion cover different behavior |
+| Standard Editor, NVIDIA Fast, Ultra GPU writer, AI Anime/General, RIFE + Anime pipelines, TikTok optimization and track FX in export | Partial | Standalone Quality Lab is integrated. Studio timeline export recipes still require explicit migration into shared preview/export |
+| Editor templates with canvas, FX, captions, vector motion, project quality/pipeline and per-clip layouts | Pending | Implement editable import/apply and save/load for Cazy AI |
+| Studio project JSON, detached audio, track states, music segments, FX, legacy field defaults and relative asset paths | Pending | Import as a new Cazy AI project, preserving original Studio files |
+| Editor workspace persistence/reset, track header resizing/reordering, timeline shortcuts and preview sizing | Partial | Qt dock geometry is already saved. Port missing affordances independently |
+| AutoDirector queue, Genshin OCR, Abyss full-run segments, reference scans and scan cache | Pending | Keep tracked separately from the current VLM Director |
+| Highlight Finder, ranked clips, Creative Lab montage/shorts/thumbnail and music sync copy | Partial | Cazy AI has local beat analysis and manual editing. Port Studio analysis workflows separately |
+| Music Hunter search/import, shared music library, recent/random music and batch download | Pending | Review local media import separately from provider and download behavior |
+| Updater and release safeguards | Existing Cazy AI | Keep the release channel separate and verify parity before installing another experimental release |
+
+The native Studio comparison uses the same source trim, preset, original processing code and local FFmpeg build. Cazy AI's 450 GPU transition shaders, tool registry, keyframes and dual-drive paths remain part of its own editor. A tested Quality Lab path does not establish manual feature parity.
+
+## First comparison on supplied gameplay
+
+The standalone Qt Quality Lab and the released Studio engine processed the same 1.5-second 1440p gameplay excerpt on the RTX 4080 using the same installed FFmpeg 7.1 build. All five tested configurations produced identical decoded video-frame checksums, identical frame counts and identical file sizes. The reported encoder was H.264 NVENC throughout. Seconds are wall-clock values for this short run and include Python launch and output delivery on the Cazy AI side.
+
+| Recipe | Output | Frames | Bytes in each output | Studio / Cazy AI |
+| --- | --- | ---: | ---: | ---: |
+| Clean | 2560 × 1440 / 120 fps | 180 | 4,042,577 | 1.64 / 1.78 s |
+| Smooth | 2560 × 1440 / 120 fps | 180 | 4,071,977 | 1.51 / 1.82 s |
+| Ultra | 2560 × 1440 / 120 fps | 180 | 5,291,302 | 1.40 / 1.75 s |
+| TikTok Master | 1080 × 1920 / 60 fps | 90 | 1,865,545 | 0.90 / 1.25 s |
+| Native Fluid Motion with scene guard | 1080 × 1920 / 60 fps | 90 | 1,871,971 | 2.37 / 2.89 s |
+
+The actual Qt editor also rendered and delivered a separate 1080 × 1920, 60 fps H.264/AAC sample to the archive drive. NVIDIA encoder use was confirmed from output metadata. Peak GPU utilization was outside this measurement. The compatibility binary is reused locally because the app's bundled LGPL build omits the original Studio brightness/contrast filter and x264 encoder. Neither models nor test footage are stored in Git.
