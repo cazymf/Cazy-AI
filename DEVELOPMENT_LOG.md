@@ -239,3 +239,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The timeline draws source-aligned waveforms for audio clips and video clips with sound. On-demand decoding uses Studio's 2 kHz mono peak approach with up to 180 peaks. It streams samples, caches visible source ranges, and updates the timeline off the UI thread.
 - Windows Release and six CTest checks passed. The reference checked a timed silence and tone, seeking to the trim point and a media file with no audio.
 - Next, implement explicit gameplay-audio detach/relink, including legacy project link import, round-trip persistence and shared audio routing.
+
+## Optional Quality Lab model verification
+
+- Installed the original Windows RIFE ncnn Vulkan and Real-ESRGAN ncnn Vulkan distributions into the local managed dependency folder. The existing standalone Quality Lab worker found both packages. Cazy Studio was left intact. Model weights and executables stay local.
+- Real-ESRGAN Anime and General each processed eight gameplay frames and rendered 1920 × 1080 at 30 fps. RIFE v4.6 and the separate RIFE GPU Fluid Motion path each produced 480 × 270 at 60 fps from the same 30 fps excerpt. The worker reported actual Vulkan model use and NVENC delivery in these runs.
+- RealBasicVSR and EGVSR remain unverified. The latter requires the compatible video adapter contract in Studio's pinned engine. Next, continue timeline audio-link support and verify optional restoration environments independently.
