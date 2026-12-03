@@ -42,3 +42,7 @@ The next combined milestone is a longer editing workflow with linked audio and v
 ## Storage infrastructure
 
 The dual-drive layout, migration status and remaining resource-management work are tracked in [STORAGE_ARCHITECTURE.md](STORAGE_ARCHITECTURE.md). It supports the creative-engine roadmap without replacing it.
+
+## Experimental testing pause
+
+The verified private test build is documented in [EXPERIMENTAL_RELEASE.md](EXPERIMENTAL_RELEASE.md). Major feature development is paused for hands-on testing. Resume from the feedback and the existing FX catalog after the user requests further development.

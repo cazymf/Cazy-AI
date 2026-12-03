@@ -3,7 +3,8 @@ param(
     [string]$StagePath,
     [string]$ArchivePath,
     [string]$QtRootPath = $env:QT_ROOT_DIR,
-    [switch]$SkipExportTools
+    [switch]$SkipExportTools,
+    [string]$LicenseSourcePath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,7 +85,12 @@ $licenseFiles = @(
 )
 foreach ($license in $licenseFiles) {
     $destination = Join-Path $licenseDir $license.Name
-    Invoke-WebRequest -Uri $license.Url -OutFile $destination -UseBasicParsing
+    $existing = if ($LicenseSourcePath) { Join-Path $LicenseSourcePath $license.Name }
+    if ($existing -and (Test-Path -LiteralPath $existing -PathType Leaf)) {
+        Copy-Item -LiteralPath $existing -Destination $destination
+    } else {
+        Invoke-WebRequest -Uri $license.Url -OutFile $destination -UseBasicParsing
+    }
     if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $license.Hash) {
         throw "The license file does not match its pinned SHA-256: $($license.Name)"
     }

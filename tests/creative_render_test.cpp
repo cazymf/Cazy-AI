@@ -1,6 +1,8 @@
 #include "creative_tools.h"
 #include "edit_project.h"
 #include "local_edit_planner.h"
+#include "preview_monitor.h"
+#include "sequence_preview.h"
 #include "storage_paths.h"
 #include <QSettings>
 #include <QDir>
@@ -10,9 +12,13 @@
 #include <QEventLoop>
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QVideoSink>
+#include <QVideoFrame>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
+#include <functional>
 
 namespace {
 bool render(const QList<EditClip>& clips, const QString& path, ExportSettings settings)
@@ -57,6 +63,130 @@ double error(const QImage& a, const QImage& b)
         }
     return total / (3.0 * a.width() * a.height());
 }
+
+QJsonArray probeStreams(const QString& path)
+{
+    QProcess probe;
+    probe.start(VideoExport::ffprobeExecutable(),
+        {"-v", "error", "-show_streams", "-of", "json", path});
+    if (!probe.waitForFinished(15000) || probe.exitCode() != 0)
+        return {};
+    return QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams").toArray();
+}
+
+bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::function<void()>& start)
+{
+    QEventLoop loop;
+    auto* player = monitor.transport();
+    bool decoded = false;
+    QObject::connect(player->videoSink(), &QVideoSink::videoFrameChanged, &loop, [&](const QVideoFrame& frame) {
+        decoded |= frame.isValid() && frame.size() == expectedSize;
+        if (decoded && player->position() >= 250 && player->isPlaying())
+            loop.quit();
+    });
+    QObject::connect(player, &QMediaPlayer::positionChanged, &loop, [&](qint64 position) {
+        if (decoded && position >= 250 && player->isPlaying())
+            loop.quit();
+    });
+    QObject::connect(player, &QMediaPlayer::errorOccurred, &loop, &QEventLoop::quit);
+    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(0, &loop, start);
+    loop.exec();
+    const bool played = decoded && player->position() >= 250;
+    monitor.clear();
+    return played;
+}
+
+int verifyGameplay(const QString& source, const QTemporaryDir& output)
+{
+    const auto input = probeStreams(source);
+    if (input.isEmpty())
+        return 21;
+    const auto sourceVideo = input.at(0).toObject();
+    if (sourceVideo.value("width").toInt() != 2560 || sourceVideo.value("height").toInt() != 1440
+        || sourceVideo.value("avg_frame_rate").toString() != "60/1")
+        return 21;
+
+    PreviewMonitor monitor;
+    monitor.show();
+    if (!plays(monitor, {2560, 1440}, [&] { monitor.load(source, 0, 1, 0, ClipLook::Normal, true); }))
+        return 22;
+
+    EditProject project;
+    project.media = {source};
+    EditClip first;
+    first.path = source;
+    first.sourceDurationMs = 6000;
+    first.endMs = 2400;
+    first.speed = 1.25;
+    auto second = first;
+    second.startMs = 2000;
+    second.endMs = 5700;
+    second.speed = 1;
+    second.timelineStartMs = first.durationMs();
+    project.clips = {first, second};
+
+    QString message;
+    int selected = 0;
+    const QJsonArray actions{
+        QJsonObject{{"tool", "color.saturation"}, {"clipIndex", 0}, {"keyframes", QJsonArray{
+            QJsonObject{{"timeMs", 0}, {"value", 1.0}},
+            QJsonObject{{"timeMs", 1500}, {"value", 1.5}, {"easing", "smoothstep"}}}}},
+        QJsonObject{{"tool", "transition.library"}, {"clipIndex", 1}, {"parameters",
+            QJsonObject{{"style", "gpu.CrossWarp"}, {"durationMs", 400}}}}};
+    if (!applyCreativeBatch(project, selected, actions, message)) {
+        std::fprintf(stderr, "%s\n", qPrintable(message));
+        return 23;
+    }
+    EditProject reopened;
+    const auto saved = output.filePath("Gameplay Verification.cazyai");
+    if (!project.save(saved, message) || !EditProject::load(saved, reopened, message) || reopened != project)
+        return 24;
+
+    SequencePreview preview(cazyCacheDirectory());
+    const auto duration = reopened.clips.last().timelineEndMs();
+    QObject::connect(&preview, &SequencePreview::ready, &monitor,
+        [&](const QString& path, qint64 start, qint64, qint64 position, bool play) {
+            monitor.load(path, position - start, 1, 0, ClipLook::Normal, play);
+        });
+    QObject::connect(&preview, &SequencePreview::unavailable, &monitor,
+        [](const QString& reason) { std::fprintf(stderr, "%s\n", qPrintable(reason)); });
+    if (!plays(monitor, {854, 480}, [&] { preview.request(reopened.clips, duration, 1, 0, true, 1); }))
+        return 25;
+    preview.cancel();
+
+    ExportSettings settings;
+    settings.width = 1080;
+    settings.height = 1920;
+    settings.fps = 60;
+    const auto full = output.filePath("Gameplay Vertical 1080x1920 60fps.mp4");
+    if (!render(reopened.clips, full, settings))
+        return 26;
+    const auto streams = probeStreams(full);
+    if (streams.size() < 2)
+        return 27;
+    const auto video = streams.at(0).toObject();
+    const auto encoder = video.value("tags").toObject().value("encoder").toString();
+    const auto audio = streams.at(1).toObject();
+    if (video.value("width").toInt() != 1080 || video.value("height").toInt() != 1920
+        || video.value("avg_frame_rate").toString() != "60/1" || video.value("codec_name").toString() != "h264"
+        || audio.value("codec_name").toString() != "aac" || !encoder.contains("h264_nvenc")) {
+        std::fprintf(stderr, "Unexpected output details or no NVENC encoder tag (%s)\n", qPrintable(encoder));
+        return 27;
+    }
+
+    settings.rangeStartMs = 1700;
+    settings.rangeDurationMs = 250;
+    const auto subset = output.filePath("Vertical Preview Range.mp4");
+    if (!render(reopened.clips, subset, settings))
+        return 28;
+    const auto difference = error(frame(full, output.filePath("export sample.png"), "1.700"),
+        frame(subset, output.filePath("preview sample.png")));
+    std::printf("2560x1440 60 fps source and edited timeline played; 1080x1920 60 fps H.264/AAC export via %s\n",
+        qPrintable(encoder));
+    std::printf("Portrait preview range/export pixel mean difference: %.3f\n", difference);
+    return difference < 6.0 ? 0 : 29;
+}
 }
 
 int main(int argc, char** argv)
@@ -83,7 +213,12 @@ int main(int argc, char** argv)
         std::fprintf(stdout, "Test renders: %s\n", qPrintable(output.path()));
     }
     const auto path = [&](const QString& name) { return output.filePath(name); };
-    if (!output.isValid() || QProcess::execute(VideoExport::ffmpegExecutable(),
+    if (!output.isValid())
+        return 1;
+    const auto gameplayMode = app.arguments().indexOf("--gameplay-release");
+    if (gameplayMode >= 0)
+        return verifyGameplay(app.arguments().value(gameplayMode + 1), output);
+    if (QProcess::execute(VideoExport::ffmpegExecutable(),
         {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-c:v", "libopenh264", path("source.mp4")}) != 0)
         return 1;
 

@@ -18,7 +18,8 @@
 namespace {
 bool isDevelopmentPreview()
 {
-    return QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
+    return CAZY_EXPERIMENTAL
+        || QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
 }
 
 bool matchesInstaller(const QString& path, qint64 size, const QByteArray& checksum)
@@ -46,7 +47,8 @@ void Updater::error(const QString& message,bool interactive) {
 void Updater::check(bool interactive) {
     if (isDevelopmentPreview()) {
         if (interactive)
-            emit status("This development copy updates from the development branch.");
+            emit status(CAZY_EXPERIMENTAL ? "This experimental build is updated with its own local installer."
+                : "This development copy updates from the development branch.");
         return;
     }
     if(active) return;

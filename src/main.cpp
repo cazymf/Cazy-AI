@@ -1370,7 +1370,7 @@ private:
             form->addRow(label, box);
             return box;
         };
-        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)"}, 1);
+        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 × 1920 (vertical)"}, 1);
         auto* rate = options("Frames per second", {"24", "25", "30", "50", "60"}, 2);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
@@ -1383,8 +1383,13 @@ private:
         const int heights[] = {720, 1080, 1440, 2160};
         const int qualities[] = {16, 20, 27};
         ExportSettings settings;
-        settings.height = heights[size->currentIndex()];
-        settings.width = 16 * settings.height / 9;
+        if (size->currentIndex() == 4) {
+            settings.width = 1080;
+            settings.height = 1920;
+        } else {
+            settings.height = heights[size->currentIndex()];
+            settings.width = 16 * settings.height / 9;
+        }
         settings.fps = rate->currentText().toInt();
         settings.quality = qualities[quality->currentIndex()];
         settings.preferHardware = encoder->currentIndex() == 0;
@@ -1459,7 +1464,7 @@ private:
     void updateTitle()
     {
         const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
-        setWindowTitle(name + "[*] · Cazy AI v" CAZY_VERSION);
+        setWindowTitle(name + "[*] · " CAZY_EDITION " v" CAZY_DISPLAY_VERSION);
         setWindowModified(!history.isClean());
     }
 
@@ -1575,7 +1580,7 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--gpu-transition-worker")
         return runGlTransitionWorker(app.arguments().mid(2));
     app.setOrganizationName("CazyAI");
-    app.setApplicationName("CazyAI");
+    app.setApplicationName(CAZY_EXPERIMENTAL ? "CazyAIExperimental" : "CazyAI");
     if (app.arguments().value(1) == "--configure-storage") {
         if (app.arguments().size() != 4)
             return 2;
@@ -1585,7 +1590,7 @@ int main(int argc, char** argv)
         config.secondary = app.arguments().at(3);
         return saveCazyStorageConfig(config, error) ? 0 : 3;
     }
-    app.setApplicationVersion(CAZY_VERSION);
+    app.setApplicationVersion(CAZY_DISPLAY_VERSION);
     const bool smoke = app.arguments().contains("--smoke-test");
     if (smoke && !QSslSocket::supportsSsl())
         return 2;

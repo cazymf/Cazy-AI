@@ -1,3 +1,11 @@
 #pragma once
 #define CAZY_VERSION "@PROJECT_VERSION@"
 #define CAZY_RELEASE_REPO "@CAZY_RELEASE_REPO@"
+#cmakedefine01 CAZY_EXPERIMENTAL
+#if CAZY_EXPERIMENTAL
+#define CAZY_EDITION "Cazy AI Experimental"
+#define CAZY_DISPLAY_VERSION CAZY_VERSION "-experimental.1"
+#else
+#define CAZY_EDITION "Cazy AI"
+#define CAZY_DISPLAY_VERSION CAZY_VERSION
+#endif
