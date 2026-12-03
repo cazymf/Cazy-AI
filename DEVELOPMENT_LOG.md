@@ -119,3 +119,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The isolated worker now streams a raw RGBA sequence through one OpenFX filter instance, with the caller's dimensions and frame rate. The worker reads and writes in bounded frame buffers and executes the OpenFX begin, render and end actions for the sequence.
 - Windows OpenFX CTest passed a two-frame exact RGBA reference, invalid-length handling and output collision refusal. An independent channel-by-channel check matched the complete RGBA output of a 12-frame 1080p run on the NVMe workspace.
 - The next OpenFX milestone is to map plugin parameters and connect the isolated render step to preview and export under the same registry action. Arbitrary plugin loading and temporal frame requests are still open.
+
+## Hardware memory meter checkpoint
+
+- Storage and Resources now samples Windows physical RAM and NVIDIA VRAM while the dialog is open. It uses Windows system memory reporting and the existing NVIDIA driver utility, and displays system-wide values alongside Ollama per-model VRAM.
+- Windows Release and all four CTest checks passed. The live widget integration check verified RAM reporting, RTX 4080 VRAM, both managed disk stores and the dedicated local Ollama service.
+- Remaining infrastructure work includes usage-aware cache eviction, provider detection and download/resume, model scheduling, and a verified registered-installer cutover. Continue creative work with OpenFX parameter mapping and shared preview/export dispatch.

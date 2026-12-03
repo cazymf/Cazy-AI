@@ -3,6 +3,8 @@
 #include "storage_paths.h"
 #include "ollama_request.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
@@ -15,8 +17,13 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPushButton>
+#include <QProcess>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 QString modelSize(qint64 bytes)
@@ -24,6 +31,74 @@ QString modelSize(qint64 bytes)
     return bytes < 0 ? QStringLiteral("—")
         : QStringLiteral("%1 GiB").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 2);
 }
+
+#ifdef Q_OS_WIN
+QString systemDirectory()
+{
+    wchar_t path[MAX_PATH];
+    const auto length = GetSystemDirectoryW(path, MAX_PATH);
+    return length > 0 && length < MAX_PATH ? QString::fromWCharArray(path, length) : QString{};
+}
+
+void addHardwareUsage(QVBoxLayout* layout, QWidget* parent)
+{
+    auto* ram = new QLabel(parent);
+    auto* vram = new QLabel("NVIDIA VRAM usage unavailable", parent);
+    vram->setTextFormat(Qt::PlainText);
+    vram->setWordWrap(true);
+    layout->addWidget(ram);
+    layout->addWidget(vram);
+    const auto directory = systemDirectory();
+    const auto executable = QDir(directory).filePath("nvidia-smi.exe");
+    auto* process = new QProcess(parent);
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+    auto* watchdog = new QTimer(process);
+    watchdog->setSingleShot(true);
+    QObject::connect(watchdog, &QTimer::timeout, process, &QProcess::kill);
+    QObject::connect(process, &QProcess::errorOccurred, vram, [vram, watchdog] {
+        watchdog->stop();
+        vram->setText("NVIDIA VRAM usage unavailable");
+    });
+    QObject::connect(process, &QProcess::finished, vram, [process, vram, watchdog](int code, QProcess::ExitStatus exit) {
+        watchdog->stop();
+        const auto output = process->readAllStandardOutput();
+        QStringList devices;
+        if (code == 0 && exit == QProcess::NormalExit) {
+            for (const auto& line : output.split('\n')) {
+                auto fields = QString::fromLocal8Bit(line).split(',');
+                if (fields.size() < 3)
+                    continue;
+                bool usedOK = false;
+                bool totalOK = false;
+                const auto used = fields.takeLast().trimmed().toInt(&usedOK);
+                const auto total = fields.takeLast().trimmed().toInt(&totalOK);
+                if (usedOK && totalOK && total > 0 && used >= 0)
+                    devices.append(QString("%1 VRAM · %2 / %3 GiB").arg(fields.join(',').trimmed())
+                        .arg(used / 1024.0, 0, 'f', 1).arg(total / 1024.0, 0, 'f', 1));
+            }
+        }
+        vram->setText(devices.isEmpty() ? "NVIDIA VRAM usage unavailable" : devices.join('\n'));
+    });
+    const auto refresh = [ram, process, watchdog, directory, executable] {
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof(memory);
+        ram->setText(GlobalMemoryStatusEx(&memory)
+            ? QString("System RAM · %1 / %2")
+                .arg(modelSize(memory.ullTotalPhys - memory.ullAvailPhys), modelSize(memory.ullTotalPhys))
+            : "System RAM usage unavailable");
+        if (!directory.isEmpty() && QFileInfo(executable).isFile() && process->state() == QProcess::NotRunning) {
+            watchdog->start(3500);
+            process->start(executable, {"--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"});
+        }
+    };
+    auto* timer = new QTimer(parent);
+    QObject::connect(timer, &QTimer::timeout, parent, refresh);
+    timer->start(5000);
+    refresh();
+}
+#endif
 
 class ModelInventory final : public QWidget {
 public:
@@ -62,6 +137,9 @@ public:
         transfers->addStretch();
         layout->addLayout(transfers);
         layout->addWidget(transferStatus);
+#ifdef Q_OS_WIN
+        addHardwareUsage(layout, this);
+#endif
         connect(copy, &QPushButton::clicked, this, [this] { copyModel(); });
         connect(cancel, &QPushButton::clicked, this, [this] {
             if (copying)
