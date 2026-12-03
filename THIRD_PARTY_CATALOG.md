@@ -9,6 +9,8 @@
 | [FFmpeg multimedia runtime](https://github.com/FFmpeg/FFmpeg/tree/b08d7969c550a804a59511c7b83f2dd8cc0499b8) | 7.1, LGPLv2.1 or later | Existing Qt Multimedia playback libraries. |
 | [Visual C++ runtime](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files) | Visual Studio 2022 toolchain, Microsoft redistribution terms | Existing app-local runtime selected by CI. |
 | [Inno Setup](https://github.com/jrsoftware/issrc/tree/is-6_7_4) | 6.7.4, upstream Inno Setup license | Existing Windows installer compiler. |
+| [Ollama](https://github.com/ollama/ollama/blob/main/LICENSE) | 0.40.16 tested, MIT | Connects over loopback to the user's existing installation through the [structured chat API](https://docs.ollama.com/capabilities/structured-outputs). No runtime bundled. |
+| [Qwen2.5-Coder 7B Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct) | Local Ollama `qwen2.5-coder:7b`, upstream model card Apache 2.0 | Tested generating registered creative actions on the RTX 4080. No weights copied or distributed. |
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) for pinned build recipes, notices and corresponding source. The shipped filter list is narrower than the online manual. This checkpoint replaced unavailable `eq` with `lutyuv` and `hue`, and exercised the resulting stack on Windows. [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html)
 

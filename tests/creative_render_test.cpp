@@ -1,5 +1,6 @@
 #include "creative_tools.h"
 #include "edit_project.h"
+#include "local_edit_planner.h"
 #include "video_export.h"
 
 #include <QApplication>
@@ -69,6 +70,37 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    if (app.arguments().contains("--local-plan")) {
+        EditProject project;
+        project.clips = {base};
+        LocalEditPlanner planner;
+        QEventLoop loop;
+        bool success = false;
+        QString error;
+        QObject::connect(&planner, &LocalEditPlanner::planned, &loop, [&](const QJsonArray& actions, const QString& model) {
+            int selection = 0;
+            success = applyCreativeBatch(project, selection, actions, error)
+                && project.clips.first().creativeEffects.contains({"retro.grain", 12});
+            std::fprintf(stdout, "Planner model: %s\n", qPrintable(model));
+            loop.quit();
+        });
+        QObject::connect(&planner, &LocalEditPlanner::failed, &loop, [&](const QString& message) {
+            error = message;
+            loop.quit();
+        });
+        QTimer::singleShot(0, &loop, [&] {
+            planner.request(project, 0, "Apply only film grain to clip 0, strength 12. Use tool retro.grain.");
+        });
+        QTimer::singleShot(100000, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (!success)
+            std::fprintf(stderr, "Local planning failed: %s\n", qPrintable(error));
+        ExportSettings settings;
+        settings.width = 320;
+        settings.height = 180;
+        settings.preferHardware = false;
+        return success && render(project.clips, path("planned.mp4"), settings) ? 0 : 11;
+    }
     auto edited = base;
     QString detail;
     for (const auto& tool : creativeTools())

@@ -2,6 +2,7 @@
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "edit_commands.h"
+#include "local_edit_planner.h"
 #include "motion_tracking.h"
 #include "preview_monitor.h"
 #include "sequence_preview.h"
@@ -34,6 +35,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
@@ -276,6 +278,7 @@ private:
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
         });
         effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
+        effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
         auto* help = menuBar()->addMenu("&Help");
@@ -295,6 +298,54 @@ private:
             return;
         }
         commit("Apply creative actions", std::move(next), selection);
+    }
+
+    void planCreativeEdits()
+    {
+        if (project.clips.isEmpty()) {
+            statusBar()->showMessage("Add a timeline clip before planning edits.", 5000);
+            return;
+        }
+        bool accepted = false;
+        const auto prompt = QInputDialog::getMultiLineText(this, "Local edit planner", "Describe the edits to propose",
+            {}, &accepted);
+        if (!accepted || prompt.trimmed().isEmpty())
+            return;
+        QProgressDialog progressDialog("Waiting for the local model…", "Cancel", 0, 0, this);
+        progressDialog.setWindowTitle("Local edit planner");
+        progressDialog.setWindowModality(Qt::WindowModal);
+        LocalEditPlanner planner;
+        QJsonArray plan;
+        QString model;
+        QString error;
+        connect(&planner, &LocalEditPlanner::failed, &progressDialog, [&](const QString& message) {
+            error = message;
+            progressDialog.reject();
+        });
+        connect(&planner, &LocalEditPlanner::planned, &progressDialog, [&](const QJsonArray& actions, const QString& used) {
+            plan = actions;
+            model = used;
+            progressDialog.accept();
+        });
+        const auto snapshot = project;
+        const int selection = selected;
+        QTimer::singleShot(0, &progressDialog, [&] { planner.request(snapshot, selection, prompt); });
+        if (progressDialog.exec() != QDialog::Accepted) {
+            if (!error.isEmpty())
+                QMessageBox::warning(this, "Local edit planner", error);
+            return;
+        }
+        const auto edited = QInputDialog::getMultiLineText(this, "Review local edit plan",
+            "Plan from " + model + ". Choose OK to validate and apply the actions.",
+            QString::fromUtf8(QJsonDocument(plan).toJson()), &accepted);
+        if (!accepted)
+            return;
+        const auto doc = QJsonDocument::fromJson(edited.toUtf8());
+        if (project != snapshot || !doc.isArray()) {
+            QMessageBox::warning(this, "Local edit planner", "The project changed or the action list is invalid.");
+            return;
+        }
+        applyCreativeActions(doc.array());
     }
 
     void applyCreativeJson()

@@ -353,8 +353,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Upscaling and restoration | Not started |
 | Frame interpolation | Not started |
 | Automatic cinematic editing | Not started |
-| Natural-language editing commands | Not started |
-| AI-generated editing plans | Not started |
+| Natural-language editing commands (local model, registered tools, review before applying) | Tested |
+| AI-generated editing plans (timeline metadata only) | Tested |
 | AI review and refinement | Not started |
 
 ## AI-controllable tools
@@ -426,3 +426,5 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects → Copy tool manifest** for the current descriptors.
 
 Timeline tools `clip.move`, `clip.trim`, `clip.split`, `clip.remove`, and `effects.clear` are **Tested**. An optional `clipIndex` refers to the zero-based clip order immediately before each action. The complete batch either applies as one undo step or leaves the project unchanged.
+
+**Effects → Plan edits with local AI** connects to a running Ollama service on loopback port 11435 or 11434. It sends timeline metadata and the tool manifest, then offers the generated JSON for review and execution. The planner receives no media frames or source file paths.
