@@ -4,7 +4,7 @@ Updated December 3, 2026.
 
 ## Current checkpoint
 
-Development continues on `development`. Stable v0.3.0 was published from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4`. A v0.2.0-protocol updater check discovered, downloaded, and verified the release. The v0.3.1 storage fix is tested locally and awaits the Windows pull-request check. [GitHub release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0) [Passing release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47125056707)
+Development continues on `development`. Stable v0.3.0 was published from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4`. A v0.2.0-protocol updater check discovered, downloaded, and verified the release. The tested v0.3.1 patch is merged as `73dc8435072cc0eb29932d0a6a43467fd54b91cb`; its release workflow is running. [v0.3.0 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0) [v0.3.1 release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47126848297)
 
 ## Completed
 
@@ -31,7 +31,8 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 - Local MSVC Release compilation and startup passed. Windows integration tests covered import, trimming, splitting, transitions, undo and redo, project reopen, layered preview, and H.264/AAC export.
 - Renderer tests passed for CUDA composition and NVENC on an RTX 4080, software encoding, and multi-window export. Targeted tests covered fade continuity and preview handoff.
 - Isolated installer tests passed for fresh install, verification failure, damaged-tool repair, and upgrade into the existing directory with a clean environment.
-- v0.3.0 passed the GitHub release workflow. Local v0.3.1 MSVC Release compilation and both CTest checks, startup and relocated storage, passed. The development and pull-request Windows checks are tracked on GitHub.
+- v0.3.0 passed the GitHub release workflow. Local v0.3.1 MSVC Release compilation and both CTest checks, startup and relocated storage, passed.
+- The first development checkpoint and the v0.3.1 pull request both passed Windows CI. Both runs skipped the stable publishing job. [Development build](https://github.com/cazymf/Cazy-AI/actions/runs/47125956036) [Pull-request build](https://github.com/cazymf/Cazy-AI/actions/runs/47126251121)
 
 ## Known limitations
 
@@ -43,6 +44,5 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 
 ## Current tasks and exact next steps
 
-1. Wait for the v0.3.1 pull-request Windows check to pass. Verify that the check ran compilation, both CTest cases, and installer smoke tests and skipped stable publishing before merge.
-2. Merge into `main` only after verification. Confirm that the main workflow publishes v0.3.1, that it preserves v0.3.0, and that the updater can download and verify the new asset.
-3. Record the release outcome on `development`. Before the next editor milestone, fetch both branches, check the worktree against the latest checkpoint, and read [ROADMAP.md](ROADMAP.md).
+1. Monitor the v0.3.1 main workflow. Confirm that it publishes v0.3.1, preserves v0.3.0, and that the updater can download and verify the new asset to a cache on the install drive.
+2. Record the release outcome on `development`. Before the next editor milestone, fetch both branches, check the worktree against the latest checkpoint, and read [ROADMAP.md](ROADMAP.md).
