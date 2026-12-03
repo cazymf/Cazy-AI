@@ -5,8 +5,59 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStorageInfo>
+
+namespace {
+QString sourceCacheFolder(const CazyStorageConfig& config)
+{
+    return QDir(config.primary).filePath("Cache/ManagedAssets");
+}
+
+QString sourceIndexPath(const QString& folder, const QFileInfo& source)
+{
+    const auto id = QCryptographicHash::hash(source.canonicalFilePath().toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QDir(folder).filePath(QString::fromLatin1(id) + ".source.json");
+}
+
+QJsonObject sourceStamp(const QFileInfo& source)
+{
+    return {{"bytes", source.size()}, {"modified", source.lastModified().toMSecsSinceEpoch()}};
+}
+
+bool recordSource(const QString& folder, const QFileInfo& source, const QString& cached)
+{
+    auto record = sourceStamp(source);
+    record.insert("cached", QFileInfo(cached).fileName());
+    const auto bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
+    QSaveFile index(sourceIndexPath(folder, source));
+    return index.open(QIODevice::WriteOnly) && index.write(bytes) == bytes.size() && index.commit();
+}
+}
+
+QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config)
+{
+    const QFileInfo original(path);
+    if (config.primary.isEmpty() || !original.isFile() || original.isSymLink())
+        return path;
+    const auto folder = sourceCacheFolder(config);
+    QFile index(sourceIndexPath(folder, original));
+    if (!index.open(QIODevice::ReadOnly) || index.size() > 1024)
+        return path;
+    auto record = QJsonDocument::fromJson(index.readAll()).object();
+    const auto cachedName = record.take("cached").toString();
+    const auto hash = QFileInfo(cachedName).completeBaseName();
+    static const QRegularExpression validHash("^[0-9a-f]{64}$");
+    if (record != sourceStamp(original) || QFileInfo(cachedName).fileName() != cachedName
+        || !validHash.match(hash).hasMatch())
+        return path;
+    const QFileInfo cached(QDir(folder).filePath(cachedName));
+    return cached.isFile() && !cached.isSymLink() && cached.isReadable() && cached.size() == original.size()
+        ? cached.absoluteFilePath() : path;
+}
 
 CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config)
 {
@@ -19,12 +70,20 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
     if (!primary.device().isEmpty() && primary.device() == QStorageInfo(original.absolutePath()).device())
         return {original.absoluteFilePath(), {}, true};
 
-    QFile source(original.absoluteFilePath());
+    const auto originalStamp = sourceStamp(original);
+    const auto canonical = original.canonicalFilePath();
+    QFile source(canonical);
     QCryptographicHash digest(QCryptographicHash::Sha256);
     if (!source.open(QIODevice::ReadOnly) || !digest.addData(&source))
         return {{}, "Could not read the source file.", false};
     const auto expected = digest.result();
-    const auto folder = QDir(config.primary).filePath("Cache/ManagedAssets");
+    const auto sourceIsCurrent = [&] {
+        const QFileInfo now(path);
+        return now.canonicalFilePath() == canonical && sourceStamp(now) == originalStamp;
+    };
+    if (!sourceIsCurrent())
+        return {{}, "The source changed during staging.", false};
+    const auto folder = sourceCacheFolder(config);
     if (!QDir().mkpath(folder))
         return {{}, "Could not create the managed asset cache.", false};
     const auto suffix = original.suffix().left(16).toLower();
@@ -34,7 +93,8 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
     QFile existing(destination);
     if (existing.exists()) {
         QCryptographicHash check(QCryptographicHash::Sha256);
-        if (existing.open(QIODevice::ReadOnly) && check.addData(&existing) && check.result() == expected)
+        if (existing.open(QIODevice::ReadOnly) && check.addData(&existing) && check.result() == expected
+            && sourceIsCurrent() && recordSource(folder, original, destination))
             return {destination, {}, true};
         existing.close();
     }
@@ -52,9 +112,11 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
             return {{}, "The copy was interrupted. The original is still available.", false};
         copied.addData(block);
     }
-    if (copied.result() != expected || original.size() != source.size())
+    if (copied.result() != expected || !sourceIsCurrent())
         return {{}, "The source changed during staging.", false};
     if (!output.commit())
         return {{}, "Could not publish the verified cached file.", false};
+    if (!recordSource(folder, original, destination))
+        return {{}, "The copy was verified, but its source index could not be saved.", false};
     return {destination, {}, false};
 }

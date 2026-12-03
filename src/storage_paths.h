@@ -32,3 +32,4 @@ struct CazyResourceUsage {
 };
 
 QList<CazyResourceUsage> cazyResourceUsage(const CazyStorageConfig& config, const QString& application);
+QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config);

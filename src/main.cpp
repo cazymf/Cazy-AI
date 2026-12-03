@@ -822,8 +822,10 @@ private:
         sourceMode = true;
         stillSource.clear();
         previewTitle->setText("Source · " + QFileInfo(path).fileName());
+        previewedSource = path;
+        previewedMedia = resolveCazyAsset(path, cazyStorageConfig());
         if (isStillImage(path)) {
-            QImageReader reader(path);
+            QImageReader reader(previewedMedia);
             reader.setAutoTransform(true);
             const auto size = reader.size();
             if (qMax(size.width(), size.height()) > 1280)
@@ -837,7 +839,7 @@ private:
                 monitor->showStill(std::move(frame));
             }
         } else {
-            monitor->load(path, 0, 1, 1, ClipLook::Normal, false);
+            monitor->load(previewedMedia, 0, 1, 1, ClipLook::Normal, false);
         }
         updateControls();
     }
@@ -1260,7 +1262,7 @@ private:
         const bool stillReady = !source.isEmpty() && source == stillSource;
         const bool playableReady = !monitor->isLoading() && player->isSeekable() && player->duration() >= 40
             && player->duration() <= EditProject::maxMediaMs && (player->hasAudio() || player->hasVideo())
-            && player->source() == QUrl::fromLocalFile(source);
+            && source == previewedSource && player->source() == QUrl::fromLocalFile(previewedMedia);
         append->setEnabled(sourceMode && item && (stillReady || playableReady));
         cut->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
@@ -1440,6 +1442,8 @@ private:
     EditProject project;
     QString projectPath;
     QString stillSource;
+    QString previewedSource;
+    QString previewedMedia;
     QUndoStack history;
     bool persistent;
     bool sourceMode = false;

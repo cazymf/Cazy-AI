@@ -90,6 +90,12 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    if (qEnvironmentVariableIsSet("CAZY_TEST_STAGE_INPUT")) {
+        const auto config = cazyStorageConfig();
+        const auto staged = stageCazyAsset(base.path, config);
+        if (!staged.error.isEmpty() || staged.file == base.path || resolveCazyAsset(base.path, config) != staged.file)
+            return 17;
+    }
     if (app.arguments().contains("--local-plan")) {
         EditProject project;
         project.clips = {base};

@@ -340,6 +340,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
 
     const QFileInfo output(target);
     const auto canonicalTarget = output.canonicalFilePath();
+    const auto storage = cazyStorageConfig();
+    QHash<QString, QString> resolvedSources;
     qint64 sequenceEnd = 0;
     for (const auto& clip : input) {
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
@@ -349,15 +351,17 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
             emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
             return;
         }
+        if (!clip.isTitle() && !resolvedSources.contains(clip.path))
+            resolvedSources.insert(clip.path, resolveCazyAsset(clip.path, storage));
         const auto source = QFileInfo(clip.path).canonicalFilePath();
-        if (!clip.isTitle() && !canonicalTarget.isEmpty() && !source.isEmpty()
-            && QString::compare(canonicalTarget, source,
+        const auto cached = QFileInfo(resolvedSources.value(clip.path)).canonicalFilePath();
 #ifdef Q_OS_WIN
-                                Qt::CaseInsensitive
+        constexpr auto pathCase = Qt::CaseInsensitive;
 #else
-                                Qt::CaseSensitive
+        constexpr auto pathCase = Qt::CaseSensitive;
 #endif
-                                ) == 0) {
+        if (!clip.isTitle() && !canonicalTarget.isEmpty()
+            && (canonicalTarget.compare(source, pathCase) == 0 || canonicalTarget.compare(cached, pathCase) == 0)) {
             emit finished(false, tr("Choose a separate MP4 destination to preserve the original media."));
             return;
         }
@@ -380,7 +384,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
             continue;
         auto copy = clip;
         if (!clip.isTitle()) {
-            const QFileInfo source(clip.path);
+            const QFileInfo source(resolvedSources.value(clip.path, clip.path));
             if (!source.isFile() || !source.isReadable()) {
                 emit finished(false, tr("Could not read media: %1").arg(source.fileName()));
                 return;

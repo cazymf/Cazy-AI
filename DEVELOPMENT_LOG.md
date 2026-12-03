@@ -89,3 +89,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Storage and Resources measures application, model, creative asset, plugin, cache, project, archive, and development folder sizes on demand in the background. The usage scanner skips links and junctions and avoids counting the nested portable build twice.
 - Windows MSVC build and four CTest checks passed, including a folder usage fixture for the nested portable build and the optional reserve and cross-drive staging checks.
 - Next, route managed cached sources into preview and export while preserving original project references. Add automatic placement and eviction only after the renderer can tolerate a missing cache entry. For OpenFX, create a persistent frame worker and compare shared timeline output against the isolated fixture.
+
+## Cached render sources checkpoint
+
+- Source preview and shared timeline preview/export now resolve explicitly staged media through the centralized storage layer. A checksum-addressed cache and atomically saved source index use the original size and modification time to reject stale entries. Project files continue to store the original media path.
+- Windows build and four tests passed, including cached lookup and invalidation after modifying the original. With a source on the HDD and its cached copy and scratch on NVMe, the shared renderer passed three GPU transitions and a preview/export comparison. The cached copies used by the test were isolated from the user's projects.
+- Next, add configurable background staging for frequently accessed archive footage and track cache entry usage before adding eviction. Add cancellable transfer progress for large assets. OpenFX still needs a persistent worker and editor integration.

@@ -40,7 +40,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
-  src/edit_commands.cpp src/edit_project.cpp src/storage_paths.cpp src/video_export.cpp src/video_export.h
+  src/edit_commands.cpp src/edit_project.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h ${CAZY_GL_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
 target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL)

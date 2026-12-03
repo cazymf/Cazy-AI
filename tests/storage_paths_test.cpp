@@ -69,6 +69,11 @@ int main(int argc, char** argv)
         if (refused.error.isEmpty() || !first.error.isEmpty() || first.file == originalPath || first.reused
             || !second.reused || second.file != first.file || !QFile::exists(originalPath))
             return 7;
+        const CazyStorageConfig config{primary.path(), archive.path(), 0};
+        if (resolveCazyAsset(originalPath, config) != first.file)
+            return 11;
+        if (!writeFixture(originalPath, "edited source") || resolveCazyAsset(originalPath, config) != originalPath)
+            return 12;
     }
     return 0;
 }
