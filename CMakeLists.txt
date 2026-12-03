@@ -21,6 +21,7 @@ qt_add_executable(CazyAI WIN32
   src/sequence_preview.cpp src/sequence_preview.h
   src/storage_paths.cpp src/storage_assets.cpp src/storage_usage.cpp
   src/model_inventory.cpp src/model_inventory.h src/ollama_request.h
+  src/ollama_storage.cpp src/ollama_storage.h
   src/timeline_view.cpp src/timeline_view.h
   src/video_export.cpp src/video_export.h
   src/updater.cpp src/updater.h
@@ -32,7 +33,7 @@ if(MSVC)
 endif()
 enable_testing()
 add_test(NAME startup COMMAND CazyAI --smoke-test)
-add_executable(CazyAIStorageTest tests/storage_paths_test.cpp src/storage_paths.cpp src/storage_assets.cpp src/storage_usage.cpp)
+add_executable(CazyAIStorageTest tests/storage_paths_test.cpp src/storage_paths.cpp src/storage_assets.cpp src/storage_usage.cpp src/ollama_storage.cpp)
 target_include_directories(CazyAIStorageTest PRIVATE src)
 target_link_libraries(CazyAIStorageTest PRIVATE Qt6::Core)
 set_target_properties(CazyAIStorageTest PROPERTIES

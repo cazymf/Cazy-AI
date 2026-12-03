@@ -101,3 +101,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Adding an archive clip to the timeline or reopening a project queues eligible media for verified background staging. Storage settings expose the policy, minimum file size and reserve. The editor uses the original while staging and can cancel active and pending transfers from Settings.
 - The transfer worker reports progress during hashing and copying, checks cancellation between blocks, and serializes cache writes across app processes. The storage regression passed with cross-drive fixtures for policy opt-out, threshold enforcement, cancellation, reserve handling and verified reuse. All four Windows app tests passed.
 - Next, add usage-aware pruning and a configurable cap for managed copies, with active-media protection. Production model download and scheduling, installed-updater cutover and OpenFX preview/export integration remain open.
+
+## Offline model library checkpoint
+
+- Storage and Resources now shows Ollama models from managed primary and archive disk stores even when the archive has no running server. The Qt worker reads legacy Ollama manifests and checks each unique blob's presence and declared size. Search includes both disk and live-service rows.
+- All four Windows app tests passed, including malformed manifests, shared digests and incomplete blobs. A local Qt integration check loaded both managed drives and the live primary Ollama service, then exercised search and refresh.
+- Next, add verified model promotion and relocation using provider-supported paths and stream checksums. Add provider discovery beyond Ollama and resource scheduling. Offline listing currently covers the legacy store format used by the installed runtime, and does not hash model weights during refresh.

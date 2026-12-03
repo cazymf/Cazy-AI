@@ -1,7 +1,11 @@
 #include "model_inventory.h"
+#include "ollama_storage.h"
+#include "storage_paths.h"
 #include "ollama_request.h"
 
 #include <QHeaderView>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -36,7 +40,7 @@ public:
         controls->addWidget(refresh);
         layout->addLayout(controls);
         models = new QTreeWidget(this);
-        models->setHeaderLabels({"Model", "Service", "On disk", "State", "VRAM"});
+        models->setHeaderLabels({"Model", "Location", "On disk", "State", "VRAM"});
         models->setRootIsDecorated(false);
         models->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
         models->header()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -56,7 +60,21 @@ private:
         refresh->setEnabled(false);
         status->setText("Checking local Ollama services…");
         online = 0;
-        pending = cazyOllamaPorts().size();
+        pending = cazyOllamaPorts().size() + 1;
+        auto* disk = new QFutureWatcher<QList<CazyDiskModel>>(this);
+        connect(disk, &QFutureWatcher<QList<CazyDiskModel>>::finished, this, [this, disk] {
+            const auto entries = disk->result();
+            diskCount = entries.size();
+            for (const auto& model : entries) {
+                auto* row = new QTreeWidgetItem(models, {model.name, model.location,
+                    modelSize(model.bytes), model.status, QStringLiteral("—")});
+                row->setToolTip(0, model.manifest);
+            }
+            applySearch();
+            disk->deleteLater();
+            finished();
+        });
+        disk->setFuture(QtConcurrent::run(cazyDiskModels, cazyStorageConfig()));
         for (const int port : cazyOllamaPorts()) {
             requestModels(port, "tags", [this, port](const QJsonArray& installed, bool available) {
                 if (!available) {
@@ -117,8 +135,8 @@ private:
         if (--pending != 0)
             return;
         refresh->setEnabled(true);
-        status->setText(online ? QString("%1 model entries across %2 local Ollama services")
-            .arg(models->topLevelItemCount()).arg(online) : "No local Ollama service responded.");
+        status->setText(QString("%1 disk entries · %2 local Ollama services")
+            .arg(diskCount).arg(online));
     }
 
     QNetworkAccessManager network;
@@ -127,6 +145,7 @@ private:
     QTreeWidget* models = nullptr;
     QLabel* status = nullptr;
     qsizetype pending = 0;
+    qsizetype diskCount = 0;
     int online = 0;
 };
 }

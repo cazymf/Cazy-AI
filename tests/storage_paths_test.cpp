@@ -1,4 +1,5 @@
 #include "storage_paths.h"
+#include "ollama_storage.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -56,6 +57,26 @@ int main(int argc, char** argv)
     if (usageBytes("Application") != 6 || usageBytes("Source, builds and dependencies") != 11
         || usageBytes("Primary models") != 7 || usageBytes("Archived models") != -1)
         return 10;
+    const auto ollama = QDir(archive.filePath("ModelLibrary/Ollama"));
+    const auto tags = ollama.filePath("manifests/registry.ollama.ai/library/fixture");
+    const auto blobs = ollama.filePath("blobs");
+    const auto digest = QByteArray(64, 'a');
+    const QByteArray layer = "{\"digest\":\"sha256:" + digest + "\",\"size\":4}";
+    const QByteArray manifest = "{\"config\":" + layer + ",\"layers\":[" + layer + "]}";
+    if (!QDir().mkpath(tags) || !QDir().mkpath(blobs)
+        || !writeFixture(QDir(tags).filePath("present"), manifest)
+        || !writeFixture(QDir(tags).filePath("invalid"), "{}")
+        || !writeFixture(QDir(blobs).filePath("sha256-" + QString::fromLatin1(digest)), "blob"))
+        return 15;
+    const auto localModels = cazyDiskModels({primary.path(), archive.path()});
+    if (localModels.size() != 2 || localModels[0].name != "fixture:invalid"
+        || localModels[0].bytes != -1 || localModels[1].name != "fixture:present"
+        || localModels[1].location != "Archive disk" || localModels[1].bytes != 4
+        || localModels[1].status != "Files present")
+        return 16;
+    if (!writeFixture(QDir(blobs).filePath("sha256-" + QString::fromLatin1(digest)), "bad")
+        || cazyDiskModels({primary.path(), archive.path()}).at(1).status != "Missing or incomplete files")
+        return 17;
     const auto outside = qEnvironmentVariable("CAZY_TEST_SECONDARY");
     if (!outside.isEmpty()) {
         QTemporaryDir external(QDir(outside).filePath("storage-test-XXXXXX"));
