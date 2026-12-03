@@ -22,6 +22,7 @@ QJsonObject creativeManifest();
 bool validCreativeEffect(const CreativeEffect& effect);
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds = 0);
 double creativeValueAt(const CreativeEffect& effect, qint64 timeMs);
+QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance);
 bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error);
 bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& actions, QString& error);
 QJsonObject creativePreset(const EditClip& clip);

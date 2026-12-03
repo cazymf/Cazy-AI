@@ -91,14 +91,15 @@ void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& conte
 
 void LocalEditPlanner::generate(int port, const QString& model, const QByteArray& context, const QString& instruction)
 {
+    const QJsonObject easing{{"type", "string"}, {"enum", QJsonArray{"linear", "hold", "ease-in", "ease-out", "smoothstep"}}};
+    const QJsonObject keyProperties{{"timeMs", QJsonObject{{"type", "integer"}}},
+        {"value", QJsonObject{{"type", "number"}}}, {"easing", easing}};
+    const QJsonObject key{{"type", "object"}, {"required", QJsonArray{"timeMs", "value"}}, {"properties", keyProperties}};
+    const QJsonObject actionProperties{{"tool", QJsonObject{{"type", "string"}}},
+        {"clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}}}, {"parameters", QJsonObject{{"type", "object"}}},
+        {"keyframes", QJsonObject{{"type", "array"}, {"items", key}}}};
     const QJsonObject action{{"type", "object"}, {"required", QJsonArray{"tool", "clipIndex", "parameters"}},
-        {"properties", QJsonObject{{"tool", QJsonObject{{"type", "string"}}},
-            {"clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
-            {"parameters", QJsonObject{{"type", "object"}}},
-            {"keyframes", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"},
-                {"required", QJsonArray{"timeMs", "value"}},
-                {"properties", QJsonObject{{"timeMs", QJsonObject{{"type", "integer"}}},
-                    {"value", QJsonObject{{"type", "number"}}}}}}}}}}}};
+        {"properties", actionProperties}};
     const QJsonObject format{{"type", "object"}, {"required", QJsonArray{"actions"}},
         {"properties", QJsonObject{{"actions", QJsonObject{{"type", "array"}, {"items", action}, {"maxItems", 24}}}}}};
     const auto system = QStringLiteral("Plan edits using only the supplied registry. Return an actions array. "

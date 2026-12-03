@@ -129,7 +129,33 @@ bool applyTransition(EditProject& project, int& selection, int target, const QJs
 
 bool canAnimate(const QString& id)
 {
+    const auto* tool = findTool(id);
+    return tool && *tool->parameter && id != "retro.grain" && id != "color.lift" && id != "color.contrast";
+}
+
+bool expressionAnimation(const QString& id)
+{
     return id == "color.hue" || id == "color.saturation" || id == "color.vignette";
+}
+
+QStringList easingNames() { return {"linear", "hold", "ease-in", "ease-out", "smoothstep"}; }
+
+double ease(double p, const QString& mode)
+{
+    if (mode == "hold") return p >= 1 ? 1 : 0;
+    if (mode == "ease-in") return p * p;
+    if (mode == "ease-out") return p * (2 - p);
+    if (mode == "smoothstep") return p * p * (3 - 2 * p);
+    return p;
+}
+
+QString easedExpression(const QString& p, const QString& mode)
+{
+    if (mode == "hold") return QString("gte(%1,1)").arg(p);
+    if (mode == "ease-in") return QString("pow(%1,2)").arg(p);
+    if (mode == "ease-out") return QString("(1-pow(1-%1,2))").arg(p);
+    if (mode == "smoothstep") return QString("(pow(%1,2)*(3-2*%1))").arg(p);
+    return p;
 }
 
 enum class EditOperation { Move, Trim, Split, Remove, ClearEffects };
@@ -245,7 +271,8 @@ QJsonObject creativeManifest()
                 {"default", tool.defaultValue}, {"type", tool.integral ? "integer" : "number"}};
         tools.append(QJsonObject{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
             {"parameter", parameter}, {"input", "Video or still-image clip"}, {"output", "Ordered clip effect"},
-            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", canAnimate(tool.id)}, {"undo", true}});
+            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", canAnimate(tool.id)},
+            {"easing", canAnimate(tool.id) ? QJsonArray::fromStringList(easingNames()) : QJsonArray{}}, {"undo", true}});
     }
     for (const auto& tool : editingTools()) {
         QJsonArray parameters;
@@ -276,7 +303,8 @@ QJsonObject creativeManifest()
 bool validCreativeEffect(const CreativeEffect& effect)
 {
     const auto* tool = findTool(effect.id);
-    if (!tool || (!effect.keys.isEmpty() && !canAnimate(effect.id)) || effect.keys.size() > 128)
+    if (!tool || (!effect.keys.isEmpty() && !canAnimate(effect.id)) || effect.keys.size() > 128
+        || effect.keyOffsetMs < -EditProject::maxTimelineMs || effect.keyOffsetMs > EditProject::maxTimelineMs)
         return false;
     const auto validValue = [tool](double value) {
         return std::isfinite(value) && value >= tool->minimum && value <= tool->maximum
@@ -284,7 +312,8 @@ bool validCreativeEffect(const CreativeEffect& effect)
     };
     qint64 previous = -1;
     for (const auto& key : effect.keys) {
-        if (key.timeMs <= previous || key.timeMs > EditProject::maxTimelineMs || !validValue(key.value))
+        if (key.timeMs <= previous || key.timeMs > EditProject::maxTimelineMs || !validValue(key.value)
+            || !easingNames().contains(key.easing))
             return false;
         previous = key.timeMs;
     }
@@ -295,12 +324,14 @@ double creativeValueAt(const CreativeEffect& effect, qint64 timeMs)
 {
     if (effect.keys.isEmpty())
         return effect.value;
+    timeMs += effect.keyOffsetMs;
     auto left = effect.keys.first();
     for (const auto& right : effect.keys) {
         if (timeMs <= left.timeMs)
             return left.value;
         if (timeMs <= right.timeMs)
-            return std::lerp(left.value, right.value, double(timeMs - left.timeMs) / double(right.timeMs - left.timeMs));
+            return std::lerp(left.value, right.value,
+                ease(double(timeMs - left.timeMs) / double(right.timeMs - left.timeMs), right.easing));
         left = right;
     }
     return left.value;
@@ -314,19 +345,57 @@ QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
     const QString filter = QString::fromLatin1(tool.filter);
     if (!*tool.parameter)
         return filter;
-    if (!effect.keys.isEmpty()) {
+    if (!effect.keys.isEmpty() && expressionAnimation(effect.id)) {
         const auto number = [](double v) { return QString::number(v, 'f', 9); };
-        const QString time = QStringLiteral("(t+%1)").arg(number(offsetSeconds));
+        const QString time = QStringLiteral("(t+(%1))").arg(number(offsetSeconds + effect.keyOffsetMs / 1000.0));
         QString expr = number(effect.keys.first().value);
         for (int i = 1; i < effect.keys.size(); ++i) {
             const auto& a = effect.keys[i - 1];
             const auto& b = effect.keys[i];
-            expr += QStringLiteral("+(%1)*clip((%2-%3)/%4,0,1)")
-                .arg(number(b.value - a.value), time, number(a.timeMs / 1000.0), number((b.timeMs - a.timeMs) / 1000.0));
+            const auto phase = QStringLiteral("clip((%1-%2)/%3,0,1)")
+                .arg(time, number(a.timeMs / 1000.0), number((b.timeMs - a.timeMs) / 1000.0));
+            expr += QStringLiteral("+(%1)*(%2)").arg(number(b.value - a.value), easedExpression(phase, b.easing));
         }
         return filter.arg("'" + expr + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
     }
     return tool.integral ? filter.arg(qRound(effect.value)) : filter.arg(effect.value, 0, 'f', 6);
+}
+
+QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance)
+{
+    if (!validCreativeEffect(effect))
+        return {};
+    if (effect.keys.isEmpty() || expressionAnimation(effect.id))
+        return {creativeFilter(effect, firstFrame / double(fps))};
+    auto initial = effect;
+    initial.keys.clear();
+    initial.value = creativeValueAt(effect, qRound64(firstFrame * 1000.0 / fps));
+    const auto* tool = findTool(effect.id);
+    if (tool->integral)
+        initial.value = qRound(initial.value);
+    const auto filter = creativeFilter(initial);
+    const auto equal = filter.indexOf('=');
+    const auto name = filter.left(equal) + "@" + instance;
+    const auto entries = QString::fromLatin1(tool->filter).mid(equal + 1).split(':');
+    QString commands;
+    QString previous;
+    for (qint64 frame = 0; frame < frames; ++frame) {
+        const auto time = qRound64((firstFrame + frame) * 1000.0 / fps);
+        const auto value = creativeValueAt(effect, time);
+        const auto formatted = tool->integral ? QString::number(qRound(value)) : QString::number(value, 'f', 6);
+        if (formatted == previous)
+            continue;
+        previous = formatted;
+        QStringList updates;
+        for (const auto& entry : entries) {
+            const auto separator = entry.indexOf('=');
+            if (entry.mid(separator + 1).contains("%1"))
+                updates << name + " " + entry.left(separator) + " " + entry.mid(separator + 1).arg(formatted);
+        }
+        if (!updates.isEmpty())
+            commands += QString::number(qMax(0.0, (frame - .25) / fps), 'f', 9) + " " + updates.join(',') + ";";
+    }
+    return {"sendcmd=commands='" + commands + "'", name + filter.mid(equal)};
 }
 
 bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error)
@@ -352,8 +421,11 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
     }
     for (const auto& item : keys.toArray()) {
         const auto key = item.toObject();
-        effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN())});
+        effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN()),
+            key.value("easing").toString("linear")});
     }
+    if (!keys.toArray().isEmpty())
+        effect.keyOffsetMs = action.value("keyOffsetMs").toInteger();
     if (!validCreativeEffect(effect)) {
         error = "The effect parameter is out of range or has the wrong numeric type.";
         return false;
@@ -414,8 +486,10 @@ QJsonObject creativePreset(const EditClip& clip)
             auto action = actions.last().toObject();
             QJsonArray keys;
             for (const auto& key : effect.keys)
-                keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}});
+                keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}, {"easing", key.easing}});
             action.insert("keyframes", keys);
+            if (effect.keyOffsetMs)
+                action.insert("keyOffsetMs", effect.keyOffsetMs);
             actions[actions.size() - 1] = action;
         }
     }

@@ -65,20 +65,9 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
         keys.append({duration, transformAt(clip, offset + duration)});
         clip.keyframes = std::move(keys);
     }
-    for (auto& effect : clip.creativeEffects) {
-        if (effect.keys.isEmpty())
-            continue;
-        QList<CreativeEffect::Key> keys{{0, creativeValueAt(effect, offset)}};
-        for (const auto& key : effect.keys)
-            if (key.timeMs > offset && key.timeMs < offset + duration)
-                keys.append({key.timeMs - offset, key.value});
-        const auto end = creativeValueAt(effect, offset + duration);
-        if (end != keys.last().value)
-            keys.append({duration, end});
-        if (keys.size() > 1 && keys[0].value == keys[1].value)
-            keys.removeFirst();
-        effect.keys = std::move(keys);
-    }
+    for (auto& effect : clip.creativeEffects)
+        if (!effect.keys.isEmpty())
+            effect.keyOffsetMs = qBound(-EditProject::maxTimelineMs, effect.keyOffsetMs + offset, EditProject::maxTimelineMs);
     auto previous = clip;
     if (!clip.transitionStyle.isEmpty())
         clip.transitionOffsetMs = qBound(-EditProject::maxTimelineMs, clip.transitionOffsetMs + offset,

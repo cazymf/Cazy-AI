@@ -84,8 +84,10 @@ QJsonObject encodeClip(const EditClip& clip)
         if (!effect.keys.isEmpty()) {
             QJsonArray keys;
             for (const auto& key : effect.keys)
-                keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}});
+                keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}, {"easing", key.easing}});
             entry.insert("keys", keys);
+            if (effect.keyOffsetMs)
+                entry.insert("keyOffsetMs", effect.keyOffsetMs);
         }
         stack.append(entry);
     }
@@ -168,12 +170,14 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
                 const auto item = entry.toObject();
                 CreativeEffect effect{item.value("id").toString(), item.value("value").toDouble(qQNaN())};
                 const auto keys = item.value("keys");
+                effect.keyOffsetMs = item.value("keyOffsetMs").toInteger();
                 if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128))
                     effect.value = qQNaN();
                 else
                     for (const auto& point : keys.toArray()) {
                         const auto key = point.toObject();
-                        effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN())});
+                        effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN()),
+                            key.value("easing").toString("linear")});
                     }
                 clip.creativeEffects.append(std::move(effect));
             }

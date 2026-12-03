@@ -107,11 +107,11 @@ int main(int argc, char** argv)
     }
     auto edited = base;
     QString detail;
+    const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
     for (const auto& tool : creativeTools())
-        if (!executeCreativeAction(edited, QString(tool.id) == "color.hue" || QString(tool.id) == "color.saturation"
-            || QString(tool.id) == "color.vignette" ? QJsonObject{{"tool", tool.id},
+        if (!executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
-                    QJsonObject{{"timeMs", 900}, {"value", tool.maximum}}}}} : QJsonObject{{"tool", tool.id}}, detail))
+                    QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)

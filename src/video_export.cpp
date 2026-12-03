@@ -486,6 +486,16 @@ void VideoExport::boundGpuWindows()
     const auto frameBytes = qint64(settings.width) * settings.height * 4;
     const auto block = qMax<qint64>(1, (256 * 1024 * 1024) / frameBytes);
     for (const auto& layer : layers) {
+        for (const auto& effect : layer.clip.creativeEffects) {
+            if (effect.keys.size() < 2)
+                continue;
+            const auto origin = layer.firstFrame - layer.sourceFrame;
+            const auto first = qMax(layer.firstFrame, origin + frameAt(effect.keys.first().timeMs - effect.keyOffsetMs));
+            const auto end = qMin(layer.firstFrame + layer.frames,
+                origin + frameAt(effect.keys.last().timeMs - effect.keyOffsetMs));
+            for (auto cut = first + 600; cut < end; cut += 600)
+                cuts.append(cut);
+        }
         if (!layer.clip.transitionStyle.startsWith("gpu."))
             continue;
         const auto first = layer.firstFrame - layer.sourceFrame
@@ -638,15 +648,18 @@ void VideoExport::render()
                 const auto painted = label("fxpainted", i);
                 QStringList color{"format=yuv444p"};
                 QStringList mask{"alphaextract"};
+                qsizetype effectIndex = 0;
                 for (const auto& effect : clip.creativeEffects) {
-                    const auto filter = creativeFilter(effect, filterStart / double(settings.fps));
-                    if (filter.isEmpty()) {
+                    const auto stack = creativeRenderFilters(effect, settings.fps, filterStart,
+                        layer.frames + (blurTransform ? layer.prerollFrames : 0),
+                        QString("cazy%1_%2").arg(i).arg(effectIndex++));
+                    if (stack.isEmpty()) {
                         finish(false, tr("The clip contains an invalid creative effect."));
                         return;
                     }
-                    color << filter;
-                    if (filter == "hflip" || filter == "vflip")
-                        mask << filter;
+                    color += stack;
+                    if (stack.last() == "hflip" || stack.last() == "vflip")
+                        mask << stack.last();
                 }
                 color << "format=gbrp";
                 filters << "format=gbrap" << "split=2";

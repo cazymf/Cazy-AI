@@ -39,9 +39,11 @@ struct CreativeEffect {
     struct Key {
         qint64 timeMs;
         double value;
+        QString easing = "linear";
         bool operator==(const Key&) const = default;
     };
     QList<Key> keys;
+    qint64 keyOffsetMs = 0;
     bool operator==(const CreativeEffect&) const = default;
 };
 

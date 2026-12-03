@@ -230,7 +230,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Keyframes for all applicable parameters (transform, hue, saturation and vignette available) | In development |
+| Keyframes for all applicable parameters (transform and 16 effect parameters available) | In development |
 
 | Capability | Status |
 | --- | --- |
