@@ -105,6 +105,11 @@ for label, opts in [
         elapsed = time.monotonic() - start
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    if not any(event.get("elapsed") and event["event"] == "progress" for event in events):
+        raise RuntimeError(f"{label}: the worker did not report timed progress.")
+    if not events or events[-1]["event"] != "complete" or not events[-1].get("elapsed"):
+        raise RuntimeError(f"{label}: the worker did not report completion time.")
     first, second = decoded(left), decoded(right)
     if first != second or metrics(left) != metrics(right):
         raise RuntimeError(f"{label}: output differs from the pinned Studio processing.")

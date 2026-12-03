@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 
 import engine
 import quality_engine as quality
@@ -99,13 +100,23 @@ def main():
             quality._select_nvenc_ffmpeg = select_with_local_fallback
     with tempfile.TemporaryDirectory(prefix="cazy-lab-", dir=scratch) as working:
         intermediate = Path(working) / "quality.mp4"
+        estimate = engine.ExportTimeEstimate(time.monotonic())
+
+        def progress(percent, stage, done, total):
+            now = time.monotonic()
+            estimate.observe(now, percent)
+            elapsed, remaining, _ = estimate.read(now)
+            emit("progress", percent=min(99, percent), text=stage, done=done, total=total,
+                 elapsed=engine.export_clock(elapsed),
+                 remaining=engine.export_clock(remaining) if remaining is not None else None)
+
         quality.render_quality(str(source), str(intermediate), opts,
             status=lambda text: emit("status", text=text), cancel=cancelled,
             root=str(root), sample=request.get("sample", False),
-            progress=lambda percent, stage, *_: emit("progress", percent=min(99, percent), text=stage))
-        emit("status", text="Delivering the exportâ€¦")
+            progress=progress)
+        emit("delivery", text="Delivering the export...")
         publish(intermediate, target, cancelled)
-    emit("complete", output=str(target))
+    emit("complete", output=str(target), elapsed=engine.export_clock(time.monotonic() - estimate.started))
 
 
 if __name__ == "__main__":

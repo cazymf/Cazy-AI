@@ -5,7 +5,6 @@
 #include <QComboBox>
 #include <QDir>
 #include <QEventLoop>
-#include <QTimer>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -158,6 +157,13 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     progress = new QProgressBar(this);
     progress->setRange(0, 100);
     layout->addWidget(progress);
+    timing = new QLabel(this);
+    timing->setTextFormat(Qt::PlainText);
+    timing->hide();
+    layout->addWidget(timing);
+    timingExpiry.setSingleShot(true);
+    timingExpiry.setInterval(15000);
+    connect(&timingExpiry, &QTimer::timeout, timing, &QWidget::hide);
     cancel = new QPushButton("Cancel processing", this);
     cancel->setEnabled(false);
     layout->addWidget(cancel);
@@ -175,6 +181,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     connect(cancel, &QPushButton::clicked, this, [this] {
         worker.write("cancel\n");
         status->setText("Cancelling Quality Lab processing…");
+        timing->hide();
         cancel->setEnabled(false);
     });
     connect(&worker, &QProcess::readyReadStandardOutput, this, &QualityLab::readResults);
@@ -190,6 +197,9 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         const auto diagnostics = QString::fromUtf8(worker.readAllStandardError()).trimmed();
         if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
             status->setText(diagnostics.right(1500));
+        if (code != 0 || exit != QProcess::NormalExit)
+            timing->hide();
+        timingExpiry.stop();
         controls->setEnabled(true);
         cancel->setEnabled(false);
     });
@@ -260,7 +270,8 @@ bool QualityLab::verifyRender(const QString& input, const QString& output)
         return false;
     setSettings({{"duration", 1.5}});
     start("render", output);
-    return wait() && QFileInfo(output).size() > 1000 && progress->value() == 100;
+    return wait() && QFileInfo(output).size() > 1000 && progress->value() == 100
+        && timing->text().startsWith("Render time ");
 }
 
 bool QualityLab::isBusy() const
@@ -372,6 +383,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     controls->setEnabled(false);
     cancel->setEnabled(mode == "render");
     progress->setValue(0);
+    timing->hide();
     status->setText("Starting Quality Lab…");
     worker.setWorkingDirectory(workspace.path());
     worker.start(python, {"-B", workspace.filePath("quality_worker.py"), workspace.filePath("job.json")});
@@ -394,13 +406,31 @@ void QualityLab::handleResult(const QJsonObject& response)
         setSettings(response.value("settings").toObject());
         media->setText(QFileInfo(source).fileName() + " · " + response.value("info").toString());
         status->setText("Source analyzed.");
-    } else if (event == "progress" || event == "status" || event == "error") {
-        if (event == "progress")
-            progress->setValue(response.value("percent").toInt());
+    } else if (event == "progress") {
+        if (!cancel->isEnabled())
+            return;
+        progress->setValue(qRound(response.value("percent").toDouble()));
+        auto stage = response.value("text").toString();
+        if (response.value("done").isDouble() && response.value("total").isDouble())
+            stage += QString(" · %L1 / %L2 frames").arg(response.value("done").toInteger()).arg(response.value("total").toInteger());
+        status->setText(stage);
+        const auto elapsed = response.value("elapsed").toString();
+        const auto remaining = response.value("remaining").toString();
+        auto text = QString("Elapsed %1").arg(elapsed);
+        if (!remaining.isEmpty())
+            text += QString(" · About %1 remaining").arg(remaining);
+        timing->setText(text);
+        timing->show();
+        timingExpiry.start();
+    } else if (event == "status" || event == "error" || event == "delivery") {
         status->setText(response.value("text").toString());
+        if (event != "status")
+            timing->hide();
     } else if (event == "complete") {
         progress->setValue(100);
         status->setText("Quality Lab export complete · " + response.value("output").toString());
+        timing->setText(QString("Render time %1").arg(response.value("elapsed").toString()));
+        timing->show();
     } else if (event == "compare") {
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);

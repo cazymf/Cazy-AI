@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTimer>
 
 class QLabel;
 class QProgressBar;
@@ -33,6 +34,8 @@ private:
     QString source;
     QLabel* media = nullptr;
     QLabel* status = nullptr;
+    QLabel* timing = nullptr;
+    QTimer timingExpiry;
     QProgressBar* progress = nullptr;
     QPushButton* cancel = nullptr;
     QWidget* controls = nullptr;
