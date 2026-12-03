@@ -309,6 +309,17 @@ bool EditProject::save(const QString& path, QString& error) const
         {"format", "cazy-ai"}, {"schema", 4}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
         {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
     };
+    if (!directorHistory.isEmpty()) {
+        QJsonArray messages;
+        if (directorHistory.size() > DirectorMessage::maxHistory) {
+            error = "The Director history has too many entries.";
+            return false;
+        }
+        for (const auto& message : directorHistory)
+            messages.append(QJsonObject{{"role", message.role}, {"text", message.text},
+                {"attachments", QJsonArray::fromStringList(message.attachments)}});
+        object.insert("directorHistory", messages);
+    }
     QJsonObject volumes;
     for (auto volume = trackVolumes.cbegin(); volume != trackVolumes.cend(); ++volume) {
         if (volume.value() != 1.0)
@@ -386,6 +397,27 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             if (!clip.path.isEmpty() && !loaded.media.contains(clip.path))
                 loaded.media.append(clip.path);
             loaded.clips.append(std::move(clip));
+        }
+    }
+    if (object.contains("directorHistory")) {
+        const auto entries = object.value("directorHistory");
+        if (!entries.isArray() || entries.toArray().size() > DirectorMessage::maxHistory)
+            return false;
+        for (const auto& entry : entries.toArray()) {
+            const auto item = entry.toObject();
+            const auto role = item.value("role").toString();
+            const auto text = item.value("text").toString();
+            const auto files = item.value("attachments");
+            if ((role != "user" && role != "assistant") || text.isEmpty() || text.size() > DirectorMessage::maxText
+                || !files.isArray() || files.toArray().size() > DirectorMessage::maxAttachments)
+                return false;
+            DirectorMessage message{role, text};
+            for (const auto& attachment : files.toArray()) {
+                if (!attachment.isString() || attachment.toString().isEmpty() || attachment.toString().size() > 4096)
+                    return false;
+                message.attachments.append(attachment.toString());
+            }
+            loaded.directorHistory.append(std::move(message));
         }
     }
     project = std::move(loaded);

@@ -4,6 +4,7 @@
 #include "ollama_request.h"
 
 #include <QJsonDocument>
+#include <QFileInfo>
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QRegularExpression>
@@ -52,7 +53,12 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
     QJsonArray timeline;
     for (int index = 0; index < project.clips.size(); ++index) {
         const auto& clip = project.clips[index];
+        QJsonArray effects;
+        for (const auto& effect : clip.creativeEffects)
+            effects.append(effect.id);
         timeline.append(QJsonObject{{"clipIndex", index}, {"track", clip.track},
+            {"asset", clip.isTitle() ? clip.title.left(120) : QFileInfo(clip.path).fileName().left(120)},
+            {"effects", effects}, {"transition", clip.transitionStyle},
             {"timelineMs", clip.timelineStartMs}, {"durationMs", clip.durationMs()},
             {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()}});
     }
@@ -69,27 +75,44 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         nearbyBeats.append(*beat);
     if (!nearbyBeats.isEmpty())
         context.insert("detectedBeatTimesMs", nearbyBeats);
+    QJsonArray assets;
+    for (const auto& path : project.media.mid(0, 48))
+        assets.append(QFileInfo(path).fileName().left(120));
+    if (!assets.isEmpty())
+        context.insert("projectAssets", assets);
+    QJsonArray references;
+    for (const auto& path : editor.attachments)
+        references.append(QFileInfo(path).fileName().left(120));
+    if (!references.isEmpty())
+        context.insert("referenceFiles", references);
+    if (!editor.conversation.isEmpty())
+        context.insert("recentConversation", editor.conversation);
     const auto serialized = QJsonDocument(context).toJson(QJsonDocument::Compact);
     if (serialized.size() > 24'000) {
         emit failed("This timeline exceeds the current local planning context limit.");
         return;
     }
-    discover(cazyOllamaPorts(), serialized, instruction);
+    auto ports = cazyOllamaPorts();
+    if (editor.port != 0 && ports.contains(editor.port))
+        ports = {editor.port};
+    emit activity("Checking the local model…");
+    discover(ports, serialized, instruction, editor.model);
 }
 
-void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& context, const QString& instruction)
+void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& context, const QString& instruction, const QString& requestedModel)
 {
     if (ports.isEmpty()) {
-        emit failed("No local Ollama model was found on ports 11436, 11435, or 11434.");
+        emit failed(requestedModel.isEmpty() ? "No compatible local Ollama model was found."
+            : "The selected local model is unavailable.");
         return;
     }
     const int port = ports.first();
     auto* reply = network.get(cazyOllamaRequest(port, "tags", 2500));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, ports, port, context, instruction] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, ports, port, context, instruction, requestedModel] {
         const auto available = QJsonDocument::fromJson(reply->readAll()).object().value("models").toArray();
         const auto ok = reply->error() == QNetworkReply::NoError;
         reply->deleteLater();
-        const QString preferred = "qwen2.5-coder:7b";
+        const QString preferred = requestedModel.isEmpty() ? "qwen2.5-coder:7b" : requestedModel;
         QString model;
         constexpr qint64 limit = 12LL * 1024 * 1024 * 1024;
         qint64 smallest = limit;
@@ -105,16 +128,17 @@ void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& conte
                     model = name;
                     break;
                 }
-                if (size <= smallest) {
+                if (requestedModel.isEmpty() && size <= smallest) {
                     model = name;
                     smallest = size;
                 }
             }
         }
         if (model.isEmpty()) {
-            discover(ports.mid(1), context, instruction);
+            discover(ports.mid(1), context, instruction, requestedModel);
             return;
         }
+        emit activity("Analyzing timeline context with " + model + "…");
         generate(port, model, context, instruction);
     });
 }
@@ -139,7 +163,7 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
         "Use the selected clip by default. Use clipIndex for an explicit clip or targetTimelineMs with optional targetTrack. "
         "Resolve here to playheadMs and this section to selectedRange. Never invent a range, beat, frame, or offset. "
         "Use history.undo or history.redo alone, without a clip target. Use parameter names and units from the registry. "
-        "You can see timeline metadata only. Never claim to have inspected frames or audio.\n") + QString::fromUtf8(context);
+        "You can see metadata and detected beat timestamps only. Reference files are supplied as local names, not decoded media. Never claim to have inspected their frames or audio.\n") + QString::fromUtf8(context);
     const QJsonObject body{{"model", model}, {"stream", false}, {"format", format},
         {"options", QJsonObject{{"temperature", 0}, {"num_predict", 1500}, {"num_ctx", 8192}}},
         {"messages", QJsonArray{QJsonObject{{"role", "system"}, {"content", system}},

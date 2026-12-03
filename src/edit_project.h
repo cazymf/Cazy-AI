@@ -1,6 +1,7 @@
 #pragma once
 
 #include "edit_clip.h"
+#include "director_history.h"
 
 #include <QList>
 #include <QHash>
@@ -13,6 +14,7 @@ struct EditProject {
 
     QStringList media;
     QList<EditClip> clips;
+    QList<DirectorMessage> directorHistory;
     int videoTracks = 2;
     int audioTracks = 2;
     double masterVolume = 1.0;

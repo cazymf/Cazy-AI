@@ -2,6 +2,7 @@
 
 #include <QJsonArray>
 #include <QNetworkAccessManager>
+#include <QStringList>
 
 struct EditProject;
 
@@ -9,6 +10,10 @@ struct CopilotContext {
     qint64 playheadMs = 0;
     qint64 rangeStartMs = -1;
     qint64 rangeEndMs = -1;
+    QString model;
+    int port = 0;
+    QStringList attachments;
+    QJsonArray conversation;
 };
 
 QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext& context);
@@ -23,9 +28,10 @@ public:
 signals:
     void planned(const QJsonArray& actions, const QString& model);
     void failed(const QString& reason);
+    void activity(const QString& message);
 
 private:
-    void discover(const QList<int>& ports, const QByteArray& context, const QString& instruction);
+    void discover(const QList<int>& ports, const QByteArray& context, const QString& instruction, const QString& requestedModel);
     void generate(int port, const QString& model, const QByteArray& context, const QString& instruction);
     QNetworkAccessManager network;
 };
