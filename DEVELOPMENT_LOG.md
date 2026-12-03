@@ -113,3 +113,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Storage and Resources can copy a selected offline Ollama model from archive to primary or from primary to archive. The worker checks free space, hashes each blob, reuses only verified existing content and publishes the tag after verifying the blobs. Transfer progress is visible and cancellation preserves the source and any previously verified blobs.
 - The Windows build and four CTest checks passed, including model reserve refusal, successful transfer and reuse, and rejection of same-size corrupt data. The current portable development binary passed startup on the SSD.
 - Cache eviction and download/provider scheduling remain open. The next creative milestone is to reuse one OpenFX plugin instance for multiple editor frames, then connect the worker to the shared render graph.
+
+## OpenFX sequence host checkpoint
+
+- The isolated worker now streams a raw RGBA sequence through one OpenFX filter instance, with the caller's dimensions and frame rate. The worker reads and writes in bounded frame buffers and executes the OpenFX begin, render and end actions for the sequence.
+- Windows OpenFX CTest passed a two-frame exact RGBA reference, invalid-length handling and output collision refusal. An independent channel-by-channel check matched the complete RGBA output of a 12-frame 1080p run on the NVMe workspace.
+- The next OpenFX milestone is to map plugin parameters and connect the isolated render step to preview and export under the same registry action. Arbitrary plugin loading and temporal frame requests are still open.

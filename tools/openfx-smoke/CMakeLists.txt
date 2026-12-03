@@ -80,15 +80,24 @@ replace_sdk_text(clip_text "return kPalPixelAspect;" "return 1.0;")
 replace_sdk_text(clip_text "v.x2 = 768;" "v.x2 = frameInput.width;")
 replace_sdk_text(clip_text "v.y2 = 576;" "v.y2 = frameInput.height;")
 replace_sdk_text(clip_text "    if(_name == \"Output\") {" [=[
-    if (time != 0 || (_name != "Output" && _name != "Source"))
+    if (time != frameInput.current || (_name != "Output" && _name != "Source"))
       return nullptr;
     if(_name == "Output") {]=])
+
+replace_sdk_text(clip_text "return 25.0;" "return frameInput.rate;")
+replace_sdk_text(clip_text "return 25;" "return frameInput.rate;")
+replace_sdk_text(clip_text "endFrame = 25;" "endFrame = frameInput.count - 1;")
+replace_sdk_text(clip_text "unmappedEndFrame = 25;" "unmappedEndFrame = frameInput.count - 1;")
+replace_sdk_text(clip_text "new MyImage(*this, 0)" "new MyImage(*this, time)")
 
 file(READ "${examples}/hostDemoEffectInstance.cpp" effect_text)
 string(PREPEND effect_text "#include \"frame_input.h\"\n")
 replace_sdk_text(effect_text "xSize = 768;" "xSize = frameInput.width;")
 replace_sdk_text(effect_text "ySize = 576;" "ySize = frameInput.height;")
 replace_sdk_text(effect_text "return double(768)/double(720);" "return 1.0;")
+replace_sdk_text(effect_text "    return 25.0;\n  }\n\n  // get frame rate" "    return frameInput.count;\n  }\n\n  // get frame rate")
+replace_sdk_text(effect_text "return 25.0;" "return frameInput.rate;")
+replace_sdk_text(effect_text "t2 = 25;" "t2 = frameInput.count - 1;")
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hostDemoClipInstance.cpp" "${clip_text}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/hostDemoEffectInstance.cpp" "${effect_text}")

@@ -8,12 +8,14 @@
 #include "hostDemoEffectInstance.h"
 #include "hostDemoClipInstance.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 
 MyHost::FrameInput MyHost::frameInput;
@@ -26,17 +28,9 @@ int dimension(const wchar_t* arg)
     return end != arg && *end == L'\0' && value > 0 && value <= 8192 ? static_cast<int>(value) : 0;
 }
 
-bool readFrame(const std::filesystem::path& path, size_t pixelCount)
+bool readFrame(std::ifstream& input)
 {
-    static_assert(sizeof(OfxRGBAColourB) == 4);
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    const auto bytes = static_cast<std::streamsize>(pixelCount * sizeof(OfxRGBAColourB));
-    if (!input || input.tellg() != bytes)
-        return false;
-
     auto& frame = MyHost::frameInput;
-    frame.pixels.resize(pixelCount);
-    input.seekg(0);
     for (int y = frame.height - 1; y >= 0; --y) {
         const auto row = frame.pixels.data() + size_t(y) * frame.width;
         if (!input.read(reinterpret_cast<char*>(row), frame.width * sizeof(OfxRGBAColourB)))
@@ -45,25 +39,15 @@ bool readFrame(const std::filesystem::path& path, size_t pixelCount)
     return true;
 }
 
-bool writeFrame(const std::filesystem::path& path, const MyHost::MyImage& image)
+bool writeFrame(std::FILE* output, const MyHost::MyImage& image)
 {
     const auto& frame = MyHost::frameInput;
-    std::FILE* output = nullptr;
-    if (_wfopen_s(&output, path.c_str(), L"wbx") != 0)
-        return false;
-    bool written = true;
     for (int y = frame.height - 1; y >= 0; --y) {
         const auto* row = image.pixel(0, y);
-        if (!row || std::fwrite(row, sizeof(OfxRGBAColourB), frame.width, output) != size_t(frame.width)) {
-            written = false;
-            break;
-        }
+        if (!row || std::fwrite(row, sizeof(OfxRGBAColourB), frame.width, output) != size_t(frame.width))
+            return false;
     }
-    if (std::fclose(output) == 0 && written)
-        return true;
-    std::error_code ignored;
-    std::filesystem::remove(path, ignored);
-    return false;
+    return true;
 }
 
 bool accepted(OfxStatus status)
@@ -71,7 +55,7 @@ bool accepted(OfxStatus status)
     return status == kOfxStatOK || status == kOfxStatReplyDefault;
 }
 
-bool renderFixture(const std::filesystem::path& output)
+bool renderFixture(std::ifstream& input, std::FILE* output)
 {
     MyHost::Host host;
     OFX::Host::ImageEffect::PluginCache effects(host);
@@ -90,38 +74,74 @@ bool renderFixture(const std::filesystem::path& output)
     if (!instance || !accepted(instance->createInstanceAction()) || !instance->getClipPreferences())
         return false;
 
-    const auto& frame = MyHost::frameInput;
+    auto& frame = MyHost::frameInput;
     const OfxPointD scale{1, 1};
     const OfxRectI window{0, 0, frame.width, frame.height};
     const OfxRectD region{0, 0, double(frame.width), double(frame.height)};
-    std::map<OFX::Host::ImageEffect::ClipInstance*, OfxRectD> rois;
-    if (!accepted(instance->beginRenderAction(0, 0, 1, false, scale, true, false)))
+    auto* clip = dynamic_cast<MyHost::MyClipInstance*>(instance->getClip("Output"));
+    const auto last = frame.count - 1;
+    if (!clip || !accepted(instance->beginRenderAction(0, last, 1, false, scale, true, false)))
         return false;
 
-    const bool rendered = accepted(instance->getRegionOfInterestAction(0, scale, region, rois))
-        && instance->renderAction(0, kOfxImageFieldBoth, window, scale, true, false, false) == kOfxStatOK;
-    const bool ended = accepted(instance->endRenderAction(0, 0, 1, false, scale, true, false));
-    auto* clip = dynamic_cast<MyHost::MyClipInstance*>(instance->getClip("Output"));
-    const auto* image = clip ? clip->getOutputImage() : nullptr;
-    return rendered && ended && image && writeFrame(output, *image);
+    bool rendered = true;
+    for (int index = 0; index < frame.count; ++index) {
+        frame.current = index;
+        std::map<OFX::Host::ImageEffect::ClipInstance*, OfxRectD> rois;
+        if (!readFrame(input) || !accepted(instance->getRegionOfInterestAction(index, scale, region, rois))
+            || instance->renderAction(index, kOfxImageFieldBoth, window, scale, true, false, false) != kOfxStatOK) {
+            rendered = false;
+            break;
+        }
+        const auto* image = clip->getOutputImage();
+        if (!image || !writeFrame(output, *image)) {
+            rendered = false;
+            break;
+        }
+    }
+    const bool ended = accepted(instance->endRenderAction(0, last, 1, false, scale, true, false));
+    return rendered && ended;
 }
 }
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 5) {
-        std::cerr << "Usage: CazyOfxHostCheck WIDTH HEIGHT input.rgba output.rgba\n";
+    if (argc != 5 && argc != 6) {
+        std::cerr << "Usage: CazyOfxHostCheck WIDTH HEIGHT input.rgba output.rgba [FPS]\n";
         return 2;
     }
     auto& frame = MyHost::frameInput;
     frame.width = dimension(argv[1]);
     frame.height = dimension(argv[2]);
-    const auto count = size_t(frame.width) * frame.height;
-    if (count == 0 || count > 32U * 1024 * 1024 || !readFrame(argv[3], count)) {
+    const auto pixels = size_t(frame.width) * frame.height;
+    if (argc == 6) {
+        wchar_t* end = nullptr;
+        frame.rate = std::wcstod(argv[5], &end);
+        if (end == argv[5] || *end != L'\0' || !std::isfinite(frame.rate) || frame.rate < 1 || frame.rate > 120)
+            return 2;
+    }
+    static_assert(sizeof(OfxRGBAColourB) == 4);
+    std::ifstream input(std::filesystem::path(argv[3]), std::ios::binary | std::ios::ate);
+    const auto bytes = static_cast<std::streamoff>(input.tellg());
+    const auto frameBytes = static_cast<std::streamoff>(pixels * sizeof(OfxRGBAColourB));
+    if (pixels == 0 || pixels > 32U * 1024 * 1024 || bytes <= 0 || bytes % frameBytes != 0
+        || bytes / frameBytes > std::numeric_limits<int>::max()) {
         std::cerr << "Invalid dimensions or RGBA input length\n";
         return 2;
     }
-    if (!renderFixture(argv[4])) {
+    frame.count = static_cast<int>(bytes / frameBytes);
+    frame.pixels.resize(pixels);
+    input.seekg(0);
+
+    const std::filesystem::path destination(argv[4]);
+    std::FILE* output = nullptr;
+    if (_wfopen_s(&output, destination.c_str(), L"wbx") != 0) {
+        std::cerr << "Could not create a new output file\n";
+        return 1;
+    }
+    const bool rendered = renderFixture(input, output);
+    if (std::fclose(output) != 0 || !rendered) {
+        std::error_code ignored;
+        std::filesystem::remove(destination, ignored);
         std::cerr << "OpenFX fixture render or output write failed\n";
         return 1;
     }
