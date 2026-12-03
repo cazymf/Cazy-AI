@@ -1,16 +1,21 @@
-name: Build and publish Cazy AI Windows installer
+name: Cazy AI Windows build and release
 on:
   push:
+    branches: [main, development]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: cazy-ai-windows-release
+  group: cazy-ai-windows-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
+    name: Build and smoke test
     runs-on: windows-2022
+    outputs:
+      version: ${{ steps.compile.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
@@ -23,6 +28,7 @@ jobs:
         with:
           arch: x64
       - name: Configure, compile and test
+        id: compile
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -30,6 +36,7 @@ jobs:
           if ($cmake -notmatch 'project\(CazyAI VERSION (\d+\.\d+\.\d+)') { throw 'Missing version' }
           $version = $Matches[1]
           "CAZY_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCAZY_RELEASE_REPO=$env:GITHUB_REPOSITORY"
           if ($LASTEXITCODE) { throw 'Configure failed' }
           cmake --build build
@@ -123,10 +130,23 @@ jobs:
         with:
           name: CazyAI-Windows-Setup
           path: dist/*
+  publish:
+    name: Publish stable update
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CazyAI-Windows-Setup
+          path: dist
       - name: Publish new immutable version
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          CAZY_VERSION: ${{ needs.build.outputs.version }}
         run: |
           $tag="v$env:CAZY_VERSION"
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null

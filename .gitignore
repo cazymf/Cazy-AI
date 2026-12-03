@@ -3,3 +3,11 @@ stage/
 dist/
 .vs/
 *.user
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.cazyai
+*.gguf
+*.safetensors

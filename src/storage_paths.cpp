@@ -8,8 +8,8 @@ namespace {
 QString storageDirectory(const QString& name, QStandardPaths::StandardLocation fallback)
 {
     const QDir install(QCoreApplication::applicationDirPath());
-    const QDir parent(install.absoluteFilePath(".."));
-    if (install.dirName().compare("App", Qt::CaseInsensitive) == 0
+    QDir parent = install;
+    if (install.dirName().compare("App", Qt::CaseInsensitive) == 0 && parent.cdUp()
         && parent.dirName().compare("CazyAI", Qt::CaseInsensitive) == 0) {
         const auto local = parent.filePath(name);
         if (QDir().mkpath(local))

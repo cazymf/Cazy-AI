@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.3.0 LANGUAGES CXX)
+project(CazyAI VERSION 0.3.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -26,3 +26,10 @@ if(MSVC)
 endif()
 enable_testing()
 add_test(NAME startup COMMAND CazyAI --smoke-test)
+add_executable(CazyAIStorageTest tests/storage_paths_test.cpp src/storage_paths.cpp)
+target_include_directories(CazyAIStorageTest PRIVATE src)
+target_link_libraries(CazyAIStorageTest PRIVATE Qt6::Core)
+set_target_properties(CazyAIStorageTest PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/storage-test/CazyAI/App>"
+)
+add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
