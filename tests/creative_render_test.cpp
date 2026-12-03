@@ -279,6 +279,40 @@ int main(int argc, char** argv)
         if (!staged.error.isEmpty() || staged.file == base.path || resolveCazyAsset(base.path, config) != staged.file)
             return 17;
     }
+    if (app.arguments().contains("--all-effect-prompts")) {
+        int failures = 0;
+        for (const auto& tool : creativeTools()) {
+            EditProject project;
+            project.clips = {base};
+            LocalEditPlanner planner;
+            QEventLoop loop;
+            bool accepted = false;
+            QString detail;
+            QObject::connect(&planner, &LocalEditPlanner::planned, &loop, [&](const QJsonArray& actions, const QString&) {
+                int selection = 0;
+                accepted = applyCreativeBatch(project, selection, actions, detail)
+                    && project.clips.first().creativeEffects.size() == 1
+                    && project.clips.first().creativeEffects.first().id == tool.id
+                    && project.clips.first().creativeEffects.first().value == tool.defaultValue;
+                loop.quit();
+            });
+            QObject::connect(&planner, &LocalEditPlanner::failed, &loop, [&](const QString& error) {
+                detail = error;
+                loop.quit();
+            });
+            QTimer::singleShot(0, &loop, [&] {
+                const auto name = QByteArray(tool.id) == "color.vignette"
+                    ? QString("a cinematic vignette") : QString::fromUtf8(tool.description);
+                planner.request(project, 0, "Apply " + name + " to the selected clip. Use the default strength.");
+            });
+            QTimer::singleShot(30'000, &loop, &QEventLoop::quit);
+            loop.exec();
+            std::printf("%s %s %s\n", accepted ? "PASS" : "FAIL", tool.id, qPrintable(detail));
+            std::fflush(stdout);
+            failures += !accepted;
+        }
+        return failures == 0 ? 0 : 39;
+    }
     if (app.arguments().contains("--local-plan")) {
         EditProject project;
         project.clips = {base};
@@ -310,6 +344,26 @@ int main(int argc, char** argv)
         settings.preferHardware = false;
         return success && render(project.clips, path("planned.mp4"), settings) ? 0 : 11;
     }
+    EditProject correction;
+    correction.clips = {base};
+    for (const auto& tool : creativeTools()) {
+        QJsonArray plan{QJsonObject{{"tool", tool.id}}};
+        QString error;
+        if (!validateCopilotPlan(correction, 0, plan, error)
+            || (*tool.parameter && plan.first().toObject().value("parameters").toObject().value(tool.parameter).toDouble(-999)
+                != tool.defaultValue) || !correction.clips.first().creativeEffects.isEmpty())
+            return 40;
+    }
+    QString correctionError;
+    QJsonArray alias{QJsonObject{{"tool", "color.vignette"},
+        {"parameters", QJsonObject{{"intensity", 0.65}}}}};
+    if (!validateCopilotPlan(correction, 0, alias, correctionError)
+        || alias.first().toObject().value("parameters").toObject().value("radians").toDouble() != 0.65)
+        return 41;
+    QJsonArray bad{QJsonObject{{"tool", "color.vignette"}, {"parameters", QJsonObject{{"intensity", 9}}}}};
+    if (validateCopilotPlan(correction, 0, bad, correctionError))
+        return 42;
+
     auto edited = base;
     QString detail;
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
@@ -320,7 +374,7 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 14)
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 15)
         return 3;
     EditProject project;
     project.media = {base.path};

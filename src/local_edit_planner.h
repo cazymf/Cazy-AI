@@ -1,5 +1,6 @@
 #pragma once
 
+#include "edit_project.h"
 #include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QStringList>
@@ -32,6 +33,9 @@ signals:
 
 private:
     void discover(const QList<int>& ports, const QByteArray& context, const QString& instruction, const QString& requestedModel);
-    void generate(int port, const QString& model, const QByteArray& context, const QString& instruction);
+    void generate(int port, const QString& model, const QByteArray& context, const QString& instruction,
+        int retry = 0, const QString& feedback = {});
+    EditProject snapshot;
+    int snapshotSelection = -1;
     QNetworkAccessManager network;
 };

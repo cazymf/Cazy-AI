@@ -209,6 +209,48 @@ const QList<EditTool>& editingTools()
     return tools;
 }
 
+bool keepTimelineRanges(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
+{
+    const auto ranges = settings.value("ranges").toArray();
+    const auto& original = project.clips[target];
+    if (settings.size() != 1 || ranges.isEmpty() || ranges.size() > 64 || original.track < 0
+        || original.isTitle() || !original.transitionStyle.isEmpty()) {
+        error = "Keep between one and 64 detected ranges on one video clip without a library transition.";
+        return false;
+    }
+    const auto origin = original.timelineStartMs;
+    qint64 previous = origin;
+    qint64 cursor = origin;
+    QList<EditClip> retained;
+    for (const auto& item : ranges) {
+        const auto range = item.toObject();
+        const auto start = range.value("startMs").toInteger(-1);
+        const auto end = range.value("endMs").toInteger(-1);
+        if (range.size() != 2 || start < previous || end <= start || end > original.timelineEndMs()) {
+            error = "Detected ranges must be ordered, nonoverlapping, and inside the target clip.";
+            return false;
+        }
+        const auto in = original.startMs + qRound64((start - origin) * original.speed);
+        const auto out = end == original.timelineEndMs() ? original.endMs
+            : original.startMs + qRound64((end - origin) * original.speed);
+        if (out - in < 40) {
+            error = "A detected range is shorter than 40 source milliseconds.";
+            return false;
+        }
+        auto fragment = original;
+        trimClip(fragment, in, out, cursor);
+        cursor = fragment.timelineEndMs();
+        retained.append(std::move(fragment));
+        previous = end;
+    }
+    project.clips.removeAt(target);
+    for (int i = 0; i < retained.size(); ++i)
+        project.clips.insert(target + i, retained.at(i));
+    if (selection > target)
+        selection += int(retained.size()) - 1;
+    return true;
+}
+
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
     const QJsonObject& settings, QString& error)
 {
@@ -413,11 +455,130 @@ QJsonObject creativeManifest()
             QJsonObject{{"name", "style"}, {"type", "enum"}, {"choices", QJsonArray::fromStringList(libraryTransitions())}, {"required", true}},
             QJsonObject{{"name", "durationMs"}, {"type", "integer"}, {"minimum", 100}, {"maximum", 10000}, {"required", true}}}},
         {"input", "Two adjacent video clips"}, {"output", "Shared video and audio transition"}, {"undo", true}, {"keyframes", false}});
+    tools.append(QJsonObject{{"id", "clip.keepRanges"},
+        {"description", "Keep detected absolute timeline intervals, packing them inside the selected clip's own span"},
+        {"category", "Timeline"}, {"parameters", QJsonArray{QJsonObject{{"name", "ranges"}, {"type", "array"},
+            {"required", true}}}}, {"undo", true}, {"keyframes", false}});
     for (const auto& mode : {QString("undo"), QString("redo")})
         tools.append(QJsonObject{{"id", "history." + mode}, {"description", mode + " the last eligible editor change as a single action"},
             {"category", "History"}, {"parameters", QJsonArray{}}, {"undo", true}, {"keyframes", false}});
     return {{"version", 4}, {"target", "Optional zero-based clipIndex or targetTimelineMs with optional targetTrack. Use only one target type. Defaults to selection."},
         {"tools", tools}};
+}
+
+QJsonObject creativeActionSchema()
+{
+    const QJsonObject sourceTime{{"type", "integer"}, {"minimum", 0}, {"maximum", EditProject::maxTimelineMs}};
+    QJsonArray schemas;
+    for (const auto& item : creativeManifest().value("tools").toArray()) {
+        const auto tool = item.toObject();
+        const auto id = tool.value("id").toString();
+        QJsonObject properties{{"tool", QJsonObject{{"type", "string"}, {"const", id}}}};
+        QJsonArray required{"tool"};
+        if (tool.value("category").toString() != "History") {
+            properties.insert("clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}});
+            properties.insert("targetTimelineMs", sourceTime);
+            properties.insert("targetTrack", QJsonObject{{"type", "integer"}, {"minimum", -EditProject::maxTracks},
+                {"maximum", EditProject::maxTracks - 1}});
+            QJsonObject fields;
+            QJsonArray fieldRequired;
+            auto parameterDefinitions = tool.value("parameters").toArray();
+            const auto scalar = tool.value("parameter").toObject();
+            if (!scalar.isEmpty())
+                parameterDefinitions.append(scalar);
+            for (const auto& value : parameterDefinitions) {
+                auto definition = value.toObject();
+                const auto name = definition.take("name").toString();
+                if (definition.take("required").toBool())
+                    fieldRequired.append(name);
+                if (definition.value("type").toString() == "enum") {
+                    definition.insert("type", "string");
+                    definition.insert("enum", definition.take("choices"));
+                }
+                if (name == "ranges") {
+                    const QJsonObject range{{"type", "object"}, {"required", QJsonArray{"startMs", "endMs"}},
+                        {"properties", QJsonObject{{"startMs", sourceTime}, {"endMs", sourceTime}}},
+                        {"additionalProperties", false}};
+                    definition.insert("items", range);
+                    definition.insert("minItems", 1);
+                    definition.insert("maxItems", 64);
+                }
+                if (!name.isEmpty())
+                    fields.insert(name, definition);
+            }
+            const QJsonObject parameters{{"type", "object"}, {"properties", fields}, {"required", fieldRequired},
+                {"additionalProperties", false}};
+            properties.insert("parameters", parameters);
+            if (!fieldRequired.isEmpty())
+                required.append("parameters");
+            if (tool.value("keyframes").toBool()) {
+                auto value = scalar;
+                value.remove("name");
+                value.remove("default");
+                const QJsonObject keyProperties{{"timeMs", sourceTime}, {"value", value},
+                    {"easing", QJsonObject{{"type", "string"}, {"enum", tool.value("easing")}}}};
+                const QJsonObject key{{"type", "object"}, {"properties", keyProperties}, {"additionalProperties", false},
+                    {"required", QJsonArray{"timeMs", "value"}}};
+                properties.insert("keyframes", QJsonObject{{"type", "array"}, {"items", key}, {"maxItems", 128}});
+            }
+        }
+        schemas.append(QJsonObject{{"type", "object"}, {"properties", properties}, {"required", required},
+            {"additionalProperties", false}});
+    }
+    const QJsonObject plan{{"type", "array"}, {"items", QJsonObject{{"anyOf", schemas}}},
+        {"minItems", 1}, {"maxItems", 24}};
+    return {{"type", "object"}, {"properties", QJsonObject{{"actions", plan}}},
+        {"additionalProperties", false}, {"required", QJsonArray{"actions"}}};
+}
+
+bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& actions, QString& error)
+{
+    if (actions.isEmpty() || actions.size() > 24) {
+        error = "Return one to 24 supported actions.";
+        return false;
+    }
+    auto repaired = actions;
+    for (int index = 0; index < repaired.size(); ++index) {
+        if (!repaired[index].isObject()) {
+            error = QString("Action %1 is not an object.").arg(index + 1);
+            return false;
+        }
+        auto action = repaired[index].toObject();
+        const auto id = action.value("tool").toString();
+        if (id == "history.undo" || id == "history.redo") {
+            if (repaired.size() != 1 || action.size() != 1) {
+                error = "History actions must be sent alone without a clip target or parameters.";
+                return false;
+            }
+            error.clear();
+            return true;
+        }
+        const auto* effect = findTool(id);
+        if (effect && *effect->parameter) {
+            const auto raw = action.value("parameters");
+            auto parameters = raw.toObject();
+            const QString canonical = effect->parameter;
+            if (parameters.size() == 1 && !parameters.contains(canonical)) {
+                const auto provided = parameters.constBegin();
+                const auto name = provided.key().toLower();
+                const QStringList aliases{"intensity", "strength", "amount", "level"};
+                if (aliases.contains(name) && provided.value().isDouble()) {
+                    const auto value = provided.value();
+                    parameters = QJsonObject{{canonical, value}};
+                }
+            }
+            if (raw.isUndefined() || (raw.isObject() && parameters.isEmpty()))
+                parameters.insert(canonical, effect->defaultValue);
+            if (raw.isUndefined() || raw.isObject())
+                action.insert("parameters", parameters);
+        }
+        repaired.replace(index, action);
+    }
+    auto copy = project;
+    if (!applyCreativeBatch(copy, selection, repaired, error))
+        return false;
+    actions = std::move(repaired);
+    return true;
 }
 
 bool validCreativeEffect(const CreativeEffect& effect)
@@ -599,6 +760,7 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
         const auto& tools = editingTools();
         const auto tool = std::find_if(tools.cbegin(), tools.cend(), [&id](const auto& entry) { return entry.id == id; });
         const auto success = id == "transition.library" ? applyTransition(next, active, index, parameters.toObject(), error)
+            : id == "clip.keepRanges" ? keepTimelineRanges(next, active, index, parameters.toObject(), error)
             : tool == tools.cend()
             ? executeCreativeAction(next.clips[index], action, error)
             : editTimeline(next, active, index, *tool, parameters.toObject(), error);

@@ -19,6 +19,8 @@ struct CreativeTool {
 
 const QList<CreativeTool>& creativeTools();
 QJsonObject creativeManifest();
+QJsonObject creativeActionSchema();
+bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& actions, QString& error);
 bool validCreativeEffect(const CreativeEffect& effect);
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds = 0);
 double creativeValueAt(const CreativeEffect& effect, qint64 timeMs);

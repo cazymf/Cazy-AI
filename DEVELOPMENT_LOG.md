@@ -156,3 +156,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Follow-ups include recent dialogue plus selected clip, playhead, range, asset names, existing effects, transitions and detected beats. Direct editing commands and the music-analysis button use the same project operations as the prior copilot. Attachments remain local references.
 - Windows Release and five CTest checks passed. The editor test typed into the chat input, exercised Enter, made a real cut, undid it, and reopened saved conversation and attachment metadata. The installed local Ollama generated a real effect proposal that the app reviewed, applied and undid.
 - Next, validate plans before review and correct unsupported effect parameters. Add actual frame analysis for visual edits, beginning with a reference-guided keep-range workflow. Current attachment names alone do not let the text model see footage.
+
+## Action correction and visual-analysis checkpoint
+
+- The copilot now sends tool-specific parameter schemas, applies registered defaults, normalizes unambiguous numeric aliases, and validates the batch against a project copy before review. Invalid model output gets up to two repair requests. Natural-language default prompts passed for all 22 registered effects, including cinematic vignette and directional blur.
+- The local Qwen2.5-VL 7B model is present on the managed SSD Ollama endpoint. The frame-analysis worker and keep-ranges action are saved as work in progress. The Director does not yet invoke that worker. Validate it on the provided gameplay before claiming visual-edit completion.
+- Priority moved to Cazy Studio migration. Resume the unfinished vision wiring after the Quality Lab and manual parity milestones.

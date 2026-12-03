@@ -35,15 +35,32 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
             return {QJsonObject{{"tool", cut ? "clip.cutRange" : "clip.trimRange"}, {"parameters",
                 QJsonObject{{"startMs", context.rangeStartMs}, {"endMs", context.rangeEndMs}}}}};
     }
+    static const QRegularExpression basicEffect(
+        R"(^(?:add|apply) (?:an? |the )?(.+?)(?: (?:to|on) (?:the )?selected clip)?(?:[.] use (?:the )?default (?:strength|intensity))?$)");
+    const auto effectRequest = basicEffect.match(command);
+    if (effectRequest.hasMatch()) {
+        auto name = effectRequest.captured(1);
+        if (name == "cinematic vignette")
+            name = "vignette";
+        for (const auto& effect : creativeTools())
+            if (name == QString::fromUtf8(effect.description).toLower())
+                return {QJsonObject{{"tool", effect.id}}};
+    }
     return {};
 }
 
 void LocalEditPlanner::request(const EditProject& project, int selection, const QString& instruction,
     const CopilotContext& editor)
 {
-    const auto direct = directCopilotCommand(instruction, editor);
+    snapshot = project;
+    snapshotSelection = selection;
+    auto direct = directCopilotCommand(instruction, editor);
     if (!direct.isEmpty()) {
-        emit planned(direct, "Cazy AI");
+        QString error;
+        if (validateCopilotPlan(snapshot, snapshotSelection, direct, error))
+            emit planned(direct, "Cazy AI");
+        else
+            emit failed(error);
         return;
     }
     if (instruction.trimmed().isEmpty() || instruction.size() > 4000 || project.clips.isEmpty()) {
@@ -95,7 +112,7 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
     auto ports = cazyOllamaPorts();
     if (editor.port != 0 && ports.contains(editor.port))
         ports = {editor.port};
-    emit activity("Checking the local model…");
+    emit activity("Checking the local modelÃ¢â‚¬Â¦");
     discover(ports, serialized, instruction, editor.model);
 }
 
@@ -138,38 +155,30 @@ void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& conte
             discover(ports.mid(1), context, instruction, requestedModel);
             return;
         }
-        emit activity("Analyzing timeline context with " + model + "…");
+        emit activity("Analyzing timeline context with " + model + "Ã¢â‚¬Â¦");
         generate(port, model, context, instruction);
     });
 }
 
-void LocalEditPlanner::generate(int port, const QString& model, const QByteArray& context, const QString& instruction)
+void LocalEditPlanner::generate(int port, const QString& model, const QByteArray& context, const QString& instruction,
+    int retry, const QString& feedback)
 {
-    const QJsonObject easing{{"type", "string"}, {"enum", QJsonArray{"linear", "hold", "ease-in", "ease-out", "smoothstep"}}};
-    const QJsonObject keyProperties{{"timeMs", QJsonObject{{"type", "integer"}}},
-        {"value", QJsonObject{{"type", "number"}}}, {"easing", easing}};
-    const QJsonObject key{{"type", "object"}, {"required", QJsonArray{"timeMs", "value"}}, {"properties", keyProperties}};
-    const QJsonObject actionProperties{{"tool", QJsonObject{{"type", "string"}}},
-        {"clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}}}, {"parameters", QJsonObject{{"type", "object"}}},
-        {"targetTimelineMs", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
-        {"targetTrack", QJsonObject{{"type", "integer"}}},
-        {"keyframes", QJsonObject{{"type", "array"}, {"items", key}}}};
-    const QJsonObject action{{"type", "object"}, {"required", QJsonArray{"tool"}},
-        {"properties", actionProperties}};
-    const QJsonObject format{{"type", "object"}, {"required", QJsonArray{"actions"}},
-        {"properties", QJsonObject{{"actions", QJsonObject{{"type", "array"}, {"items", action}, {"maxItems", 24}}}}}};
+    static const auto format = creativeActionSchema();
     const auto system = QStringLiteral("Plan edits using only the supplied registry. Return an actions array. "
         "Use the current sequential clip indexes. Only perform requested edits. An empty array means no supported edit. "
         "Use the selected clip by default. Use clipIndex for an explicit clip or targetTimelineMs with optional targetTrack. "
         "Resolve here to playheadMs and this section to selectedRange. Never invent a range, beat, frame, or offset. "
         "Use history.undo or history.redo alone, without a clip target. Use parameter names and units from the registry. "
         "You can see metadata and detected beat timestamps only. Reference files are supplied as local names, not decoded media. Never claim to have inspected their frames or audio.\n") + QString::fromUtf8(context);
+    const auto requestText = feedback.isEmpty() ? instruction
+        : instruction + "\nThe previous proposal was rejected: " + feedback.left(2000)
+            + "\nReturn a corrected proposal. Use the registered default when no strength was requested.";
     const QJsonObject body{{"model", model}, {"stream", false}, {"format", format},
         {"options", QJsonObject{{"temperature", 0}, {"num_predict", 1500}, {"num_ctx", 8192}}},
         {"messages", QJsonArray{QJsonObject{{"role", "system"}, {"content", system}},
-            QJsonObject{{"role", "user"}, {"content", instruction}}}}};
+            QJsonObject{{"role", "user"}, {"content", requestText}}}}};
     auto* reply = network.post(cazyOllamaRequest(port, "chat", 90000), QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, model] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, model, port, context, instruction, retry] {
         const auto response = QJsonDocument::fromJson(reply->readAll()).object();
         const auto ok = reply->error() == QNetworkReply::NoError;
         const auto error = response.value("error").toString(reply->errorString());
@@ -179,11 +188,16 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
             return;
         }
         const auto content = response.value("message").toObject().value("content").toString();
-        const auto result = QJsonDocument::fromJson(content.toUtf8()).object().value("actions");
-        if (!result.isArray() || result.toArray().isEmpty() || result.toArray().size() > 24) {
-            emit failed("The local model returned no supported action plan.");
-            return;
+        auto actions = QJsonDocument::fromJson(content.toUtf8()).object().value("actions").toArray();
+        QString validationError;
+        if (validateCopilotPlan(snapshot, snapshotSelection, actions, validationError)) {
+            emit planned(actions, model);
+        } else if (retry < 2) {
+            emit activity(QString("Correcting the proposed edits (%1 of 2)â€¦").arg(retry + 1));
+            generate(port, model, context, instruction, retry + 1,
+                validationError + "\nPrevious response: " + content.left(1000));
+        } else {
+            emit failed("The Director could not validate the edit after correction. " + validationError);
         }
-        emit planned(result.toArray(), model);
     });
 }
