@@ -20,6 +20,7 @@ public:
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
+    void setEditRange(qint64 start, qint64 end);
 
 signals:
     void clipSelected(int index);
@@ -98,6 +99,8 @@ private:
     qint64 duration = 0;
     qint64 extendedEnd = 0;
     qint64 playheadMs = 0;
+    qint64 rangeStart = -1;
+    qint64 rangeEnd = -1;
     double requestedScale = 0.055;
     double maxOffset = 0;
     int selected = -1;

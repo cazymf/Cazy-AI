@@ -6,14 +6,40 @@
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QRegularExpression>
 
 LocalEditPlanner::LocalEditPlanner(QObject* parent) : QObject(parent)
 {
     network.setProxy(QNetworkProxy::NoProxy);
 }
 
-void LocalEditPlanner::request(const EditProject& project, int selection, const QString& instruction)
+QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext& context)
 {
+    static const QRegularExpression punctuation("[.!?]+$");
+    auto command = instruction.simplified().toLower().remove(punctuation);
+    if (command == "undo" || command == "undo that" || command == "undo that last change" || command == "undo last change")
+        return {QJsonObject{{"tool", "history.undo"}}};
+    if (command == "redo" || command == "redo that" || command == "redo that last change")
+        return {QJsonObject{{"tool", "history.redo"}}};
+    if (command == "cut here" || command == "split here" || command == "split at the playhead")
+        return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
+    if (context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs) {
+        const bool cut = command == "cut this section" || command == "delete selected region";
+        if (cut || command == "keep only this section" || command == "trim to selected region")
+            return {QJsonObject{{"tool", cut ? "clip.cutRange" : "clip.trimRange"}, {"parameters",
+                QJsonObject{{"startMs", context.rangeStartMs}, {"endMs", context.rangeEndMs}}}}};
+    }
+    return {};
+}
+
+void LocalEditPlanner::request(const EditProject& project, int selection, const QString& instruction,
+    const CopilotContext& editor)
+{
+    const auto direct = directCopilotCommand(instruction, editor);
+    if (!direct.isEmpty()) {
+        emit planned(direct, "Cazy AI");
+        return;
+    }
     if (instruction.trimmed().isEmpty() || instruction.size() > 4000 || project.clips.isEmpty()) {
         emit failed("Enter an instruction of up to 4,000 characters for a project with clips.");
         return;
@@ -25,9 +51,11 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
             {"timelineMs", clip.timelineStartMs}, {"durationMs", clip.durationMs()},
             {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()}});
     }
-    const QJsonObject context{{"selected", selection}, {"timeline", timeline},
+    QJsonObject context{{"selected", selection}, {"timeline", timeline}, {"playheadMs", editor.playheadMs},
         {"videoTracks", project.videoTracks}, {"audioTracks", project.audioTracks},
         {"registry", creativeManifest()}};
+    if (editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs)
+        context.insert("selectedRange", QJsonObject{{"startMs", editor.rangeStartMs}, {"endMs", editor.rangeEndMs}});
     const auto serialized = QJsonDocument(context).toJson(QJsonDocument::Compact);
     if (serialized.size() > 24'000) {
         emit failed("This timeline exceeds the current local planning context limit.");
@@ -86,14 +114,18 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
     const QJsonObject key{{"type", "object"}, {"required", QJsonArray{"timeMs", "value"}}, {"properties", keyProperties}};
     const QJsonObject actionProperties{{"tool", QJsonObject{{"type", "string"}}},
         {"clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}}}, {"parameters", QJsonObject{{"type", "object"}}},
+        {"targetTimelineMs", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
+        {"targetTrack", QJsonObject{{"type", "integer"}}},
         {"keyframes", QJsonObject{{"type", "array"}, {"items", key}}}};
-    const QJsonObject action{{"type", "object"}, {"required", QJsonArray{"tool", "clipIndex", "parameters"}},
+    const QJsonObject action{{"type", "object"}, {"required", QJsonArray{"tool"}},
         {"properties", actionProperties}};
     const QJsonObject format{{"type", "object"}, {"required", QJsonArray{"actions"}},
         {"properties", QJsonObject{{"actions", QJsonObject{{"type", "array"}, {"items", action}, {"maxItems", 24}}}}}};
     const auto system = QStringLiteral("Plan edits using only the supplied registry. Return an actions array. "
         "Use the current sequential clip indexes. Only perform requested edits. An empty array means no supported edit. "
-        "Each action needs tool, clipIndex and parameters. Use parameter names and units from the registry. "
+        "Use the selected clip by default. Use clipIndex for an explicit clip or targetTimelineMs with optional targetTrack. "
+        "Resolve here to playheadMs and this section to selectedRange. Never invent a range, beat, frame, or offset. "
+        "Use history.undo or history.redo alone, without a clip target. Use parameter names and units from the registry. "
         "You can see timeline metadata only. Never claim to have inspected frames or audio.\n") + QString::fromUtf8(context);
     const QJsonObject body{{"model", model}, {"stream", false}, {"format", format},
         {"options", QJsonObject{{"temperature", 0}, {"num_predict", 1500}, {"num_ctx", 8192}}},

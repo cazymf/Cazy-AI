@@ -116,6 +116,13 @@ void TimelineView::setClips(const QList<EditClip>& clips)
     rebuildRows();
 }
 
+void TimelineView::setEditRange(qint64 start, qint64 end)
+{
+    rangeStart = start;
+    rangeEnd = end;
+    viewport()->update();
+}
+
 void TimelineView::setPlayhead(qint64 sequenceMs)
 {
     playheadMs = std::clamp(sequenceMs, 0LL, std::max(EditProject::maxTimelineMs, duration));
@@ -462,6 +469,14 @@ void TimelineView::paintEvent(QPaintEvent*)
     }
     painter.restore();
 
+    if (rangeStart >= 0 && rangeEnd > rangeStart) {
+        const auto left = qMax<double>(gutterWidth, positionAt(rangeStart));
+        const auto right = qMin<double>(width, positionAt(rangeEnd));
+        if (right > left) {
+            painter.fillRect(QRectF(left, 0, right - left, rulerHeight), QColor("#53478a"));
+            painter.fillRect(QRectF(left, rulerHeight, right - left, height - rulerHeight), QColor(144, 120, 230, 38));
+        }
+    }
     const double marker = positionAt(playheadMs);
     if (marker >= gutterWidth && marker < width) {
         const int x = qRound(marker);

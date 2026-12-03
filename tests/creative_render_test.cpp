@@ -272,7 +272,7 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 6)
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 12)
         return 3;
     EditProject project;
     project.media = {base.path};
@@ -300,6 +300,25 @@ int main(int argc, char** argv)
         || batchProject.clips.size() != 1 || !batchProject.clips.first().creativeEffects.isEmpty()
         || batchProject.clips.first().track != 1 || batchProject.clips.first().timelineStartMs != 100 || selection != -1)
         return 10;
+    auto scoped = project;
+    auto separate = base;
+    separate.track = 1;
+    scoped.clips.append(separate);
+    int scopedSelection = 0;
+    const QJsonObject setBlur{{"tool", "clip.motionBlur"}, {"targetTimelineMs", 500}, {"targetTrack", 0},
+        {"parameters", QJsonObject{{"frames", 4}}}};
+    auto ambiguous = setBlur;
+    ambiguous.remove("targetTrack");
+    const auto originalScoped = scoped;
+    if (applyCreativeBatch(scoped, scopedSelection, {ambiguous}, detail) || scoped != originalScoped
+        || !applyCreativeBatch(scoped, scopedSelection, {setBlur}, detail)
+        || scoped.clips.first().motionBlurFrames != 4 || scoped.clips.last() != separate)
+        return 31;
+    const auto trimRange = directCopilotCommand("Keep only this section", {0, 200, 650});
+    if (!applyCreativeBatch(scoped, scopedSelection, trimRange, detail)
+        || scoped.clips.first().timelineStartMs != 200 || scoped.clips.first().startMs != 200
+        || scoped.clips.first().endMs != 650 || scoped.clips.last() != separate)
+        return 32;
     EditProject restored;
     if (!project.save(path("test.cazyai"), detail) || !EditProject::load(path("test.cazyai"), restored, detail)
         || restored != project)
@@ -325,6 +344,14 @@ int main(int argc, char** argv)
         if (!applyCreativeBatch(edit, selection, {command}, detail)) {
             std::fprintf(stderr, "%s: %s\n", qPrintable(style), qPrintable(detail));
             return 13;
+        }
+        if (style == "wipeleft") {
+            auto sped = edit;
+            if (!applyCreativeBatch(sped, selection,
+                    {QJsonObject{{"tool", "transition.duration"}, {"clipIndex", 1}, {"parameters", QJsonObject{{"durationMs", 250}}}}},
+                    detail) || sped.clips[1].transitionMs != 250 || sped.clips[1].timelineStartMs != 750
+                || !render(sped.clips, path("transition-shortened.mp4"), settings))
+                return 33;
         }
         const auto name = "transition-" + style;
         if (!render(edit.clips, path(name + ".mp4"), settings)) {

@@ -158,7 +158,8 @@ QString easedExpression(const QString& p, const QString& mode)
     return p;
 }
 
-enum class EditOperation { Move, Trim, Split, Remove, ClearEffects };
+enum class EditOperation { Move, Trim, TrimRange, Split, CutRange, Remove, ClearEffects,
+    MotionBlur, TransitionDuration };
 
 struct EditParameter {
     const char* name;
@@ -180,10 +181,20 @@ const QList<EditTool>& editingTools()
     static const QList<EditTool> tools{
         {"clip.move", "Move a clip to a timeline position and track", EditOperation::Move,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
-             {"track", -EditProject::maxTracks, EditProject::maxTracks - 1, QJsonValue::Undefined}}},
+             {"track", -EditProject::maxTracks, EditProject::maxTracks - 1, QJsonValue::Null}}},
         {"clip.trim", "Trim source in and out, preserving animation and fades", EditOperation::Trim,
             {{"inMs", 0, EditProject::maxMediaMs, QJsonValue::Undefined},
              {"outMs", 0, EditProject::maxMediaMs, QJsonValue::Undefined}}},
+        {"clip.trimRange", "Keep a range on the target clip using absolute timeline milliseconds", EditOperation::TrimRange,
+            {{"startMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+             {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.cutRange", "Remove a range from the target clip while keeping the rest at its original timeline position",
+            EditOperation::CutRange, {{"startMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+             {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
+            EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
+        {"transition.duration", "Change the duration of the clip's existing library transition",
+            EditOperation::TransitionDuration, {{"durationMs", 100, 10000, QJsonValue::Undefined}}},
         {"clip.split", "Split a clip at a timeline position", EditOperation::Split,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.remove", "Remove a clip, optionally closing the gap on its track", EditOperation::Remove,
@@ -216,7 +227,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     switch (tool.operation) {
     case EditOperation::Move: {
         const auto position = settings.value("timelineMs").toInteger();
-        const auto track = settings.value("track").toInt();
+        const auto track = settings.value("track").toInt(clip.track);
         if (!project.containsTrack(track) || (clip.isTitle() && track < 0)
             || position > EditProject::maxTimelineMs - clip.durationMs()) {
             error = "The clip cannot be placed on that track or at that position.";
@@ -238,6 +249,64 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         trimClip(clip, in, out, clip.timelineStartMs);
         break;
     }
+    case EditOperation::TrimRange:
+    case EditOperation::CutRange: {
+        const auto start = settings.value("startMs").toInteger();
+        const auto end = settings.value("endMs").toInteger();
+        const auto origin = clip.timelineStartMs;
+        if (start < origin || end <= start || end > clip.timelineEndMs()) {
+            error = "The timeline range must be inside the target clip.";
+            return false;
+        }
+        const auto in = clip.startMs + qRound64((start - origin) * clip.speed);
+        const auto out = end == clip.timelineEndMs() ? clip.endMs
+            : clip.startMs + qRound64((end - origin) * clip.speed);
+        if (out - in < 40) {
+            error = "The range must cover at least 40 source milliseconds.";
+            return false;
+        }
+        if (tool.operation == EditOperation::TrimRange) {
+            trimClip(clip, in, out, start);
+            break;
+        }
+        const bool keepLeft = start > origin;
+        const bool keepRight = end < clip.timelineEndMs();
+        if ((keepLeft && in - clip.startMs < 40) || (keepRight && clip.endMs - out < 40)) {
+            error = "A remaining fragment would be shorter than 40 source milliseconds.";
+            return false;
+        }
+        if (!keepLeft && !keepRight) {
+            removeClip(project, target, false);
+            if (selection >= target)
+                selection = selection == target ? -1 : selection - 1;
+        } else if (keepLeft && keepRight) {
+            auto right = clip;
+            trimClip(right, out, right.endMs, end);
+            trimClip(clip, clip.startMs, in, origin);
+            project.clips.insert(target + 1, std::move(right));
+            if (selection > target)
+                ++selection;
+        } else if (keepLeft) {
+            trimClip(clip, clip.startMs, in, origin);
+        } else {
+            trimClip(clip, out, clip.endMs, end);
+        }
+        break;
+    }
+    case EditOperation::MotionBlur:
+        if (clip.track < 0 || clip.isTitle()) {
+            error = "Choose a source-backed video clip for motion blur.";
+            return false;
+        }
+        clip.motionBlurFrames = settings.value("frames").toInt();
+        break;
+    case EditOperation::TransitionDuration:
+        if (clip.transitionStyle.isEmpty() || clip.transitionOffsetMs != 0) {
+            error = "Choose an incoming clip with an intact library transition.";
+            return false;
+        }
+        return applyTransition(project, selection, target, {{"style", clip.transitionStyle},
+            {"durationMs", settings.value("durationMs")}}, error);
     case EditOperation::Split:
         if (!splitClip(project, target, settings.value("timelineMs").toInteger())) {
             error = "Split inside the clip with at least 40 source milliseconds on either side.";
@@ -283,7 +352,7 @@ QJsonObject creativeManifest()
                 value.insert("minimum", definition.minimum);
                 value.insert("maximum", definition.maximum);
             }
-            if (!definition.fallback.isUndefined())
+            if (!definition.fallback.isUndefined() && !definition.fallback.isNull())
                 value.insert("default", definition.fallback);
             parameters.append(value);
         }
@@ -296,7 +365,10 @@ QJsonObject creativeManifest()
             QJsonObject{{"name", "style"}, {"type", "enum"}, {"choices", QJsonArray::fromStringList(libraryTransitions())}, {"required", true}},
             QJsonObject{{"name", "durationMs"}, {"type", "integer"}, {"minimum", 100}, {"maximum", 10000}, {"required", true}}}},
         {"input", "Two adjacent video clips"}, {"output", "Shared video and audio transition"}, {"undo", true}, {"keyframes", false}});
-    return {{"version", 3}, {"target", "Optional zero-based clipIndex, resolved in action order. Defaults to selection."},
+    for (const auto& mode : {QString("undo"), QString("redo")})
+        tools.append(QJsonObject{{"id", "history." + mode}, {"description", mode + " the last eligible editor change as a single action"},
+            {"category", "History"}, {"parameters", QJsonArray{}}, {"undo", true}, {"keyframes", false}});
+    return {{"version", 4}, {"target", "Optional zero-based clipIndex or targetTimelineMs with optional targetTrack. Use only one target type. Defaults to selection."},
         {"tools", tools}};
 }
 
@@ -446,7 +518,29 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
     for (int i = 0; i < actions.size(); ++i) {
         const auto action = actions[i].toObject();
         const auto target = action.value("clipIndex");
-        const int index = target.isUndefined() ? active : target.toInt(-1);
+        const auto time = action.value("targetTimelineMs");
+        const auto track = action.value("targetTrack");
+        int index = target.isUndefined() ? active : target.toInt(-1);
+        if (!time.isUndefined()) {
+            index = -1;
+            const auto at = time.toInteger(-1);
+            const auto lane = track.toInt(EditProject::maxTracks);
+            if (target.isUndefined() && at >= 0 && (track.isUndefined() || next.containsTrack(lane))) {
+                for (int candidate = 0; candidate < next.clips.size(); ++candidate) {
+                    const auto& clip = next.clips[candidate];
+                    if (clip.timelineStartMs > at || clip.timelineEndMs() <= at
+                        || (!track.isUndefined() && clip.track != lane))
+                        continue;
+                    if (index >= 0) {
+                        error = QString("Action %1 targets overlapping clips. Select a clip or specify its track.").arg(i + 1);
+                        return false;
+                    }
+                    index = candidate;
+                }
+            }
+        } else if (!track.isUndefined()) {
+            index = -1;
+        }
         const auto parameters = action.value("parameters");
         if (!actions[i].isObject() || index < 0 || index >= next.clips.size()
             || (!parameters.isUndefined() && !parameters.isObject())) {

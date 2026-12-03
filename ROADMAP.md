@@ -46,3 +46,7 @@ The dual-drive layout, migration status and remaining resource-management work a
 ## Experimental testing pause
 
 The verified private test build is documented in [EXPERIMENTAL_RELEASE.md](EXPERIMENTAL_RELEASE.md). Major feature development is paused for hands-on testing. Resume from the feedback and the existing FX catalog after the user requests further development.
+
+## Editing copilot priority
+
+Feature work resumed after the experimental checkpoint. Finish scoped, undoable natural-language edits first. Then connect source-audio analysis and editable beat markers to cuts, sync, transitions, and effect timing. Build smooth retiming and interpolation into the shared renderer before adding beat-aware speed commands. Integrate local transcription and editable timed lyrics, then expand typography controls and word and character animation. Continue to track full FX coverage and defer autonomous montage planning and refinement until these individual commands work reliably.

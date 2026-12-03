@@ -143,6 +143,31 @@ public:
 
     void startupCheck() { updater.check(false); }
 
+    bool verifyCopilotEdits()
+    {
+        EditProject fixture;
+        EditClip foreground;
+        foreground.title = "Copilot test";
+        foreground.endMs = 4000;
+        auto overlay = foreground;
+        overlay.title = "Keep this layer";
+        overlay.track = 1;
+        fixture.clips = {foreground, overlay};
+        open(fixture, {});
+        selected = 0;
+        if (!executeDirectCopilot("Cut here", {1000}) || project.clips.size() != 3
+            || project.clips[0].durationMs() != 1000 || project.clips.last() != overlay)
+            return false;
+        if (!executeDirectCopilot("Undo that last change", {}) || project != fixture
+            || !executeDirectCopilot("Redo", {}) || project.clips.size() != 3
+            || !executeDirectCopilot("Undo", {}) || project != fixture)
+            return false;
+        if (!executeDirectCopilot("Cut this section", {1600, 1000, 1600}) || project.clips.size() != 3
+            || project.clips[1].timelineStartMs != 1600 || project.clips.last() != overlay)
+            return false;
+        return executeDirectCopilot("Undo", {}) && project == fixture;
+    }
+
 protected:
     void closeEvent(QCloseEvent* event) override
     {
@@ -499,6 +524,26 @@ private:
         edit->addAction(redo);
         edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
+        auto* copilot = menuBar()->addMenu("&Copilot");
+        copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
+        copilot->addAction("Set range start at playhead", this, [this] {
+            copilotContext.rangeStartMs = playhead;
+            if (copilotContext.rangeEndMs <= playhead)
+                copilotContext.rangeEndMs = -1;
+            showCopilotRange();
+        });
+        copilot->addAction("Set range end at playhead", this, [this] {
+            if (copilotContext.rangeStartMs >= 0 && playhead > copilotContext.rangeStartMs) {
+                copilotContext.rangeEndMs = playhead;
+                showCopilotRange();
+            } else {
+                statusBar()->showMessage("Set a range start before the end.", 5000);
+            }
+        });
+        copilot->addAction("Clear edit range", this, [this] {
+            copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
+            showCopilotRange();
+        });
         auto* effects = menuBar()->addMenu("&Effects");
         effects->addAction("Browse effects…", this, &Studio::browseEffects);
         effects->addAction("Apply JSON actions…", this, &Studio::applyCreativeJson);
@@ -531,8 +576,32 @@ private:
         });
     }
 
+    void showCopilotRange()
+    {
+        timeline->setEditRange(copilotContext.rangeStartMs, copilotContext.rangeEndMs);
+        if (copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs)
+            statusBar()->showMessage("Edit range " + timeText(copilotContext.rangeStartMs)
+                + " to " + timeText(copilotContext.rangeEndMs), 6000);
+    }
+
     void applyCreativeActions(const QJsonArray& actions)
     {
+        const auto first = actions.isEmpty() ? QJsonObject{} : actions.first().toObject();
+        const auto tool = first.value("tool").toString();
+        if (actions.size() == 1 && (tool == "history.undo" || tool == "history.redo")
+            && (first.size() == 1 || (first.size() == 2 && first.value("parameters").isObject()
+                && first.value("parameters").toObject().isEmpty()))) {
+            if (tool == "history.undo" && history.canUndo()) {
+                history.undo();
+                statusBar()->showMessage("Undid the last change.", 5000);
+            } else if (tool == "history.redo" && history.canRedo()) {
+                history.redo();
+                statusBar()->showMessage("Redid the last change.", 5000);
+            } else {
+                statusBar()->showMessage("No eligible history change.", 5000);
+            }
+            return;
+        }
         auto next = project;
         auto selection = selected;
         QString error;
@@ -543,16 +612,30 @@ private:
         commit("Apply creative actions", std::move(next), selection);
     }
 
+    bool executeDirectCopilot(const QString& prompt, const CopilotContext& editor)
+    {
+        const auto actions = directCopilotCommand(prompt, editor);
+        if (actions.isEmpty())
+            return false;
+        applyCreativeActions(actions);
+        return true;
+    }
+
     void planCreativeEdits()
     {
-        if (project.clips.isEmpty()) {
-            statusBar()->showMessage("Add a timeline clip before planning edits.", 5000);
-            return;
-        }
         bool accepted = false;
-        const auto prompt = QInputDialog::getMultiLineText(this, "Local edit planner", "Describe the edits to propose",
+        auto editor = copilotContext;
+        editor.playheadMs = playhead;
+        auto context = QString("Playhead %1").arg(timeText(playhead));
+        if (hasSelection())
+            context += QString(" · Clip %1 selected").arg(selected);
+        if (editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs)
+            context += " · Range " + timeText(editor.rangeStartMs) + "–" + timeText(editor.rangeEndMs);
+        const auto prompt = QInputDialog::getMultiLineText(this, "Editing copilot", context + "\nDescribe an edit",
             {}, &accepted);
         if (!accepted || prompt.trimmed().isEmpty())
+            return;
+        if (executeDirectCopilot(prompt, editor))
             return;
         QProgressDialog progressDialog("Waiting for the local model…", "Cancel", 0, 0, this);
         progressDialog.setWindowTitle("Local edit planner");
@@ -572,7 +655,7 @@ private:
         });
         const auto snapshot = project;
         const int selection = selected;
-        QTimer::singleShot(0, &progressDialog, [&] { planner.request(snapshot, selection, prompt); });
+        QTimer::singleShot(0, &progressDialog, [&] { planner.request(snapshot, selection, prompt, editor); });
         if (progressDialog.exec() != QDialog::Accepted) {
             if (!error.isEmpty())
                 QMessageBox::warning(this, "Local edit planner", error);
@@ -1523,6 +1606,8 @@ private:
         selected = -1;
         targetTrack = 0;
         history.clear();
+        copilotContext = {};
+        showCopilotRange();
         refresh(true);
         pendingArchiveAssets.clear();
         queueArchiveAssets(project.clips);
@@ -1540,6 +1625,7 @@ private:
     QAction* cancelStageAction = nullptr;
     QLabel* transferLabel = nullptr;
     QUndoStack history;
+    CopilotContext copilotContext;
     bool persistent;
     bool sourceMode = false;
     bool playback = false;
@@ -1596,6 +1682,10 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
+    if (app.arguments().contains("--copilot-smoke-test")) {
+        Studio studio(false);
+        return studio.verifyCopilotEdits() ? 0 : 4;
+    }
     Studio studio(!smoke);
     studio.show();
     if (smoke)
