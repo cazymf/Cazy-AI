@@ -13,7 +13,8 @@ class SequencePreview final : public QObject {
 public:
     explicit SequencePreview(const QString& cacheDirectory, QObject* parent = nullptr);
     void request(const QList<EditClip>& clips, qint64 duration, double volume,
-        qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {}, const ProjectCanvas& canvas = {});
+        qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {}, const ProjectCanvas& canvas = {},
+        const QHash<int, TrackAudioEffect>& trackAudioEffects = {});
     void cancel();
 
 signals:
@@ -26,6 +27,7 @@ private:
         QList<EditClip> clips;
         QHash<int, double> trackVolumes;
         ProjectCanvas canvas;
+        QHash<int, TrackAudioEffect> trackAudioEffects;
         double volume;
         qint64 position;
         qint64 duration;

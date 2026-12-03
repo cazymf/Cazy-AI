@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QVideoSink>
 #include <QVideoFrame>
+#include <QtEndian>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
@@ -382,6 +383,38 @@ int main(int argc, char** argv)
     if (!unchanged || !render(migrated.clips, path("studio-import.mp4"), migratedSettings))
         return 50;
 
+    const auto highTone = path("track-effect-tone.wav");
+    if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=6500:sample_rate=48000:duration=1", "-c:a", "pcm_s16le", highTone}) != 0)
+        return 51;
+    EditClip tone;
+    tone.path = highTone;
+    tone.track = -1;
+    tone.endMs = 1000;
+    ExportSettings mix{320, 180, 30, 20, false};
+    if (!render({tone}, path("tone-original.mp4"), mix))
+        return 52;
+    mix.trackAudioEffects.insert(-1, TrackAudioEffect::LowPass);
+    if (!render({tone}, path("tone-lowpass.mp4"), mix))
+        return 53;
+    const auto averageLevel = [](const QString& media) {
+        QProcess decoder;
+        decoder.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", media,
+            "-map", "0:a", "-ac", "1", "-f", "s16le", "pipe:1"});
+        if (!decoder.waitForFinished(15000) || decoder.exitCode() != 0)
+            return -1.0;
+        const auto samples = decoder.readAllStandardOutput();
+        if (samples.size() < 48000)
+            return -1.0;
+        qint64 sum = 0;
+        for (qsizetype i = 0; i + 1 < samples.size(); i += 2)
+            sum += qAbs(int(qFromLittleEndian<qint16>(samples.constData() + i)));
+        return sum / (samples.size() / 2.0);
+    };
+    const auto unfiltered = averageLevel(path("tone-original.mp4"));
+    const auto filtered = averageLevel(path("tone-lowpass.mp4"));
+    if (unfiltered <= 0 || filtered < 0 || filtered > unfiltered * .45)
+        return 54;
     EditProject correction;
     correction.clips = {base};
     for (const auto& tool : creativeTools()) {

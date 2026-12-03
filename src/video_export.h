@@ -19,6 +19,7 @@ struct ExportSettings {
     double masterVolume = 1.0;
     QHash<int, double> trackVolumes;
     ProjectCanvas canvas;
+    QHash<int, TrackAudioEffect> trackAudioEffects;
 };
 
 class VideoExport final : public QObject {

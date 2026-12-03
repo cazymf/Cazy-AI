@@ -29,6 +29,16 @@ void addMedia(EditProject& destination, const QString& media)
         destination.media.append(media);
 }
 
+TrackAudioEffect studioAudioEffect(const QJsonObject& track)
+{
+    const auto effect = track.value("effect").toString();
+    if (effect == "Bass boost") return TrackAudioEffect::BassBoost;
+    if (effect == "Voice clarity") return TrackAudioEffect::VoiceClarity;
+    if (effect == "Low-pass") return TrackAudioEffect::LowPass;
+    if (effect == "Compressor") return TrackAudioEffect::Compressor;
+    return TrackAudioEffect::None;
+}
+
 double trackVolume(const QJsonObject& track)
 {
     return track.value("mute").toBool() ? 0.0 : qBound(0.0, track.value("volume").toDouble(1), 2.0);
@@ -107,6 +117,14 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
     const auto musicGain = trackVolume(music);
     if (musicGain != 1)
         imported.trackVolumes.insert(-1, musicGain);
+    const auto gameEffect = studioAudioEffect(gameplay);
+    if (gameEffect != TrackAudioEffect::None) {
+        imported.trackAudioEffects.insert(0, gameEffect);
+        imported.trackAudioEffects.insert(-2, gameEffect);
+    }
+    const auto musicEffect = studioAudioEffect(music);
+    if (musicEffect != TrackAudioEffect::None)
+        imported.trackAudioEffects.insert(-1, musicEffect);
     const auto detachedLinks = source.value("cazy_audio_links").toArray();
     qint64 cursor = 0;
     int index = 0;
@@ -182,9 +200,8 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
         notes.append("Studio Vector Motion settings are available in the original project.");
     if (!detachedLinks.isEmpty() && !source.value("cazy_detached_audio").toArray().isEmpty())
         notes.append("Detached gameplay audio remains on its own track. Its original relink relationship is kept in the Studio file.");
-    if (tracks.value("video").toObject().value("mute").toBool()
-        || gameplay.value("effect").toString("None") != "None" || music.value("effect").toString("None") != "None")
-        notes.append("Studio track effects and video track mute need to be reapplied.");
+    if (tracks.value("video").toObject().value("mute").toBool())
+        notes.append("Studio video track mute needs to be reapplied.");
     int missing = 0;
     for (const auto& media : imported.media)
         missing += QFileInfo(media).isFile() ? 0 : 1;

@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QMap>
 #include <QStandardPaths>
 #include <QtMath>
 #include <algorithm>
@@ -28,6 +29,18 @@
 
 namespace {
 constexpr int sampleRate = 48000;
+
+QString trackAudioFilter(TrackAudioEffect effect)
+{
+    switch (effect) {
+    case TrackAudioEffect::BassBoost: return "bass=g=6";
+    case TrackAudioEffect::VoiceClarity: return "highpass=f=120,equalizer=f=2500:t=q:w=1:g=3";
+    case TrackAudioEffect::LowPass: return "lowpass=f=3500";
+    case TrackAudioEffect::Compressor: return "acompressor=threshold=0.125:ratio=3:attack=20:release=200";
+    case TrackAudioEffect::None: return {};
+    }
+    return {};
+}
 
 QString number(double value)
 {
@@ -579,6 +592,7 @@ void VideoExport::render()
         QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1[a0]").arg(samples)
     };
     QString audioSources("[a0]");
+    QMap<int, QStringList> effectedAudio;
     qsizetype audioCount = 1;
     qsizetype inputIndex = 0;
 
@@ -839,8 +853,12 @@ void VideoExport::render()
             if (delay > 0)
                 filters << QStringLiteral("adelay=%1S:all=1").arg(delay);
             graph << (inputStream(streams.audio) + filters.join(',') + audio);
-            audioSources += audio;
-            ++audioCount;
+            if (settings.trackAudioEffects.contains(clip.track)) {
+                effectedAudio[clip.track].append(audio);
+            } else {
+                audioSources += audio;
+                ++audioCount;
+            }
         }
         ++inputIndex;
     }
@@ -849,6 +867,21 @@ void VideoExport::render()
         graph << (glBefore + "format=rgba[glfrom]") << (base + "format=rgba[glto]");
     else
         graph << (base + (gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null")) + "[v]");
+    for (auto track = effectedAudio.cbegin(); track != effectedAudio.cend(); ++track) {
+        const auto filter = trackAudioFilter(settings.trackAudioEffects.value(track.key()));
+        if (filter.isEmpty()) {
+            audioSources += track.value().join(QString{});
+            audioCount += track.value().size();
+            continue;
+        }
+        const auto silence = label("trackSilence", audioCount);
+        const auto mixed = label("trackFX", audioCount);
+        graph << (QString("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1").arg(samples) + silence);
+        graph << (silence + track.value().join(QString{}) + QString("amix=inputs=%1:duration=first:normalize=0,")
+            .arg(track.value().size() + 1) + filter + mixed);
+        audioSources += mixed;
+        ++audioCount;
+    }
     graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
                                            "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
                                   .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));

@@ -20,6 +20,7 @@ struct EditProject {
     int audioTracks = 2;
     double masterVolume = 1.0;
     QHash<int, double> trackVolumes;
+    QHash<int, TrackAudioEffect> trackAudioEffects;
 
     qint64 durationMs() const;
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }

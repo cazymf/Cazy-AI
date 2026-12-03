@@ -45,6 +45,10 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(volume.key()) || !between(volume.value(), 0, 2))
             return false;
     }
+    for (auto effect = project.trackAudioEffects.cbegin(); effect != project.trackAudioEffects.cend(); ++effect)
+        if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
+            || effect.value() > TrackAudioEffect::Compressor)
+            return false;
     return true;
 }
 
@@ -337,6 +341,12 @@ bool EditProject::save(const QString& path, QString& error) const
     }
     if (!volumes.isEmpty())
         object.insert("trackVolumes", volumes);
+    if (!trackAudioEffects.isEmpty()) {
+        QJsonObject effects;
+        for (auto effect = trackAudioEffects.cbegin(); effect != trackAudioEffects.cend(); ++effect)
+            effects.insert(QString::number(effect.key()), int(effect.value()));
+        object.insert("trackAudioEffects", effects);
+    }
     const auto bytes = QJsonDocument(object).toJson();
     if (bytes.size() > projectFileLimit) {
         error = "Project exceeds the 16 MB project file limit.";
@@ -394,6 +404,19 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
                 return false;
             if (gain != 1.0)
                 loaded.trackVolumes.insert(track, gain);
+        }
+        const auto effectsValue = object.value("trackAudioEffects");
+        if (!effectsValue.isUndefined() && !effectsValue.isObject())
+            return false;
+        const auto effects = effectsValue.toObject();
+        for (auto effect = effects.constBegin(); effect != effects.constEnd(); ++effect) {
+            bool ok = false;
+            const auto track = effect.key().toInt(&ok);
+            const auto value = effect.value().toInt(-1);
+            if (!ok || QString::number(track) != effect.key() || !loaded.containsTrack(track)
+                || value < int(TrackAudioEffect::BassBoost) || value > int(TrackAudioEffect::Compressor))
+                return false;
+            loaded.trackAudioEffects.insert(track, TrackAudioEffect(value));
         }
         if (!validProjectSettings(loaded))
             return false;

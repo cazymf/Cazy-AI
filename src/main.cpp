@@ -1397,6 +1397,7 @@ private:
                 }
             }
             next.trackVolumes.remove(outermost);
+            next.trackAudioEffects.remove(outermost);
         }
         count += adjustment;
         commit(adjustment > 0 ? "Add track" : "Remove track", std::move(next), selected);
@@ -1473,9 +1474,15 @@ private:
         };
         const auto* master = gain("Master output", project.masterVolume);
         QHash<int, QSpinBox*> tracks;
+        QHash<int, QComboBox*> audioEffects;
         for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
             const auto label = track >= 0 ? QString("Video %1").arg(track + 1) : QString("Audio %1").arg(-track);
             tracks.insert(track, gain(label, project.trackVolumes.value(track, 1)));
+            auto* effects = new QComboBox(channels);
+            effects->addItems({"None", "Bass boost", "Voice clarity", "Low-pass", "Compressor"});
+            effects->setCurrentIndex(int(project.trackAudioEffects.value(track, TrackAudioEffect::None)));
+            audioEffects.insert(track, effects);
+            form->addRow(label + " audio effect", effects);
         }
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         panel->addWidget(buttons);
@@ -1489,6 +1496,10 @@ private:
                 if (track.value()->value() != 100)
                     next.trackVolumes.insert(track.key(), track.value()->value() / 100.0);
             }
+            next.trackAudioEffects.clear();
+            for (auto track = audioEffects.cbegin(); track != audioEffects.cend(); ++track)
+                if (track.value()->currentIndex() > 0)
+                    next.trackAudioEffects.insert(track.key(), TrackAudioEffect(track.value()->currentIndex()));
             commit("Audio mixer", std::move(next), selected);
         }
     }
@@ -1639,7 +1650,7 @@ private:
     void requestPreview(bool playing)
     {
         if (!sourceMode && playhead < project.durationMs())
-            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes, project.canvas);
+            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes, project.canvas, project.trackAudioEffects);
     }
 
     qint64 displayDuration() const
@@ -1783,6 +1794,7 @@ private:
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;
         settings.trackVolumes = project.trackVolumes;
+        settings.trackAudioEffects = project.trackAudioEffects;
         auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
             QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
             "MP4 video (*.mp4)");

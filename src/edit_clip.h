@@ -57,6 +57,8 @@ struct ClipMusic {
     bool operator==(const ClipMusic&) const = default;
 };
 
+enum class TrackAudioEffect { None, BassBoost, VoiceClarity, LowPass, Compressor };
+
 enum class CanvasMode { Fit, Fill, Blurred };
 
 struct ProjectCanvas {

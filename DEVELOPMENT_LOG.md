@@ -181,3 +181,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The native renderer now accepts Studio's 0.10x minimum speed and up to 240 fps. Audio tempo chains remain within FFmpeg's preferred range. The local development preview now saves its own application settings separately from both registered editions.
 - Windows build and five CTest checks passed. The Studio-format fixture verified a 0.10x clip, mixed Arabic/Numeric title, detached audio, portrait canvas, import/save/reopen, and shared rendering. The original Studio JSON matched its original bytes after import.
 - Next, apply Studio's original track-level audio effect recipes in the shared preview/export mixer. Keep full manual parity and the experimental cutover open.
+
+## Studio track audio effects checkpoint
+
+- The native audio mixer now applies Studio v0.4.29's Bass Boost, Voice Clarity, Low-pass and Compressor recipes per track. The setting is undoable, saved with the project, imported for Studio's game, detached game and music tracks, and passed to the shared preview/export render graph.
+- Windows Release and all five CTest checks passed. The renderer test compared the processed track against its unfiltered reference using a 6500 Hz tone and confirmed attenuation. Modified files cover the edit project, Studio import, audio mixer, preview, export and render test.
+- Next, migrate studio editor templates and preserve per-clip canvas framing, then continue with Studio visual FX recipes and direct canvas controls.
