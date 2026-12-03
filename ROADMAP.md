@@ -17,6 +17,8 @@ Import audio and video, trim, split, and reorder on a single track, adjust clip 
 - Titles, transform keyframes, crop, basic color adjustments, rectangle and ellipse masks, blend modes, motion blur, and a small effects library. Transition presets include Cross dissolve, Slide from right, and Fade out / in. Point tracking can move an overlapping title or clip on a higher track.
 - Adaptive 480p preview sections use the same composition pipeline as export and prepare upcoming sections during playback. Preview can pause while a section renders. Compatible layers can composite on NVIDIA CUDA, and NVENC can encode the output. Software paths cover unsupported operations or hardware. Export is H.264/AAC MP4 with 720p through 4K, frame rate up to 60 fps, and quality options.
 
+The v0.3.1 maintenance patch keeps new projects and cache files beside a relocated installation using the `CazyAI/App` layout.
+
 ## Phases 1–3 — Editing workstation
 
 | Phase | Remaining work | Finish criteria |

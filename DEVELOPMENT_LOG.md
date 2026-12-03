@@ -4,7 +4,7 @@ Updated December 3, 2026.
 
 ## Current checkpoint
 
-Development continues on `development`. Stable v0.3.0 was published from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4`. A v0.2.0-protocol updater check discovered, downloaded, and verified the release. [GitHub release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0) [Passing release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47125056707)
+Development continues on `development`. Stable v0.3.0 was published from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4`. A v0.2.0-protocol updater check discovered, downloaded, and verified the release. The v0.3.1 storage fix is tested locally and awaits the Windows pull-request check. [GitHub release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0) [Passing release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47125056707)
 
 ## Completed
 
@@ -14,6 +14,7 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 - The timeline renders 480p preview segments and prepares the next segment during playback. MP4 export offers settings up to 4K and 60 fps, with NVIDIA compositing and encoding where supported and a software fallback.
 - The updater preserves the install directory on another drive. An upgrade reuses matching media tools after hash verification. Setup fetches the pinned upstream package when tools are missing or damaged.
 - The checkpoint rules and remaining plan live in this repository. The Windows workflow builds `development` and pull requests into `main`. Only a successful build on `main` can publish a stable update.
+- The v0.3.1 patch resolves the relocated app directory before choosing writable storage. A regression test verifies that the cache and new-projects folders are created beside the app on the same drive.
 
 ## Modified files
 
@@ -23,17 +24,18 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 | Preview, rendering, and storage | `src/video_export.*`, `src/preview_monitor.*`, `src/sequence_preview.*`, `src/motion_tracking.*`, `src/storage_paths.*`, `src/updater.cpp` |
 | Build and packaging | `CMakeLists.txt`, `installer/CazyAI.iss`, `scripts/stage-ffmpeg.ps1`, `.github/workflows/windows-release.yml`, `THIRD_PARTY.md`, `README.md` |
 | Checkpoint system | `AGENTS.md`, `DEVELOPMENT_LOG.md`, `ROADMAP.md`, `.gitignore`, and the split Windows build and publish jobs |
+| v0.3.1 storage patch | `src/storage_paths.cpp`, `tests/storage_paths_test.cpp`, `CMakeLists.txt`, `README.md` |
 
 ## Build status
 
 - Local MSVC Release compilation and startup passed. Windows integration tests covered import, trimming, splitting, transitions, undo and redo, project reopen, layered preview, and H.264/AAC export.
 - Renderer tests passed for CUDA composition and NVENC on an RTX 4080, software encoding, and multi-window export. Targeted tests covered fade continuity and preview handoff.
 - Isolated installer tests passed for fresh install, verification failure, damaged-tool repair, and upgrade into the existing directory with a clean environment.
-- The v0.3 release workflow passed. The development-only Windows workflow check is pending its first push.
+- v0.3.0 passed the GitHub release workflow. Local v0.3.1 MSVC Release compilation and both CTest checks, startup and relocated storage, passed. The development and pull-request Windows checks are tracked on GitHub.
 
 ## Known limitations
 
-- v0.3.0 can use the Windows default cache and projects location after a relocation. The updater verification reproduced the cache fallback when the app executable was under a `CazyAI/App` directory on another drive. The installer itself preserves the registered app location.
+- v0.3.0 can use the Windows default cache and projects location after a relocation. The v0.3.1 patch fixes this for the `CazyAI/App` installation layout. The installer preserves the registered app location in both versions.
 - Complex transforms and effects can fall back to CPU compositing. Preview can pause if a new segment is still rendering.
 - The current FX library has presets and basic point tracking. A general shader editor, advanced tracking modes, and a wider transition and effects library remain in the roadmap.
 - The tested export workflow uses H.264/AAC MP4. Other output formats and broader performance coverage remain open.
@@ -41,7 +43,6 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 
 ## Current tasks and exact next steps
 
-1. Verify that the first Windows check for `development` succeeds and skips stable publishing.
-2. Fix parent-directory resolution in `src/storage_paths.cpp`. Test that the helper returns the sibling `Cache` and `Projects` directories when the executable lives under `CazyAI/App`; verify startup too.
-3. Checkpoint and push the tested fix on `development`. Open a pull request and wait for the Windows build before merging a new patch version. Verify that the updater can download the new release. Keep v0.3.0 intact.
-4. Before the next editor milestone, fetch both branches, check the worktree against the latest checkpoint, and read [ROADMAP.md](ROADMAP.md).
+1. Wait for the v0.3.1 pull-request Windows check to pass. Verify that the check ran compilation, both CTest cases, and installer smoke tests and skipped stable publishing before merge.
+2. Merge into `main` only after verification. Confirm that the main workflow publishes v0.3.1, that it preserves v0.3.0, and that the updater can download and verify the new asset.
+3. Record the release outcome on `development`. Before the next editor milestone, fetch both branches, check the worktree against the latest checkpoint, and read [ROADMAP.md](ROADMAP.md).

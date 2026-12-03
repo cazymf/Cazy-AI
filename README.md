@@ -1,4 +1,4 @@
-# Cazy AI v0.3.0
+# Cazy AI v0.3.1
 
 Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
 
