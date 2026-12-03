@@ -55,6 +55,8 @@ jobs:
           if (!$crt) { throw 'MSVC app-local runtime not found' }
           Copy-Item (Join-Path $crt.FullName '*.dll') stage/
           Copy-Item THIRD_PARTY.md stage/
+          New-Item -ItemType Directory -Force stage/licenses | Out-Null
+          Copy-Item licenses/GL-Transitions.txt stage/licenses/
           $runtimeFiles = @('Qt6Core.dll', 'Qt6Multimedia.dll', 'Qt6MultimediaWidgets.dll', 'platforms/qwindows.dll',
             'vcruntime140.dll', 'multimedia/ffmpegmediaplugin.dll', 'avcodec-61.dll', 'avformat-61.dll',
             'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')
@@ -132,7 +134,7 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP 'CazyAI-Install-Test/tools/ffmpeg'
           if (!(Test-Path -LiteralPath (Join-Path $tools 'ffmpeg.exe'))) { throw 'Missing installed FFmpeg' }
           $env:PATH = "$tools;$env:PATH"
-          & build/CazyCreativeTest.exe
+          & build/CazyCreativeTest.exe --transition-library
           if ($LASTEXITCODE -ne 0) { throw "Creative render verification failed: $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:

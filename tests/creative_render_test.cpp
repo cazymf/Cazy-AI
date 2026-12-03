@@ -62,6 +62,10 @@ int main(int argc, char** argv)
     if (!VideoExport::isAvailable())
         return 77;
     QTemporaryDir output;
+    if (qEnvironmentVariableIsSet("CAZY_KEEP_TEST_RENDERS")) {
+        output.setAutoRemove(false);
+        std::fprintf(stdout, "Test renders: %s\n", qPrintable(output.path()));
+    }
     const auto path = [&](const QString& name) { return output.filePath(name); };
     if (!output.isValid() || QProcess::execute(VideoExport::ffmpegExecutable(),
         {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-c:v", "libopenh264", path("source.mp4")}) != 0)
@@ -153,7 +157,7 @@ int main(int argc, char** argv)
     transitionProject.clips[1].timelineStartMs = 1000;
     selection = 1;
     const auto styles = app.arguments().contains("--transition-library") ? libraryTransitions()
-        : QStringList{"wipeleft", "circleopen", "pixelize", "zoomin"};
+        : QStringList{"wipeleft", "circleopen", "pixelize", "zoomin", "gl.crosswarp", "gl.swirl"};
     for (const auto& style : styles) {
         auto edit = transitionProject;
         const auto command = QJsonObject{{"tool", "transition.library"}, {"parameters",
@@ -167,7 +171,7 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "Failed transition %s\n", qPrintable(style));
             return 14;
         }
-        if (style == "wipeleft") {
+        if (style == "wipeleft" || style == "gl.crosswarp") {
             auto subset = settings;
             subset.rangeStartMs = 800;
             subset.rangeDurationMs = 150;
@@ -181,7 +185,7 @@ int main(int argc, char** argv)
                 return 16;
         }
     }
-    std::printf("Rendered %lld native library styles\n", static_cast<long long>(styles.size()));
+    std::printf("Rendered %lld library styles\n", static_cast<long long>(styles.size()));
     if (!render({base}, path("base.mp4"), settings) || !render(restored.clips, path("full.mp4"), settings))
         return 5;
     settings.rangeDurationMs = 250;

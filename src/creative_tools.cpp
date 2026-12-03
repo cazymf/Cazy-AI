@@ -1,8 +1,24 @@
 #include "creative_tools.h"
 #include "edit_commands.h"
 #include <QJsonArray>
+#include <QMap>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+const QMap<QString, QString>& glPorts()
+{
+    static const QMap<QString, QString> ports{
+#include "gl_transition_ports.inc"
+    };
+    return ports;
+}
+}
+
+QString libraryTransitionExpression(const QString& style)
+{
+    return glPorts().value(style);
+}
 
 QStringList libraryTransitions()
 {
@@ -12,7 +28,7 @@ QStringList libraryTransitions()
         "vertclose horzopen horzclose dissolve pixelize diagtl diagtr diagbl diagbr hlslice hrslice vuslice vdslice "
         "hblur fadegrays wipetl wipetr wipebl wipebr squeezeh squeezev zoomin fadefast fadeslow hlwind hrwind vuwind "
         "vdwind coverleft coverright coverup coverdown revealleft revealright revealup revealdown").split(' ');
-    return styles;
+    return styles + glPorts().keys();
 }
 
 bool validLibraryTransition(const EditClip& clip)

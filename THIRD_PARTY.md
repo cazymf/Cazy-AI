@@ -1,5 +1,7 @@
 # Third-party software
 
+The renderer includes selected MIT-licensed GL Transitions expression ports. The installer carries the [author credits and license texts](licenses/GL-Transitions.txt). [Pinned source and integration details](THIRD_PARTY_CATALOG.md)
+
 ## Qt 6.8.3
 
 Cazy AI dynamically links to Qt Core, Gui, Widgets, Network, and Multimedia. The deployment also includes Qt platform, multimedia, and image-format plugins and their dependencies. The Qt libraries in this package use the GNU Lesser General Public License version 3 and can be replaced with interface-compatible builds. The installer includes the license texts and available Qt SDK component and build notices in `licenses`.

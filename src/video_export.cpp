@@ -500,8 +500,13 @@ void VideoExport::render()
         && std::all_of(renderLayers.cbegin(), renderLayers.cend(), [](const Layer& layer) {
             return layer.clip.track < 0 || (layer.clip.transitionStyle.isEmpty() && fitsCudaFrame(layer.clip));
         });
+    // Stock xfade shares the expression evaluator's mutable st/ld registers across slices.
+    const bool usesPort = std::any_of(renderLayers.cbegin(), renderLayers.cend(), [](const Layer& layer) {
+        return !libraryTransitionExpression(layer.clip.transitionStyle).isEmpty();
+    });
     QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
-                     "-stats_period", "0.25", "-filter_complex_threads", "4", "-abort_on", "empty_output_stream"};
+                     "-stats_period", "0.25", "-filter_complex_threads", usesPort ? "1" : "4",
+                     "-abort_on", "empty_output_stream"};
     if (gpuComposite)
         args += {"-init_hw_device", "cuda=cazy:0", "-filter_hw_device", "cazy"};
 
@@ -682,13 +687,17 @@ void VideoExport::render()
                 const auto b = label("xfb", i);
                 const qint64 pad = qMax<qint64>(0, -transitionFrame);
                 const qint64 offset = qMax<qint64>(0, transitionFrame);
-                const auto timebase = QStringLiteral("format=yuv444p,settb=1/%1,setpts=N").arg(fps);
+                const auto expression = libraryTransitionExpression(clip.transitionStyle);
+                const auto timebase = QStringLiteral("format=%1,settb=1/%2,setpts=N")
+                    .arg(expression.isEmpty() ? "yuv444p" : "gbrp", fps);
                 const auto preroll = pad > 0 ? QStringLiteral("tpad=start=%1:start_mode=clone,").arg(pad) : QString();
                 graph << (under + preroll + timebase + a);
                 graph << (output + QStringLiteral("trim=start_frame=%1,").arg(offset) + preroll + timebase + b);
+                const auto style = expression.isEmpty() ? clip.transitionStyle
+                    : QStringLiteral("custom:expr='%1'").arg(expression);
                 graph << (a + b + QStringLiteral("xfade=transition=%1:duration=%2:offset=%3,"
                     "trim=start_frame=%4,setpts=PTS-STARTPTS,format=yuv420p")
-                    .arg(clip.transitionStyle, number(transitionFrames / double(settings.fps)),
+                    .arg(style, number(transitionFrames / double(settings.fps)),
                         number(offset / double(settings.fps))).arg(pad) + composed);
             }
             base = composed;
