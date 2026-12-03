@@ -1,5 +1,6 @@
 #include "studio_import.h"
 #include "studio_fx.h"
+#include "studio_template.h"
 
 #include <QDir>
 #include <QFile>
@@ -210,6 +211,13 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
         error = "The Studio project contains invalid Vector Motion settings.";
         return false;
     }
+    const auto templateStyle = source.value("template_clip_defaults").toObject();
+    if (validTemplateStyle(templateStyle))
+        imported.templateStyle = templateStyle;
+    const QJsonObject recipe{{"pipeline", source.value("render_pipeline")}, {"sampling", source.value("render_sampling")},
+        {"quality", source.value("render_quality")}};
+    if (validTemplateRender(recipe))
+        imported.templateRender = recipe;
     if (!detachedLinks.isEmpty() && !source.value("cazy_detached_audio").toArray().isEmpty())
         notes.append("Detached gameplay audio remains on its own track. Its original relink relationship is kept in the Studio file.");
     if (tracks.value("video").toObject().value("mute").toBool())

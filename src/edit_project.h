@@ -25,6 +25,8 @@ struct EditProject {
     QHash<int, TrackAudioEffect> trackAudioEffects;
     QJsonArray studioFx;
     QJsonObject studioMotion;
+    QJsonObject templateStyle;
+    QJsonObject templateRender;
 
     qint64 durationMs() const;
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }

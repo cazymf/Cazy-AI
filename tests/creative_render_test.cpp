@@ -7,6 +7,7 @@
 #include "storage_paths.h"
 #include "studio_import.h"
 #include "studio_fx.h"
+#include "studio_template.h"
 #include <QFile>
 #include <QSettings>
 #include <QDir>
@@ -287,6 +288,35 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    {
+        EditProject editable;
+        editable.clips = {base};
+        editable.media = {base.path};
+        const QJsonObject sourceTemplate{{"version", 1},
+            {"format", QJsonObject{{"width", 1080}, {"height", 1920}, {"fps", 60}}},
+            {"canvas", QJsonObject{{"mode", "blur"}, {"blur", 36}}},
+            {"style", QJsonObject{{"foreground_x", .75}, {"foreground_scale", 2}, {"caption", "Editable wording"}}},
+            {"effects", studioFxProfiles().value("Natural Clean")},
+            {"vector_motion", studioMotionPresets().value("Smooth")},
+            {"render", QJsonObject{{"quality", "TikTok Ultra"}, {"pipeline", "NVIDIA Fast"}, {"sampling", "Every output frame"}}}};
+        QString failure;
+        if (!applyStudioTemplate(editable, sourceTemplate, QDir(output.path()), failure)
+            || editable.clips.size() != 2 || editable.clips[0].path != base.path || editable.clips[0].transform.x != .25
+            || editable.clips[0].transform.scale != 2 || editable.clips[1].title != "Editable wording"
+            || !activeStudioMotion(editable.studioMotion) || editable.studioFx.isEmpty()
+            || studioTemplateQuality(editable.templateRender.value("quality").toString()) != 15)
+            return 50;
+        const auto captured = captureStudioTemplate(editable, 1, false);
+        EditProject reapplied;
+        if (!applyStudioTemplate(reapplied, captured, QDir(output.path()), failure)
+            || reapplied.canvas != editable.canvas || reapplied.studioFx != editable.studioFx
+            || reapplied.templateStyle.contains("caption") || templateTitleFor(reapplied, base))
+            return 51;
+        EditProject reopened;
+        if (!editable.save(path("templated.cazyai"), failure)
+            || !EditProject::load(path("templated.cazyai"), reopened, failure) || reopened != editable)
+            return 52;
+    }
     const auto motionMode = app.arguments().indexOf("--studio-motion");
     if (motionMode >= 0) {
         const auto gameplay = app.arguments().value(motionMode + 1);

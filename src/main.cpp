@@ -14,6 +14,7 @@
 #include "storage_paths.h"
 #include "studio_import.h"
 #include "studio_fx.h"
+#include "studio_template.h"
 #include "timeline_view.h"
 #include "updater.h"
 
@@ -657,6 +658,10 @@ private:
         file->addAction("New project", QKeySequence::New, this, [this] { if (confirmDiscard()) open({}, {}); });
         file->addAction("Open project…", QKeySequence::Open, this, &Studio::openProject);
         file->addAction("Import Cazy Studio project…", this, &Studio::openStudioProject);
+        auto* templates = file->addMenu("Editing templates");
+        templates->addAction("Save current setup…", this, &Studio::saveEditingTemplate);
+        templates->addAction("Apply template…", this, [this] { applyEditingTemplate(false); });
+        templates->addAction("Apply from Studio template library…", this, [this] { applyEditingTemplate(true); });
         file->addAction("Save project", QKeySequence::Save, this, [this] { saveProject(); });
         file->addAction("Save project as…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
         file->addSeparator();
@@ -1322,8 +1327,12 @@ private:
         clip.timelineStartMs = playhead;
         if (clip.timelineEndMs() > EditProject::maxTimelineMs)
             return;
+        if (project.canvas.mode == CanvasMode::Blurred || project.templateStyle.value("frame_all_modes").toBool())
+            applyTemplateFraming(clip, project.templateStyle);
         auto next = project;
         next.clips.append(clip);
+        if (const auto title = templateTitleFor(next, clip))
+            next.clips.append(*title);
         commit("Add clip", std::move(next), int(project.clips.size()));
         queueArchiveAssets({clip});
     }
@@ -1339,6 +1348,9 @@ private:
         clip.endMs = 3000;
         clip.timelineStartMs = playhead;
         clip.track = targetTrack <= 0 && project.videoTracks > 1 ? 1 : qMax(0, targetTrack);
+        auto style = project.templateStyle;
+        style.remove("caption");
+        applyTemplateCaption(clip, project.canvas, style);
         auto next = project;
         next.clips.append(clip);
         commit("Add title", std::move(next), int(project.clips.size()));
@@ -1986,6 +1998,62 @@ private:
         dialog.exec();
     }
 
+    void saveEditingTemplate()
+    {
+        const auto folder = QDir(cazyStorageConfig().secondary).filePath("Templates");
+        const auto chosen = QFileDialog::getSaveFileName(this, "Save editing template",
+            QDir::isAbsolutePath(folder) && QFileInfo(folder).isDir() ? QDir(folder).filePath("Editing template.json") : QString{},
+            "Editing template (*.json)");
+        if (chosen.isEmpty())
+            return;
+        const auto keepCaption = hasSelection() && project.clips.at(selected).isTitle()
+            && QMessageBox::question(this, "Save editing template", "Include the selected caption's wording?") == QMessageBox::Yes;
+        const auto bytes = QJsonDocument(captureStudioTemplate(project, selected, keepCaption)).toJson();
+        QSaveFile file(chosen.endsWith(".json", Qt::CaseInsensitive) ? chosen : chosen + ".json");
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+            QMessageBox::warning(this, "Save editing template", "Could not write the editing template.");
+            return;
+        }
+        statusBar()->showMessage("Editing template saved.", 5000);
+    }
+
+    void applyEditingTemplate(bool studioLibrary)
+    {
+        const auto initial = studioLibrary
+            ? QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("CazyStudio/editor_templates.json")
+            : QDir(cazyStorageConfig().secondary).filePath("Templates");
+        const auto chosen = QFileDialog::getOpenFileName(this, "Apply editing template", initial, "Editing template (*.json)");
+        if (chosen.isEmpty())
+            return;
+        QFile file(chosen);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 4 * 1024 * 1024) {
+            QMessageBox::warning(this, "Apply editing template", "Could not read the editing template.");
+            return;
+        }
+        auto settings = QJsonDocument::fromJson(file.readAll()).object();
+        QString name = QFileInfo(file).completeBaseName();
+        if (studioLibrary) {
+            const auto entries = settings.value("templates").toObject();
+            if (settings.value("version").toInt() != 1 || entries.isEmpty()) {
+                QMessageBox::warning(this, "Apply editing template", "This Studio library has no supported templates.");
+                return;
+            }
+            bool accepted = false;
+            name = QInputDialog::getItem(this, "Apply editing template", "Studio template", entries.keys(), 0, false, &accepted);
+            if (!accepted)
+                return;
+            settings = entries.value(name).toObject();
+        }
+        auto next = project;
+        QString error;
+        if (!applyStudioTemplate(next, settings, QFileInfo(file).dir(), error)) {
+            QMessageBox::warning(this, "Apply editing template", error);
+            return;
+        }
+        commit("Apply editing template", std::move(next), selected);
+        statusBar()->showMessage("Applied editing template " + name + ".", 5000);
+    }
+
     void editStudioMotion()
     {
         QDialog dialog(this);
@@ -2127,6 +2195,12 @@ private:
             rate->addItem(canvasRate);
         rate->setCurrentText(canvasRate);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
+        const auto studioQuality = project.templateRender.value("quality").toString();
+        const auto studioCrf = studioTemplateQuality(studioQuality);
+        if (studioCrf >= 0) {
+            quality->addItem("Studio template · " + studioQuality);
+            quality->setCurrentIndex(quality->count() - 1);
+        }
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
@@ -2148,7 +2222,7 @@ private:
             settings.width = 16 * settings.height / 9;
         }
         settings.fps = rate->currentText().toInt();
-        settings.quality = qualities[quality->currentIndex()];
+        settings.quality = quality->currentIndex() < 3 ? qualities[quality->currentIndex()] : studioCrf;
         settings.preferHardware = encoder->currentIndex() == 0;
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;

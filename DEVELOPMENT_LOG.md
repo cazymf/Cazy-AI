@@ -220,3 +220,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The shared renderer processes source video foregrounds through Studio's original CPU OpenCV routine before transforms and compositing. Original audio, background and title inputs remain independent. It stores temporary FFV1 foregrounds on active scratch storage. Exports process source geometry and the timeline preview uses proxy dimensions.
 - Windows Release and five CTest checks passed. Separate checks confirmed moving frames changed on a synthetic reference and the supplied gameplay. Sampled preview/export mean color difference was 4.513 for the synthetic source and 2.145 for the gameplay on a 0–255 scale. The local runtime uses OpenCV 4.12.0 and NumPy 2.2.6. Long renders and GPU flow acceleration are open.
 - Modified editor controls, project import and persistence, the shared preview/export pipeline, an isolated Python worker, render checks and dependency notes. Next, connect editable Studio templates to canvas/profile/motion settings, followed by direct text and canvas controls.
+
+## Studio editing templates checkpoint
+
+- File → Editing templates supports saving portable setups, applying them and choosing a template directly from the original Studio library. Canvas, foreground framing, captions, Visual FX, Vector Motion and render recipe selections are carried into editable project state. Applying a template is undoable, optional caption wording is explicit, and new clips inherit the applicable style.
+- Native export makes the template's original numeric quality choice available. Pipeline and sampling metadata are preserved for the remaining exact Studio Editor render migration. Source media and trim values remain independent of templates.
+- Windows Release and five CTest checks passed. The creative renderer suite covered legacy-style application, creation of an editable caption, omission of caption wording when saving, and project save/reopen.
+- Next, add mouse-based caption and foreground controls in the preview, then timeline waveforms and explicit gameplay audio links.

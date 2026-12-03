@@ -1,6 +1,7 @@
 #include "edit_project.h"
 #include "creative_tools.h"
 #include "studio_fx.h"
+#include "studio_template.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -50,7 +51,8 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
             || effect.value() > TrackAudioEffect::Compressor)
             return false;
-    return validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion);
+    return validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion)
+        && validTemplateStyle(project.templateStyle) && validTemplateRender(project.templateRender);
 }
 
 bool validTransform(const ClipTransform& t)
@@ -352,6 +354,10 @@ bool EditProject::save(const QString& path, QString& error) const
         object.insert("studioFx", studioFx);
     if (!studioMotion.isEmpty())
         object.insert("studioMotion", studioMotion);
+    if (!templateStyle.isEmpty())
+        object.insert("templateStyle", templateStyle);
+    if (!templateRender.isEmpty())
+        object.insert("templateRender", templateRender);
     const auto bytes = QJsonDocument(object).toJson();
     if (bytes.size() > projectFileLimit) {
         error = "Project exceeds the 16 MB project file limit.";
@@ -431,6 +437,13 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         if (!studioMotion.isUndefined() && !studioMotion.isObject())
             return false;
         loaded.studioMotion = studioMotion.toObject();
+        const auto templateStyle = object.value("templateStyle");
+        const auto templateRender = object.value("templateRender");
+        if ((!templateStyle.isUndefined() && !templateStyle.isObject())
+            || (!templateRender.isUndefined() && !templateRender.isObject()))
+            return false;
+        loaded.templateStyle = templateStyle.toObject();
+        loaded.templateRender = templateRender.toObject();
         if (!validProjectSettings(loaded))
             return false;
     }
