@@ -20,7 +20,8 @@ struct CreativeTool {
 const QList<CreativeTool>& creativeTools();
 QJsonObject creativeManifest();
 bool validCreativeEffect(const CreativeEffect& effect);
-QString creativeFilter(const CreativeEffect& effect);
+QString creativeFilter(const CreativeEffect& effect, double offsetSeconds = 0);
+double creativeValueAt(const CreativeEffect& effect, qint64 timeMs);
 bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& error);
 bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& actions, QString& error);
 QJsonObject creativePreset(const EditClip& clip);

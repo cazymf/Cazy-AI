@@ -33,10 +33,10 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
     return success;
 }
 
-QImage frame(const QString& path, const QString& png)
+QImage frame(const QString& path, const QString& png, const QString& position = "0")
 {
     if (QProcess::execute(VideoExport::ffmpegExecutable(),
-        {"-v", "error", "-y", "-i", path, "-frames:v", "1", "-update", "1", png}) != 0)
+        {"-v", "error", "-y", "-ss", position, "-i", path, "-frames:v", "1", "-update", "1", png}) != 0)
         return {};
     return QImage(png).convertToFormat(QImage::Format_RGB32);
 }
@@ -104,7 +104,10 @@ int main(int argc, char** argv)
     auto edited = base;
     QString detail;
     for (const auto& tool : creativeTools())
-        if (!executeCreativeAction(edited, QJsonObject{{"tool", tool.id}}, detail))
+        if (!executeCreativeAction(edited, QString(tool.id) == "color.hue" || QString(tool.id) == "color.saturation"
+            || QString(tool.id) == "color.vignette" ? QJsonObject{{"tool", tool.id},
+                {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
+                    QJsonObject{{"timeMs", 900}, {"value", tool.maximum}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
@@ -148,9 +151,10 @@ int main(int argc, char** argv)
     if (!render({base}, path("base.mp4"), settings) || !render(restored.clips, path("full.mp4"), settings))
         return 5;
     settings.rangeDurationMs = 250;
+    settings.rangeStartMs = 500;
     if (!render(restored.clips, path("preview.mp4"), settings))
         return 6;
-    const auto full = frame(path("full.mp4"), path("full.png"));
+    const auto full = frame(path("full.mp4"), path("full.png"), "0.5");
     const auto preview = frame(path("preview.mp4"), path("preview.png"));
     const auto original = frame(path("base.mp4"), path("base.png"));
     if (full.isNull() || preview.isNull() || original.isNull())

@@ -36,6 +36,12 @@ struct ClipFade {
 struct CreativeEffect {
     QString id;
     double value = 0;
+    struct Key {
+        qint64 timeMs;
+        double value;
+        bool operator==(const Key&) const = default;
+    };
+    QList<Key> keys;
     bool operator==(const CreativeEffect&) const = default;
 };
 

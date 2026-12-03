@@ -593,7 +593,7 @@ void VideoExport::render()
                 QStringList color{"format=yuv444p"};
                 QStringList mask{"alphaextract"};
                 for (const auto& effect : clip.creativeEffects) {
-                    const auto filter = creativeFilter(effect);
+                    const auto filter = creativeFilter(effect, filterStart / double(settings.fps));
                     if (filter.isEmpty()) {
                         finish(false, tr("The clip contains an invalid creative effect."));
                         return;

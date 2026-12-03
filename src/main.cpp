@@ -495,11 +495,32 @@ private:
         if (!accepted)
             return;
         const int row = int(choices.indexOf(item));
-        const QStringList operations{"Move earlier", "Move later", "Remove"};
+        const QStringList operations{"Move earlier", "Move later", "Remove", "Edit keyframes…"};
         const auto operation = QInputDialog::getItem(this, "Effect stack", "Action", operations, 0, false, &accepted);
         if (!accepted)
             return;
-        if (operation == operations[2])
+        if (operation == operations[3]) {
+            auto action = creativePreset(next.clips[selected]).value("actions").toArray().at(row).toObject();
+            const auto points = QInputDialog::getMultiLineText(this, "Effect keyframes",
+                "Enter an array of timeMs and value pairs. Time is relative to the clip.",
+                QString::fromUtf8(QJsonDocument(action.value("keyframes").toArray()).toJson()), &accepted);
+            if (!accepted)
+                return;
+            const auto parsed = QJsonDocument::fromJson(points.toUtf8());
+            if (!parsed.isArray()) {
+                QMessageBox::warning(this, "Effect keyframes", "Enter a valid JSON array.");
+                return;
+            }
+            auto& clip = next.clips[selected];
+            stack.removeAt(row);
+            action.insert("keyframes", parsed.array());
+            QString error;
+            if (!executeCreativeAction(clip, action, error)) {
+                QMessageBox::warning(this, "Effect keyframes", error);
+                return;
+            }
+            stack.move(stack.size() - 1, row);
+        } else if (operation == operations[2])
             stack.removeAt(row);
         else {
             const auto to = qBound(0, row + (operation == operations[0] ? -1 : 1), int(stack.size()) - 1);

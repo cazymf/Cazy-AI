@@ -41,6 +41,11 @@ const CreativeTool* findTool(const QString& id)
     return match == tools.cend() ? nullptr : &*match;
 }
 
+bool canAnimate(const QString& id)
+{
+    return id == "color.hue" || id == "color.saturation" || id == "color.vignette";
+}
+
 enum class EditOperation { Move, Trim, Split, Remove, ClearEffects };
 
 struct EditParameter {
@@ -154,7 +159,7 @@ QJsonObject creativeManifest()
                 {"default", tool.defaultValue}, {"type", tool.integral ? "integer" : "number"}};
         tools.append(QJsonObject{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
             {"parameter", parameter}, {"input", "Video or still-image clip"}, {"output", "Ordered clip effect"},
-            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", false}, {"undo", true}});
+            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", canAnimate(tool.id)}, {"undo", true}});
     }
     for (const auto& tool : editingTools()) {
         QJsonArray parameters;
@@ -180,11 +185,37 @@ QJsonObject creativeManifest()
 bool validCreativeEffect(const CreativeEffect& effect)
 {
     const auto* tool = findTool(effect.id);
-    return tool && std::isfinite(effect.value) && effect.value >= tool->minimum && effect.value <= tool->maximum
-        && (!tool->integral || std::floor(effect.value) == effect.value);
+    if (!tool || (!effect.keys.isEmpty() && !canAnimate(effect.id)) || effect.keys.size() > 128)
+        return false;
+    const auto validValue = [tool](double value) {
+        return std::isfinite(value) && value >= tool->minimum && value <= tool->maximum
+            && (!tool->integral || std::floor(value) == value);
+    };
+    qint64 previous = -1;
+    for (const auto& key : effect.keys) {
+        if (key.timeMs <= previous || key.timeMs > EditProject::maxTimelineMs || !validValue(key.value))
+            return false;
+        previous = key.timeMs;
+    }
+    return validValue(effect.value);
 }
 
-QString creativeFilter(const CreativeEffect& effect)
+double creativeValueAt(const CreativeEffect& effect, qint64 timeMs)
+{
+    if (effect.keys.isEmpty())
+        return effect.value;
+    auto left = effect.keys.first();
+    for (const auto& right : effect.keys) {
+        if (timeMs <= left.timeMs)
+            return left.value;
+        if (timeMs <= right.timeMs)
+            return std::lerp(left.value, right.value, double(timeMs - left.timeMs) / double(right.timeMs - left.timeMs));
+        left = right;
+    }
+    return left.value;
+}
+
+QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
 {
     if (!validCreativeEffect(effect))
         return {};
@@ -192,6 +223,18 @@ QString creativeFilter(const CreativeEffect& effect)
     const QString filter = QString::fromLatin1(tool.filter);
     if (!*tool.parameter)
         return filter;
+    if (!effect.keys.isEmpty()) {
+        const auto number = [](double v) { return QString::number(v, 'f', 9); };
+        const QString time = QStringLiteral("(t+%1)").arg(number(offsetSeconds));
+        QString expr = number(effect.keys.first().value);
+        for (int i = 1; i < effect.keys.size(); ++i) {
+            const auto& a = effect.keys[i - 1];
+            const auto& b = effect.keys[i];
+            expr += QStringLiteral("+(%1)*clip((%2-%3)/%4,0,1)")
+                .arg(number(b.value - a.value), time, number(a.timeMs / 1000.0), number((b.timeMs - a.timeMs) / 1000.0));
+        }
+        return filter.arg("'" + expr + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
+    }
     return tool.integral ? filter.arg(qRound(effect.value)) : filter.arg(effect.value, 0, 'f', 6);
 }
 
@@ -210,7 +253,16 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
         error = "The action contains an unsupported parameter.";
         return false;
     }
-    const CreativeEffect effect{id, requested.value(tool->parameter).toDouble(tool->defaultValue)};
+    CreativeEffect effect{id, requested.value(tool->parameter).toDouble(tool->defaultValue)};
+    const auto keys = action.value("keyframes");
+    if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128)) {
+        error = "Keyframes must be an array of at most 128 points.";
+        return false;
+    }
+    for (const auto& item : keys.toArray()) {
+        const auto key = item.toObject();
+        effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN())});
+    }
     if (!validCreativeEffect(effect)) {
         error = "The effect parameter is out of range or has the wrong numeric type.";
         return false;
@@ -266,6 +318,14 @@ QJsonObject creativePreset(const EditClip& clip)
         if (*tool->parameter)
             parameters.insert(tool->parameter, effect.value);
         actions.append(QJsonObject{{"tool", effect.id}, {"parameters", parameters}});
+        if (!effect.keys.isEmpty()) {
+            auto action = actions.last().toObject();
+            QJsonArray keys;
+            for (const auto& key : effect.keys)
+                keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}});
+            action.insert("keyframes", keys);
+            actions[actions.size() - 1] = action;
+        }
     }
     return {{"format", "cazyfx"}, {"version", 1}, {"actions", actions}};
 }

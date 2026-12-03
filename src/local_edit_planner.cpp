@@ -94,7 +94,11 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
     const QJsonObject action{{"type", "object"}, {"required", QJsonArray{"tool", "clipIndex", "parameters"}},
         {"properties", QJsonObject{{"tool", QJsonObject{{"type", "string"}}},
             {"clipIndex", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
-            {"parameters", QJsonObject{{"type", "object"}}}}}};
+            {"parameters", QJsonObject{{"type", "object"}}},
+            {"keyframes", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "object"},
+                {"required", QJsonArray{"timeMs", "value"}},
+                {"properties", QJsonObject{{"timeMs", QJsonObject{{"type", "integer"}}},
+                    {"value", QJsonObject{{"type", "number"}}}}}}}}}}}};
     const QJsonObject format{{"type", "object"}, {"required", QJsonArray{"actions"}},
         {"properties", QJsonObject{{"actions", QJsonObject{{"type", "array"}, {"items", action}, {"maxItems", 24}}}}}};
     const auto system = QStringLiteral("Plan edits using only the supplied registry. Return an actions array. "
