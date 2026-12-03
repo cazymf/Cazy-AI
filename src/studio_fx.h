@@ -9,3 +9,7 @@ QJsonObject studioFxProfiles();
 bool validStudioFx(const QJsonArray& stack);
 bool activeStudioFx(const QJsonArray& stack);
 QString studioCompatibilityFFmpeg();
+QJsonObject studioMotionPresets();
+bool validStudioMotion(const QJsonObject& settings);
+bool activeStudioMotion(const QJsonObject& settings);
+QString studioMotionPython();

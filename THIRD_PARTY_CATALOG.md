@@ -19,6 +19,8 @@
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) for pinned build recipes, notices and corresponding source. The shipped filter list is narrower than the online manual. This checkpoint replaced unavailable `eq` with `lutyuv` and `hue`, and exercised the resulting stack on Windows. [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html)
 
+| [OpenCV headless wheel](https://pypi.org/project/opencv-python-headless/4.12.0.88/) and [NumPy](https://github.com/numpy/numpy/tree/v2.2.6) | OpenCV 4.12.0.88, Apache-2.0, wheel tooling MIT, bundled component notices in the wheel. NumPy 2.2.6, BSD-3-Clause. | Local Windows x64 Python environment on the active drive. The pinned Studio Vector Motion foreground renderer uses CPU Farneback flow and remapping. The wheel and dependencies are outside Git and outside the installer. |
+
 ## Candidate assessment
 
 These are research candidates. No versions or weights are selected, imported, or approved for redistribution.

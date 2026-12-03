@@ -287,6 +287,52 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    const auto motionMode = app.arguments().indexOf("--studio-motion");
+    if (motionMode >= 0) {
+        const auto gameplay = app.arguments().value(motionMode + 1);
+        if (!gameplay.isEmpty())
+            base.path = gameplay;
+        auto title = base;
+        title.path.clear();
+        title.title = "Vector Motion";
+        title.track = 1;
+        EditProject edit;
+        edit.clips = {base, title};
+        edit.media = {base.path};
+        edit.canvas = {320, 180, 30, CanvasMode::Blurred, 50, 85};
+        ExportSettings motion;
+        motion.width = edit.canvas.width;
+        motion.height = edit.canvas.height;
+        motion.canvas = edit.canvas;
+        motion.rangeDurationMs = 600;
+        if (!render(edit.clips, path("untouched.mp4"), motion))
+            return 46;
+        edit.studioMotion = studioMotionPresets().value("Extreme").toObject();
+        if (!activeStudioMotion(edit.studioMotion))
+            return 46;
+        edit.studioMotion.insert("quality", "Fast");
+        EditProject reopened;
+        QString failure;
+        if (!edit.save(path("vector.cazyai"), failure)
+            || !EditProject::load(path("vector.cazyai"), reopened, failure) || reopened != edit)
+            return 46;
+        motion.studioMotion = reopened.studioMotion;
+        if (!render(reopened.clips, path("vector.mp4"), motion))
+            return 47;
+        const auto original = frame(path("untouched.mp4"), path("unprocessed.png"), "0.400");
+        const auto processed = frame(path("vector.mp4"), path("processed.png"), "0.400");
+        if (original.isNull() || processed.isNull() || error(original, processed) < .01)
+            return 48;
+        motion.rangeStartMs = 333;
+        motion.rangeDurationMs = 250;
+        motion.preview = true;
+        if (!render(reopened.clips, path("vector-seek.mp4"), motion))
+            return 49;
+        const auto preview = frame(path("vector-seek.mp4"), path("vector-preview.png"), "0.067");
+        const auto difference = error(processed, preview);
+        std::printf("Studio Vector Motion changed the moving source; preview/export mean error %.3f.\n", difference);
+        return difference < 16.0 ? 0 : 49;
+    }
     if (app.arguments().contains("--studio-fx")) {
         if (studioCompatibilityFFmpeg().isEmpty() || studioFxNames().size() != 22 || studioFxProfiles().size() != 12)
             return 40;

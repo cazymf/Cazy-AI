@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QList>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -22,6 +23,8 @@ struct ExportSettings {
     ProjectCanvas canvas;
     QHash<int, TrackAudioEffect> trackAudioEffects;
     QJsonArray studioFx;
+    QJsonObject studioMotion;
+    bool preview = false;
 };
 
 class VideoExport final : public QObject {
@@ -43,14 +46,16 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, PrepareStudioFx, Probe, GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
-    struct Streams { int video = -1; int audio = -1; bool still = false; };
+    enum class Step { Idle, PrepareStudioFx, Probe, PrepareStudioMotion, GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
+    struct Streams { int video = -1; int audio = -1; bool still = false; int width = 0; int height = 0; };
     struct Layer {
         EditClip clip;
         qint64 firstFrame = 0;
         qint64 frames = 0;
         qint64 sourceFrame = 0;
         qint64 prerollFrames = 0;
+        QString motionPath;
+        qint64 motionStartFrame = 0;
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
@@ -58,6 +63,7 @@ private:
     void planRenderWindows();
     void boundGpuWindows();
     void probeNext();
+    void prepareStudioMotion();
     void render();
     void encodeWindow(QStringList arguments);
     void assemble();

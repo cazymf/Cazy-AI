@@ -696,6 +696,7 @@ private:
         auto* effects = menuBar()->addMenu("&Effects");
         effects->addAction("Browse effects…", this, &Studio::browseEffects);
         effects->addAction("Studio Visual FX…", this, &Studio::editStudioFx);
+        effects->addAction("Studio Vector Motion…", this, &Studio::editStudioMotion);
         effects->addAction("Apply JSON actions…", this, &Studio::applyCreativeJson);
         effects->addAction("Copy tool manifest", this, [] {
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
@@ -1716,7 +1717,8 @@ private:
     {
         if (!sourceMode && playhead < project.durationMs())
             preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing,
-                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings, project.studioFx);
+                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings,
+                project.studioFx, project.studioMotion);
     }
 
     qint64 displayDuration() const
@@ -1984,6 +1986,71 @@ private:
         dialog.exec();
     }
 
+    void editStudioMotion()
+    {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Studio Vector Motion");
+        auto* form = new QFormLayout(&dialog);
+        const auto presets = studioMotionPresets();
+        auto* preset = new QComboBox(&dialog);
+        preset->addItems({"Custom", "Off", "Smooth", "TikTok Silky", "Anime Ultra", "Extreme"});
+        form->addRow("Preset", preset);
+        auto* enabled = new QCheckBox("Enable Vector Motion", &dialog);
+        form->addRow(enabled);
+        QMap<QString, QDoubleSpinBox*> fields;
+        struct Field { const char* key; const char* label; int minimum; int maximum; };
+        for (const auto& spec : {Field{"amount", "Amount (%)", 0, 200}, Field{"shutter", "Shutter (degrees)", 0, 360},
+                 Field{"sensitivity", "Sensitivity (%)", 0, 100}, Field{"max_distance", "Maximum distance", 1, 120},
+                 Field{"ghost_guard", "Ghost guard (%)", 0, 100}}) {
+            auto* field = new QDoubleSpinBox(&dialog);
+            field->setDecimals(2);
+            field->setRange(spec.minimum, spec.maximum);
+            fields.insert(spec.key, field);
+            form->addRow(spec.label, field);
+        }
+        auto* quality = new QComboBox(&dialog);
+        quality->addItems({"Fast", "Balanced", "High", "Ultra"});
+        form->addRow("Optical flow quality", quality);
+        auto* scene = new QCheckBox("Protect scene cuts", &dialog);
+        form->addRow(scene);
+        auto* edges = new QCheckBox("Protect frame edges", &dialog);
+        form->addRow(edges);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        const auto load = [&](const QJsonObject& values) {
+            const auto defaults = presets.value("Off").toObject();
+            enabled->setChecked(values.value("enabled").toBool(defaults.value("enabled").toBool()));
+            scene->setChecked(values.value("scene_guard").toBool(defaults.value("scene_guard").toBool()));
+            edges->setChecked(values.value("edge_protection").toBool(defaults.value("edge_protection").toBool()));
+            quality->setCurrentText(values.value("quality").toString(defaults.value("quality").toString()));
+            for (auto field = fields.cbegin(); field != fields.cend(); ++field)
+                field.value()->setValue(values.value(field.key()).toDouble(defaults.value(field.key()).toDouble()));
+        };
+        load(project.studioMotion);
+        for (auto field : fields)
+            connect(field, &QDoubleSpinBox::valueChanged, &dialog, [preset] { preset->setCurrentIndex(0); });
+        connect(quality, &QComboBox::activated, &dialog, [preset] { preset->setCurrentIndex(0); });
+        for (auto* checkbox : {enabled, scene, edges})
+            connect(checkbox, &QCheckBox::clicked, &dialog, [preset] { preset->setCurrentIndex(0); });
+        connect(preset, &QComboBox::activated, &dialog, [&](int index) {
+            if (index > 0) {
+                load(presets.value(preset->itemText(index)).toObject());
+                preset->setCurrentIndex(index);
+            }
+        });
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        QJsonObject values{{"enabled", enabled->isChecked()}, {"scene_guard", scene->isChecked()},
+            {"edge_protection", edges->isChecked()}, {"quality", quality->currentText()}};
+        for (auto field = fields.cbegin(); field != fields.cend(); ++field)
+            values.insert(field.key(), field.value()->value());
+        auto next = project;
+        next.studioMotion = values;
+        commit("Change Studio Vector Motion", std::move(next), selected);
+    }
+
     void configureCanvas()
     {
         static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
@@ -2088,6 +2155,7 @@ private:
         settings.trackVolumes = project.trackVolumes;
         settings.trackAudioEffects = project.trackAudioEffects;
         settings.studioFx = project.studioFx;
+        settings.studioMotion = project.studioMotion;
         auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
             QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
             "MP4 video (*.mp4)");

@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QStandardPaths>
 #include <algorithm>
 #include <array>
 
@@ -76,4 +77,42 @@ QString studioCompatibilityFFmpeg()
         if (QDir::isAbsolutePath(path) && QFileInfo(path).isFile())
             return path;
     return {};
+}
+
+QJsonObject studioMotionPresets()
+{
+    return studioFxCatalog().value("vectorPresets").toObject();
+}
+
+bool validStudioMotion(const QJsonObject& settings)
+{
+    const auto defaults = studioMotionPresets().value("Off").toObject();
+    struct Parameter { const char* key; int minimum; int maximum; };
+    constexpr std::array parameters{Parameter{"amount", 0, 200}, Parameter{"shutter", 0, 360},
+        Parameter{"sensitivity", 0, 100}, Parameter{"max_distance", 1, 120}, Parameter{"ghost_guard", 0, 100}};
+    for (const auto& parameter : parameters) {
+        const auto value = settings.value(parameter.key);
+        const auto number = value.toDouble(parameter.minimum - 1);
+        if (!value.isUndefined() && !(number >= parameter.minimum && number <= parameter.maximum))
+            return false;
+    }
+    for (const auto* key : {"enabled", "scene_guard", "edge_protection"}) {
+        const auto value = settings.value(key);
+        if (!value.isUndefined() && !value.isBool())
+            return false;
+    }
+    const auto name = settings.value("quality").toString(defaults.value("quality").toString("High"));
+    return name == "Fast" || name == "Balanced" || name == "High" || name == "Ultra";
+}
+
+bool activeStudioMotion(const QJsonObject& settings)
+{
+    return settings.value("enabled").toBool() && settings.value("amount").toDouble(85) > 0
+        && settings.value("shutter").toDouble(270) > 0;
+}
+
+QString studioMotionPython()
+{
+    const auto runtime = QDir(cazyStorageConfig().primary).filePath("Dependencies/VectorMotion/Scripts/python.exe");
+    return QDir::isAbsolutePath(runtime) && QFileInfo(runtime).isFile() ? runtime : QStandardPaths::findExecutable("python");
 }

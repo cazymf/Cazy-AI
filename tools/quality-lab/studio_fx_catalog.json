@@ -817,5 +817,62 @@
         "lut": ""
       }
     ]
+  },
+  "vectorPresets": {
+    "Off": {
+      "enabled": false,
+      "amount": 85,
+      "shutter": 270,
+      "sensitivity": 70,
+      "max_distance": 32,
+      "ghost_guard": 80,
+      "quality": "High",
+      "scene_guard": true,
+      "edge_protection": false
+    },
+    "Smooth": {
+      "enabled": true,
+      "amount": 40,
+      "shutter": 180,
+      "sensitivity": 50,
+      "max_distance": 20,
+      "ghost_guard": 85,
+      "quality": "Balanced",
+      "scene_guard": true,
+      "edge_protection": false
+    },
+    "TikTok Silky": {
+      "enabled": true,
+      "amount": 85,
+      "shutter": 270,
+      "sensitivity": 70,
+      "max_distance": 40,
+      "ghost_guard": 80,
+      "quality": "High",
+      "scene_guard": true,
+      "edge_protection": false
+    },
+    "Anime Ultra": {
+      "enabled": true,
+      "amount": 120,
+      "shutter": 360,
+      "sensitivity": 85,
+      "max_distance": 56,
+      "ghost_guard": 80,
+      "quality": "Ultra",
+      "scene_guard": true,
+      "edge_protection": false
+    },
+    "Extreme": {
+      "enabled": true,
+      "amount": 180,
+      "shutter": 360,
+      "sensitivity": 95,
+      "max_distance": 80,
+      "ghost_guard": 60,
+      "quality": "Ultra",
+      "scene_guard": true,
+      "edge_protection": false
+    }
   }
 }

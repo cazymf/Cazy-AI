@@ -50,7 +50,7 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
             || effect.value() > TrackAudioEffect::Compressor)
             return false;
-    return validStudioFx(project.studioFx);
+    return validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion);
 }
 
 bool validTransform(const ClipTransform& t)
@@ -350,6 +350,8 @@ bool EditProject::save(const QString& path, QString& error) const
     }
     if (!studioFx.isEmpty())
         object.insert("studioFx", studioFx);
+    if (!studioMotion.isEmpty())
+        object.insert("studioMotion", studioMotion);
     const auto bytes = QJsonDocument(object).toJson();
     if (bytes.size() > projectFileLimit) {
         error = "Project exceeds the 16 MB project file limit.";
@@ -425,6 +427,10 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         if (!studioFx.isUndefined() && !studioFx.isArray())
             return false;
         loaded.studioFx = studioFx.toArray();
+        const auto studioMotion = object.value("studioMotion");
+        if (!studioMotion.isUndefined() && !studioMotion.isObject())
+            return false;
+        loaded.studioMotion = studioMotion.toObject();
         if (!validProjectSettings(loaded))
             return false;
     }

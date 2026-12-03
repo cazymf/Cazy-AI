@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QMap>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
@@ -354,8 +355,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         return;
     }
     settings = options;
-    if (!validStudioFx(settings.studioFx)) {
-        emit finished(false, tr("The Studio Visual FX stack is invalid."));
+    if (!validStudioFx(settings.studioFx) || !validStudioMotion(settings.studioMotion)) {
+        emit finished(false, tr("The Studio Visual FX or Vector Motion settings are invalid."));
         return;
     }
     studioFxGraph.clear();
@@ -474,6 +475,18 @@ void VideoExport::cancel()
     if (!isRunning())
         return;
     cancelled = true;
+    if (step == Step::PrepareStudioMotion && process.state() == QProcess::Running) {
+        const auto pid = process.processId();
+        QFile marker(temporary->filePath("studio-motion.cancel"));
+        if (marker.open(QIODevice::WriteOnly)) {
+            marker.close();
+            QTimer::singleShot(3000, this, [this, pid] {
+                if (step == Step::PrepareStudioMotion && cancelled && process.processId() == pid)
+                    process.kill();
+            });
+            return;
+        }
+    }
     process.kill();
 }
 
@@ -529,13 +542,72 @@ void VideoExport::probeNext()
         const auto& clip = layers[probeIndex].clip;
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type:stream_disposition=attached_pic:format=format_name",
+                "-show_entries", "stream=index,codec_type,width,height:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
         }
         ++probeIndex;
     }
+    if (activeStudioMotion(settings.studioMotion)) {
+        prepareStudioMotion();
+        return;
+    }
     render();
+}
+
+void VideoExport::prepareStudioMotion()
+{
+    QJsonArray jobs;
+    for (auto& layer : layers) {
+        const auto& clip = layer.clip;
+        const auto streams = streamCache.value(clip.path);
+        if (clip.track < 0 || clip.isTitle() || streams.still || streams.video < 0)
+            continue;
+        if (streams.width <= 0 || streams.height <= 0) {
+            finish(false, tr("Vector Motion requires the source frame size."));
+            return;
+        }
+        const auto history = qMin(layer.sourceFrame, qMax<qint64>(1, layer.prerollFrames));
+        layer.motionStartFrame = layer.sourceFrame - history;
+        layer.motionPath = QString("studio-motion-%1.mkv").arg(jobs.size());
+        auto width = streams.width;
+        auto height = streams.height;
+        if (settings.preview) {
+            const auto scale = qMin(1.0, qMax(settings.width, settings.height) / double(qMax(width, height)));
+            width = qMax(16, qRound(width * scale));
+            height = qMax(16, qRound(height * scale));
+        }
+        const auto start = qMin(clip.endMs / 1000.0 - .001,
+            clip.startMs / 1000.0 + layer.motionStartFrame * clip.speed / settings.fps);
+        const auto end = qMin(clip.endMs / 1000.0, start + (history + layer.frames + 1) * clip.speed / settings.fps);
+        jobs.append(QJsonObject{{"path", clip.path}, {"speed", clip.speed}, {"start", start}, {"end", end},
+            {"width", width}, {"height", height}, {"frames", history + layer.frames}, {"output", layer.motionPath}});
+    }
+    if (jobs.isEmpty()) {
+        render();
+        return;
+    }
+    const auto python = studioMotionPython();
+    if (python.isEmpty()) {
+        finish(false, tr("Vector Motion requires Python with OpenCV and NumPy."));
+        return;
+    }
+    for (const auto* file : {"engine.py", "quality_engine.py", "studio_motion_worker.py"}) {
+        const auto target = temporary->filePath(file);
+        if (!QFile::exists(target) && !QFile::copy(QString(":/quality-lab/") + file, target)) {
+            finish(false, tr("Could not prepare the Vector Motion worker."));
+            return;
+        }
+    }
+    const QJsonObject request{{"clips", jobs}, {"settings", settings.studioMotion}, {"ffmpeg", ffmpeg}, {"fps", settings.fps}};
+    const auto data = QJsonDocument(request).toJson(QJsonDocument::Compact);
+    QFile file(temporary->filePath("studio-motion.json"));
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush()) {
+        finish(false, tr("Could not write the Vector Motion settings."));
+        return;
+    }
+    file.close();
+    launch(Step::PrepareStudioMotion, python, {"-B", "studio_motion_worker.py"});
 }
 
 void VideoExport::boundGpuWindows()
@@ -596,7 +668,8 @@ void VideoExport::render()
             continue;
         const auto source = layer.sourceFrame + start - layer.firstFrame;
         const auto preroll = qMin(source, qint64(qMax(0, layer.clip.motionBlurFrames - 1)));
-        renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll});
+        renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll,
+            layer.motionPath, layer.motionStartFrame});
     }
     gpuComposite = gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
         && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
@@ -667,6 +740,9 @@ void VideoExport::render()
         const auto inputStream = [inputIndex](int index) {
             return QStringLiteral("[%1:%2]").arg(inputIndex).arg(index);
         };
+        const auto hasMotion = hasVideo && !layer.motionPath.isEmpty();
+        if (hasMotion)
+            args += {"-threads", "2", "-i", layer.motionPath};
         if (hasVideo) {
             if (!glShader.isEmpty()) {
                 finish(false, tr("Place the native GPU transition on the topmost video layer during its overlap."));
@@ -687,12 +763,26 @@ void VideoExport::render()
                            .arg(layer.frames + layer.prerollFrames);
             filters << QStringLiteral("setpts=PTS-STARTPTS");
             QString inputVideo = inputStream(streams.video);
+            QStringList motionFilters;
+            if (hasMotion) {
+                const auto first = layer.sourceFrame - layer.prerollFrames - layer.motionStartFrame;
+                const auto last = first + layer.frames + layer.prerollFrames;
+                motionFilters << QString("trim=start_frame=%1:end_frame=%2").arg(first).arg(last) << "setpts=PTS-STARTPTS";
+                if (clip.motionBlurFrames > 1 && !blurTransform)
+                    motionFilters << QString("tmix=frames=%1").arg(clip.motionBlurFrames);
+                if (!blurTransform && layer.prerollFrames)
+                    motionFilters << QString("trim=start_frame=%1").arg(layer.prerollFrames) << "setpts=PTS-STARTPTS";
+            }
             QString backgroundVideo;
             if (settings.canvas.mode == CanvasMode::Blurred && clip.track == 0 && !clip.isTitle()) {
                 const auto bgSource = label("canvasSource", i);
-                inputVideo = label("canvasForeground", i);
-                graph << (inputStream(streams.video) + filters.join(',') + ",split=2" + bgSource + inputVideo);
-                filters.clear();
+                if (hasMotion) {
+                    graph << (inputVideo + filters.join(',') + bgSource);
+                } else {
+                    inputVideo = label("canvasForeground", i);
+                    graph << (inputStream(streams.video) + filters.join(',') + ",split=2" + bgSource + inputVideo);
+                    filters.clear();
+                }
                 const double shrink = qMin(1.0, 360.0 / qMin(settings.width, settings.height));
                 const int bw = qMax(2, 2 * qRound(settings.width * shrink / 2));
                 const int bh = qMax(2, 2 * qRound(settings.height * shrink / 2));
@@ -709,6 +799,10 @@ void VideoExport::render()
                 background += QString(",settb=1/%1,setpts=PTS-STARTPTS+%2,format=yuva420p").arg(fps).arg(layer.firstFrame);
                 backgroundVideo = label("canvasBackground", i);
                 graph << (bgSource + background + backgroundVideo);
+            }
+            if (hasMotion) {
+                inputVideo = QString("[%1:v:0]").arg(inputIndex + 1);
+                filters = motionFilters;
             }
             filters += imageFilters(clip, settings, filterStart);
             if (clip.effect == ClipEffect::EdgeGlow) {
@@ -894,7 +988,7 @@ void VideoExport::render()
                 ++audioCount;
             }
         }
-        ++inputIndex;
+        inputIndex += hasMotion ? 2 : 1;
     }
 
     if (!glShader.isEmpty())
@@ -1075,8 +1169,11 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             const auto stream = entry.toObject();
             const auto type = stream.value("codec_type").toString();
             if (type == "video" && streams.video < 0
-                && stream.value("disposition").toObject().value("attached_pic").toInt() == 0)
+                && stream.value("disposition").toObject().value("attached_pic").toInt() == 0) {
                 streams.video = stream.value("index").toInt(-1);
+                streams.width = stream.value("width").toInt();
+                streams.height = stream.value("height").toInt();
+            }
             if (type == "audio" && streams.audio < 0)
                 streams.audio = stream.value("index").toInt(-1);
         }
@@ -1087,6 +1184,11 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         }
         streamCache.insert(path, streams);
         probeNext();
+        return;
+    }
+
+    if (step == Step::PrepareStudioMotion) {
+        render();
         return;
     }
 

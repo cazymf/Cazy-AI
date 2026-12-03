@@ -6,6 +6,7 @@
 #include <QList>
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QStringList>
 
 struct EditProject {
@@ -23,6 +24,7 @@ struct EditProject {
     QHash<int, double> trackVolumes;
     QHash<int, TrackAudioEffect> trackAudioEffects;
     QJsonArray studioFx;
+    QJsonObject studioMotion;
 
     qint64 durationMs() const;
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }

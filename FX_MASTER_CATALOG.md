@@ -14,11 +14,11 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Optical flow motion blur | Not started |
+| Optical flow motion blur | Tested |
 | RSMB-style motion blur | Not started |
 | Radial blur | Not started |
 | Zoom blur | Not started |
-| Vector motion blur | Not started |
+| Vector motion blur | Tested |
 | Camera shake | Not started |
 | Camera tracking | Not started |
 | Handheld motion simulation | Not started |

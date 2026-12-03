@@ -205,8 +205,11 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
         error = "The Studio project contains an invalid Visual FX stack.";
         return false;
     }
-    if (source.value("vector_motion").toObject().value("enabled").toBool())
-        notes.append("Studio Vector Motion settings are available in the original project.");
+    imported.studioMotion = source.value("vector_motion").toObject();
+    if (!validStudioMotion(imported.studioMotion)) {
+        error = "The Studio project contains invalid Vector Motion settings.";
+        return false;
+    }
     if (!detachedLinks.isEmpty() && !source.value("cazy_detached_audio").toArray().isEmpty())
         notes.append("Detached gameplay audio remains on its own track. Its original relink relationship is kept in the Studio file.");
     if (tracks.value("video").toObject().value("mute").toBool())

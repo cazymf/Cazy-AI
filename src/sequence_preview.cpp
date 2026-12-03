@@ -59,7 +59,8 @@ bool SequencePreview::Range::contains(const Request& request) const
 
 void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, double volume,
     qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes, const ProjectCanvas& canvas,
-    const QHash<int, TrackAudioEffect>& trackAudioEffects, const PreviewSettings& previewSettings, const QJsonArray& studioFx)
+    const QHash<int, TrackAudioEffect>& trackAudioEffects, const PreviewSettings& previewSettings,
+    const QJsonArray& studioFx, const QJsonObject& studioMotion)
 {
     if ((latestRevision && revision < *latestRevision) || position < 0 || position >= duration)
         return;
@@ -76,7 +77,8 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     }
 
     prefetchDelay.stop();
-    waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, volume, position, duration, play, revision};
+    waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, studioMotion,
+        volume, position, duration, play, revision};
     drive();
 }
 
@@ -153,6 +155,8 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     settings.canvas = request.canvas;
     settings.trackAudioEffects = request.trackAudioEffects;
     settings.studioFx = request.studioFx;
+    settings.studioMotion = request.studioMotion;
+    settings.preview = true;
     settings.quality = 25;
     settings.rangeStartMs = range.start;
     settings.rangeDurationMs = range.duration;
