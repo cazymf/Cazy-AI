@@ -13,6 +13,7 @@
 #include "sequence_preview.h"
 #include "storage_paths.h"
 #include "studio_import.h"
+#include "studio_fx.h"
 #include "timeline_view.h"
 #include "updater.h"
 
@@ -27,6 +28,7 @@
 #include <QStorageInfo>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -693,6 +695,7 @@ private:
         });
         auto* effects = menuBar()->addMenu("&Effects");
         effects->addAction("Browse effects…", this, &Studio::browseEffects);
+        effects->addAction("Studio Visual FX…", this, &Studio::editStudioFx);
         effects->addAction("Apply JSON actions…", this, &Studio::applyCreativeJson);
         effects->addAction("Copy tool manifest", this, [] {
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
@@ -1713,7 +1716,7 @@ private:
     {
         if (!sourceMode && playhead < project.durationMs())
             preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing,
-                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings);
+                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings, project.studioFx);
     }
 
     qint64 displayDuration() const
@@ -1836,6 +1839,151 @@ private:
         }
     }
 
+    void editStudioFx()
+    {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Studio Visual FX");
+        dialog.resize(610, 520);
+        auto stack = project.studioFx;
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* presets = new QComboBox(&dialog);
+        const auto profiles = studioFxProfiles();
+        presets->addItem("Choose a Studio profile…");
+        presets->addItems(profiles.keys());
+        layout->addWidget(presets);
+        auto* list = new QListWidget(&dialog);
+        list->setAccessibleName("Project effect stack");
+        layout->addWidget(list, 1);
+        auto* actions = new QHBoxLayout;
+        auto* picker = new QComboBox(&dialog);
+        picker->addItems(studioFxNames());
+        actions->addWidget(picker, 1);
+        auto* add = new QPushButton("Add effect", &dialog);
+        auto* removeEffect = new QPushButton("Remove", &dialog);
+        auto* earlier = new QPushButton("Move up", &dialog);
+        auto* later = new QPushButton("Move down", &dialog);
+        for (auto* button : {add, removeEffect, earlier, later})
+            actions->addWidget(button);
+        layout->addLayout(actions);
+        auto* parameters = new QWidget(&dialog);
+        auto* form = new QFormLayout(parameters);
+        auto* enabled = new QCheckBox("Enabled", parameters);
+        form->addRow(enabled);
+        QHash<QString, QDoubleSpinBox*> fields;
+        for (const auto& field : QList<QPair<QString, QString>>{{"amount", "Amount"}, {"red", "Red midpoint"},
+                 {"green", "Green midpoint"}, {"blue", "Blue midpoint"}, {"shadows", "Shadows"}, {"highlights", "Highlights"}}) {
+            auto* spin = new QDoubleSpinBox(parameters);
+            spin->setDecimals(2);
+            spin->setRange(field.first == "amount" ? 0 : -100, 100);
+            fields.insert(field.first, spin);
+            form->addRow(field.second, spin);
+        }
+        auto* lut = new QPushButton("Choose a .cube LUT…", parameters);
+        form->addRow("LUT file", lut);
+        layout->addWidget(parameters);
+        const auto updateSelection = [&](int row) {
+            parameters->setEnabled(row >= 0);
+            removeEffect->setEnabled(row >= 0);
+            earlier->setEnabled(row > 0);
+            later->setEnabled(row >= 0 && row + 1 < stack.size());
+            add->setEnabled(stack.size() < 24);
+            if (row < 0)
+                return;
+            const auto item = stack.at(row).toObject();
+            const auto name = item.value("name").toString();
+            const QSignalBlocker checked(enabled);
+            enabled->setChecked(item.value("enabled").toBool(true));
+            for (auto field = fields.cbegin(); field != fields.cend(); ++field) {
+                const auto key = field.key();
+                const QSignalBlocker blocked(field.value());
+                const auto fallback = key == "amount" ? 50 : key == "shadows" ? 20 : key == "highlights" ? -10 : 0;
+                field.value()->setValue(item.value(key).toDouble(fallback));
+                const bool color = key == "red" || key == "green" || key == "blue";
+                const bool show = key == "amount" || (color ? name == "RGB Color Curves" : name == "Highlights & Shadows");
+                form->setRowVisible(field.value(), show);
+            }
+            form->setRowVisible(lut, name == "3D LUT Import (.cube)");
+            const auto path = item.value("lut").toString();
+            lut->setText(path.isEmpty() ? "Choose a .cube LUT…" : QFileInfo(path).fileName());
+            lut->setToolTip(path);
+        };
+        const auto fill = [&](int selection) {
+            const QSignalBlocker blocked(list);
+            list->clear();
+            for (const auto& item : stack)
+                list->addItem(item.toObject().value("name").toString());
+            list->setCurrentRow(selection);
+            updateSelection(list->currentRow());
+        };
+        const auto edit = [&](const QString& name, const QJsonValue& value) {
+            const auto row = list->currentRow();
+            if (row < 0)
+                return;
+            auto item = stack.at(row).toObject();
+            item.insert(name, value);
+            stack.replace(row, item);
+        };
+        connect(list, &QListWidget::currentRowChanged, &dialog, updateSelection);
+        connect(enabled, &QCheckBox::toggled, &dialog, [&](bool on) { edit("enabled", on); });
+        for (auto field = fields.cbegin(); field != fields.cend(); ++field)
+            connect(field.value(), &QDoubleSpinBox::valueChanged, &dialog,
+                [&, key = field.key()](double value) { edit(key, value); });
+        connect(lut, &QPushButton::clicked, &dialog, [&] {
+            const auto path = QFileDialog::getOpenFileName(&dialog, "Choose a color LUT", {}, "Cube LUT (*.cube)");
+            if (!path.isEmpty()) {
+                edit("lut", path);
+                updateSelection(list->currentRow());
+            }
+        });
+        connect(add, &QPushButton::clicked, &dialog, [&] {
+            stack.append(QJsonObject{{"name", picker->currentText()}});
+            fill(int(stack.size()) - 1);
+        });
+        connect(removeEffect, &QPushButton::clicked, &dialog, [&] {
+            const auto row = list->currentRow();
+            stack.removeAt(row);
+            fill(qMin(row, int(stack.size()) - 1));
+        });
+        const auto move = [&](int offset) {
+            const auto row = list->currentRow();
+            const auto item = stack.takeAt(row);
+            stack.insert(row + offset, item);
+            fill(row + offset);
+        };
+        connect(earlier, &QPushButton::clicked, &dialog, [&] { move(-1); });
+        connect(later, &QPushButton::clicked, &dialog, [&] { move(1); });
+        connect(presets, &QComboBox::activated, &dialog, [&](int index) {
+            if (index > 0) {
+                stack = profiles.value(presets->currentText()).toArray();
+                fill(0);
+            }
+        });
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply, &dialog);
+        layout->addWidget(buttons);
+        const auto apply = [&] {
+            for (const auto& entry : stack) {
+                const auto item = entry.toObject();
+                if (item.value("name").toString() != "3D LUT Import (.cube)"
+                    || !item.value("enabled").toBool(true) || item.value("amount").toDouble(50) <= 0)
+                    continue;
+                const QFileInfo info(item.value("lut").toString());
+                if (info.suffix().compare("cube", Qt::CaseInsensitive) != 0 || !info.isFile() || info.size() > 32 * 1024 * 1024) {
+                    QMessageBox::warning(&dialog, "Studio Visual FX", "Choose a valid .cube LUT file (up to 32 MB).");
+                    return false;
+                }
+            }
+            auto next = project;
+            next.studioFx = stack;
+            commit("Change Studio Visual FX", std::move(next), selected);
+            return true;
+        };
+        connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, &dialog, [&] { apply(); });
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { if (apply()) dialog.accept(); });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        fill(0);
+        dialog.exec();
+    }
+
     void configureCanvas()
     {
         static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
@@ -1939,6 +2087,7 @@ private:
         settings.canvas = project.canvas;
         settings.trackVolumes = project.trackVolumes;
         settings.trackAudioEffects = project.trackAudioEffects;
+        settings.studioFx = project.studioFx;
         auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
             QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
             "MP4 video (*.mp4)");

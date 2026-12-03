@@ -6,6 +6,7 @@
 #include "sequence_preview.h"
 #include "storage_paths.h"
 #include "studio_import.h"
+#include "studio_fx.h"
 #include <QFile>
 #include <QSettings>
 #include <QDir>
@@ -286,6 +287,55 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    if (app.arguments().contains("--studio-fx")) {
+        if (studioCompatibilityFFmpeg().isEmpty() || studioFxNames().size() != 22 || studioFxProfiles().size() != 12)
+            return 40;
+        QFile lut(path("portable lut.cube"));
+        if (!lut.open(QIODevice::WriteOnly) || lut.write("LUT_3D_SIZE 2\n0 0 0\n0.8 0 0\n0 1 0\n0.8 1 0\n0 0 1\n0.8 0 1\n0 1 1\n0.8 1 1\n") < 0)
+            return 40;
+        lut.close();
+        ExportSettings fx;
+        fx.width = 320;
+        fx.height = 180;
+        fx.rangeDurationMs = 200;
+        for (const auto& name : studioFxNames()) {
+            fx.studioFx = {QJsonObject{{"name", name}, {"lut", lut.fileName()}}};
+            const auto outputVideo = path("fx-" + QString::number(studioFxNames().indexOf(name)) + ".mp4");
+            if (!render({base}, outputVideo, fx)) {
+                std::fprintf(stderr, "Studio visual effect failed: %s\n", qPrintable(name));
+                return 41;
+            }
+        }
+        const auto profiles = studioFxProfiles();
+        for (auto profile = profiles.constBegin(); profile != profiles.constEnd(); ++profile) {
+            fx.studioFx = profile.value().toArray();
+            const auto outputVideo = path("profile-" + QString::number(profiles.keys().indexOf(profile.key())) + ".mp4");
+            if (!render({base}, outputVideo, fx)) {
+                std::fprintf(stderr, "Studio profile failed: %s\n", qPrintable(profile.key()));
+                return 42;
+            }
+        }
+        EditProject saved;
+        saved.clips = {base};
+        saved.media = {base.path};
+        saved.studioFx = profiles.value("Cinematic / Soft Glow").toArray();
+        EditProject reopened;
+        QString detail;
+        if (!saved.save(path("fx-project.cazyai"), detail)
+            || !EditProject::load(path("fx-project.cazyai"), reopened, detail) || reopened != saved)
+            return 43;
+        fx.studioFx = saved.studioFx;
+        fx.rangeDurationMs = 0;
+        if (!render(saved.clips, path("fx-full.mp4"), fx))
+            return 44;
+        fx.rangeDurationMs = 400;
+        if (!render(saved.clips, path("fx-preview.mp4"), fx))
+            return 44;
+        const auto difference = error(frame(path("fx-full.mp4"), path("fx-full.png"), "0.067"),
+            frame(path("fx-preview.mp4"), path("fx-preview.png"), "0.067"));
+        std::printf("Rendered 22 Studio effects and 12 profiles. Preview/export mean error %.3f.\n", difference);
+        return difference < 6.0 ? 0 : 45;
+    }
     if (qEnvironmentVariableIsSet("CAZY_TEST_STAGE_INPUT")) {
         const auto config = cazyStorageConfig();
         const auto staged = stageCazyAsset(base.path, config);

@@ -1,0 +1,79 @@
+#include "studio_fx.h"
+#include "storage_paths.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <algorithm>
+#include <array>
+
+namespace {
+const QJsonObject& studioFxCatalog()
+{
+    static const auto catalog = [] {
+        QFile resource(":/quality-lab/studio_fx_catalog.json");
+        return resource.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(resource.readAll()).object() : QJsonObject{};
+    }();
+    return catalog;
+}
+}
+
+QStringList studioFxNames()
+{
+    QStringList names;
+    for (const auto& entry : studioFxCatalog().value("effects").toArray())
+        names.append(entry.toString());
+    return names;
+}
+
+QJsonObject studioFxProfiles()
+{
+    return studioFxCatalog().value("profiles").toObject();
+}
+
+bool validStudioFx(const QJsonArray& stack)
+{
+    if (stack.size() > 24)
+        return false;
+    const auto names = studioFxNames();
+    struct Parameter { const char* key; int minimum; int maximum; };
+    constexpr std::array parameters{Parameter{"amount", 0, 100}, Parameter{"red", -100, 100},
+        Parameter{"green", -100, 100}, Parameter{"blue", -100, 100},
+        Parameter{"shadows", -100, 100}, Parameter{"highlights", -100, 100}};
+    for (const auto& entry : stack) {
+        const auto item = entry.toObject();
+        if (!names.contains(item.value("name").toString()))
+            return false;
+        const auto enabled = item.value("enabled");
+        const auto lut = item.value("lut");
+        if ((!enabled.isUndefined() && !enabled.isBool()) || (!lut.isUndefined() && !lut.isString()))
+            return false;
+        for (const auto& parameter : parameters) {
+            const auto value = item.value(parameter.key);
+            const auto number = value.toDouble(parameter.minimum - 1);
+            if (!value.isUndefined() && !(number >= parameter.minimum && number <= parameter.maximum))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool activeStudioFx(const QJsonArray& stack)
+{
+    return std::any_of(stack.cbegin(), stack.cend(), [](const auto& entry) {
+        const auto item = entry.toObject();
+        return item.value("enabled").toBool(true) && item.value("amount").toDouble(50) > 0;
+    });
+}
+
+QString studioCompatibilityFFmpeg()
+{
+    const auto own = QDir(cazyStorageConfig().primary).filePath("Dependencies/QualityLab/ffmpeg-win-x86_64-v7.1.exe");
+    const auto studio = QDir(qEnvironmentVariable("LOCALAPPDATA"))
+        .filePath("CazyStudio/ffmpeg-compat/ffmpeg-win-x86_64-v7.1.exe");
+    for (const auto& path : {own, studio})
+        if (QDir::isAbsolutePath(path) && QFileInfo(path).isFile())
+            return path;
+    return {};
+}

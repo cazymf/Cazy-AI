@@ -206,3 +206,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The editor has a Duplicate button and Ctrl+D, matching Studio's placement after the current clip. In the multitrack editor only later clips on the selected track move. The new clip keeps its trim, effects, transforms and keyframes and can be edited independently.
 - The Director and structured action registry use the same undoable operation. The editor test verifies the ordinary-language instruction, selection, undo and redo. The action test verifies the copied effect stack and exact timing on both affected and unrelated tracks.
 - Modified timeline commands and controls, the action registry and planner, the creative renderer test and Studio parity pages. Next, port Studio editor templates, native gameplay audio detach/relink, timeline waveforms and the remaining rendering and text workflows. Keep the experimental installation and multimodal resumption gated on verified manual parity.
+
+## Studio Visual FX checkpoint
+
+- Effects → Studio Visual FX exposes the full 22 effects and 12 profiles from Studio v0.4.29, including ordered stacking, enable switches, per-effect controls, and local .cube LUT selection. Native projects persist the stack and Studio project import resolves relative LUT paths.
+- The shared Cazy preview/export compositor feeds the pinned Studio graph through the existing local FFmpeg 7.1 compatibility tool. The intermediate is lossless FFV1 with PCM audio. Cazy's original timeline renderer and the standalone Quality Lab worker keep their existing FFmpeg paths.
+- Windows Release and all five CTest checks passed. The opt-in Studio effects sweep rendered every effect and profile and checked the project round trip. A Cinematic Soft Glow sample produced a 0.000 mean preview-range/export difference at the checked frame. Long temporal-window continuity and Studio Ultra's source-foreground-specific processing remain to verify.
+- Next, reuse Studio's original per-foreground Vector Motion routine with the isolated OpenCV runtime, preserving unprocessed background, audio, and titles.

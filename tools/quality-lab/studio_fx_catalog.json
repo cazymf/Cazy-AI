@@ -1,0 +1,821 @@
+{
+  "effects": [
+    "Contrast Adaptive Sharpening",
+    "Advanced Bloom",
+    "Anamorphic Glow",
+    "Clarity & Texture Enhancement",
+    "Debanding",
+    "Vibrance",
+    "RGB Color Curves",
+    "Highlights & Shadows",
+    "3D LUT Import (.cube)",
+    "Chromatic Aberration",
+    "Cinematic Vignette",
+    "Film Grain",
+    "Cinematic Depth of Field",
+    "Adaptive Sharpening 2.0",
+    "Intelligent Denoising",
+    "Compression Artifact Removal",
+    "Advanced Debanding",
+    "Micro-Contrast Enhancement",
+    "Edge-Aware Enhancement",
+    "Selective Bloom",
+    "Adaptive Color Enhancement",
+    "Temporal Detail Stabilization"
+  ],
+  "profiles": {
+    "Off / Original": [],
+    "Natural Clean": [
+      {
+        "name": "Compression Artifact Removal",
+        "enabled": true,
+        "amount": 12.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Intelligent Denoising",
+        "enabled": true,
+        "amount": 12.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Debanding",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Micro-Contrast Enhancement",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Color Enhancement",
+        "enabled": true,
+        "amount": 12.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Sharpening 2.0",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "TikTok Ultra": [
+      {
+        "name": "Compression Artifact Removal",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Intelligent Denoising",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Debanding",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Micro-Contrast Enhancement",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Color Enhancement",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Selective Bloom",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Sharpening 2.0",
+        "enabled": true,
+        "amount": 50.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Anime Ultra": [
+      {
+        "name": "Intelligent Denoising",
+        "enabled": true,
+        "amount": 18.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Debanding",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Edge-Aware Enhancement",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Micro-Contrast Enhancement",
+        "enabled": true,
+        "amount": 40.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Color Enhancement",
+        "enabled": true,
+        "amount": 45.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Selective Bloom",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Sharpening 2.0",
+        "enabled": true,
+        "amount": 65.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Maximum Detail": [
+      {
+        "name": "Compression Artifact Removal",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Debanding",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Micro-Contrast Enhancement",
+        "enabled": true,
+        "amount": 65.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Edge-Aware Enhancement",
+        "enabled": true,
+        "amount": 45.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Color Enhancement",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Adaptive Sharpening 2.0",
+        "enabled": true,
+        "amount": 75.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Fast / Clean": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Balanced / Recommended": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Clarity & Texture Enhancement",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -15.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Bloom",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Anamorphic Glow",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Cinematic Vignette",
+        "enabled": true,
+        "amount": 10.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Maximum / Ultra Detail": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 40.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Clarity & Texture Enhancement",
+        "enabled": true,
+        "amount": 40.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 50.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 25.0,
+        "highlights": -25.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Bloom",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 45.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Cinematic / Soft Glow": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 45.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 15.0,
+        "highlights": -30.0,
+        "lut": ""
+      },
+      {
+        "name": "RGB Color Curves",
+        "enabled": true,
+        "amount": 40.0,
+        "red": -8.0,
+        "green": 0.0,
+        "blue": 12.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Bloom",
+        "enabled": true,
+        "amount": 45.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Anamorphic Glow",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Cinematic Vignette",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Film Grain",
+        "enabled": true,
+        "amount": 8.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Anime / Vibrant": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Clarity & Texture Enhancement",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 10.0,
+        "highlights": -20.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 50.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Bloom",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "Combat / Elemental Glow": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Clarity & Texture Enhancement",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 40.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 10.0,
+        "highlights": -20.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 40.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Advanced Bloom",
+        "enabled": true,
+        "amount": 55.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Anamorphic Glow",
+        "enabled": true,
+        "amount": 35.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 25.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Chromatic Aberration",
+        "enabled": true,
+        "amount": 12.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ],
+    "TikTok / Compression Friendly": [
+      {
+        "name": "Debanding",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Clarity & Texture Enhancement",
+        "enabled": true,
+        "amount": 15.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Highlights & Shadows",
+        "enabled": true,
+        "amount": 30.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 15.0,
+        "highlights": -15.0,
+        "lut": ""
+      },
+      {
+        "name": "Vibrance",
+        "enabled": true,
+        "amount": 22.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      },
+      {
+        "name": "Contrast Adaptive Sharpening",
+        "enabled": true,
+        "amount": 20.0,
+        "red": 0.0,
+        "green": 0.0,
+        "blue": 0.0,
+        "shadows": 20.0,
+        "highlights": -10.0,
+        "lut": ""
+      }
+    ]
+  }
+}

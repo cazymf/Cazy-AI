@@ -1,4 +1,5 @@
 #include "studio_import.h"
+#include "studio_fx.h"
 
 #include <QDir>
 #include <QFile>
@@ -194,8 +195,16 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
             notes.append("The legacy background song is fitted to the imported timeline duration.");
         }
     }
-    if (!source.value("cazy_visual_fx").toArray().isEmpty())
-        notes.append("Studio-specific Visual FX presets need to be reapplied in Cazy AI.");
+    for (const auto& entry : source.value("cazy_visual_fx").toArray()) {
+        auto item = entry.toObject();
+        if (!item.value("lut").toString().isEmpty())
+            item.insert("lut", studioPath(folder, item.value("lut")));
+        imported.studioFx.append(item);
+    }
+    if (!validStudioFx(imported.studioFx)) {
+        error = "The Studio project contains an invalid Visual FX stack.";
+        return false;
+    }
     if (source.value("vector_motion").toObject().value("enabled").toBool())
         notes.append("Studio Vector Motion settings are available in the original project.");
     if (!detachedLinks.isEmpty() && !source.value("cazy_detached_audio").toArray().isEmpty())

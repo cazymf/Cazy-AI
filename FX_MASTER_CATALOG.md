@@ -36,8 +36,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Advanced bloom | Not started |
-| Anamorphic glow | Not started |
+| Advanced bloom | Tested |
+| Anamorphic glow | Tested |
 | Deep glow | Not started |
 | Neon glow | Not started |
 | Light rays | Not started |
@@ -116,13 +116,13 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Hue and saturation curves | Not started |
 | Color wheels | Not started |
 | Lift gamma and gain | Not started |
-| Highlights and shadows | Not started |
+| Highlights and shadows | Tested |
 | White balance | Not started |
 | Selective color | Not started |
-| 3D LUT import | Not started |
+| 3D LUT import | Tested |
 | HDR tone mapping | Not started |
 | Clarity and texture enhancement | Not started |
-| Cinematic depth of field | Not started |
+| Cinematic depth of field | Tested |
 | Halation | Not started |
 | Film emulation | Not started |
 | Gradient mapping | Not started |

@@ -2,6 +2,8 @@
   <qresource prefix="/quality-lab">
     <file>quality_worker.py</file>
     <file>install_ai_addons.py</file>
+    <file>studio_fx_catalog.json</file>
+    <file>studio_fx_worker.py</file>
     <file alias="engine.py">../../third_party/cazy-studio-quality/engine.py</file>
     <file alias="quality_engine.py">../../third_party/cazy-studio-quality/quality_engine.py</file>
   </qresource>

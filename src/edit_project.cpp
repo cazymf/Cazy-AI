@@ -1,5 +1,6 @@
 #include "edit_project.h"
 #include "creative_tools.h"
+#include "studio_fx.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -49,7 +50,7 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
             || effect.value() > TrackAudioEffect::Compressor)
             return false;
-    return true;
+    return validStudioFx(project.studioFx);
 }
 
 bool validTransform(const ClipTransform& t)
@@ -347,6 +348,8 @@ bool EditProject::save(const QString& path, QString& error) const
             effects.insert(QString::number(effect.key()), int(effect.value()));
         object.insert("trackAudioEffects", effects);
     }
+    if (!studioFx.isEmpty())
+        object.insert("studioFx", studioFx);
     const auto bytes = QJsonDocument(object).toJson();
     if (bytes.size() > projectFileLimit) {
         error = "Project exceeds the 16 MB project file limit.";
@@ -418,6 +421,10 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
                 return false;
             loaded.trackAudioEffects.insert(track, TrackAudioEffect(value));
         }
+        const auto studioFx = object.value("studioFx");
+        if (!studioFx.isUndefined() && !studioFx.isArray())
+            return false;
+        loaded.studioFx = studioFx.toArray();
         if (!validProjectSettings(loaded))
             return false;
     }

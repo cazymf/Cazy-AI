@@ -9,10 +9,11 @@ option(CAZY_EXPERIMENTAL "Build the standalone experimental edition" OFF)
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp tools/copilot/copilot.qrc)
+set(CAZY_STUDIO_SOURCES src/studio_fx.cpp tools/quality-lab/quality_lab.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
-  ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES}
-  src/main.cpp src/quality_lab.cpp src/quality_lab.h tools/quality-lab/quality_lab.qrc src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
+  src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
   src/creative_tools.cpp
@@ -47,7 +48,7 @@ add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   src/edit_commands.cpp src/edit_project.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h src/preview_monitor.cpp src/preview_monitor.h
-  src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES})
+  src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
 target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
 add_test(NAME creative-render COMMAND CazyCreativeTest)

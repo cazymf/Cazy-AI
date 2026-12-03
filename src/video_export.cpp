@@ -1,5 +1,6 @@
 #include "video_export.h"
 #include "storage_paths.h"
+#include "studio_fx.h"
 #include <QStorageInfo>
 #include "creative_tools.h"
 
@@ -353,6 +354,12 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         return;
     }
     settings = options;
+    if (!validStudioFx(settings.studioFx)) {
+        emit finished(false, tr("The Studio Visual FX stack is invalid."));
+        return;
+    }
+    studioFxGraph.clear();
+    studioFxFFmpeg.clear();
 
     const QFileInfo output(target);
     const auto canonicalTarget = output.canonicalFilePath();
@@ -432,6 +439,33 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     process.setWorkingDirectory(temporary->path());
     planRenderWindows();
     boundGpuWindows();
+    if (activeStudioFx(settings.studioFx)) {
+        studioFxFFmpeg = studioCompatibilityFFmpeg();
+        if (studioFxFFmpeg.isEmpty()) {
+            finish(false, tr("Studio Visual FX requires the Quality Lab compatibility FFmpeg."));
+            return;
+        }
+        const auto python = QStandardPaths::findExecutable("python");
+        if (python.isEmpty()) {
+            finish(false, tr("Studio Visual FX requires the local Python runtime."));
+            return;
+        }
+        for (const auto* file : {"engine.py", "quality_engine.py", "studio_fx_worker.py"}) {
+            if (!QFile::copy(QString(":/quality-lab/") + file, temporary->filePath(file))) {
+                finish(false, tr("Could not prepare the Studio Visual FX worker."));
+                return;
+            }
+        }
+        const auto data = QJsonDocument(settings.studioFx).toJson(QJsonDocument::Compact);
+        QFile request(temporary->filePath("studio-fx.json"));
+        if (!request.open(QIODevice::WriteOnly) || request.write(data) != data.size() || !request.flush()) {
+            finish(false, tr("Could not write the Studio Visual FX settings."));
+            return;
+        }
+        request.close();
+        launch(Step::PrepareStudioFx, python, {"-B", "studio_fx_worker.py"});
+        return;
+    }
     probeNext();
 }
 
@@ -905,6 +939,12 @@ void VideoExport::render()
         return;
     }
     args += {"-map", "[v]", "-map", "[a]"};
+    if (!studioFxGraph.isEmpty()) {
+        args += {"-frames:v", QString::number(renderFrames), "-c:v", "ffv1", "-level", "3",
+            "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "studio-fx-source.mkv"};
+        launch(Step::StudioFxIntermediate, ffmpeg, args);
+        return;
+    }
     encodeWindow(std::move(args));
 }
 
@@ -918,7 +958,7 @@ void VideoExport::encodeWindow(QStringList args)
         args += {"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "output.mp4"};
     else
         args += {"-c:a", "pcm_s16le", renderPartName(renderIndex)};
-    launch(Step::Render, ffmpeg, args);
+    launch(Step::Render, studioFxGraph.isEmpty() ? ffmpeg : studioFxFFmpeg, args);
 }
 
 void VideoExport::assemble()
@@ -955,7 +995,7 @@ void VideoExport::launch(Step nextStep, const QString& program, const QStringLis
 void VideoExport::readOutput()
 {
     standardOutput += process.readAllStandardOutput();
-    if (step == Step::Probe)
+    if (step == Step::Probe || step == Step::PrepareStudioFx)
         return;
     for (auto end = standardOutput.indexOf('\n'); end >= 0; end = standardOutput.indexOf('\n')) {
         const auto line = standardOutput.first(end).trimmed();
@@ -994,14 +1034,15 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
     if (code != 0 || status != QProcess::NormalExit) {
-        if (step == Step::Render && (gpuComposite || encoderIndex < 3)) {
-            if (gpuComposite)
-                gpuEnabled = false;
-            else {
-                ++encoderIndex;
-                // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
-                renderIndex = 0;
-            }
+        if ((step == Step::Render || step == Step::StudioFxIntermediate) && gpuComposite) {
+            gpuEnabled = false;
+            render();
+            return;
+        }
+        if (step == Step::Render && encoderIndex < 3) {
+            ++encoderIndex;
+            // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
+            renderIndex = 0;
             emit progressChanged(0);
             render();
             return;
@@ -1011,6 +1052,20 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    if (step == Step::PrepareStudioFx) {
+        QFile graph(temporary->filePath("studio-fx.ffgraph"));
+        if (!graph.open(QIODevice::ReadOnly) || graph.size() > 1024 * 1024) {
+            finish(false, tr("Could not read the Studio Visual FX graph."));
+            return;
+        }
+        studioFxGraph = QString::fromUtf8(graph.readAll()).trimmed();
+        if (studioFxGraph.isEmpty()) {
+            finish(false, tr("Studio Visual FX did not return a rendering graph."));
+            return;
+        }
+        probeNext();
+        return;
+    }
     if (step == Step::Probe) {
         Streams streams;
         const auto object = QJsonDocument::fromJson(standardOutput).object();
@@ -1042,13 +1097,28 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             QString::number(glLength), QString::number(settings.fps)});
         return;
     }
+    if (step == Step::StudioFxIntermediate) {
+        // The compatibility binary hosts the original filters while the bundled
+        // FFmpeg handles composition, including options added after FFmpeg 7.
+        gpuComposite = false;
+        encodeWindow({"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
+            "-i", "studio-fx-source.mkv", "-filter_complex", "[0:v:0]" + studioFxGraph + "[v]",
+            "-map", "[v]", "-map", "0:a:0"});
+        return;
+    }
     if (step == Step::GpuRender) {
         QFile::remove(temporary->filePath("gl-before.rgba"));
         QFile::remove(temporary->filePath("gl-after.rgba"));
-        encodeWindow({"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
+        QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
             "-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
             QString("%1x%2").arg(settings.width).arg(settings.height), "-framerate", QString::number(settings.fps),
-            "-i", "gl-result.rgba", "-i", "gl-audio.wav", "-map", "0:v:0", "-map", "1:a:0"});
+            "-i", "gl-result.rgba", "-i", "gl-audio.wav"};
+        if (studioFxGraph.isEmpty())
+            args += {"-map", "0:v:0"};
+        else
+            args += {"-filter_complex", "[0:v:0]" + studioFxGraph + "[v]", "-map", "[v]"};
+        args += {"-map", "1:a:0"};
+        encodeWindow(std::move(args));
         return;
     }
 

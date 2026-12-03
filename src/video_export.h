@@ -3,6 +3,7 @@
 #include "edit_clip.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QList>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -20,6 +21,7 @@ struct ExportSettings {
     QHash<int, double> trackVolumes;
     ProjectCanvas canvas;
     QHash<int, TrackAudioEffect> trackAudioEffects;
+    QJsonArray studioFx;
 };
 
 class VideoExport final : public QObject {
@@ -41,7 +43,7 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, Probe, GpuCapture, GpuRender, Render, Assemble, Transfer };
+    enum class Step { Idle, PrepareStudioFx, Probe, GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
     struct Streams { int video = -1; int audio = -1; bool still = false; };
     struct Layer {
         EditClip clip;
@@ -85,6 +87,8 @@ private:
     bool gpuComposite = false;
     bool cancelled = false;
     QString glShader;
+    QString studioFxGraph;
+    QString studioFxFFmpeg;
     qint64 glStart = 0;
     qint64 glLength = 0;
     std::unique_ptr<QTemporaryDir> temporary;
