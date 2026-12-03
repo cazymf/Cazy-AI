@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStorageInfo>
@@ -59,7 +60,31 @@ QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config)
         ? cached.absoluteFilePath() : path;
 }
 
-CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config)
+bool cazyArchiveAsset(const QString& path, const CazyStorageConfig& config)
+{
+    if (!config.autoCache || config.primary.isEmpty() || config.secondary.isEmpty())
+        return false;
+    const QFileInfo source(path);
+    const auto root = QFileInfo(config.secondary).canonicalFilePath();
+    const auto child = source.canonicalFilePath();
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    const auto prefix = root.endsWith('/') ? root : root + '/';
+    if (root.isEmpty() || !child.startsWith(prefix, pathCase) || !source.isFile()
+        || source.isSymLink() || source.size() < config.minimumCacheBytes)
+        return false;
+    const QStorageInfo primary(config.primary);
+    const QStorageInfo archive(root);
+    return primary.isValid() && archive.isValid() && primary.isReady() && archive.isReady()
+        && !primary.isReadOnly() && primary.rootPath().compare(archive.rootPath(), pathCase) != 0
+        && resolveCazyAsset(path, config) == path;
+}
+
+CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config,
+    QPromise<CazyStagedAsset>* transfer)
 {
     const QFileInfo original(path);
     if (!original.isFile() || original.isSymLink() || !QFileInfo(config.primary).isDir())
@@ -70,12 +95,36 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
     if (!primary.device().isEmpty() && primary.device() == QStorageInfo(original.absolutePath()).device())
         return {original.absoluteFilePath(), {}, true};
 
+    const auto folder = sourceCacheFolder(config);
+    if (!QDir().mkpath(folder))
+        return {{}, "Could not create the managed asset cache.", false};
+    QLockFile lock(QDir(folder).filePath(".staging.lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock())
+        return {{}, "Another Cazy AI instance is staging media.", false};
+
     const auto originalStamp = sourceStamp(original);
     const auto canonical = original.canonicalFilePath();
     QFile source(canonical);
     QCryptographicHash digest(QCryptographicHash::Sha256);
-    if (!source.open(QIODevice::ReadOnly) || !digest.addData(&source))
+    if (!source.open(QIODevice::ReadOnly))
         return {{}, "Could not read the source file.", false};
+    const auto cancelled = [transfer] { return transfer && transfer->isCanceled(); };
+    const auto progress = [transfer, &original](int start, qint64 read) {
+        if (transfer && original.size() > 0)
+            transfer->setProgressValue(start + qMin(49, int(50.0 * read / original.size())));
+    };
+    if (transfer)
+        transfer->setProgressRange(0, 100);
+    while (!source.atEnd()) {
+        if (cancelled())
+            return {{}, "Transfer cancelled.", false};
+        const auto block = source.read(4 * 1024 * 1024);
+        if (block.isEmpty())
+            return {{}, "Could not read the source file.", false};
+        digest.addData(block);
+        progress(0, source.pos());
+    }
     const auto expected = digest.result();
     const auto sourceIsCurrent = [&] {
         const QFileInfo now(path);
@@ -83,19 +132,30 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
     };
     if (!sourceIsCurrent())
         return {{}, "The source changed during staging.", false};
-    const auto folder = sourceCacheFolder(config);
-    if (!QDir().mkpath(folder))
-        return {{}, "Could not create the managed asset cache.", false};
+
     const auto suffix = original.suffix().left(16).toLower();
     const auto destination = QDir(folder).filePath(QString::fromLatin1(expected.toHex())
         + (suffix.isEmpty() ? QString{} : "." + suffix));
 
+    if (cancelled())
+        return {{}, "Transfer cancelled.", false};
     QFile existing(destination);
     if (existing.exists()) {
         QCryptographicHash check(QCryptographicHash::Sha256);
-        if (existing.open(QIODevice::ReadOnly) && check.addData(&existing) && check.result() == expected
-            && sourceIsCurrent() && recordSource(folder, original, destination))
-            return {destination, {}, true};
+        if (existing.open(QIODevice::ReadOnly)) {
+            while (!existing.atEnd()) {
+                if (cancelled())
+                    return {{}, "Transfer cancelled.", false};
+                const auto block = existing.read(4 * 1024 * 1024);
+                if (block.isEmpty())
+                    break;
+                check.addData(block);
+                progress(50, existing.pos());
+            }
+            if (existing.error() == QFileDevice::NoError && check.result() == expected && !cancelled()
+                && sourceIsCurrent() && recordSource(folder, original, destination))
+                return {destination, {}, true};
+        }
         existing.close();
     }
     const auto available = QStorageInfo(folder).bytesAvailable();
@@ -107,13 +167,18 @@ CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& con
     if (!source.seek(0) || !output.open(QIODevice::WriteOnly))
         return {{}, "Could not prepare the staged asset.", false};
     while (!source.atEnd()) {
+        if (cancelled())
+            return {{}, "Transfer cancelled.", false};
         const auto block = source.read(4 * 1024 * 1024);
         if (block.isEmpty() || output.write(block) != block.size())
             return {{}, "The copy was interrupted. The original is still available.", false};
         copied.addData(block);
+        progress(50, source.pos());
     }
     if (copied.result() != expected || !sourceIsCurrent())
         return {{}, "The source changed during staging.", false};
+    if (cancelled())
+        return {{}, "Transfer cancelled.", false};
     if (!output.commit())
         return {{}, "Could not publish the verified cached file.", false};
     if (!recordSource(folder, original, destination))

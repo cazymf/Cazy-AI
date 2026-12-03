@@ -95,3 +95,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Source preview and shared timeline preview/export now resolve explicitly staged media through the centralized storage layer. A checksum-addressed cache and atomically saved source index use the original size and modification time to reject stale entries. Project files continue to store the original media path.
 - Windows build and four tests passed, including cached lookup and invalidation after modifying the original. With a source on the HDD and its cached copy and scratch on NVMe, the shared renderer passed three GPU transitions and a preview/export comparison. The cached copies used by the test were isolated from the user's projects.
 - Next, add configurable background staging for frequently accessed archive footage and track cache entry usage before adding eviction. Add cancellable transfer progress for large assets. OpenFX still needs a persistent worker and editor integration.
+
+## Automatic archive staging checkpoint
+
+- Adding an archive clip to the timeline or reopening a project queues eligible media for verified background staging. Storage settings expose the policy, minimum file size and reserve. The editor uses the original while staging and can cancel active and pending transfers from Settings.
+- The transfer worker reports progress during hashing and copying, checks cancellation between blocks, and serializes cache writes across app processes. The storage regression passed with cross-drive fixtures for policy opt-out, threshold enforcement, cancellation, reserve handling and verified reuse. All four Windows app tests passed.
+- Next, add usage-aware pruning and a configurable cap for managed copies, with active-media protection. Production model download and scheduling, installed-updater cutover and OpenFX preview/export integration remain open.

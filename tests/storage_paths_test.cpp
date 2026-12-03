@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFile>
+#include <QFuture>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <limits>
@@ -63,6 +64,22 @@ int main(int argc, char** argv)
         if (!file.open(QIODevice::WriteOnly) || file.write("creative content") != 16)
             return 6;
         file.close();
+        const CazyStorageConfig archivePolicy{primary.path(), external.path(), 0, true, 16};
+        auto disabled = archivePolicy;
+        disabled.autoCache = false;
+        auto largeOnly = archivePolicy;
+        largeOnly.minimumCacheBytes = 17;
+        if (!cazyArchiveAsset(originalPath, archivePolicy) || cazyArchiveAsset(originalPath, disabled)
+            || cazyArchiveAsset(originalPath, largeOnly))
+            return 13;
+        QPromise<CazyStagedAsset> cancelledTransfer;
+        cancelledTransfer.start();
+        auto cancelled = cancelledTransfer.future();
+        cancelled.cancel();
+        const auto cancelledCopy = stageCazyAsset(originalPath, archivePolicy, &cancelledTransfer);
+        cancelledTransfer.finish();
+        if (cancelledCopy.error.isEmpty() || resolveCazyAsset(originalPath, archivePolicy) != originalPath)
+            return 14;
         const auto refused = stageCazyAsset(originalPath, {primary.path(), {}, std::numeric_limits<qint64>::max()});
         const auto first = stageCazyAsset(originalPath, {primary.path(), {}, 0});
         const auto second = stageCazyAsset(originalPath, {primary.path(), {}, 0});
@@ -70,7 +87,7 @@ int main(int argc, char** argv)
             || !second.reused || second.file != first.file || !QFile::exists(originalPath))
             return 7;
         const CazyStorageConfig config{primary.path(), archive.path(), 0};
-        if (resolveCazyAsset(originalPath, config) != first.file)
+        if (resolveCazyAsset(originalPath, config) != first.file || cazyArchiveAsset(originalPath, archivePolicy))
             return 11;
         if (!writeFixture(originalPath, "edited source") || resolveCazyAsset(originalPath, config) != originalPath)
             return 12;

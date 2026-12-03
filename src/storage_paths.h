@@ -2,11 +2,14 @@
 
 #include <QList>
 #include <QString>
+#include <QPromise>
 
 struct CazyStorageConfig {
     QString primary;
     QString secondary;
     qint64 reserveBytes = 100LL * 1024 * 1024 * 1024;
+    bool autoCache = true;
+    qint64 minimumCacheBytes = 64LL * 1024 * 1024;
 };
 
 CazyStorageConfig cazyStorageConfig();
@@ -23,7 +26,9 @@ struct CazyStagedAsset {
     bool reused;
 };
 
-CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config);
+CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config,
+    QPromise<CazyStagedAsset>* transfer = nullptr);
+bool cazyArchiveAsset(const QString& path, const CazyStorageConfig& config);
 
 struct CazyResourceUsage {
     QString category;

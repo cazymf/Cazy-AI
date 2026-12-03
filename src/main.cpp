@@ -131,6 +131,8 @@ public:
 
     ~Studio() override
     {
+        if (assetTransfer)
+            assetTransfer->cancel();
         monitor->clear();
         if (persistent) {
             QSettings settings;
@@ -262,28 +264,75 @@ private:
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
     }
 
-    void stageAsset(QAction* action)
+    void stageAsset()
     {
         const auto source = QFileDialog::getOpenFileName(this, "Choose a file to stage");
-        if (source.isEmpty())
+        if (!source.isEmpty() && !assetTransfer)
+            startAssetTransfer(source, true);
+    }
+
+    void startNextArchiveTransfer()
+    {
+        if (!assetTransfer && !pendingArchiveAssets.isEmpty()) {
+            const auto source = pendingArchiveAssets.takeFirst();
+            startAssetTransfer(source, false);
+        }
+    }
+
+    void queueArchiveAssets(const QList<EditClip>& clips)
+    {
+        const auto config = cazyStorageConfig();
+        if (!config.autoCache || config.primary.isEmpty() || config.secondary.isEmpty())
             return;
+        for (const auto& clip : clips)
+            if (!clip.isTitle() && !clip.path.isEmpty() && clip.path != transferringAsset
+                && !pendingArchiveAssets.contains(clip.path))
+                pendingArchiveAssets.append(clip.path);
+        startNextArchiveTransfer();
+    }
+
+    void startAssetTransfer(const QString& source, bool manual)
+    {
+        transferringAsset = source;
         const auto config = cazyStorageConfig();
         auto* watcher = new QFutureWatcher<CazyStagedAsset>(this);
-        action->setEnabled(false);
-        statusBar()->showMessage("Staging an asset in the background…");
-        connect(watcher, &QFutureWatcher<CazyStagedAsset>::finished, this, [this, watcher, action] {
-            const auto result = watcher->result();
-            watcher->deleteLater();
-            action->setEnabled(true);
-            if (!result.error.isEmpty()) {
-                QMessageBox::warning(this, "Stage asset", result.error);
-                return;
-            }
-            statusBar()->showMessage(result.reused ? "Asset already available on the primary drive." : "Verified asset staged.", 8000);
-            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(result.file).absolutePath()));
+        assetTransfer = watcher;
+        stageAction->setEnabled(false);
+        cancelStageAction->setEnabled(true);
+        transferLabel->setText("Checking media cache…");
+        transferLabel->show();
+        connect(watcher, &QFutureWatcher<CazyStagedAsset>::progressValueChanged, this, [this, source](int percent) {
+            transferLabel->setText(QString("Staging %1 · %2%").arg(QFileInfo(source).fileName()).arg(percent));
         });
-        watcher->setFuture(QtConcurrent::run(stageCazyAsset, source, config));
+        connect(watcher, &QFutureWatcher<CazyStagedAsset>::finished, this, [this, watcher, manual] {
+            const bool cancelled = watcher->isCanceled();
+            const auto result = cancelled ? CazyStagedAsset{} : watcher->result();
+            watcher->deleteLater();
+            assetTransfer = nullptr;
+            transferringAsset.clear();
+            stageAction->setEnabled(true);
+            cancelStageAction->setEnabled(false);
+            transferLabel->hide();
+            if (manual && !cancelled) {
+                if (result.error.isEmpty()) {
+                    statusBar()->showMessage(result.reused ? "Asset already available on the primary drive." : "Verified asset staged.", 8000);
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(result.file).absolutePath()));
+                } else {
+                    QMessageBox::warning(this, "Stage asset", result.error);
+                }
+            } else if (!result.error.isEmpty()) {
+                statusBar()->showMessage("Using the original media. " + result.error, 6000);
+            }
+            startNextArchiveTransfer();
+        });
+        watcher->setFuture(QtConcurrent::run([source, config, manual](QPromise<CazyStagedAsset>& job) {
+            if (manual || cazyArchiveAsset(source, config))
+                job.addResult(stageCazyAsset(source, config, &job));
+            else
+                job.addResult(CazyStagedAsset{});
+        }));
     }
+
 
     void editStorage()
     {
@@ -293,6 +342,14 @@ private:
         auto* form = new QFormLayout(&dialog);
         auto* primary = new QLineEdit(current.primary, &dialog);
         auto* secondary = new QLineEdit(current.secondary, &dialog);
+        auto* automatic = new QCheckBox("Stage archive media used on the timeline", &dialog);
+        automatic->setChecked(current.autoCache);
+        auto* minimum = new QSpinBox(&dialog);
+        minimum->setRange(0, 2 * 1024 * 1024);
+        minimum->setValue(int(qMin<qint64>(minimum->maximum(), current.minimumCacheBytes / (1024LL * 1024))));
+        minimum->setSuffix(" MiB");
+        minimum->setEnabled(current.autoCache);
+        connect(automatic, &QCheckBox::toggled, minimum, &QSpinBox::setEnabled);
         auto* reserve = new QSpinBox(&dialog);
         reserve->setRange(0, 100000);
         reserve->setValue(int(qMin<qint64>(100000, current.reserveBytes / (1024LL * 1024 * 1024))));
@@ -341,6 +398,11 @@ private:
         row("Primary workspace", primary);
         row("Secondary archive", secondary);
         form->addRow("Primary free-space reserve", reserve);
+        form->addRow(automatic);
+        form->addRow("Minimum automatic staging size", minimum);
+        auto* transferStatus = new QLabel(&dialog);
+        transferStatus->setTextFormat(Qt::PlainText);
+        form->addRow("Asset transfer", transferStatus);
         form->addRow(status);
         auto* scan = new QPushButton("Measure folder usage", &dialog);
         auto* usage = new QPlainTextEdit(&dialog);
@@ -387,7 +449,12 @@ private:
         });
         form->addRow(createCazyModelInventory(&dialog));
         auto* timer = new QTimer(&dialog);
+        const auto showTransfer = [this, transferStatus] {
+            transferStatus->setText(assetTransfer ? transferLabel->text() : QString("Idle"));
+        };
         connect(timer, &QTimer::timeout, &dialog, update);
+        connect(timer, &QTimer::timeout, &dialog, showTransfer);
+        showTransfer();
         connect(primary, &QLineEdit::textChanged, &dialog, update);
         connect(secondary, &QLineEdit::textChanged, &dialog, update);
         connect(reserve, &QSpinBox::valueChanged, &dialog, update);
@@ -399,13 +466,18 @@ private:
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
             QString error;
             if (saveCazyStorageConfig({primary->text().trimmed(), secondary->text().trimmed(),
-                reserve->value() * 1024LL * 1024 * 1024}, error))
+                reserve->value() * 1024LL * 1024 * 1024, automatic->isChecked(), minimum->value() * 1024LL * 1024}, error))
                 dialog.accept();
             else
                 QMessageBox::warning(&dialog, "Storage and Resources", error);
         });
-        if (dialog.exec() == QDialog::Accepted)
+        if (dialog.exec() == QDialog::Accepted) {
+            if (!automatic->isChecked())
+                pendingArchiveAssets.clear();
+            else
+                queueArchiveAssets(project.clips);
             statusBar()->showMessage("Storage settings saved. Restart to move the preview cache.", 8000);
+        }
     }
 
     void buildMenus()
@@ -441,8 +513,17 @@ private:
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
         settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
-        auto* stageAction = settingsMenu->addAction("Stage an asset on primary storage…");
-        connect(stageAction, &QAction::triggered, this, [this, stageAction] { stageAsset(stageAction); });
+        stageAction = settingsMenu->addAction("Stage an asset on primary storage…", this, &Studio::stageAsset);
+        cancelStageAction = settingsMenu->addAction("Cancel pending asset transfers", this, [this] {
+            pendingArchiveAssets.clear();
+            if (assetTransfer)
+                assetTransfer->cancel();
+        });
+        cancelStageAction->setEnabled(false);
+        transferLabel = new QLabel(this);
+        transferLabel->setTextFormat(Qt::PlainText);
+        transferLabel->hide();
+        statusBar()->addPermanentWidget(transferLabel);
         auto* help = menuBar()->addMenu("&Help");
         help->addAction("Check for updates", this, [this] { updater.check(true); });
         help->addAction("About Cazy AI", this, [this] {
@@ -862,6 +943,7 @@ private:
         auto next = project;
         next.clips.append(clip);
         commit("Add clip", std::move(next), int(project.clips.size()));
+        queueArchiveAssets({clip});
     }
 
     void addTitle()
@@ -1437,6 +1519,8 @@ private:
         targetTrack = 0;
         history.clear();
         refresh(true);
+        pendingArchiveAssets.clear();
+        queueArchiveAssets(project.clips);
     }
 
     EditProject project;
@@ -1444,6 +1528,12 @@ private:
     QString stillSource;
     QString previewedSource;
     QString previewedMedia;
+    QString transferringAsset;
+    QStringList pendingArchiveAssets;
+    QFutureWatcher<CazyStagedAsset>* assetTransfer = nullptr;
+    QAction* stageAction = nullptr;
+    QAction* cancelStageAction = nullptr;
+    QLabel* transferLabel = nullptr;
     QUndoStack history;
     bool persistent;
     bool sourceMode = false;
@@ -1490,8 +1580,10 @@ int main(int argc, char** argv)
         if (app.arguments().size() != 4)
             return 2;
         QString error;
-        return saveCazyStorageConfig({app.arguments().at(2), app.arguments().at(3),
-            cazyStorageConfig().reserveBytes}, error) ? 0 : 3;
+        auto config = cazyStorageConfig();
+        config.primary = app.arguments().at(2);
+        config.secondary = app.arguments().at(3);
+        return saveCazyStorageConfig(config, error) ? 0 : 3;
     }
     app.setApplicationVersion(CAZY_VERSION);
     const bool smoke = app.arguments().contains("--smoke-test");

@@ -47,13 +47,15 @@ CazyStorageConfig cazyStorageConfig()
     return {
         settings.value("storage/primary", primary).toString(),
         settings.value("storage/secondary").toString(),
-        qMax<qint64>(0, settings.value("storage/reserveBytes", 100LL * 1024 * 1024 * 1024).toLongLong())
+        qMax<qint64>(0, settings.value("storage/reserveBytes", 100LL * 1024 * 1024 * 1024).toLongLong()),
+        settings.value("storage/autoCache", true).toBool(),
+        qMax<qint64>(0, settings.value("storage/minimumCacheBytes", 64LL * 1024 * 1024).toLongLong())
     };
 }
 
 bool saveCazyStorageConfig(const CazyStorageConfig& config, QString& error)
 {
-    if (config.reserveBytes < 0 || (!config.primary.isEmpty() && !QDir::isAbsolutePath(config.primary))
+    if (config.reserveBytes < 0 || config.minimumCacheBytes < 0 || (!config.primary.isEmpty() && !QDir::isAbsolutePath(config.primary))
         || (!config.secondary.isEmpty() && !QDir::isAbsolutePath(config.secondary))) {
         error = "Use absolute storage paths and a nonnegative reserve.";
         return false;
@@ -73,6 +75,8 @@ bool saveCazyStorageConfig(const CazyStorageConfig& config, QString& error)
     write("storage/primary", config.primary);
     write("storage/secondary", config.secondary);
     settings.setValue("storage/reserveBytes", config.reserveBytes);
+    settings.setValue("storage/autoCache", config.autoCache);
+    settings.setValue("storage/minimumCacheBytes", config.minimumCacheBytes);
     settings.sync();
     if (settings.status() != QSettings::NoError) {
         error = "Could not persist storage settings.";
