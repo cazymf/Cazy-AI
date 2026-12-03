@@ -4,6 +4,25 @@
 #include <algorithm>
 #include <cmath>
 
+QStringList libraryTransitions()
+{
+    static const auto styles = QStringLiteral(
+        "fade wipeleft wiperight wipeup wipedown slideleft slideright slideup slidedown circlecrop rectcrop distance "
+        "fadeblack fadewhite radial smoothleft smoothright smoothup smoothdown circleopen circleclose vertopen "
+        "vertclose horzopen horzclose dissolve pixelize diagtl diagtr diagbl diagbr hlslice hrslice vuslice vdslice "
+        "hblur fadegrays wipetl wipetr wipebl wipebr squeezeh squeezev zoomin fadefast fadeslow hlwind hrwind vuwind "
+        "vdwind coverleft coverright coverup coverdown revealleft revealright revealup revealdown").split(' ');
+    return styles;
+}
+
+bool validLibraryTransition(const EditClip& clip)
+{
+    if (clip.transitionStyle.isEmpty())
+        return clip.transitionMs == 0 && clip.transitionOffsetMs == 0;
+    return libraryTransitions().contains(clip.transitionStyle) && clip.transitionMs >= 100 && clip.transitionMs <= 10000
+        && clip.transitionOffsetMs >= -EditProject::maxTimelineMs && clip.transitionOffsetMs <= EditProject::maxTimelineMs;
+}
+
 const QList<CreativeTool>& creativeTools()
 {
     static const QList<CreativeTool> tools{
@@ -39,6 +58,50 @@ const CreativeTool* findTool(const QString& id)
     const auto& tools = creativeTools();
     const auto match = std::find_if(tools.cbegin(), tools.cend(), [&id](const auto& tool) { return id == tool.id; });
     return match == tools.cend() ? nullptr : &*match;
+}
+
+bool applyTransition(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
+{
+    const auto style = settings.value("style").toString();
+    const auto duration = settings.value("durationMs").toInteger();
+    auto& incoming = project.clips[target];
+    int prior = -1;
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& candidate = project.clips[i];
+        if (candidate.track == incoming.track && candidate.timelineStartMs < incoming.timelineStartMs
+            && (prior < 0 || candidate.timelineStartMs > project.clips[prior].timelineStartMs))
+            prior = i;
+    }
+    if (settings.size() != 2 || !libraryTransitions().contains(style) || duration < 100 || duration > 10000
+        || prior < 0 || incoming.track < 0
+        || duration > qMin(incoming.durationMs(), project.clips[prior].durationMs()) / 2) {
+        error = "Choose a library transition and a duration between 100 and 10,000 ms, no longer than half either adjacent clip.";
+        return false;
+    }
+    auto& outgoing = project.clips[prior];
+    const auto start = outgoing.timelineEndMs() - duration;
+    if (start > EditProject::maxTimelineMs - incoming.durationMs()) {
+        error = "The transition would extend beyond the timeline.";
+        return false;
+    }
+    incoming.timelineStartMs = start;
+    incoming.transitionStyle = style;
+    incoming.transitionMs = duration;
+    incoming.transitionOffsetMs = 0;
+    incoming.fadeInMs = 0;
+    incoming.videoInFade = {};
+    incoming.audioFadeInMs = duration;
+    incoming.audioInFade = {};
+    outgoing.audioFadeOutMs = duration;
+    outgoing.audioOutFade = {};
+    if (target < prior) {
+        project.clips.move(target, prior);
+        if (selection == target)
+            selection = prior;
+        else if (selection > target && selection <= prior)
+            --selection;
+    }
+    return true;
 }
 
 bool canAnimate(const QString& id)
@@ -178,7 +241,12 @@ QJsonObject creativeManifest()
             {"parameters", parameters}, {"input", "Existing timeline clip"}, {"output", "Updated project"},
             {"undo", true}, {"keyframes", false}});
     }
-    return {{"version", 2}, {"target", "Optional zero-based clipIndex, resolved in action order. Defaults to selection."},
+    tools.append(QJsonObject{{"id", "transition.library"}, {"description", "Overlap the selected video clip with its preceding clip on the same track and apply an FFmpeg transition"},
+        {"category", "Transition"}, {"parameters", QJsonArray{
+            QJsonObject{{"name", "style"}, {"type", "enum"}, {"choices", QJsonArray::fromStringList(libraryTransitions())}, {"required", true}},
+            QJsonObject{{"name", "durationMs"}, {"type", "integer"}, {"minimum", 100}, {"maximum", 10000}, {"required", true}}}},
+        {"input", "Two adjacent video clips"}, {"output", "Shared video and audio transition"}, {"undo", true}, {"keyframes", false}});
+    return {{"version", 3}, {"target", "Optional zero-based clipIndex, resolved in action order. Defaults to selection."},
         {"tools", tools}};
 }
 
@@ -293,7 +361,8 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
         const auto id = action.value("tool").toString();
         const auto& tools = editingTools();
         const auto tool = std::find_if(tools.cbegin(), tools.cend(), [&id](const auto& entry) { return entry.id == id; });
-        const auto success = tool == tools.cend()
+        const auto success = id == "transition.library" ? applyTransition(next, active, index, parameters.toObject(), error)
+            : tool == tools.cend()
             ? executeCreativeAction(next.clips[index], action, error)
             : editTimeline(next, active, index, *tool, parameters.toObject(), error);
         if (!success) {

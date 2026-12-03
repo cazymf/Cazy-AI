@@ -750,6 +750,9 @@ private:
         auto* fields = new QFormLayout(&dialog);
         auto* kind = new QComboBox(&dialog);
         kind->addItems({"Cross dissolve", "Slide from right", "Fade out / in"});
+        const auto styles = libraryTransitions();
+        for (const auto& style : styles)
+            kind->addItem("Library · " + style);
         auto* duration = new QSpinBox(&dialog);
         duration->setRange(100, int(qMin<qint64>(10'000, maxDuration)));
         duration->setValue(int(qMin<qint64>(500, maxDuration)));
@@ -763,10 +766,18 @@ private:
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
             return;
+        if (kind->currentIndex() >= 3) {
+            applyCreativeActions({QJsonObject{{"tool", "transition.library"}, {"parameters",
+                QJsonObject{{"style", styles[kind->currentIndex() - 3]}, {"durationMs", duration->value()}}}}});
+            return;
+        }
 
         auto next = project;
         auto& previous = next.clips[prior];
         auto& current = next.clips[selected];
+        current.transitionStyle.clear();
+        current.transitionMs = 0;
+        current.transitionOffsetMs = 0;
         const qint64 length = duration->value();
         const bool dip = kind->currentIndex() == 2;
         current.timelineStartMs = previous.timelineEndMs() - (dip ? 0 : length);

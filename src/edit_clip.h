@@ -78,6 +78,9 @@ struct EditClip {
     double maskFeather = 0.0;
     ClipEffect effect = ClipEffect::None;
     QList<CreativeEffect> creativeEffects;
+    QString transitionStyle;
+    qint64 transitionMs = 0;
+    qint64 transitionOffsetMs = 0;
     QString title;
     QString titleColor = "#ffffff";
     int titleSize = 72;

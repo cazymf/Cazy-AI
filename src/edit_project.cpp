@@ -91,6 +91,10 @@ QJsonObject encodeClip(const EditClip& clip)
     }
     if (!stack.isEmpty())
         result.insert("creativeEffects", stack);
+    if (!clip.transitionStyle.isEmpty()) {
+        result.insert("transition", QJsonObject{{"style", clip.transitionStyle}, {"durationMs", clip.transitionMs},
+            {"offsetMs", clip.transitionOffsetMs}});
+    }
     return result;
 }
 
@@ -149,6 +153,12 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     clip.maskHeight = number("maskHeight", 1);
     clip.maskFeather = number("maskFeather");
     clip.effect = static_cast<ClipEffect>(data.value("effect").toInt());
+    if (schema >= 4 && data.contains("transition")) {
+        const auto transition = data.value("transition").toObject();
+        clip.transitionStyle = transition.value("style").toString();
+        clip.transitionMs = transition.value("durationMs").toInteger(-1);
+        clip.transitionOffsetMs = transition.value("offsetMs").toInteger();
+    }
     if (schema >= 4 && data.contains("creativeEffects")) {
         const auto stack = data.value("creativeEffects");
         if (!stack.isArray() || stack.toArray().size() > 32) {
@@ -177,6 +187,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
+    if (!validLibraryTransition(c))
+        return false;
     if (c.creativeEffects.size() > 32 || (!c.creativeEffects.isEmpty() && c.path.isEmpty()))
         return false;
     for (const auto& effect : c.creativeEffects)

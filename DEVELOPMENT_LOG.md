@@ -55,6 +55,7 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Known limitations include static parameters for new effects, clip indices tied to the current project order, software processing for the new filters, and no frame-aware AI review loop or external plugin host yet.
 - The browser now supports local favorites. Ordered creative stacks can be saved as portable JSON presets and reapplied through the same effect validation. The preset test verifies order and parameters and rejects timeline commands atomically.
 - Hue, saturation, and vignette now accept linear clip-local parameter keyframes from the action registry and stack editor. Project and preset round-trips and a mid-clip preview/export comparison pass on Windows.
+- Integrated the pinned FFmpeg `xfade` library as a shared timeline transition backend. The registry exposes 58 styles through `transition.library`. All 58 rendered in the local Windows sweep. A preview starting inside a wipe was compared against the corresponding export frame.
 
 1. Fetch `development` and `main`, inspect the worktree, and resume on `development`. Read [ROADMAP.md](ROADMAP.md) before starting the next editor milestone.
 2. Add stable clip targets to `src/creative_tools.*`, extend registered timeline commands, and add parameter keyframes and separate reference tests for the next effect family.

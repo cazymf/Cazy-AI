@@ -111,7 +111,7 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 5)
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 6)
         return 3;
     EditProject project;
     project.media = {base.path};
@@ -148,6 +148,40 @@ int main(int argc, char** argv)
     settings.width = 320;
     settings.height = 180;
     settings.preferHardware = false;
+    auto transitionProject = project;
+    transitionProject.clips.append(base);
+    transitionProject.clips[1].timelineStartMs = 1000;
+    selection = 1;
+    const auto styles = app.arguments().contains("--transition-library") ? libraryTransitions()
+        : QStringList{"wipeleft", "circleopen", "pixelize", "zoomin"};
+    for (const auto& style : styles) {
+        auto edit = transitionProject;
+        const auto command = QJsonObject{{"tool", "transition.library"}, {"parameters",
+            QJsonObject{{"style", style}, {"durationMs", 400}}}};
+        if (!applyCreativeBatch(edit, selection, {command}, detail)) {
+            std::fprintf(stderr, "%s: %s\n", qPrintable(style), qPrintable(detail));
+            return 13;
+        }
+        const auto name = "transition-" + style;
+        if (!render(edit.clips, path(name + ".mp4"), settings)) {
+            std::fprintf(stderr, "Failed transition %s\n", qPrintable(style));
+            return 14;
+        }
+        if (style == "wipeleft") {
+            auto subset = settings;
+            subset.rangeStartMs = 800;
+            subset.rangeDurationMs = 150;
+            if (!render(edit.clips, path("transition-preview.mp4"), subset))
+                return 15;
+            const auto whole = frame(path(name + ".mp4"), path("transition-whole.png"), "0.8");
+            const auto partial = frame(path("transition-preview.mp4"), path("transition-preview.png"));
+            const auto difference = error(whole, partial);
+            std::printf("Transition preview/export pixel mean difference: %.3f\n", difference);
+            if (difference > 5.0)
+                return 16;
+        }
+    }
+    std::printf("Rendered %lld native library styles\n", static_cast<long long>(styles.size()));
     if (!render({base}, path("base.mp4"), settings) || !render(restored.clips, path("full.mp4"), settings))
         return 5;
     settings.rangeDurationMs = 250;

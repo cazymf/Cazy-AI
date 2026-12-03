@@ -498,7 +498,7 @@ void VideoExport::render()
             return layer.clip.track >= 0 && (layer.clip.isTitle() || streamCache.value(layer.clip.path).video >= 0);
         })
         && std::all_of(renderLayers.cbegin(), renderLayers.cend(), [](const Layer& layer) {
-            return layer.clip.track < 0 || fitsCudaFrame(layer.clip);
+            return layer.clip.track < 0 || (layer.clip.transitionStyle.isEmpty() && fitsCudaFrame(layer.clip));
         });
     QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
                      "-stats_period", "0.25", "-filter_complex_threads", "4", "-abort_on", "empty_output_stream"};
@@ -635,10 +635,26 @@ void VideoExport::render()
             graph << (inputVideo + filters.join(',') + layerVideo);
 
             const auto composed = label("base", i + 1);
+            const qint64 transitionFrame = layer.firstFrame - layer.sourceFrame
+                - qRound64(clip.transitionOffsetMs * settings.fps / 1000.0);
+            const qint64 transitionFrames = qMax<qint64>(1, qRound64(clip.transitionMs * settings.fps / 1000.0));
+            const bool withTransition = !clip.transitionStyle.isEmpty()
+                && transitionFrame + transitionFrames > layer.firstFrame && transitionFrame < renderFrames;
+            QString backdrop = base;
+            const auto under = label("xfunder", i);
+            const auto output = withTransition ? label("xfover", i) : composed;
+            if (withTransition) {
+                if (!validLibraryTransition(clip)) {
+                    finish(false, tr("The clip contains an unsupported transition."));
+                    return;
+                }
+                backdrop = label("xfbackdrop", i);
+                graph << (base + "split=2" + under + backdrop);
+            }
             if (clip.blend == BlendMode::Normal) {
-                graph << (base + layerVideo + normalOverlay(position, gpuComposite) + composed);
+                graph << (backdrop + layerVideo + normalOverlay(position, gpuComposite) + output);
             } else {
-                const auto under = label("under", i);
+                const auto blendUnder = label("under", i);
                 const auto background = label("background", i);
                 const auto empty = label("empty", i);
                 const auto placed = label("placed", i);
@@ -649,7 +665,7 @@ void VideoExport::render()
                 const auto bottom = label("bottom", i);
                 const auto blended = label("blended", i);
                 const auto withAlpha = label("withAlpha", i);
-                graph << (base + QStringLiteral("split=2") + under + background);
+                graph << (backdrop + QStringLiteral("split=2") + blendUnder + background);
                 graph << (QStringLiteral("color=c=black@0:%1,format=yuva420p").arg(canvas) + empty);
                 graph << (empty + layerVideo + QStringLiteral("overlay=") + position
                           + QStringLiteral(":eof_action=pass:repeatlast=0:format=auto:alpha=straight,format=yuva420p") + placed);
@@ -659,7 +675,21 @@ void VideoExport::render()
                 graph << (background + QStringLiteral("format=gbrp") + bottom);
                 graph << (rgb + bottom + QStringLiteral("blend=all_mode=%1").arg(blendName(clip.blend)) + blended);
                 graph << (blended + mask + QStringLiteral("alphamerge,format=yuva420p") + withAlpha);
-                graph << (under + withAlpha + normalOverlay(QStringLiteral("x=0:y=0"), false) + composed);
+                graph << (blendUnder + withAlpha + normalOverlay(QStringLiteral("x=0:y=0"), false) + output);
+            }
+            if (withTransition) {
+                const auto a = label("xfa", i);
+                const auto b = label("xfb", i);
+                const qint64 pad = qMax<qint64>(0, -transitionFrame);
+                const qint64 offset = qMax<qint64>(0, transitionFrame);
+                const auto timebase = QStringLiteral("format=yuv444p,settb=1/%1,setpts=N").arg(fps);
+                const auto preroll = pad > 0 ? QStringLiteral("tpad=start=%1:start_mode=clone,").arg(pad) : QString();
+                graph << (under + preroll + timebase + a);
+                graph << (output + QStringLiteral("trim=start_frame=%1,").arg(offset) + preroll + timebase + b);
+                graph << (a + b + QStringLiteral("xfade=transition=%1:duration=%2:offset=%3,"
+                    "trim=start_frame=%4,setpts=PTS-STARTPTS,format=yuv420p")
+                    .arg(clip.transitionStyle, number(transitionFrames / double(settings.fps)),
+                        number(offset / double(settings.fps))).arg(pad) + composed);
             }
             base = composed;
         }

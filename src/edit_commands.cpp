@@ -80,6 +80,9 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
         effect.keys = std::move(keys);
     }
     auto previous = clip;
+    if (!clip.transitionStyle.isEmpty())
+        clip.transitionOffsetMs = qBound(-EditProject::maxTimelineMs, clip.transitionOffsetMs + offset,
+            EditProject::maxTimelineMs);
     clip.startMs = sourceInMs;
     clip.endMs = sourceOutMs;
     preserveClipFades(previous, clip);

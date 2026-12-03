@@ -26,3 +26,5 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
 bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& actions, QString& error);
 QJsonObject creativePreset(const EditClip& clip);
 bool applyCreativePreset(EditClip& clip, const QJsonObject& preset, QString& error);
+QStringList libraryTransitions();
+bool validLibraryTransition(const EditClip& clip);

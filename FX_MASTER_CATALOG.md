@@ -421,6 +421,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 ## Registered tools in this checkpoint
 
+`transition.library` exposes 58 built-in FFmpeg styles as **Tested**. This includes directional wipes and slides, circle and rectangle reveals, black and white fades, dissolve, pixelize, zoom-in, horizontal blur, and radial. Duration is adjustable and the adjacent clips receive audio crossfades. Easing, intensity and motion-blur controls across the whole library remain open.
+
 `blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
 
 Example selected-clip action: `{"tool":"color.vibrance","parameters":{"amount":0.25}}`. Use **Effects → Copy tool manifest** for the current descriptors.
