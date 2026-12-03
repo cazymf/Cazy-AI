@@ -1,6 +1,7 @@
 #include "creative_tools.h"
 #include "audio_waveform.h"
 #include "edit_project.h"
+#include "edit_commands.h"
 #include "local_edit_planner.h"
 #include "preview_monitor.h"
 #include "music_analysis.h"
@@ -492,7 +493,7 @@ int main(int argc, char** argv)
     const QJsonObject studio{{"format", "cazy-studio"}, {"version", 1}, {"width", 1080}, {"height", 1920},
         {"fps", 120}, {"canvas_mode", "blur"}, {"clips", QJsonArray{legacyClip}},
         {"cazy_audio_links", QJsonArray{"audio-link"}}, {"cazy_detached_audio", QJsonArray{
-            QJsonObject{{"path", "source.mp4"}, {"start", 0.1}, {"position", 0}, {"duration", 3},
+            QJsonObject{{"path", "source.mp4"}, {"start", 0.1}, {"position", 0}, {"duration", 3}, {"link", "audio-link"},
                 {"speed", 0.1}, {"volume", .7}, {"fade_in", .1}}}}};
     const auto legacy = QJsonDocument(studio).toJson(QJsonDocument::Compact);
     QFile fixture(studioFile);
@@ -503,7 +504,8 @@ int main(int argc, char** argv)
     QStringList importNotes;
     QString importError;
     if (!importStudioProject(studioFile, migrated, importNotes, importError)
-        || migrated.clips.size() != 3 || migrated.clips[0].speed != .1 || migrated.clips[0].volume != 0
+        || migrated.clips.size() != 3 || migrated.clips[0].speed != .1 || migrated.clips[0].builtInAudioEnabled()
+        || migrated.clips[0].audioLink != migrated.clips[2].audioLink
         || migrated.clips[1].title != arabic || migrated.clips[2].track != -2
         || migrated.canvas != ProjectCanvas{1080, 1920, 120, CanvasMode::Blurred, 50, 85})
         return 48;
@@ -560,6 +562,38 @@ int main(int argc, char** argv)
     if (waveform.size() != 180 || waveform[20] > .001 || waveform[150] < .08
         || trimmedWaveform.size() != 180 || trimmedWaveform[20] < .08 || !readAudioWaveform(base.path, 0, 1000).isEmpty())
         return 55;
+    const auto game = path("game-with-audio.mp4");
+    if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", base.path,
+        "-i", waveFixture, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", game}) != 0)
+        return 56;
+    EditProject originalGame;
+    auto gameClip = base;
+    gameClip.path = game;
+    gameClip.volume = .7;
+    originalGame.clips = {gameClip};
+    originalGame.media = {game};
+    auto detached = originalGame;
+    const int audioIndex = detachGameplayAudio(detached, 0);
+    if (audioIndex != 1 || detached.clips[0].builtInAudioEnabled() || detached.clips[1].track != -2
+        || detached.clips[0].audioLink != detached.clips[1].audioLink || detached.clips[1].volume != .7)
+        return 57;
+    EditProject reopenedGame;
+    QString gameError;
+    if (!detached.save(path("detached.cazyai"), gameError)
+        || !EditProject::load(path("detached.cazyai"), reopenedGame, gameError) || reopenedGame != detached)
+        return 58;
+    if (!render(originalGame.clips, path("attached.mp4"), ExportSettings{320, 180, 30, 20, false})
+        || !render(reopenedGame.clips, path("detached.mp4"), ExportSettings{320, 180, 30, 20, false}))
+        return 59;
+    const auto attachedLevel = averageLevel(path("attached.mp4"));
+    const auto detachedLevel = averageLevel(path("detached.mp4"));
+    if (attachedLevel <= 1 || qAbs(attachedLevel - detachedLevel) > 1 || relinkGameplayAudio(reopenedGame, 1) != 0
+        || reopenedGame != originalGame)
+        return 60;
+    if (!splitClip(detached, 0, 500) || !splitClip(detached, 2, 650)
+        || relinkGameplayAudio(detached, 3) != 0 || detached.clips.size() != 2
+        || !detached.clips[0].builtInAudioEnabled() || !detached.clips[1].builtInAudioEnabled())
+        return 61;
     EditProject correction;
     correction.clips = {base};
     for (const auto& tool : creativeTools()) {

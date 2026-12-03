@@ -103,7 +103,7 @@ void TimelineView::setClips(const QList<EditClip>& clips)
         Block block{clip.isTitle() ? clip.title.simplified() : QFileInfo(clip.path).fileName(),
                     clip.timelineStartMs, end, clip.startMs, clip.endMs, clip.sourceDurationMs,
                     clip.speed, clip.track, 0, clip.isTitle(), {}, {}, {}};
-        if (!clip.isTitle() && clip.volume > 0) {
+        if (!clip.isTitle() && clip.builtInAudioEnabled() && clip.volume > 0) {
             block.waveformSource = clip.path;
             block.waveformKey = clip.path + QChar(0) + QString::number(clip.startMs) + ':' + QString::number(clip.endMs);
         }

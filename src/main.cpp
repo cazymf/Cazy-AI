@@ -119,6 +119,31 @@ SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageCo
     return {};
 }
 
+bool hasGameplayAudio(const QString& path)
+{
+    const auto probe = VideoExport::ffprobeExecutable();
+    if (probe.isEmpty())
+        return false;
+    QProcess process;
+    process.start(probe, {"-v", "error", "-protocol_whitelist", "file", "-show_entries",
+        "stream=codec_type:stream_disposition=attached_pic", "-of", "json", path});
+    if (!process.waitForFinished(5000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        return false;
+    }
+    const auto streams = QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("streams").toArray();
+    bool video = false;
+    bool audio = false;
+    for (const auto& stream : streams) {
+        const auto attributes = stream.toObject();
+        const auto type = attributes.value("codec_type").toString();
+        audio |= type == "audio";
+        video |= type == "video" && !attributes.value("disposition").toObject().value("attached_pic").toInt();
+    }
+    return process.exitCode() == 0 && audio && video;
+}
+
 class Change final : public QUndoCommand {
 public:
     Change(const QString& title, std::function<void()> before, std::function<void()> after)
@@ -758,6 +783,8 @@ private:
         edit->addAction(redo);
         edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
         edit->addAction("Duplicate selected clip", QKeySequence("Ctrl+D"), this, &Studio::duplicateSelection);
+        edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
+        edit->addAction("Relink gameplay audio", this, &Studio::relinkSelectedAudio);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
@@ -1557,6 +1584,10 @@ private:
             return;
         auto next = project;
         auto& clip = next.clips[index];
+        if (!clip.audioLink.isEmpty() && (track < 0) != (clip.track < 0)) {
+            statusBar()->showMessage("Relink audio before moving a linked clip to a different track type.", 5000);
+            return;
+        }
         if ((clip.isTitle() && track < 0) || position < 0 || position > EditProject::maxTimelineMs - clip.durationMs())
             return;
         clip.track = track;
@@ -1609,6 +1640,55 @@ private:
         auto next = project;
         removeClip(next, selected, ripple->isChecked());
         commit(ripple->isChecked() ? "Ripple delete" : "Remove clip", std::move(next), -1);
+    }
+
+    void detachSelectedAudio()
+    {
+        if (checkingGameplayAudio)
+            return;
+        if (!hasSelection() || project.clips[selected].track < 0 || project.clips[selected].path.isEmpty()
+            || !project.clips[selected].audioLink.isEmpty()) {
+            statusBar()->showMessage("Select a video clip with its audio still attached.", 5000);
+            return;
+        }
+        const auto path = resolveCazyAsset(project.clips[selected].path, cazyStorageConfig());
+        const auto target = selected;
+        const auto capturedRevision = revision;
+        auto* probe = new QFutureWatcher<bool>(this);
+        checkingGameplayAudio = true;
+        statusBar()->showMessage("Checking the selected video's audio…");
+        connect(probe, &QFutureWatcher<bool>::finished, this, [this, probe, target, capturedRevision] {
+            checkingGameplayAudio = false;
+            const auto hasAudio = probe->result();
+            probe->deleteLater();
+            if (target != selected || capturedRevision != revision) {
+                statusBar()->showMessage("The selection changed while checking its audio.", 5000);
+                return;
+            }
+            if (!hasAudio) {
+                statusBar()->showMessage("The selected clip has no readable gameplay audio.", 5000);
+                return;
+            }
+            auto next = project;
+            const auto result = detachGameplayAudio(next, target);
+            if (result < 0) {
+                statusBar()->showMessage("There is no free audio track for this clip.", 5000);
+                return;
+            }
+            commit("Detach gameplay audio", std::move(next), result);
+        });
+        probe->setFuture(QtConcurrent::run(hasGameplayAudio, path));
+    }
+
+    void relinkSelectedAudio()
+    {
+        auto next = project;
+        const auto result = relinkGameplayAudio(next, selected);
+        if (result < 0) {
+            statusBar()->showMessage("Select a linked clip with its original video in the timeline.", 5000);
+            return;
+        }
+        commit("Relink gameplay audio", std::move(next), result);
     }
 
     void adjustMix()
@@ -2570,6 +2650,7 @@ private:
     CopilotContext copilotContext;
     PreviewSettings previewSettings;
     bool matchingCanvas = false;
+    bool checkingGameplayAudio = false;
     bool persistent;
     bool sourceMode = false;
     bool playback = false;

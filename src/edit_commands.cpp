@@ -1,6 +1,8 @@
 #include "edit_commands.h"
 #include "creative_tools.h"
 
+#include <QRegularExpression>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -122,8 +124,97 @@ bool duplicateClip(EditProject& project, int index)
         if (clip.track == track && clip.timelineStartMs >= insertion)
             clip.timelineStartMs += duration;
     copy.timelineStartMs = insertion;
+    copy.audioLink.clear();
     project.clips.insert(index + 1, std::move(copy));
     return true;
+}
+
+bool validAudioLink(const QString& link)
+{
+    static const QRegularExpression identifier("^[a-zA-Z0-9_-]{1,64}$");
+    return link.isEmpty() || identifier.match(link).hasMatch();
+}
+
+int detachGameplayAudio(EditProject& project, int index)
+{
+    if (index < 0 || index >= project.clips.size())
+        return -1;
+    const auto& video = project.clips.at(index);
+    if (video.track < 0 || video.path.isEmpty() || !video.audioLink.isEmpty())
+        return -1;
+    int track = 0;
+    for (int candidate = -project.audioTracks; candidate < 0; ++candidate) {
+        const bool occupied = std::any_of(project.clips.cbegin(), project.clips.cend(), [candidate, &video](const EditClip& clip) {
+            return clip.track == candidate && clip.timelineStartMs < video.timelineEndMs()
+                && clip.timelineEndMs() > video.timelineStartMs;
+        });
+        if (!occupied) {
+            track = candidate;
+            break;
+        }
+    }
+    if (track == 0) {
+        if (project.audioTracks >= EditProject::maxTracks)
+            return -1;
+        track = -(++project.audioTracks);
+    }
+    EditClip audio;
+    audio.path = video.path;
+    audio.startMs = video.startMs;
+    audio.endMs = video.endMs;
+    audio.sourceDurationMs = video.sourceDurationMs;
+    audio.timelineStartMs = video.timelineStartMs;
+    audio.speed = video.speed;
+    audio.volume = video.volume;
+    audio.pan = video.pan;
+    audio.audioFadeInMs = video.audioFadeInMs;
+    audio.audioFadeOutMs = video.audioFadeOutMs;
+    audio.audioInFade = video.audioInFade;
+    audio.audioOutFade = video.audioOutFade;
+    audio.music = video.music;
+    audio.track = track;
+    audio.audioLink = QUuid::createUuid().toString(QUuid::Id128);
+    project.clips[index].audioLink = audio.audioLink;
+    project.clips[index].music = {};
+    project.clips.append(std::move(audio));
+    return int(project.clips.size() - 1);
+}
+
+int relinkGameplayAudio(EditProject& project, int index)
+{
+    if (index < 0 || index >= project.clips.size())
+        return -1;
+    const auto link = project.clips.at(index).audioLink;
+    if (link.isEmpty())
+        return -1;
+    const auto belongs = [&link](const EditClip& clip) { return clip.audioLink == link; };
+    if (std::none_of(project.clips.cbegin(), project.clips.cend(), [&](const EditClip& clip) {
+            return belongs(clip) && clip.track >= 0;
+        }))
+        return -1;
+    ClipMusic music;
+    for (const auto& clip : std::as_const(project.clips))
+        if (belongs(clip) && clip.track < 0 && clip.music != ClipMusic{}) {
+            music = clip.music;
+            break;
+        }
+    int first = -1;
+    for (qsizetype i = 0; i < project.clips.size();) {
+        auto& clip = project.clips[i];
+        if (belongs(clip)) {
+            if (clip.track < 0) {
+                project.clips.removeAt(i);
+                continue;
+            }
+            if (first < 0)
+                first = int(i);
+            clip.audioLink.clear();
+            if (clip.music == ClipMusic{})
+                clip.music = music;
+        }
+        ++i;
+    }
+    return first;
 }
 
 void removeClip(EditProject& project, int index, bool ripple)

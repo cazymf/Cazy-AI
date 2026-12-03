@@ -277,6 +277,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto position = settings.value("timelineMs").toInteger();
         const auto track = settings.value("track").toInt(clip.track);
         if (!project.containsTrack(track) || (clip.isTitle() && track < 0)
+            || (!clip.audioLink.isEmpty() && (track < 0) != (clip.track < 0))
             || position > EditProject::maxTimelineMs - clip.durationMs()) {
             error = "The clip cannot be placed on that track or at that position.";
             return false;

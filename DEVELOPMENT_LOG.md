@@ -245,3 +245,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Installed the original Windows RIFE ncnn Vulkan and Real-ESRGAN ncnn Vulkan distributions into the local managed dependency folder. The existing standalone Quality Lab worker found both packages. Cazy Studio was left intact. Model weights and executables stay local.
 - Real-ESRGAN Anime and General each processed eight gameplay frames and rendered 1920 × 1080 at 30 fps. RIFE v4.6 and the separate RIFE GPU Fluid Motion path each produced 480 × 270 at 60 fps from the same 30 fps excerpt. The worker reported actual Vulkan model use and NVENC delivery in these runs.
 - RealBasicVSR and EGVSR remain unverified. The latter requires the compatible video adapter contract in Studio's pinned engine. Next, continue timeline audio-link support and verify optional restoration environments independently.
+
+## Gameplay audio links checkpoint
+
+- Edit → Detach gameplay audio checks the selected clip's streams and puts the original audio on a separate track while preserving trim, speed, volume, pan and fades. Relink gameplay audio works from either layer and joins split parts by their original link. Duplicated clips have independent audio.
+- Windows Release and six CTest checks passed. A known source with game audio exported with equivalent audio level before and after detachment. Tests also covered save/reopen, Studio link import, relinking split parts, and no duplicate source audio.
+- Modified edit commands, project import and persistence, editor controls, waveform routing and the shared render mixer. Next, finish Quality Lab recipe persistence, custom scratch and recent output without changing the original processing settings.

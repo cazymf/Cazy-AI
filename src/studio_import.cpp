@@ -1,4 +1,5 @@
 #include "studio_import.h"
+#include "edit_commands.h"
 #include "studio_fx.h"
 #include "studio_template.h"
 
@@ -60,9 +61,11 @@ bool addAudioSegments(EditProject& destination, const QDir& folder, const QJsonA
         clip.volume = data.value("volume").toDouble(1);
         clip.audioFadeInMs = milliseconds(data.value("fade_in"), 0);
         clip.audioFadeOutMs = milliseconds(data.value("fade_out"), 0);
+        clip.audioLink = track == -2 ? data.value("link").toString() : QString{};
         if (clip.path.isEmpty() || clip.timelineStartMs < 0 || clip.startMs < 0 || length <= 0
             || !std::isfinite(clip.speed) || clip.speed < .1 || clip.speed > 4
             || clip.volume < 0 || clip.volume > 2 || clip.audioFadeInMs < 0 || clip.audioFadeOutMs < 0
+            || !validAudioLink(clip.audioLink)
             || clip.timelineStartMs + length > EditProject::maxTimelineMs)
             return false;
         clip.endMs = clip.startMs + qRound64(length * clip.speed);
@@ -147,8 +150,13 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
             error = QString("Studio clip %1 contains an unsupported or invalid source range.").arg(index + 1);
             return false;
         }
-        if (index < detachedLinks.size() && !detachedLinks.at(index).toString().isEmpty())
-            clip.volume = 0;
+        if (index < detachedLinks.size()) {
+            clip.audioLink = detachedLinks.at(index).toString();
+            if (!validAudioLink(clip.audioLink)) {
+                error = "The Studio project has an invalid gameplay audio link.";
+                return false;
+            }
+        }
         if (canvas.mode == CanvasMode::Blurred) {
             clip.transform.scale = qBound(.25, data.value("foreground_scale").toDouble(1.65), 4.0);
             clip.transform.x = qBound(0.0, data.value("foreground_x").toDouble(.5), 1.0) - .5;
@@ -218,8 +226,6 @@ bool importStudioProject(const QString& path, EditProject& project, QStringList&
         {"quality", source.value("render_quality")}};
     if (validTemplateRender(recipe))
         imported.templateRender = recipe;
-    if (!detachedLinks.isEmpty() && !source.value("cazy_detached_audio").toArray().isEmpty())
-        notes.append("Detached gameplay audio remains on its own track. Its original relink relationship is kept in the Studio file.");
     if (tracks.value("video").toObject().value("mute").toBool())
         notes.append("Studio video track mute needs to be reapplied.");
     int missing = 0;

@@ -709,7 +709,7 @@ void VideoExport::render()
         const auto streams = clip.isTitle() ? Streams{0, -1, true} : streamCache.value(clip.path);
         const bool hasVideo = clip.track >= 0 && streams.video >= 0;
         const auto trackVolume = qBound(0.0, settings.trackVolumes.value(clip.track, 1.0), 2.0);
-        const bool hasAudio = streams.audio >= 0 && clip.volume > 0.0 && trackVolume > 0.0;
+        const bool hasAudio = streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0.0 && trackVolume > 0.0;
         if (!hasVideo && !hasAudio)
             continue;
 

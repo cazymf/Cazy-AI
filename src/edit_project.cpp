@@ -1,5 +1,6 @@
 #include "edit_project.h"
 #include "creative_tools.h"
+#include "edit_commands.h"
 #include "studio_fx.h"
 #include "studio_template.h"
 
@@ -81,6 +82,8 @@ QJsonObject encodeClip(const EditClip& clip)
         {"effect", int(clip.effect)}, {"title", clip.title}, {"titleColor", clip.titleColor},
         {"titleSize", clip.titleSize}
     };
+    if (!clip.audioLink.isEmpty())
+        result.insert("audioLink", clip.audioLink);
     QJsonObject fadeAnchors;
     const auto recordFade = [&fadeAnchors](const QString& key, const ClipFade& fade) {
         if (fade.spanMs > 0)
@@ -140,6 +143,7 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         return clip;
     }
     clip.timelineStartMs = integer("timelineMs", -1);
+    clip.audioLink = data.value("audioLink").toString();
     clip.sourceDurationMs = integer("sourceMs");
     clip.track = data.value("track").toInt(std::numeric_limits<int>::min());
     clip.pan = number("pan");
@@ -231,7 +235,7 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
-    if (!validLibraryTransition(c))
+    if (!validLibraryTransition(c) || !validAudioLink(c.audioLink) || (c.isTitle() && !c.audioLink.isEmpty()))
         return false;
     if (c.creativeEffects.size() > 32 || (!c.creativeEffects.isEmpty() && c.path.isEmpty()))
         return false;

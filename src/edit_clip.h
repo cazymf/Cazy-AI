@@ -73,6 +73,7 @@ struct ProjectCanvas {
 
 struct EditClip {
     QString path;
+    QString audioLink;
     qint64 startMs = 0;
     qint64 endMs = 0;
     double speed = 1.0;
@@ -120,5 +121,6 @@ struct EditClip {
     qint64 durationMs() const { return qRound64((endMs - startMs) / speed); }
     qint64 timelineEndMs() const { return timelineStartMs + durationMs(); }
     bool isTitle() const { return path.isEmpty() && !title.isEmpty(); }
+    bool builtInAudioEnabled() const { return track < 0 || audioLink.isEmpty(); }
     bool operator==(const EditClip&) const = default;
 };
