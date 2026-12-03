@@ -1,0 +1,81 @@
+#pragma once
+
+#include <QString>
+#include <QList>
+#include <QtGlobal>
+
+enum class ClipLook { Normal, Monochrome, Warm };
+enum class BlendMode { Normal, Multiply, Screen, Add };
+enum class MaskShape { None, Rectangle, Ellipse };
+enum class ClipEffect { None, Vignette, Sharpen, EdgeGlow };
+
+struct ClipTransform {
+    double x = 0.0;
+    double y = 0.0;
+    double scale = 1.0;
+    double rotation = 0.0;
+    double opacity = 1.0;
+    bool operator==(const ClipTransform&) const = default;
+};
+
+struct TransformKeyframe {
+    qint64 timeMs = 0;
+    ClipTransform transform;
+    bool operator==(const TransformKeyframe&) const = default;
+};
+
+struct ClipFade {
+    qint64 spanMs = 0;
+    qint64 offsetMs = 0;
+
+    ClipFade withDefault(qint64 durationMs) const { return spanMs > 0 ? *this : ClipFade{durationMs, 0}; }
+    bool active() const { return spanMs > 0 && offsetMs < spanMs; }
+    bool operator==(const ClipFade&) const = default;
+};
+
+struct EditClip {
+    QString path;
+    qint64 startMs = 0;
+    qint64 endMs = 0;
+    double speed = 1.0;
+    double volume = 1.0;
+    ClipLook look = ClipLook::Normal;
+    // Track zero and up are video. Negative tracks are audio-only.
+    int track = 0;
+    qint64 timelineStartMs = 0;
+    qint64 sourceDurationMs = 0;
+    ClipTransform transform;
+    QList<TransformKeyframe> keyframes;
+    double cropLeft = 0.0;
+    double cropTop = 0.0;
+    double cropRight = 0.0;
+    double cropBottom = 0.0;
+    double brightness = 0.0;
+    double contrast = 1.0;
+    double saturation = 1.0;
+    double pan = 0.0;
+    qint64 fadeInMs = 0;
+    qint64 fadeOutMs = 0;
+    qint64 audioFadeInMs = 0;
+    qint64 audioFadeOutMs = 0;
+    int motionBlurFrames = 1;
+    BlendMode blend = BlendMode::Normal;
+    MaskShape mask = MaskShape::None;
+    double maskWidth = 1.0;
+    double maskHeight = 1.0;
+    double maskFeather = 0.0;
+    ClipEffect effect = ClipEffect::None;
+    QString title;
+    QString titleColor = "#ffffff";
+    int titleSize = 72;
+    // A trim keeps the original gain ramp. Duration controls show its remaining visible portion.
+    ClipFade videoInFade;
+    ClipFade videoOutFade;
+    ClipFade audioInFade;
+    ClipFade audioOutFade;
+
+    qint64 durationMs() const { return qRound64((endMs - startMs) / speed); }
+    qint64 timelineEndMs() const { return timelineStartMs + durationMs(); }
+    bool isTitle() const { return path.isEmpty() && !title.isEmpty(); }
+    bool operator==(const EditClip&) const = default;
+};

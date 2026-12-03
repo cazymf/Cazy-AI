@@ -1,0 +1,43 @@
+#pragma once
+
+#include "edit_clip.h"
+
+#include <QAudioOutput>
+#include <QMediaPlayer>
+#include <QWidget>
+
+class QLabel;
+class QImage;
+class QStackedLayout;
+class QVideoFrame;
+class QVideoWidget;
+
+class PreviewMonitor final : public QWidget {
+    Q_OBJECT
+public:
+    explicit PreviewMonitor(QWidget* parent = nullptr);
+    QMediaPlayer* transport() { return &player; }
+    void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
+    void showStill(QImage frame);
+    void clear();
+    bool isLoading() const { return seekPending; }
+
+signals:
+    void cueReady();
+
+private:
+    void cue();
+    void setLook(ClipLook effect);
+    void showFrame(const QVideoFrame& frame);
+
+    QAudioOutput audio;
+    QMediaPlayer player;
+    QVideoWidget* video;
+    QWidget* image;
+    QLabel* empty;
+    QStackedLayout* views;
+    ClipLook look = ClipLook::Normal;
+    qint64 pendingPosition = 0;
+    bool seekPending = false;
+    bool playPending = false;
+};

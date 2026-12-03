@@ -1,0 +1,26 @@
+#pragma once
+
+#include "edit_clip.h"
+
+#include <QList>
+#include <QHash>
+#include <QStringList>
+
+struct EditProject {
+    static constexpr int maxTracks = 16;
+    static constexpr qint64 maxMediaMs = 86'400'000;
+    static constexpr qint64 maxTimelineMs = 7 * maxMediaMs;
+
+    QStringList media;
+    QList<EditClip> clips;
+    int videoTracks = 2;
+    int audioTracks = 2;
+    double masterVolume = 1.0;
+    QHash<int, double> trackVolumes;
+
+    qint64 durationMs() const;
+    bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }
+    bool operator==(const EditProject&) const = default;
+    bool save(const QString& path, QString& error) const;
+    static bool load(const QString& path, EditProject& project, QString& error);
+};

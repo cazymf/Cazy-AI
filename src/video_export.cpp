@@ -1,0 +1,859 @@
+#include "video_export.h"
+
+#include <QColor>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFont>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QStandardPaths>
+#include <QtMath>
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <numeric>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
+namespace {
+constexpr int sampleRate = 48000;
+
+QString number(double value)
+{
+    return QString::number(value, 'g', 12);
+}
+
+QString findMediaTool(const QString& name)
+{
+    const auto appPath = QCoreApplication::applicationDirPath();
+    const auto builtIn = QStandardPaths::findExecutable(name,
+        {QDir(appPath).filePath(QStringLiteral("tools/ffmpeg")), appPath});
+    return builtIn.isEmpty() ? QStandardPaths::findExecutable(name) : builtIn;
+}
+
+qint64 samplesFor(qint64 frames, int fps)
+{
+    return qRound64(frames * (sampleRate / double(fps)));
+}
+
+QString label(const QString& prefix, qsizetype index)
+{
+    return QStringLiteral("[%1%2]").arg(prefix).arg(index);
+}
+
+QString renderPartName(qsizetype index)
+{
+    return QStringLiteral("part-%1.mov").arg(index);
+}
+
+template<typename Getter>
+QString ramp(const QList<TransformKeyframe>& keys, const QString& time, Getter get,
+             qsizetype first, qsizetype last)
+{
+    if (last == first)
+        return number(get(keys[first].transform));
+
+    const auto middle = (first + last) / 2;
+    if (last - first == 1) {
+        const double a = get(keys[first].transform);
+        const double b = get(keys[last].transform);
+        const auto elapsed = keys[last].timeMs - keys[first].timeMs;
+        if (a == b || elapsed <= 0)
+            return number(b);
+        return QStringLiteral("(%1+(%2)*clip((%3-(%4))/%5,0,1))")
+            .arg(number(a), number(b - a), time, number(keys[first].timeMs / 1000.0), number(elapsed / 1000.0));
+    }
+
+    return QStringLiteral("if(lt(%1,%2),%3,%4)")
+        .arg(time, number(keys[middle].timeMs / 1000.0),
+             ramp(keys, time, get, first, middle), ramp(keys, time, get, middle, last));
+}
+
+QString animated(const EditClip& clip, double ClipTransform::* member, const QString& time)
+{
+    if (clip.keyframes.isEmpty())
+        return number(clip.transform.*member);
+    const double value = clip.keyframes.first().transform.*member;
+    if (std::all_of(clip.keyframes.cbegin(), clip.keyframes.cend(),
+                    [member, value](const TransformKeyframe& key) { return key.transform.*member == value; }))
+        return number(value);
+    return ramp(clip.keyframes, time,
+                [member](const ClipTransform& transform) { return transform.*member; },
+                0, clip.keyframes.size() - 1);
+}
+
+bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path)
+{
+    QImage frame(settings.width, settings.height, QImage::Format_ARGB32_Premultiplied);
+    if (frame.isNull())
+        return false;
+    frame.fill(Qt::transparent);
+    {
+        QPainter painter(&frame);
+        painter.setPen(QColor(clip.titleColor));
+        QFont font = painter.font();
+        font.setWeight(QFont::DemiBold);
+        font.setPixelSize(qMax(1, qRound(clip.titleSize * settings.height / 1080.0)));
+        painter.setFont(font);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        const auto margin = qRound(settings.width * .045);
+        painter.drawText(frame.rect().adjusted(margin, 0, -margin, 0),
+                         Qt::AlignCenter | Qt::TextWordWrap, clip.title);
+    }
+    return frame.save(path, "PNG");
+}
+
+QStringList colorFilters(const EditClip& clip)
+{
+    QStringList filters;
+    if (clip.look == ClipLook::Warm) {
+        filters += {"format=gbrap", "colorchannelmixer=rr=1.08:bb=0.92"};
+    }
+    if (clip.brightness != 0.0 || clip.contrast != 1.0 || clip.saturation != 1.0
+        || clip.look == ClipLook::Monochrome) {
+        const auto saturation = number(clip.look == ClipLook::Monochrome ? 0.0 : clip.saturation);
+        const auto brightness = number(219.0 * clip.brightness);
+        const auto contrast = number(clip.contrast);
+        filters += {"format=yuva444p", QStringLiteral("lutyuv=y='clip((val-128)*%1+128+(%2),16,235)'"
+                       ":u='clip((val-128)*%3+128,16,240)':v='clip((val-128)*%3+128,16,240)'")
+                                      .arg(contrast, brightness, saturation)};
+    }
+    return filters;
+}
+
+QString opacityFilter(const EditClip& clip, const QString& sourceTime)
+{
+    const auto fadeIn = clip.videoInFade.withDefault(clip.fadeInMs);
+    const auto fadeOut = clip.videoOutFade.withDefault(clip.fadeOutMs);
+    const auto opacity = animated(clip, &ClipTransform::opacity, sourceTime);
+    if (!fadeIn.active() && !fadeOut.active() && clip.mask == MaskShape::None) {
+        bool constant = false;
+        opacity.toDouble(&constant);
+        if (constant)
+            return opacity == "1" ? QString() : QStringLiteral("colorchannelmixer=aa=%1").arg(opacity);
+    }
+
+    QString alpha = QStringLiteral("alpha(X,Y)*(%1)").arg(opacity);
+    if (fadeIn.active())
+        alpha += QStringLiteral("*clip(((%1)+(%2))/%3,0,1)")
+                     .arg(sourceTime, number(fadeIn.offsetMs / 1000.0), number(fadeIn.spanMs / 1000.0));
+    if (fadeOut.active())
+        alpha += QStringLiteral("*clip((%1-(%2))/%3,0,1)")
+                     .arg(number((clip.durationMs() + fadeOut.offsetMs) / 1000.0), sourceTime,
+                          number(fadeOut.spanMs / 1000.0));
+    if (clip.mask != MaskShape::None) {
+        const QString x = QStringLiteral("abs(2*X/(W-1)-1)/%1").arg(number(clip.maskWidth));
+        const QString y = QStringLiteral("abs(2*Y/(H-1)-1)/%1").arg(number(clip.maskHeight));
+        const auto distance = clip.mask == MaskShape::Rectangle
+            ? QStringLiteral("max(%1,%2)").arg(x, y)
+            : QStringLiteral("hypot(%1,%2)").arg(x, y);
+        if (clip.maskFeather > 0.0)
+            alpha += QStringLiteral("*clip((1-(%1))/%2,0,1)").arg(distance, number(clip.maskFeather));
+        else
+            alpha += QStringLiteral("*lte(%1,1)").arg(distance);
+    }
+    return QStringLiteral("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='%1':i=nearest").arg(alpha);
+}
+
+QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame)
+{
+    QStringList filters;
+    if (clip.cropLeft + clip.cropRight > 0.0 || clip.cropTop + clip.cropBottom > 0.0) {
+        filters << QStringLiteral("crop=w='max(2,iw*%1)':h='max(2,ih*%2)':x='iw*%3':y='ih*%4':exact=1")
+                       .arg(number(1.0 - clip.cropLeft - clip.cropRight), number(1.0 - clip.cropTop - clip.cropBottom),
+                            number(clip.cropLeft), number(clip.cropTop));
+    }
+    filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=decrease:"
+                              "force_divisible_by=2:reset_sar=1:flags=bicubic")
+                   .arg(settings.width).arg(settings.height);
+    filters += colorFilters(clip);
+    switch (clip.effect) {
+    case ClipEffect::None: break;
+    case ClipEffect::Vignette: filters << QStringLiteral("vignette=angle=PI/5"); break;
+    case ClipEffect::Sharpen:
+        filters += {"format=yuva444p", "unsharp=luma_amount=1.0"};
+        break;
+    case ClipEffect::EdgeGlow:
+        // Keep the original matte when the edge filter processes only the color planes.
+        break;
+    }
+    filters << QStringLiteral("format=gbrap");
+    const auto timeOffset = number(sourceFrame / double(settings.fps));
+    const auto opacity = opacityFilter(clip, QStringLiteral("(T+%1)").arg(timeOffset));
+    if (!opacity.isEmpty())
+        filters << opacity;
+    return filters;
+}
+
+QStringList transformFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame)
+{
+    QStringList filters;
+    const auto time = QStringLiteral("(t+%1)").arg(number(sourceFrame / double(settings.fps)));
+    const auto rotation = animated(clip, &ClipTransform::rotation, time);
+    if (rotation != "0") {
+        filters << QStringLiteral("rotate=angle='(%1)*PI/180':ow='ceil(hypot(iw,ih)/2)*2':"
+                                  "oh='ceil(hypot(iw,ih)/2)*2':fillcolor=black@0").arg(rotation);
+    }
+    const auto scale = animated(clip, &ClipTransform::scale, time);
+    if (scale != "1") {
+        filters << QStringLiteral("scale=w='max(2,2*trunc(iw*(%1)/2))':"
+                                  "h='max(2,2*trunc(ih*(%1)/2))':eval=frame:flags=bicubic").arg(scale);
+    }
+    return filters;
+}
+
+QString positionOptions(const EditClip& clip, double timelineOrigin)
+{
+    const auto time = QStringLiteral("(t-(%1))").arg(number(timelineOrigin));
+    return QStringLiteral("x='2*floor((W*(0.5+(%1))-w/2)/2)':y='2*floor((H*(0.5+(%2))-h/2)/2)'")
+        .arg(animated(clip, &ClipTransform::x, time), animated(clip, &ClipTransform::y, time));
+}
+
+QString normalOverlay(const QString& position, bool gpu)
+{
+    const auto format = gpu ? QString() : QStringLiteral(":format=yuv420:alpha=straight");
+    return (gpu ? QStringLiteral("overlay_cuda=") : QStringLiteral("overlay="))
+        + position + QStringLiteral(":eof_action=pass:repeatlast=0") + format;
+}
+
+bool fitsCudaFrame(const EditClip& clip)
+{
+    if (clip.blend != BlendMode::Normal)
+        return false;
+    const auto scale = clip.keyframes.isEmpty() ? clip.transform.scale : clip.keyframes.first().transform.scale;
+    const auto fits = [scale](const ClipTransform& t) {
+        return t.rotation == 0.0 && t.scale == scale && scale <= 1.0
+            && std::abs(t.x) <= (1.0 - scale) / 2.0 && std::abs(t.y) <= (1.0 - scale) / 2.0;
+    };
+    if (clip.keyframes.isEmpty())
+        return fits(clip.transform);
+    return std::all_of(clip.keyframes.cbegin(), clip.keyframes.cend(),
+                       [&fits](const TransformKeyframe& key) { return fits(key.transform); });
+}
+
+QString blendName(BlendMode mode)
+{
+    switch (mode) {
+    case BlendMode::Multiply: return QStringLiteral("multiply");
+    case BlendMode::Screen: return QStringLiteral("screen");
+    case BlendMode::Add: return QStringLiteral("addition");
+    default: return QStringLiteral("normal");
+    }
+}
+
+QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
+{
+    const auto quality = QString::number(settings.quality);
+    const int bitrate = qMax(256, qRound(16000.0 * settings.width * settings.height / (1920.0 * 1080)
+                * settings.fps / 30.0 * std::exp2((20 - settings.quality) / 12.0)));
+    const auto bitRate = QString::number(bitrate) + QStringLiteral("k");
+    switch (encoder) {
+    case 0: return {"-c:v", "h264_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", quality};
+    case 1: return {"-c:v", "libx264", "-preset", "fast", "-crf", quality};
+    case 2: return {"-c:v", "libopenh264", "-b:v", bitRate};
+    default: return {"-c:v", "h264_mf", "-b:v", bitRate};
+    }
+}
+}
+
+VideoExport::VideoExport(QObject* parent) : QObject(parent)
+{
+#ifdef Q_OS_WIN
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
+    connect(&process, &QProcess::finished, this, &VideoExport::processFinished);
+    connect(&process, &QProcess::readyReadStandardOutput, this, &VideoExport::readOutput);
+    connect(&process, &QProcess::readyReadStandardError, this, &VideoExport::readErrors);
+    connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finish(false, tr("Could not start the media tools. %1").arg(process.errorString()));
+    });
+}
+
+VideoExport::~VideoExport()
+{
+    process.disconnect(this);
+    if (process.state() != QProcess::NotRunning) {
+        process.kill();
+        process.waitForFinished();
+    }
+}
+
+QString VideoExport::ffmpegExecutable() { return findMediaTool(QStringLiteral("ffmpeg")); }
+QString VideoExport::ffprobeExecutable() { return findMediaTool(QStringLiteral("ffprobe")); }
+
+bool VideoExport::isAvailable()
+{
+    return !ffmpegExecutable().isEmpty() && !ffprobeExecutable().isEmpty();
+}
+
+bool VideoExport::isRunning() const { return step != Step::Idle; }
+
+void VideoExport::start(const QList<EditClip>& input, const QString& target, bool preferHardware)
+{
+    ExportSettings defaults;
+    defaults.preferHardware = preferHardware;
+    start(input, target, defaults);
+}
+
+qint64 VideoExport::frameAt(qint64 milliseconds) const
+{
+    return qRound64(milliseconds * (settings.fps / 1000.0));
+}
+
+void VideoExport::start(const QList<EditClip>& input, const QString& target, const ExportSettings& options)
+{
+    if (isRunning())
+        return;
+    if (input.isEmpty() || target.isEmpty()) {
+        emit finished(false, tr("Add at least one clip and choose an MP4 destination."));
+        return;
+    }
+    if (options.width < 16 || options.height < 16 || options.width > 7680 || options.height > 4320
+        || options.width % 2 != 0 || options.height % 2 != 0 || options.fps < 1 || options.fps > 120
+        || options.quality < 0 || options.quality > 51 || options.rangeStartMs < 0 || options.rangeDurationMs < 0
+        || !std::isfinite(options.masterVolume) || options.masterVolume < 0.0 || options.masterVolume > 2.0) {
+        emit finished(false, tr("The output dimensions, frame rate, quality, or render range are invalid."));
+        return;
+    }
+
+    ffmpeg = ffmpegExecutable();
+    ffprobe = ffprobeExecutable();
+    if (ffmpeg.isEmpty() || ffprobe.isEmpty()) {
+        emit finished(false, tr("The Cazy AI export tools could not be found."));
+        return;
+    }
+    settings = options;
+
+    const QFileInfo output(target);
+    const auto canonicalTarget = output.canonicalFilePath();
+    qint64 sequenceEnd = 0;
+    for (const auto& clip : input) {
+        const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
+            && std::isfinite(clip.speed) && clip.speed >= 0.25 && clip.speed <= 4.0;
+        if (!validTiming || clip.durationMs() <= 0 || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
+            || clip.endMs > std::numeric_limits<qint64>::max() / 100000) {
+            emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
+            return;
+        }
+        const auto source = QFileInfo(clip.path).canonicalFilePath();
+        if (!clip.isTitle() && !canonicalTarget.isEmpty() && !source.isEmpty()
+            && QString::compare(canonicalTarget, source,
+#ifdef Q_OS_WIN
+                                Qt::CaseInsensitive
+#else
+                                Qt::CaseSensitive
+#endif
+                                ) == 0) {
+            emit finished(false, tr("Choose a separate MP4 destination to preserve the original media."));
+            return;
+        }
+        sequenceEnd = qMax(sequenceEnd, qMax(frameAt(clip.timelineStartMs) + 1, frameAt(clip.timelineEndMs())));
+    }
+
+    const auto windowStart = qMin(sequenceEnd - 1, frameAt(qMin(options.rangeStartMs,
+                                                               std::numeric_limits<qint64>::max() / 100000)));
+    totalFrames = options.rangeDurationMs == 0 ? sequenceEnd - windowStart
+        : qMin(sequenceEnd - windowStart, qMax<qint64>(1, frameAt(qMin(options.rangeDurationMs,
+                                                                     std::numeric_limits<qint64>::max() / 100000))));
+    const auto windowEnd = windowStart + totalFrames;
+    layers.clear();
+    for (const auto& clip : input) {
+        const auto first = frameAt(clip.timelineStartMs);
+        const auto last = qMax(first + 1, frameAt(clip.timelineEndMs()));
+        const auto visibleStart = qMax(first, windowStart);
+        const auto visibleEnd = qMin(last, windowEnd);
+        if (visibleEnd <= visibleStart)
+            continue;
+        auto copy = clip;
+        if (!clip.isTitle()) {
+            const QFileInfo source(clip.path);
+            if (!source.isFile() || !source.isReadable()) {
+                emit finished(false, tr("Could not read media: %1").arg(source.fileName()));
+                return;
+            }
+            copy.path = source.absoluteFilePath();
+        }
+        std::stable_sort(copy.keyframes.begin(), copy.keyframes.end(),
+                         [](const TransformKeyframe& a, const TransformKeyframe& b) { return a.timeMs < b.timeMs; });
+        const auto sourceFrame = visibleStart - first;
+        const auto preroll = qMin(sourceFrame, qint64(qMax(0, copy.motionBlurFrames - 1)));
+        layers.append({std::move(copy), visibleStart - windowStart, visibleEnd - visibleStart, sourceFrame, preroll});
+    }
+    std::stable_sort(layers.begin(), layers.end(),
+                     [](const Layer& a, const Layer& b) { return a.clip.track < b.clip.track; });
+
+    temporary = std::make_unique<QTemporaryDir>(output.dir().filePath(".CazyAI-export-XXXXXX"));
+    if (!temporary->isValid()) {
+        finish(false, tr("Could not create a temporary folder in the export location."));
+        return;
+    }
+    destination = output.absoluteFilePath();
+    probeIndex = 0;
+    renderIndex = 0;
+    encoderIndex = settings.preferHardware ? 0 : 1;
+    gpuEnabled = settings.preferHardware;
+    cancelled = false;
+    process.setWorkingDirectory(temporary->path());
+    planRenderWindows();
+    probeNext();
+}
+
+void VideoExport::cancel()
+{
+    if (!isRunning())
+        return;
+    cancelled = true;
+    process.kill();
+}
+
+void VideoExport::planRenderWindows()
+{
+    windows.clear();
+    // Reserve command-line space for FFmpeg options and leave headroom for decoder resources.
+    // The filtergraph itself is passed in a file.
+    constexpr qsizetype inputBudget = 12000;
+    const auto cost = [](const Layer& layer) { return qMax<qsizetype>(500, layer.clip.path.size() + 180); };
+    if (std::accumulate(layers.cbegin(), layers.cend(), qsizetype(0),
+                        [&cost](qsizetype total, const Layer& layer) { return total + cost(layer); }) <= inputBudget) {
+        windows.append({0, totalFrames});
+        return;
+    }
+    QList<qsizetype> order;
+    order.reserve(layers.size());
+    for (qsizetype i = 0; i < layers.size(); ++i)
+        order.append(i);
+    std::stable_sort(order.begin(), order.end(), [this](qsizetype a, qsizetype b) {
+        return layers[a].firstFrame < layers[b].firstFrame;
+    });
+    qsizetype next = 0;
+    for (qint64 start = 0; start < totalFrames;) {
+        qsizetype used = 0;
+        for (qsizetype i = 0; i < next; ++i) {
+            const auto& layer = layers[order[i]];
+            if (layer.firstFrame + layer.frames > start)
+                used += cost(layer);
+        }
+        qint64 end = totalFrames;
+        while (next < order.size()) {
+            const auto event = layers[order[next]].firstFrame;
+            auto last = next;
+            qsizetype added = 0;
+            while (last < order.size() && layers[order[last]].firstFrame == event)
+                added += cost(layers[order[last++]]);
+            if (event > start && used + added > inputBudget) {
+                end = event;
+                break;
+            }
+            used += added;
+            next = last;
+        }
+        windows.append({start, end - start});
+        start = end;
+    }
+}
+
+void VideoExport::probeNext()
+{
+    while (probeIndex < layers.size()) {
+        const auto& clip = layers[probeIndex].clip;
+        if (!clip.isTitle() && !streamCache.contains(clip.path)) {
+            launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
+                "-show_entries", "stream=index,codec_type:stream_disposition=attached_pic:format=format_name",
+                "-of", "json", "-i", clip.path});
+            return;
+        }
+        ++probeIndex;
+    }
+    render();
+}
+
+void VideoExport::render()
+{
+    const auto window = windows[renderIndex];
+    const auto renderFrames = window.frames;
+    QList<Layer> renderLayers;
+    for (const auto& layer : layers) {
+        const auto start = qMax(layer.firstFrame, window.firstFrame);
+        const auto end = qMin(layer.firstFrame + layer.frames, window.firstFrame + window.frames);
+        if (end <= start)
+            continue;
+        const auto source = layer.sourceFrame + start - layer.firstFrame;
+        const auto preroll = qMin(source, qint64(qMax(0, layer.clip.motionBlurFrames - 1)));
+        renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll});
+    }
+    gpuComposite = gpuEnabled
+        && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
+            return layer.clip.track >= 0 && (layer.clip.isTitle() || streamCache.value(layer.clip.path).video >= 0);
+        })
+        && std::all_of(renderLayers.cbegin(), renderLayers.cend(), [](const Layer& layer) {
+            return layer.clip.track < 0 || fitsCudaFrame(layer.clip);
+        });
+    QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
+                     "-stats_period", "0.25", "-filter_complex_threads", "4", "-abort_on", "empty_output_stream"};
+    if (gpuComposite)
+        args += {"-init_hw_device", "cuda=cazy:0", "-filter_hw_device", "cazy"};
+
+    const auto size = QStringLiteral("%1x%2").arg(settings.width).arg(settings.height);
+    const auto fps = QString::number(settings.fps);
+    const auto samples = samplesFor(renderFrames, settings.fps);
+    const auto canvas = QStringLiteral("s=%1:r=%2,trim=end_frame=%3").arg(size, fps).arg(renderFrames);
+    const auto upload = gpuComposite ? QStringLiteral(",hwupload") : QString();
+    QString base = label("base", 0);
+    QStringList graph{
+        QStringLiteral("color=c=black:%1,format=yuv420p%2%3").arg(canvas, upload, base),
+        QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1[a0]").arg(samples)
+    };
+    QString audioSources("[a0]");
+    qsizetype audioCount = 1;
+    qsizetype inputIndex = 0;
+
+    for (qsizetype i = 0; i < renderLayers.size(); ++i) {
+        const auto& layer = renderLayers[i];
+        const auto& clip = layer.clip;
+        const auto streams = clip.isTitle() ? Streams{0, -1, true} : streamCache.value(clip.path);
+        const bool hasVideo = clip.track >= 0 && streams.video >= 0;
+        const auto trackVolume = qBound(0.0, settings.trackVolumes.value(clip.track, 1.0), 2.0);
+        const bool hasAudio = streams.audio >= 0 && clip.volume > 0.0 && trackVolume > 0.0;
+        if (!hasVideo && !hasAudio)
+            continue;
+
+        auto path = clip.path;
+        if (clip.isTitle()) {
+            path = QStringLiteral("title-%1.png").arg(i);
+            if (!renderTitle(clip, settings, temporary->filePath(path))) {
+                finish(false, tr("Could not draw a title in the render folder."));
+                return;
+            }
+        }
+        args += {"-protocol_whitelist", "file", "-threads", "2"};
+        double sourceLength = 0.0;
+        if (streams.still) {
+            args += {"-loop", "1", "-framerate", fps, "-t",
+                     number((layer.frames + layer.prerollFrames + 1) / double(settings.fps))};
+        } else {
+            const double sourceEnd = clip.endMs / 1000.0;
+            const auto sourceStart = qMin(sourceEnd - .001, clip.startMs / 1000.0
+                + (layer.sourceFrame - layer.prerollFrames) * clip.speed / settings.fps);
+            sourceLength = qMin(sourceEnd - sourceStart,
+                (layer.frames + layer.prerollFrames + 1) * clip.speed / settings.fps);
+            // A demuxer-side duration can cut off preroll before the requested seek time.
+            args += {"-ss", number(sourceStart), "-noaccurate_seek"};
+        }
+        args += {"-i", path};
+
+        const auto inputStream = [inputIndex](int index) {
+            return QStringLiteral("[%1:%2]").arg(inputIndex).arg(index);
+        };
+        if (hasVideo) {
+            QStringList filters;
+            const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
+            const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
+            if (!streams.still) {
+                filters << QStringLiteral("trim=end=%1").arg(number(sourceLength))
+                        << QStringLiteral("setpts=PTS/%1").arg(number(clip.speed));
+            }
+            filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
+            if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
+                filters << QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames);
+            }
+            filters << QStringLiteral("trim=start_frame=%1:end_frame=%2").arg(blurTransform ? 0 : layer.prerollFrames)
+                           .arg(layer.frames + layer.prerollFrames);
+            filters << QStringLiteral("setpts=PTS-STARTPTS");
+            filters += imageFilters(clip, settings, filterStart);
+            QString inputVideo = inputStream(streams.video);
+            if (clip.effect == ClipEffect::EdgeGlow) {
+                const auto matte = label("matte", i);
+                const auto edges = label("edges", i);
+                const auto original = label("original", i);
+                const auto processed = label("processed", i);
+                graph << (inputVideo + filters.join(',') + QStringLiteral(",split=2") + original + matte);
+                graph << (matte + QStringLiteral("alphaextract") + edges);
+                graph << (original + QStringLiteral("format=gbrp,edgedetect=low=0.05:high=0.18:mode=colormix,"
+                                                    "format=gbrp") + processed);
+                inputVideo = processed + edges;
+                filters = {QStringLiteral("alphamerge,format=gbrap")};
+            }
+            filters += transformFilters(clip, settings, filterStart);
+            filters << QStringLiteral("format=yuva420p");
+            QString position = positionOptions(clip, (layer.firstFrame - layer.sourceFrame) / double(settings.fps));
+            if (blurTransform) {
+                const auto unblurred = label("unblurred", i);
+                const auto empty = label("blurCanvas", i);
+                graph << (inputVideo + filters.join(',') + unblurred);
+                graph << (QStringLiteral("color=c=black@0:s=%1:r=%2,trim=end_frame=%3,format=yuva420p")
+                                   .arg(size, fps).arg(layer.frames + layer.prerollFrames) + empty);
+                inputVideo = empty + unblurred;
+                filters = {QStringLiteral("overlay=") + positionOptions(clip, -filterStart / double(settings.fps))
+                               + QStringLiteral(":eof_action=pass:repeatlast=0:format=auto:alpha=straight"),
+                           "format=gbrap", "premultiply=planes=7:inplace=1",
+                           QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames),
+                           "unpremultiply=planes=7:inplace=1",
+                           QStringLiteral("trim=start_frame=%1").arg(layer.prerollFrames), "format=yuva420p"};
+                position = QStringLiteral("x=0:y=0");
+            }
+            filters << QStringLiteral("settb=1/%1,setpts=PTS-STARTPTS+%2").arg(fps).arg(layer.firstFrame);
+            if (gpuComposite)
+                filters << QStringLiteral("hwupload");
+            const auto layerVideo = label("layer", i);
+            graph << (inputVideo + filters.join(',') + layerVideo);
+
+            const auto composed = label("base", i + 1);
+            if (clip.blend == BlendMode::Normal) {
+                graph << (base + layerVideo + normalOverlay(position, gpuComposite) + composed);
+            } else {
+                const auto under = label("under", i);
+                const auto background = label("background", i);
+                const auto empty = label("empty", i);
+                const auto placed = label("placed", i);
+                const auto alpha = label("alpha", i);
+                const auto mask = label("mask", i);
+                const auto top = label("top", i);
+                const auto rgb = label("rgb", i);
+                const auto bottom = label("bottom", i);
+                const auto blended = label("blended", i);
+                const auto withAlpha = label("withAlpha", i);
+                graph << (base + QStringLiteral("split=2") + under + background);
+                graph << (QStringLiteral("color=c=black@0:%1,format=yuva420p").arg(canvas) + empty);
+                graph << (empty + layerVideo + QStringLiteral("overlay=") + position
+                          + QStringLiteral(":eof_action=pass:repeatlast=0:format=auto:alpha=straight,format=yuva420p") + placed);
+                graph << (placed + QStringLiteral("split=2") + top + alpha);
+                graph << (alpha + QStringLiteral("alphaextract") + mask);
+                graph << (top + QStringLiteral("format=gbrp") + rgb);
+                graph << (background + QStringLiteral("format=gbrp") + bottom);
+                graph << (rgb + bottom + QStringLiteral("blend=all_mode=%1").arg(blendName(clip.blend)) + blended);
+                graph << (blended + mask + QStringLiteral("alphamerge,format=yuva420p") + withAlpha);
+                graph << (under + withAlpha + normalOverlay(QStringLiteral("x=0:y=0"), false) + composed);
+            }
+            base = composed;
+        }
+
+        if (hasAudio) {
+            const auto audio = label("audio", i);
+            const auto preroll = samplesFor(layer.prerollFrames, settings.fps);
+            const auto visible = samplesFor(layer.frames, settings.fps);
+            const auto local = samplesFor(layer.sourceFrame, settings.fps);
+            const auto delay = samplesFor(layer.firstFrame, settings.fps);
+            const int tempoSteps = clip.speed < 0.5 || clip.speed > 2.0 ? 2 : 1;
+            QStringList filters{QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
+                                "aresample=48000:async=1000:first_pts=0",
+                                "asetpts=PTS-STARTPTS"};
+            for (int j = 0; j < tempoSteps; ++j)
+                filters << QStringLiteral("atempo=%1").arg(number(std::pow(clip.speed, 1.0 / tempoSteps)));
+            filters += {"aformat=sample_rates=48000:channel_layouts=stereo", "apad"};
+            filters << QStringLiteral("atrim=start_sample=%1:end_sample=%2").arg(preroll).arg(preroll + visible);
+            const auto fadeIn = clip.audioInFade.withDefault(clip.audioFadeInMs);
+            const auto fadeOut = clip.audioOutFade.withDefault(clip.audioFadeOutMs);
+            constexpr int samplesPerMs = sampleRate / 1000;
+            if (fadeIn.active()) {
+                const auto progress = local + fadeIn.offsetMs * samplesPerMs;
+                filters << QStringLiteral("asetpts=PTS-STARTPTS+(%1)/SR/TB").arg(progress);
+                filters << QStringLiteral("afade=t=in:ss=0:ns=%1").arg(fadeIn.spanMs * samplesPerMs);
+            }
+            if (fadeOut.active()) {
+                const auto fadeStart = (clip.durationMs() + fadeOut.offsetMs - fadeOut.spanMs) * samplesPerMs;
+                filters << QStringLiteral("asetpts=PTS-STARTPTS+(%1)/SR/TB").arg(local - fadeStart);
+                filters << QStringLiteral("afade=t=out:ss=0:ns=%1").arg(fadeOut.spanMs * samplesPerMs);
+            }
+            filters << QStringLiteral("asetpts=PTS-STARTPTS");
+            filters << QStringLiteral("volume=%1").arg(number(qBound(0.0, clip.volume, 2.0) * trackVolume));
+            if (clip.pan != 0.0) {
+                const auto left = number(1.0 - qMax(0.0, clip.pan));
+                const auto right = number(1.0 + qMin(0.0, clip.pan));
+                filters << QStringLiteral("pan=stereo|c0=%1*c0|c1=%2*c1").arg(left, right);
+            }
+            if (delay > 0)
+                filters << QStringLiteral("adelay=%1S:all=1").arg(delay);
+            graph << (inputStream(streams.audio) + filters.join(',') + audio);
+            audioSources += audio;
+            ++audioCount;
+        }
+        ++inputIndex;
+    }
+
+    graph << (base + (gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null")) + "[v]");
+    graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
+                                           "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
+                                  .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
+
+    QFile script(temporary->filePath("compose.ffgraph"));
+    const auto bytes = graph.join(QStringLiteral(";\n")).toUtf8();
+    const bool saved = script.open(QIODevice::WriteOnly | QIODevice::Truncate) && script.write(bytes) == bytes.size()
+        && script.flush();
+    script.close();
+    if (!saved) {
+        finish(false, tr("Could not write the video composition settings."));
+        return;
+    }
+
+    args += {"-filter_complex_script", "compose.ffgraph", "-map", "[v]", "-map", "[a]", "-map_metadata", "-1",
+             "-frames:v", QString::number(renderFrames)};
+    args += encoderSettings(encoderIndex, settings);
+    const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
+    args += {"-pix_fmt", "yuv420p", "-bf", "0", "-video_track_timescale", timescale, "-movie_timescale", timescale};
+    if (windows.size() == 1)
+        args += {"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "output.mp4"};
+    else
+        args += {"-c:a", "pcm_s16le", renderPartName(renderIndex)};
+    launch(Step::Render, ffmpeg, args);
+}
+
+void VideoExport::assemble()
+{
+    QFile list(temporary->filePath("composition.ffconcat"));
+    QByteArray bytes("ffconcat version 1.0\n");
+    for (qsizetype i = 0; i < windows.size(); ++i) {
+        bytes += "file " + renderPartName(i).toLatin1() + '\n';
+        bytes += "duration " + QByteArray::number(windows[i].frames / double(settings.fps), 'f', 9) + '\n';
+    }
+    const bool saved = list.open(QIODevice::WriteOnly | QIODevice::Truncate) && list.write(bytes) == bytes.size()
+        && list.flush();
+    list.close();
+    if (!saved) {
+        finish(false, tr("Could not write the export assembly list."));
+        return;
+    }
+    const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
+    launch(Step::Assemble, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-progress", "pipe:1", "-abort_on", "empty_output_stream", "-protocol_whitelist", "file",
+        "-f", "concat", "-i", "composition.ffconcat", "-map", "0:v:0", "-map", "0:a:0",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-video_track_timescale", timescale, "-movie_timescale", timescale, "output.mp4"});
+}
+
+void VideoExport::launch(Step nextStep, const QString& program, const QStringList& arguments)
+{
+    step = nextStep;
+    standardOutput.clear();
+    standardError.clear();
+    process.start(program, arguments);
+}
+
+void VideoExport::readOutput()
+{
+    standardOutput += process.readAllStandardOutput();
+    if (step == Step::Probe)
+        return;
+    for (auto end = standardOutput.indexOf('\n'); end >= 0; end = standardOutput.indexOf('\n')) {
+        const auto line = standardOutput.first(end).trimmed();
+        standardOutput.remove(0, end + 1);
+        if (!line.startsWith("out_time_us="))
+            continue;
+        bool ok = false;
+        const auto timestamp = line.sliced(12).toLongLong(&ok);
+        if (ok) {
+            const auto frames = timestamp * (settings.fps / 1000000.0);
+            if (step == Step::Assemble) {
+                emit progressChanged(95 + int(4 * std::clamp(frames / totalFrames, 0.0, 1.0)));
+            } else if (step == Step::Render) {
+                const auto window = windows[renderIndex];
+                const auto completed = window.firstFrame + std::clamp(frames, 0.0, double(window.frames));
+                emit progressChanged(int((windows.size() == 1 ? 99 : 95) * completed / totalFrames));
+            }
+        }
+    }
+}
+
+void VideoExport::readErrors()
+{
+    standardError += process.readAllStandardError();
+    constexpr qsizetype maxErrorBytes = 4096;
+    if (standardError.size() > maxErrorBytes)
+        standardError = standardError.last(maxErrorBytes);
+}
+
+void VideoExport::processFinished(int code, QProcess::ExitStatus status)
+{
+    readOutput();
+    readErrors();
+    if (cancelled) {
+        finish(false, tr("Export cancelled."));
+        return;
+    }
+    if (code != 0 || status != QProcess::NormalExit) {
+        if (step == Step::Render && (gpuComposite || encoderIndex < 3)) {
+            if (gpuComposite)
+                gpuEnabled = false;
+            else {
+                ++encoderIndex;
+                // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
+                renderIndex = 0;
+            }
+            emit progressChanged(0);
+            render();
+            return;
+        }
+        const auto detail = QString::fromLocal8Bit(standardError).trimmed();
+        finish(false, detail.isEmpty() ? tr("The export process stopped unexpectedly.") : detail);
+        return;
+    }
+
+    if (step == Step::Probe) {
+        Streams streams;
+        const auto object = QJsonDocument::fromJson(standardOutput).object();
+        const auto format = object.value("format").toObject().value("format_name").toString();
+        streams.still = format.endsWith(QStringLiteral("_pipe")) || format == QStringLiteral("image2");
+        for (const auto& entry : object.value("streams").toArray()) {
+            const auto stream = entry.toObject();
+            const auto type = stream.value("codec_type").toString();
+            if (type == "video" && streams.video < 0
+                && stream.value("disposition").toObject().value("attached_pic").toInt() == 0)
+                streams.video = stream.value("index").toInt(-1);
+            if (type == "audio" && streams.audio < 0)
+                streams.audio = stream.value("index").toInt(-1);
+        }
+        const auto& path = layers[probeIndex].clip.path;
+        if (streams.video < 0 && streams.audio < 0) {
+            finish(false, tr("No audio or video stream found in %1.").arg(QFileInfo(path).fileName()));
+            return;
+        }
+        streamCache.insert(path, streams);
+        probeNext();
+        return;
+    }
+
+    if (step == Step::Render && windows.size() > 1) {
+        ++renderIndex;
+        if (renderIndex < windows.size())
+            render();
+        else
+            assemble();
+        return;
+    }
+    publishOutput();
+}
+
+void VideoExport::publishOutput()
+{
+    std::error_code error;
+    const auto staged = temporary->filePath("output.mp4");
+    // Publish the completed file with one same-filesystem rename.
+    std::filesystem::rename(staged.toStdU16String(), destination.toStdU16String(), error);
+    if (error) {
+        finish(false, tr("Could not save the completed video. Check that the destination is writable and closed."));
+        return;
+    }
+    emit progressChanged(100);
+    finish(true, destination);
+}
+
+void VideoExport::finish(bool success, const QString& detail)
+{
+    const QString message = detail;
+    step = Step::Idle;
+    temporary.reset();
+    layers.clear();
+    windows.clear();
+    streamCache.clear();
+    emit finished(success, message);
+}

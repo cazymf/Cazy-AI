@@ -1,0 +1,84 @@
+#pragma once
+
+#include "edit_clip.h"
+
+#include <QHash>
+#include <QList>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <memory>
+
+struct ExportSettings {
+    int width = 1920;
+    int height = 1080;
+    int fps = 30;
+    int quality = 20;
+    bool preferHardware = true;
+    qint64 rangeStartMs = 0;
+    qint64 rangeDurationMs = 0;
+    double masterVolume = 1.0;
+    QHash<int, double> trackVolumes;
+};
+
+class VideoExport final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit VideoExport(QObject* parent = nullptr);
+    ~VideoExport() override;
+    static bool isAvailable();
+    static QString ffmpegExecutable();
+    static QString ffprobeExecutable();
+    bool isRunning() const;
+    void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
+    void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
+    void cancel();
+
+signals:
+    void progressChanged(int percent);
+    void finished(bool success, const QString& detail);
+
+private:
+    enum class Step { Idle, Probe, Render, Assemble };
+    struct Streams { int video = -1; int audio = -1; bool still = false; };
+    struct Layer {
+        EditClip clip;
+        qint64 firstFrame = 0;
+        qint64 frames = 0;
+        qint64 sourceFrame = 0;
+        qint64 prerollFrames = 0;
+    };
+    struct RenderWindow { qint64 firstFrame; qint64 frames; };
+
+    qint64 frameAt(qint64 milliseconds) const;
+    void planRenderWindows();
+    void probeNext();
+    void render();
+    void assemble();
+    void publishOutput();
+    void launch(Step nextStep, const QString& program, const QStringList& arguments);
+    void processFinished(int code, QProcess::ExitStatus status);
+    void readOutput();
+    void readErrors();
+    void finish(bool success, const QString& detail);
+
+    QProcess process;
+    Step step = Step::Idle;
+    QList<Layer> layers;
+    QList<RenderWindow> windows;
+    QHash<QString, Streams> streamCache;
+    ExportSettings settings;
+    QString ffmpeg;
+    QString ffprobe;
+    QString destination;
+    QByteArray standardOutput;
+    QByteArray standardError;
+    qsizetype probeIndex = 0;
+    qsizetype renderIndex = 0;
+    qint64 totalFrames = 0;
+    qsizetype encoderIndex = 0;
+    bool gpuEnabled = false;
+    bool gpuComposite = false;
+    bool cancelled = false;
+    std::unique_ptr<QTemporaryDir> temporary;
+};

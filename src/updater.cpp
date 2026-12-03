@@ -1,5 +1,6 @@
 #include "updater.h"
 #include "build_config.h"
+#include "storage_paths.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -10,7 +11,6 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QStandardPaths>
 #include <QVersionNumber>
 
 Updater::Updater(QObject* parent): QObject(parent) {}
@@ -62,7 +62,9 @@ void Updater::check(bool interactive) {
 void Updater::download() {
     if(active || assetUrl.isEmpty() || expectedHash.size()!=32) return;
     active=true; hash.reset(); emit status("Downloading update...");
-    const QString folder=QStandardPaths::writableLocation(QStandardPaths::CacheLocation)+"/updates";
+    const auto cache = cazyCacheDirectory();
+    if (cache.isEmpty()) { error("Cannot locate update folder"); return; }
+    const QString folder=QDir(cache).filePath("updates");
     if(!QDir().mkpath(folder)) { error("Cannot create update folder"); return; }
     downloadedPath=folder+"/CazyAI-Setup-"+QString::fromLatin1(expectedHash.toHex())+".exe";
     file=std::make_unique<QSaveFile>(downloadedPath);

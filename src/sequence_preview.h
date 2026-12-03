@@ -1,0 +1,81 @@
+#pragma once
+
+#include "video_export.h"
+
+#include <QElapsedTimer>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <optional>
+
+class SequencePreview final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit SequencePreview(const QString& cacheDirectory, QObject* parent = nullptr);
+    void request(const QList<EditClip>& clips, qint64 duration, double volume,
+        qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {});
+    void cancel();
+
+signals:
+    void rendering();
+    void ready(const QString& path, qint64 start, qint64 duration, qint64 position, bool play);
+    void unavailable(const QString& reason);
+
+private:
+    struct Request {
+        QList<EditClip> clips;
+        QHash<int, double> trackVolumes;
+        double volume;
+        qint64 position;
+        qint64 duration;
+        bool play;
+        quint64 revision;
+    };
+    struct Range {
+        qint64 start;
+        qint64 duration;
+        bool playable;
+        quint64 revision;
+
+        qint64 end() const { return start + duration; }
+        bool contains(const Request& request) const;
+    };
+    struct Cache {
+        QString path;
+        Range range;
+        qint64 renderMs;
+    };
+    struct Job {
+        Range range;
+        QElapsedTimer elapsed;
+        bool prefetch;
+        bool cancelled = false;
+        bool announced = false;
+    };
+
+    void drive();
+    void start(const Request& request, const Range& range, bool prefetch);
+    void renderFinished(bool success, const QString& result);
+    void cancelJob();
+    void startPrefetch();
+    void schedulePrefetch();
+    bool wantsPrefetch() const;
+    qint64 followUpLength() const;
+    void present(Cache cache);
+    void discardPrefetched();
+    void cleanRetired();
+
+    QTemporaryDir cacheDirectory;
+    VideoExport renderer;
+    QTimer prefetchDelay;
+    std::optional<quint64> latestRevision;
+    std::optional<Request> waiting;
+    std::optional<Request> playback;
+    std::optional<Job> job;
+    std::optional<Cache> current;
+    std::optional<Cache> prefetched;
+    std::optional<qint64> failedPrefetchAt;
+    QString lastDisplayedPath;
+    QStringList retiredFiles;
+    quint64 renderId = 0;
+};

@@ -1,0 +1,298 @@
+#include "edit_project.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <limits>
+
+namespace {
+constexpr qint64 projectFileLimit = 16 * 1024 * 1024;
+
+QJsonObject encodeTransform(const ClipTransform& transform)
+{
+    return {{"x", transform.x}, {"y", transform.y}, {"scale", transform.scale},
+        {"rotation", transform.rotation}, {"opacity", transform.opacity}};
+}
+
+ClipTransform decodeTransform(const QJsonObject& data)
+{
+    return {data.value("x").toDouble(0), data.value("y").toDouble(0), data.value("scale").toDouble(1),
+        data.value("rotation").toDouble(0), data.value("opacity").toDouble(1)};
+}
+
+bool between(double x, double low, double high)
+{
+    return x >= low && x <= high;
+}
+
+bool validProjectSettings(const EditProject& project)
+{
+    if (!between(project.videoTracks, 1, EditProject::maxTracks)
+        || !between(project.audioTracks, 1, EditProject::maxTracks) || !between(project.masterVolume, 0, 2))
+        return false;
+    for (auto volume = project.trackVolumes.cbegin(); volume != project.trackVolumes.cend(); ++volume) {
+        if (!project.containsTrack(volume.key()) || !between(volume.value(), 0, 2))
+            return false;
+    }
+    return true;
+}
+
+bool validTransform(const ClipTransform& t)
+{
+    return between(t.x, -2, 2) && between(t.y, -2, 2) && between(t.scale, .05, 4)
+        && between(t.rotation, -360, 360) && between(t.opacity, 0, 1);
+}
+
+QJsonObject encodeClip(const EditClip& clip)
+{
+    QJsonArray frames;
+    for (const auto& frame : clip.keyframes)
+        frames.append(QJsonObject{{"timeMs", frame.timeMs}, {"transform", encodeTransform(frame.transform)}});
+    QJsonObject result {
+        {"path", clip.path}, {"inMs", clip.startMs}, {"outMs", clip.endMs},
+        {"sourceMs", clip.sourceDurationMs}, {"timelineMs", clip.timelineStartMs}, {"track", clip.track},
+        {"speed", clip.speed}, {"volume", clip.volume}, {"pan", clip.pan}, {"look", int(clip.look)},
+        {"transform", encodeTransform(clip.transform)}, {"keyframes", frames},
+        {"cropLeft", clip.cropLeft}, {"cropTop", clip.cropTop},
+        {"cropRight", clip.cropRight}, {"cropBottom", clip.cropBottom},
+        {"brightness", clip.brightness}, {"contrast", clip.contrast}, {"saturation", clip.saturation},
+        {"fadeIn", clip.fadeInMs}, {"fadeOut", clip.fadeOutMs},
+        {"audioFadeIn", clip.audioFadeInMs}, {"audioFadeOut", clip.audioFadeOutMs},
+        {"motionBlurFrames", clip.motionBlurFrames}, {"blend", int(clip.blend)}, {"mask", int(clip.mask)},
+        {"maskWidth", clip.maskWidth}, {"maskHeight", clip.maskHeight}, {"maskFeather", clip.maskFeather},
+        {"effect", int(clip.effect)}, {"title", clip.title}, {"titleColor", clip.titleColor},
+        {"titleSize", clip.titleSize}
+    };
+    QJsonObject fadeAnchors;
+    const auto recordFade = [&fadeAnchors](const QString& key, const ClipFade& fade) {
+        if (fade.spanMs > 0)
+            fadeAnchors.insert(key, QJsonArray{fade.spanMs, fade.offsetMs});
+    };
+    recordFade("videoIn", clip.videoInFade);
+    recordFade("videoOut", clip.videoOutFade);
+    recordFade("audioIn", clip.audioInFade);
+    recordFade("audioOut", clip.audioOutFade);
+    if (!fadeAnchors.isEmpty())
+        result.insert("fadeAnchors", fadeAnchors);
+    return result;
+}
+
+EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
+{
+    auto integer = [&data](const char* name, qint64 fallback = 0) { return data.value(name).toInteger(fallback); };
+    auto number = [&data](const char* name, double fallback = 0) { return data.value(name).toDouble(fallback); };
+    EditClip clip;
+    clip.path = data.value("path").toString();
+    clip.startMs = integer("inMs", -1);
+    clip.endMs = integer("outMs", -1);
+    clip.speed = number("speed", 1);
+    clip.volume = number("volume", 1);
+    clip.look = static_cast<ClipLook>(data.value("look").toInt());
+    if (schema == 2) {
+        clip.timelineStartMs = legacyPosition;
+        return clip;
+    }
+    clip.timelineStartMs = integer("timelineMs", -1);
+    clip.sourceDurationMs = integer("sourceMs");
+    clip.track = data.value("track").toInt(std::numeric_limits<int>::min());
+    clip.pan = number("pan");
+    clip.transform = decodeTransform(data.value("transform").toObject());
+    for (const auto& item : data.value("keyframes").toArray()) {
+        const auto frame = item.toObject();
+        clip.keyframes.append({frame.value("timeMs").toInteger(-1), decodeTransform(frame.value("transform").toObject())});
+    }
+    clip.cropLeft = number("cropLeft");
+    clip.cropTop = number("cropTop");
+    clip.cropRight = number("cropRight");
+    clip.cropBottom = number("cropBottom");
+    clip.brightness = number("brightness");
+    clip.contrast = number("contrast", 1);
+    clip.saturation = number("saturation", 1);
+    clip.fadeInMs = integer("fadeIn");
+    clip.fadeOutMs = integer("fadeOut");
+    clip.audioFadeInMs = integer("audioFadeIn");
+    clip.audioFadeOutMs = integer("audioFadeOut");
+    const auto fadeAnchors = data.value("fadeAnchors").toObject();
+    const auto readFade = [&fadeAnchors](const QString& key) {
+        if (!fadeAnchors.contains(key))
+            return ClipFade{};
+        const auto values = fadeAnchors.value(key).toArray();
+        if (values.size() != 2 || !values[0].isDouble() || !values[1].isDouble())
+            return ClipFade{-1, 0};
+        return ClipFade{values[0].toInteger(-1), values[1].toInteger(std::numeric_limits<qint64>::min())};
+    };
+    clip.videoInFade = readFade("videoIn");
+    clip.videoOutFade = readFade("videoOut");
+    clip.audioInFade = readFade("audioIn");
+    clip.audioOutFade = readFade("audioOut");
+    clip.motionBlurFrames = data.value("motionBlurFrames").toInt(1);
+    clip.blend = static_cast<BlendMode>(data.value("blend").toInt());
+    clip.mask = static_cast<MaskShape>(data.value("mask").toInt());
+    clip.maskWidth = number("maskWidth", 1);
+    clip.maskHeight = number("maskHeight", 1);
+    clip.maskFeather = number("maskFeather");
+    clip.effect = static_cast<ClipEffect>(data.value("effect").toInt());
+    clip.title = data.value("title").toString();
+    clip.titleColor = data.value("titleColor").toString("#ffffff");
+    clip.titleSize = data.value("titleSize").toInt(72);
+    return clip;
+}
+
+bool validClip(const EditClip& c, const EditProject& project)
+{
+    if ((c.path.isEmpty() && !c.isTitle()) || (c.isTitle() && (c.startMs != 0 || c.track < 0))
+        || !project.containsTrack(c.track) || c.startMs < 0 || c.endMs <= c.startMs
+        || c.endMs > EditProject::maxMediaMs || c.sourceDurationMs < 0
+        || c.sourceDurationMs > EditProject::maxMediaMs || (c.sourceDurationMs && c.endMs > c.sourceDurationMs)
+        || !between(c.speed, .25, 4) || !between(c.volume, 0, 2) || !between(c.pan, -1, 1)
+        || c.timelineStartMs < 0 || c.timelineStartMs > EditProject::maxTimelineMs || c.durationMs() <= 0
+        || c.timelineEndMs() > EditProject::maxTimelineMs)
+        return false;
+
+    const auto duration = c.durationMs();
+    const auto validFade = [duration](qint64 value, const ClipFade& anchor) {
+        if (value < 0 || value > duration)
+            return false;
+        if (anchor.spanMs == 0)
+            return anchor.offsetMs == 0;
+        return anchor.spanMs > 0 && anchor.spanMs <= EditProject::maxTimelineMs
+            && anchor.offsetMs >= -EditProject::maxTimelineMs && anchor.offsetMs <= EditProject::maxTimelineMs
+            && value == qBound<qint64>(0, anchor.spanMs - anchor.offsetMs, duration);
+    };
+    const auto validCropAxis = [](double first, double second) {
+        return first >= 0 && second >= 0 && first + second <= .95 + 1e-12;
+    };
+    static const QRegularExpression hexColor("\\A#[0-9A-Fa-f]{6}\\z");
+    if (!validTransform(c.transform) || !validCropAxis(c.cropLeft, c.cropRight) || !validCropAxis(c.cropTop, c.cropBottom)
+        || !between(c.brightness, -1, 1) || !between(c.contrast, 0, 3) || !between(c.saturation, 0, 3)
+        || !validFade(c.fadeInMs, c.videoInFade) || !validFade(c.fadeOutMs, c.videoOutFade)
+        || !validFade(c.audioFadeInMs, c.audioInFade) || !validFade(c.audioFadeOutMs, c.audioOutFade)
+        || c.motionBlurFrames < 1 || c.motionBlurFrames > 8
+        || !between(int(c.look), 0, int(ClipLook::Warm)) || !between(int(c.blend), 0, int(BlendMode::Add))
+        || !between(int(c.effect), 0, int(ClipEffect::EdgeGlow)) || !between(int(c.mask), 0, int(MaskShape::Ellipse))
+        || !between(c.maskWidth, .01, 1) || !between(c.maskHeight, .01, 1) || !between(c.maskFeather, 0, 1)
+        || c.title.size() > 4096 || !hexColor.match(c.titleColor).hasMatch() || !between(c.titleSize, 8, 300))
+        return false;
+
+    qint64 previous = -1;
+    for (const auto& key : c.keyframes) {
+        if (key.timeMs <= previous || key.timeMs > duration || !validTransform(key.transform))
+            return false;
+        previous = key.timeMs;
+    }
+    return true;
+}
+}
+
+qint64 EditProject::durationMs() const
+{
+    qint64 length = 0;
+    for (const auto& clip : clips)
+        length = qMax(length, clip.timelineEndMs());
+    return length;
+}
+
+bool EditProject::save(const QString& path, QString& error) const
+{
+    if (!validProjectSettings(*this)) {
+        error = "The project contains invalid track or volume settings.";
+        return false;
+    }
+    QJsonArray edits;
+    for (const auto& clip : clips) {
+        if (!validClip(clip, *this)) {
+            error = "A clip contains invalid settings.";
+            return false;
+        }
+        edits.append(encodeClip(clip));
+    }
+    QJsonObject object{
+        {"format", "cazy-ai"}, {"schema", 3}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
+        {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
+    };
+    QJsonObject volumes;
+    for (auto volume = trackVolumes.cbegin(); volume != trackVolumes.cend(); ++volume) {
+        if (volume.value() != 1.0)
+            volumes.insert(QString::number(volume.key()), volume.value());
+    }
+    if (!volumes.isEmpty())
+        object.insert("trackVolumes", volumes);
+    const auto bytes = QJsonDocument(object).toJson();
+    if (bytes.size() > projectFileLimit) {
+        error = "Project exceeds the 16 MB project file limit.";
+        return false;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        error = file.errorString();
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+bool EditProject::load(const QString& path, EditProject& project, QString& error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = file.errorString();
+        return false;
+    }
+    if (file.size() > projectFileLimit) {
+        error = "Project exceeds the 16 MB project file limit.";
+        return false;
+    }
+    const auto object = QJsonDocument::fromJson(file.readAll()).object();
+    const auto schema = object.value("schema").toInt();
+    error = "The file is not a supported Cazy AI project.";
+    if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > 3
+        || !object.value("media").isArray() || (schema >= 2 && !object.value("clips").isArray()))
+        return false;
+
+    EditProject loaded;
+    if (schema == 3) {
+        loaded.videoTracks = object.value("videoTracks").toInt(-1);
+        loaded.audioTracks = object.value("audioTracks").toInt(-1);
+        loaded.masterVolume = object.value("masterVolume").toDouble(1);
+        const auto volumesValue = object.value("trackVolumes");
+        if (!volumesValue.isUndefined() && !volumesValue.isObject())
+            return false;
+        const auto volumes = volumesValue.toObject();
+        for (auto volume = volumes.constBegin(); volume != volumes.constEnd(); ++volume) {
+            bool ok = false;
+            const auto track = volume.key().toInt(&ok);
+            const auto gain = volume.value().toDouble(-1);
+            if (!ok || QString::number(track) != volume.key() || !loaded.containsTrack(track) || !between(gain, 0, 2))
+                return false;
+            if (gain != 1.0)
+                loaded.trackVolumes.insert(track, gain);
+        }
+        if (!validProjectSettings(loaded))
+            return false;
+    }
+    for (const auto& source : object.value("media").toArray()) {
+        if (source.isString() && !source.toString().isEmpty() && !loaded.media.contains(source.toString()))
+            loaded.media.append(source.toString());
+    }
+
+    qint64 legacyPosition = 0;
+    if (schema >= 2) {
+        for (const auto& edit : object.value("clips").toArray()) {
+            auto clip = decodeClip(edit.toObject(), schema, legacyPosition);
+            if (!validClip(clip, loaded)) {
+                error = "A timeline clip has invalid editing settings.";
+                return false;
+            }
+            legacyPosition = clip.timelineEndMs();
+            if (!clip.path.isEmpty() && !loaded.media.contains(clip.path))
+                loaded.media.append(clip.path);
+            loaded.clips.append(std::move(clip));
+        }
+    }
+    project = std::move(loaded);
+    error.clear();
+    return true;
+}

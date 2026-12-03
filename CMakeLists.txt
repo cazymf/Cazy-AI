@@ -1,14 +1,26 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.1.0 LANGUAGES CXX)
+project(CazyAI VERSION 0.3.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network Multimedia MultimediaWidgets)
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
-qt_add_executable(CazyAI WIN32 src/main.cpp src/updater.cpp src/updater.h)
+qt_add_executable(CazyAI WIN32
+  src/main.cpp
+  src/clip_inspector.cpp src/clip_inspector.h
+  src/edit_commands.cpp
+  src/edit_project.cpp
+  src/motion_tracking.cpp src/motion_tracking.h
+  src/preview_monitor.cpp src/preview_monitor.h
+  src/sequence_preview.cpp src/sequence_preview.h
+  src/storage_paths.cpp
+  src/timeline_view.cpp src/timeline_view.h
+  src/video_export.cpp src/video_export.h
+  src/updater.cpp src/updater.h
+)
 target_include_directories(CazyAI PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network)
+target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets)
 if(MSVC)
   target_compile_options(CazyAI PRIVATE /W4 /utf-8)
 endif()

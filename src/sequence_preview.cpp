@@ -1,0 +1,230 @@
+#include "sequence_preview.h"
+
+#include <QDir>
+#include <QFile>
+#include <utility>
+
+namespace {
+constexpr qint64 firstPlaybackMs = 4000;
+constexpr qint64 maximumPrefetchMs = 12'000;
+constexpr qint64 scrubPlaybackMs = 250;
+}
+
+SequencePreview::SequencePreview(const QString& directory, QObject* parent)
+    : QObject(parent), cacheDirectory(QDir(directory).filePath("cazy-preview-XXXXXX"))
+{
+    prefetchDelay.setSingleShot(true);
+    prefetchDelay.setInterval(140);
+    connect(&prefetchDelay, &QTimer::timeout, this, &SequencePreview::startPrefetch);
+    connect(&renderer, &VideoExport::finished, this, &SequencePreview::renderFinished);
+}
+
+bool SequencePreview::Range::contains(const Request& request) const
+{
+    return request.revision == revision && request.position >= start && request.position < end()
+        && (!request.play || playable);
+}
+
+void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, double volume,
+    qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes)
+{
+    if ((latestRevision && revision < *latestRevision) || position < 0 || position >= duration)
+        return;
+    if (latestRevision != revision) {
+        cancel();
+        discardPrefetched();
+        failedPrefetchAt.reset();
+        latestRevision = revision;
+    }
+    if (!cacheDirectory.isValid() || !VideoExport::isAvailable()) {
+        cancel();
+        emit unavailable(tr("The bundled preview tools or preview cache could not be opened."));
+        return;
+    }
+
+    prefetchDelay.stop();
+    waiting = Request{clips, trackVolumes, volume, position, duration, play, revision};
+    drive();
+}
+
+void SequencePreview::cancel()
+{
+    waiting.reset();
+    playback.reset();
+    prefetchDelay.stop();
+    cancelJob();
+    cleanRetired();
+}
+
+void SequencePreview::cancelJob()
+{
+    if (!job || job->cancelled)
+        return;
+    job->cancelled = true;
+    renderer.cancel();
+}
+
+void SequencePreview::drive()
+{
+    if (!waiting) {
+        schedulePrefetch();
+        return;
+    }
+    if (current && current->range.contains(*waiting) && QFile::exists(current->path)) {
+        if (job && (!waiting->play || !job->prefetch || job->range.start != current->range.end()
+                    || job->range.revision != waiting->revision))
+            cancelJob();
+        present(*current);
+        return;
+    }
+    if (prefetched && prefetched->range.contains(*waiting) && QFile::exists(prefetched->path)) {
+        cancelJob();
+        present(std::exchange(prefetched, std::nullopt).value());
+        return;
+    }
+    if (job) {
+        if (job->cancelled || !job->range.contains(*waiting)) {
+            cancelJob();
+        } else if (!job->announced) {
+            job->announced = true;
+            emit rendering();
+        }
+        return;
+    }
+
+    const bool following = current && current->range.playable && current->range.revision == waiting->revision
+        && current->range.end() == waiting->position;
+    const qint64 requestedLength = !waiting->play ? scrubPlaybackMs
+        : following ? followUpLength() : firstPlaybackMs;
+    const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
+                      waiting->play, waiting->revision};
+    start(*waiting, range, false);
+}
+
+void SequencePreview::start(const Request& request, const Range& range, bool prefetch)
+{
+    ExportSettings settings;
+    settings.width = 854;
+    settings.height = 480;
+    settings.fps = 30;
+    settings.quality = 25;
+    settings.rangeStartMs = range.start;
+    settings.rangeDurationMs = range.duration;
+    settings.masterVolume = request.volume;
+    settings.trackVolumes = request.trackVolumes;
+    const auto clips = request.clips;
+    const auto destination = cacheDirectory.filePath(QString("preview-%1.mp4").arg(++renderId));
+
+    job = Job{range, {}, prefetch, false, !prefetch};
+    job->elapsed.start();
+    if (!prefetch)
+        emit rendering();
+    if (job->cancelled) {
+        job.reset();
+        QTimer::singleShot(0, this, &SequencePreview::drive);
+        return;
+    }
+    renderer.start(clips, destination, settings);
+}
+
+void SequencePreview::renderFinished(bool success, const QString& result)
+{
+    if (!job)
+        return;
+    const auto completed = std::exchange(job, std::nullopt).value();
+    const bool currentRevision = latestRevision == completed.range.revision && !completed.cancelled;
+    const bool foreground = currentRevision && waiting && completed.range.contains(*waiting);
+    const bool upcoming = currentRevision && completed.prefetch && playback && current
+        && playback->revision == completed.range.revision && current->range.end() == completed.range.start;
+    if (success && (foreground || upcoming)) {
+        Cache cache{result, completed.range, completed.elapsed.elapsed()};
+        if (foreground) {
+            present(std::move(cache));
+        } else {
+            discardPrefetched();
+            prefetched = std::move(cache);
+        }
+    } else if (success) {
+        retiredFiles.append(result);
+    } else if (foreground) {
+        waiting.reset();
+        playback.reset();
+        emit unavailable(result);
+    } else if (upcoming) {
+        failedPrefetchAt = completed.range.start;
+    }
+    cleanRetired();
+    QTimer::singleShot(0, this, &SequencePreview::drive);
+}
+
+qint64 SequencePreview::followUpLength() const
+{
+    // Grow the batch when the last segment rendered comfortably within its playback time.
+    const auto renderTime = qMax<qint64>(1, current->renderMs);
+    const double speed = current->range.duration / double(renderTime);
+    const auto budget = qMin<double>(maximumPrefetchMs, current->range.duration * speed * .72);
+    return qMax(firstPlaybackMs, qint64(budget / 1000.0) * 1000);
+}
+
+bool SequencePreview::wantsPrefetch() const
+{
+    if (waiting || job || !playback || !current || !current->range.playable
+        || playback->revision != current->range.revision || current->range.end() >= playback->duration)
+        return false;
+    const auto start = current->range.end();
+    return failedPrefetchAt != start && (!prefetched || prefetched->range.start != start
+        || prefetched->range.revision != playback->revision || !QFile::exists(prefetched->path));
+}
+
+void SequencePreview::schedulePrefetch()
+{
+    if (wantsPrefetch() && !prefetchDelay.isActive())
+        prefetchDelay.start();
+}
+
+void SequencePreview::startPrefetch()
+{
+    if (!wantsPrefetch())
+        return;
+    const auto from = current->range.end();
+    const Range range{from, qMin(followUpLength(), playback->duration - from), true, playback->revision};
+    start(*playback, range, true);
+}
+
+void SequencePreview::present(Cache cache)
+{
+    const auto request = std::exchange(waiting, std::nullopt).value();
+    if (current && current->path != cache.path) {
+        // Keep the previous file until the media player has switched away from it.
+        if (!lastDisplayedPath.isEmpty())
+            retiredFiles.append(lastDisplayedPath);
+        lastDisplayedPath = current->path;
+    }
+    if (prefetched && (prefetched->range.revision != cache.range.revision
+                       || prefetched->range.start != cache.range.end()))
+        discardPrefetched();
+    current = cache;
+    if (request.play)
+        playback = request;
+    else
+        playback.reset();
+    emit ready(cache.path, cache.range.start, cache.range.duration, request.position, request.play);
+    cleanRetired();
+    schedulePrefetch();
+}
+
+void SequencePreview::discardPrefetched()
+{
+    if (!prefetched)
+        return;
+    retiredFiles.append(prefetched->path);
+    prefetched.reset();
+    cleanRetired();
+}
+
+void SequencePreview::cleanRetired()
+{
+    retiredFiles.removeIf([](const QString& path) {
+        return !QFile::exists(path) || QFile::remove(path);
+    });
+}

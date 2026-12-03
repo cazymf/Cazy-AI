@@ -1,0 +1,117 @@
+#pragma once
+
+#include "edit_clip.h"
+
+#include <QAbstractScrollArea>
+#include <QList>
+#include <QTimer>
+#include <optional>
+
+class QPainter;
+
+class TimelineView final : public QAbstractScrollArea {
+    Q_OBJECT
+
+public:
+    explicit TimelineView(QWidget* parent = nullptr);
+    void setClips(const QList<EditClip>& clips);
+    void setPlayhead(qint64 sequenceMs);
+    void setSelectedClip(int index);
+    void setTrackCounts(int videoTracks, int audioTracks);
+    void setSelectedTrack(int track);
+    void setSnapping(bool enabled);
+
+signals:
+    void clipSelected(int index);
+    void seekRequested(qint64 sequenceMs);
+    void trackSelected(int track);
+    void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
+    void clipTrimRequested(int clipIndex, qint64 sourceInMs, qint64 sourceOutMs, qint64 timelineStartMs);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void scrollContentsBy(int dx, int dy) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+
+private:
+    struct Block {
+        QString label;
+        qint64 start = 0;
+        qint64 end = 0;
+        qint64 in = 0;
+        qint64 out = 0;
+        qint64 sourceDuration = 0;
+        double speed = 1.0;
+        int track = 0;
+        int lane = 0;
+        bool title = false;
+        QList<qint64> keyframeTimes;
+    };
+
+    struct Row {
+        int track;
+        int top = 0;
+        int height = 0;
+        QList<int> clips;
+    };
+
+    struct Change {
+        int track;
+        qint64 start;
+        qint64 end;
+        qint64 in;
+        qint64 out;
+    };
+
+    enum class Gesture { None, Seek, Move, TrimIn, TrimOut };
+
+    void rebuildRows();
+    void updateScrollRanges();
+    double fitScale() const;
+    double scale() const;
+    double scrollOffset() const;
+    void setScrollOffset(double pixels);
+    double positionAt(qint64 timeMs) const;
+    qint64 timeAt(double x) const;
+    qint64 dragTimeAt(double x) const;
+    const Row* rowForTrack(int track) const;
+    const Row* rowAt(double y, bool clamp) const;
+    int clipAt(const Row& row, const QPointF& position) const;
+    QRectF bounds(const Row& row, const Block& block) const;
+    qint64 snapDelta(qint64 start, std::optional<qint64> end, int skip) const;
+    void drawBlock(QPainter& painter, const Block& block, const QRectF& rect, bool highlighted, bool ghost) const;
+    void selectTrack(int track);
+    void selectAdjacentClip(int direction);
+    void seek(qint64 timeMs);
+    void updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers);
+    void scrollDuringDrag();
+    void clearGesture();
+
+    QList<Block> blocks;
+    QList<Row> rows;
+    QList<QPair<qint64, int>> snapPoints;
+    qint64 duration = 0;
+    qint64 extendedEnd = 0;
+    qint64 playheadMs = 0;
+    double requestedScale = 0.055;
+    double maxOffset = 0;
+    int selected = -1;
+    int selectedTrack = 0;
+    int videoTrackCount = 2;
+    int audioTrackCount = 2;
+    bool snapEnabled = true;
+    Gesture gesture = Gesture::None;
+    int pressedClip = -1;
+    QPoint pressedPosition;
+    qint64 pressedTime = 0;
+    bool dragActive = false;
+    std::optional<Change> change;
+    QPoint dragPosition;
+    Qt::KeyboardModifiers dragModifiers = Qt::NoModifier;
+    QTimer dragScroll;
+};

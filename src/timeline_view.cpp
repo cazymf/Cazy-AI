@@ -1,0 +1,778 @@
+#include "timeline_view.h"
+#include "edit_project.h"
+
+#include <QApplication>
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPolygonF>
+#include <QScrollBar>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+namespace {
+constexpr int gutterWidth = 72;
+constexpr int rulerHeight = 29;
+constexpr int laneHeight = 43;
+constexpr int lanePadding = 5;
+constexpr int edgeMargin = 25;
+constexpr qint64 minimumSourceLength = 40;
+constexpr double defaultScale = 0.055;
+constexpr double maxScale = 0.8;
+
+QString timestamp(qint64 ms, bool fractional)
+{
+    const auto hours = ms / 3600000;
+    const auto minutes = (ms / 60000) % 60;
+    const auto seconds = (ms / 1000) % 60;
+    const auto base = hours > 0
+        ? QStringLiteral("%1:%2:%3").arg(hours).arg(minutes, 2, 10, QLatin1Char('0')).arg(seconds, 2, 10, QLatin1Char('0'))
+        : QStringLiteral("%1:%2").arg(minutes).arg(seconds, 2, 10, QLatin1Char('0'));
+    return fractional ? base + QStringLiteral(".%1").arg((ms / 100) % 10) : base;
+}
+
+qint64 rulerStep(double scale)
+{
+    constexpr std::array<qint64, 16> steps{
+        100, 200, 500, 1000, 2000, 5000, 10000, 15000,
+        30000, 60000, 120000, 300000, 600000, 900000, 1800000, 3600000
+    };
+    for (const auto step : steps) {
+        if (step * scale >= 71)
+            return step;
+    }
+    qint64 step = steps.back();
+    while (step * scale < 71 && step <= std::numeric_limits<qint64>::max() / 2)
+        step *= 2;
+    return step;
+}
+}
+
+TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
+{
+    setFrameShape(QFrame::NoFrame);
+    setMinimumSize(190, rulerHeight + laneHeight * 2 + 14);
+    setFocusPolicy(Qt::StrongFocus);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    viewport()->setMouseTracking(true);
+    setAccessibleName(tr("Editing timeline"));
+    setAccessibleDescription(tr("Click a track label to select it or the ruler to seek. Drag clips to move "
+        "them, or drag their edges to trim. Hold Alt to bypass snapping. Use Control and the scroll "
+        "wheel to zoom, F to fit, and brackets to select an adjacent clip."));
+    horizontalScrollBar()->setSingleStep(45);
+    verticalScrollBar()->setSingleStep(laneHeight);
+    setStyleSheet(
+        "QScrollBar { background:#1b2535; }"
+        "QScrollBar:horizontal { height:12px; }"
+        "QScrollBar:vertical { width:12px; }"
+        "QScrollBar::handle { background:#53698d; min-width:22px; min-height:22px; }"
+        "QScrollBar::handle:hover { background:#8192ad; }"
+        "QScrollBar::handle:disabled { background:#1b2535; }"
+        "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
+        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }"
+        "QScrollBar::add-page,QScrollBar::sub-page { background:none; }");
+    dragScroll.setInterval(24);
+    connect(&dragScroll, &QTimer::timeout, this, &TimelineView::scrollDuringDrag);
+    rebuildRows();
+}
+
+void TimelineView::setClips(const QList<EditClip>& clips)
+{
+    clearGesture();
+    duration = 0;
+    extendedEnd = 0;
+    blocks.clear();
+    snapPoints.clear();
+    blocks.reserve(clips.size());
+    snapPoints.reserve(clips.size() * 2);
+    for (const auto& clip : clips) {
+        const auto end = clip.timelineEndMs();
+        Block block{clip.isTitle() ? clip.title.simplified() : QFileInfo(clip.path).fileName(),
+                    clip.timelineStartMs, end, clip.startMs, clip.endMs, clip.sourceDurationMs,
+                    clip.speed, clip.track, 0, clip.isTitle(), {}};
+        block.keyframeTimes.reserve(clip.keyframes.size());
+        for (const auto& keyframe : clip.keyframes)
+            block.keyframeTimes.append(clip.timelineStartMs + keyframe.timeMs);
+        const int index = int(blocks.size());
+        snapPoints.append({block.start, index});
+        snapPoints.append({block.end, index});
+        blocks.append(std::move(block));
+        duration = std::max(duration, end);
+    }
+    std::sort(snapPoints.begin(), snapPoints.end());
+
+    if (selected >= blocks.size())
+        selected = -1;
+    if (blocks.isEmpty()) {
+        requestedScale = defaultScale;
+        playheadMs = 0;
+    }
+    rebuildRows();
+}
+
+void TimelineView::setPlayhead(qint64 sequenceMs)
+{
+    playheadMs = std::clamp(sequenceMs, 0LL, std::max(EditProject::maxTimelineMs, duration));
+    if (playheadMs > duration)
+        updateScrollRanges();
+    const double x = positionAt(playheadMs);
+    const double width = viewport()->width() - gutterWidth;
+    if (width > 0 && (x < gutterWidth || x >= viewport()->width()))
+        setScrollOffset(playheadMs * scale() - width * 0.6);
+    viewport()->update();
+}
+
+void TimelineView::setSelectedClip(int index)
+{
+    selected = (index >= 0 && index < blocks.size()) ? index : -1;
+    viewport()->update();
+}
+
+void TimelineView::setTrackCounts(int videoTracks, int audioTracks)
+{
+    videoTrackCount = std::clamp(videoTracks, 1, EditProject::maxTracks);
+    audioTrackCount = std::clamp(audioTracks, 0, EditProject::maxTracks);
+    rebuildRows();
+}
+
+void TimelineView::setSelectedTrack(int track)
+{
+    const auto* row = rowForTrack(track);
+    if (!row)
+        return;
+    selectedTrack = track;
+    auto* bar = verticalScrollBar();
+    const int visibleHeight = viewport()->height() - rulerHeight;
+    if (row->top < bar->value())
+        bar->setValue(row->top);
+    else if (row->top + std::min(row->height, laneHeight) > bar->value() + visibleHeight)
+        bar->setValue(row->top + std::min(row->height, laneHeight) - visibleHeight);
+    viewport()->update();
+}
+
+void TimelineView::setSnapping(bool enabled)
+{
+    snapEnabled = enabled;
+}
+
+void TimelineView::rebuildRows()
+{
+    struct TrackCounts { int video; int audio; };
+    TrackCounts count{videoTrackCount, audioTrackCount};
+    for (const auto& block : blocks) {
+        if (block.track >= 0 && block.track < EditProject::maxTracks)
+            count.video = std::max(count.video, block.track + 1);
+        if (block.track < 0 && block.track >= -EditProject::maxTracks)
+            count.audio = std::max(count.audio, -block.track);
+    }
+    const double offset = scrollOffset();
+    rows.clear();
+    for (int track = count.video - 1; track >= -count.audio; --track)
+        rows.append({track, 0, laneHeight, {}});
+
+    for (int index = 0; index < blocks.size(); ++index) {
+        const int row = count.video - 1 - blocks[index].track;
+        if (row >= 0 && row < rows.size())
+            rows[row].clips.append(index);
+    }
+
+    int top = 0;
+    for (auto& row : rows) {
+        row.top = top;
+        std::stable_sort(row.clips.begin(), row.clips.end(), [this](int first, int second) {
+            return blocks[first].start < blocks[second].start;
+        });
+        QList<qint64> laneEnds;
+        for (const int index : row.clips) {
+            auto& block = blocks[index];
+            auto lane = std::find_if(laneEnds.begin(), laneEnds.end(), [&](qint64 end) { return end <= block.start; });
+            block.lane = int(lane - laneEnds.begin());
+            if (lane == laneEnds.end())
+                laneEnds.append(block.end);
+            else
+                *lane = block.end;
+        }
+        row.height = std::max(1, int(laneEnds.size())) * laneHeight;
+        top += row.height;
+    }
+    if (!rowForTrack(selectedTrack))
+        selectedTrack = 0;
+    updateScrollRanges();
+    setScrollOffset(offset);
+    viewport()->update();
+}
+
+double TimelineView::fitScale() const
+{
+    if (duration <= 0)
+        return defaultScale;
+    return std::min(maxScale, std::max(1, viewport()->width() - gutterWidth - 15) / double(duration));
+}
+
+double TimelineView::scale() const
+{
+    return std::max(fitScale(), requestedScale);
+}
+
+double TimelineView::scrollOffset() const
+{
+    const auto* bar = horizontalScrollBar();
+    return bar->maximum() > 0 ? maxOffset * bar->value() / bar->maximum() : 0;
+}
+
+void TimelineView::setScrollOffset(double pixels)
+{
+    auto* bar = horizontalScrollBar();
+    if (maxOffset > 0)
+        bar->setValue(int(std::round(std::clamp(pixels / maxOffset, 0.0, 1.0) * bar->maximum())));
+}
+
+void TimelineView::updateScrollRanges()
+{
+    const int rowsHeight = rows.isEmpty() ? 0 : rows.back().top + rows.back().height;
+    auto* vertical = verticalScrollBar();
+    const int rowSpace = std::max(1, viewport()->height() - rulerHeight);
+    vertical->setRange(0, std::max(0, rowsHeight - rowSpace));
+    vertical->setPageStep(rowSpace);
+    const double oldOffset = scrollOffset();
+    auto* horizontal = horizontalScrollBar();
+    const int visible = std::max(1, viewport()->width() - gutterWidth);
+    const double padding = std::max(120.0, visible * 0.4);
+    maxOffset = std::max(0.0, std::max({duration, playheadMs, extendedEnd}) * scale() + padding - visible);
+    horizontal->setRange(0, int(std::ceil(std::min(maxOffset, double(std::numeric_limits<int>::max())))));
+    horizontal->setPageStep(visible);
+    setScrollOffset(oldOffset);
+}
+
+double TimelineView::positionAt(qint64 timeMs) const
+{
+    return gutterWidth + timeMs * scale() - scrollOffset();
+}
+
+qint64 TimelineView::timeAt(double x) const
+{
+    return std::clamp(dragTimeAt(x), 0LL, std::max(EditProject::maxTimelineMs, duration));
+}
+
+qint64 TimelineView::dragTimeAt(double x) const
+{
+    return qRound64((x - gutterWidth + scrollOffset()) / scale());
+}
+
+const TimelineView::Row* TimelineView::rowForTrack(int track) const
+{
+    const auto row = std::find_if(rows.cbegin(), rows.cend(), [&](const Row& item) { return item.track == track; });
+    return row == rows.cend() ? nullptr : &*row;
+}
+
+const TimelineView::Row* TimelineView::rowAt(double y, bool clamp) const
+{
+    if (rows.isEmpty() || (!clamp && y < rulerHeight))
+        return nullptr;
+    const auto fromTop = std::max(y, double(rulerHeight)) - rulerHeight + verticalScrollBar()->value();
+    for (const auto& row : rows) {
+        if (fromTop < row.top + row.height)
+            return &row;
+    }
+    return clamp ? &rows.back() : nullptr;
+}
+
+int TimelineView::clipAt(const Row& row, const QPointF& position) const
+{
+    if (position.x() < gutterWidth)
+        return -1;
+    const auto time = timeAt(position.x());
+    for (const int index : row.clips) {
+        const auto& block = blocks[index];
+        if (block.start > time)
+            break;
+        if (block.end >= time && bounds(row, block).adjusted(-1, -1, 1, 1).contains(position))
+            return index;
+    }
+    return -1;
+}
+
+QRectF TimelineView::bounds(const Row& row, const Block& block) const
+{
+    const double left = positionAt(block.start);
+    const double top = rulerHeight + row.top + block.lane * laneHeight - verticalScrollBar()->value();
+    return {left, top + lanePadding, std::max(1.0, (block.end - block.start) * scale() - 1.0),
+            laneHeight - 2.0 * lanePadding};
+}
+
+qint64 TimelineView::snapDelta(qint64 start, std::optional<qint64> end, int skip) const
+{
+    const auto limit = std::clamp(qRound64(8.0 / scale()), 1LL, 400LL);
+    qint64 closest = limit + 1;
+    qint64 delta = 0;
+    auto find = [&](qint64 edge) {
+        auto use = [&](qint64 point) {
+            const auto distance = std::abs(point - edge);
+            if (distance < closest) {
+                closest = distance;
+                delta = point - edge;
+            }
+        };
+        use(0);
+        use(playheadMs);
+        auto it = std::lower_bound(snapPoints.cbegin(), snapPoints.cend(), QPair<qint64, int>{edge - limit, -1});
+        for (; it != snapPoints.cend() && it->first <= edge + limit; ++it) {
+            if (it->second != skip)
+                use(it->first);
+        }
+    };
+    find(start);
+    if (end)
+        find(*end);
+    return delta;
+}
+
+void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF& rect, bool highlighted, bool ghost) const
+{
+    const bool audio = block.track < 0;
+    const QColor border(highlighted ? "#c8b6ff" : audio ? "#588f80" : "#53698d");
+    const QColor color(highlighted ? "#6049a2" : audio ? "#284e47" : block.title ? "#374d78" : "#344566");
+    painter.setPen(ghost ? QPen(border, 1, Qt::DashLine) : QPen(border));
+    painter.setBrush(color);
+    painter.drawRoundedRect(rect, 4, 4);
+    const auto label = rect.intersected(painter.clipBoundingRect()).adjusted(9, 0, -9, 0);
+    if (label.width() > 13) {
+        painter.setPen(QColor("#f0effa"));
+        painter.drawText(label, Qt::AlignVCenter,
+            painter.fontMetrics().elidedText(block.label, Qt::ElideMiddle, int(label.width())));
+    }
+
+    if (highlighted && rect.width() >= 17 && !ghost) {
+        painter.setPen(QPen(border, 2));
+        painter.drawLine(QPointF(rect.left() + 4, rect.top() + 9), QPointF(rect.left() + 4, rect.bottom() - 9));
+        painter.drawLine(QPointF(rect.right() - 4, rect.top() + 9), QPointF(rect.right() - 4, rect.bottom() - 9));
+    }
+
+    if (!ghost && !block.keyframeTimes.isEmpty() && rect.width() >= 12) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#ecc47e"));
+        for (const auto time : block.keyframeTimes) {
+            const double x = std::clamp(positionAt(time), rect.left() + 5, rect.right() - 5);
+            const double y = rect.bottom() - 5;
+            painter.drawPolygon(QPolygonF{{x - 3, y}, {x, y - 3}, {x + 3, y}, {x, y + 3}});
+        }
+    }
+}
+
+
+void TimelineView::paintEvent(QPaintEvent*)
+{
+    QPainter painter(viewport());
+    const int width = viewport()->width();
+    const int height = viewport()->height();
+    const int rowScroll = verticalScrollBar()->value();
+    painter.fillRect(viewport()->rect(), QColor("#111722"));
+    painter.fillRect(QRect(0, 0, width, rulerHeight), QColor("#1b2535"));
+    painter.fillRect(QRect(0, 0, gutterWidth, rulerHeight), QColor("#1c2738"));
+
+    painter.save();
+    painter.setClipRect(QRect(0, rulerHeight, width, height - rulerHeight));
+    for (const auto& row : rows) {
+        const int top = rulerHeight + row.top - rowScroll;
+        if (top + row.height < rulerHeight || top >= height)
+            continue;
+        const bool audio = row.track < 0;
+        painter.fillRect(QRect(gutterWidth, top, width - gutterWidth, row.height),
+            QColor(audio ? "#152521" : "#162031"));
+        painter.fillRect(QRect(0, top, gutterWidth, row.height),
+            QColor(row.track == selectedTrack ? "#362b57" : "#1b2636"));
+        painter.setPen(QColor("#36445a"));
+        painter.drawLine(0, top + row.height - 1, width, top + row.height - 1);
+        painter.setPen(QColor(row.track == selectedTrack ? "#eadfff" : "#b8c6dc"));
+        const int textTop = std::clamp(top, rulerHeight, std::max(rulerHeight, top + row.height - laneHeight));
+        const auto name = audio ? tr("A%1").arg(-row.track) : tr("V%1").arg(row.track + 1);
+        painter.drawText(QRect(12, textTop, gutterWidth - 12, laneHeight), Qt::AlignVCenter, name);
+    }
+    painter.restore();
+
+    painter.save();
+    painter.setClipRect(QRect(gutterWidth, 0, width - gutterWidth, height));
+    const auto step = rulerStep(scale());
+    const auto leftTime = timeAt(gutterWidth);
+    const auto rightTime = timeAt(width);
+    const auto firstTick = leftTime - leftTime % step;
+    for (qint64 time = firstTick; time <= rightTime; time += step) {
+        const int x = qRound(positionAt(time));
+        painter.setPen(QColor("#29384e"));
+        painter.drawLine(x, rulerHeight, x, height);
+        painter.setPen(QColor("#687a95"));
+        painter.drawLine(x, rulerHeight - 6, x, rulerHeight);
+        const auto label = timestamp(time, step < 1000);
+        if (x + 5 >= gutterWidth && x + 5 + painter.fontMetrics().horizontalAdvance(label) <= width) {
+            painter.setPen(QColor("#aebbd0"));
+            painter.drawText(x + 5, rulerHeight - 10, label);
+        }
+        if (time > std::numeric_limits<qint64>::max() - step)
+            break;
+    }
+
+    painter.save();
+    painter.setClipRect(QRect(gutterWidth, rulerHeight, width - gutterWidth, height - rulerHeight), Qt::IntersectClip);
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (const auto& row : rows) {
+        const int top = rulerHeight + row.top - rowScroll;
+        if (top + row.height < rulerHeight || top >= height)
+            continue;
+        for (const int index : row.clips) {
+            const auto& block = blocks[index];
+            if (block.start > rightTime)
+                break;
+            if (block.end < leftTime)
+                continue;
+            const auto rect = bounds(row, block);
+            if (rect.bottom() < rulerHeight || rect.top() >= height)
+                continue;
+            if (change && index == pressedClip)
+                painter.setOpacity(0.38);
+            drawBlock(painter, block, rect, index == selected, false);
+            painter.setOpacity(1);
+        }
+    }
+
+    if (blocks.isEmpty()) {
+        if (const auto* row = rowForTrack(selectedTrack)) {
+            const int top = rulerHeight + row->top - rowScroll;
+            painter.setPen(QColor("#899bb5"));
+            painter.drawText(QRect(gutterWidth + 16, top, width - gutterWidth - 16, laneHeight),
+                Qt::AlignVCenter, tr("Add media to the timeline"));
+        }
+    }
+
+    if (change) {
+        auto ghost = blocks[pressedClip];
+        ghost.lane = change->track == ghost.track ? ghost.lane : 0;
+        ghost.track = change->track;
+        ghost.start = change->start;
+        ghost.end = change->end;
+        if (const auto* row = rowForTrack(ghost.track)) {
+            painter.setOpacity(0.84);
+            drawBlock(painter, ghost, bounds(*row, ghost), true, true);
+        }
+    }
+    painter.restore();
+
+    const double marker = positionAt(playheadMs);
+    if (marker >= gutterWidth && marker < width) {
+        const int x = qRound(marker);
+        const QColor cursor("#7cdbdb");
+        painter.setPen(cursor);
+        painter.drawLine(x, 0, x, height);
+        painter.setBrush(cursor);
+        painter.drawPolygon(QPolygon{{x - 5, 0}, {x + 5, 0}, {x + 5, 7}, {x, 12}, {x - 5, 7}});
+    }
+    painter.restore();
+
+    painter.setPen(QColor("#35445c"));
+    painter.drawLine(gutterWidth - 1, 0, gutterWidth - 1, height);
+    painter.drawLine(0, rulerHeight - 1, width, rulerHeight - 1);
+    if (hasFocus()) {
+        painter.setPen(QColor("#9784d0"));
+        painter.drawRect(viewport()->rect().adjusted(0, 0, -1, -1));
+    }
+}
+
+void TimelineView::resizeEvent(QResizeEvent* event)
+{
+    QAbstractScrollArea::resizeEvent(event);
+    updateScrollRanges();
+}
+
+void TimelineView::scrollContentsBy(int, int)
+{
+    viewport()->update();
+}
+
+void TimelineView::seek(qint64 timeMs)
+{
+    setPlayhead(timeMs);
+    emit seekRequested(playheadMs);
+}
+
+void TimelineView::selectTrack(int track)
+{
+    if (track != selectedTrack) {
+        setSelectedTrack(track);
+        emit trackSelected(track);
+    }
+}
+
+void TimelineView::mousePressEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QAbstractScrollArea::mousePressEvent(event);
+        return;
+    }
+    setFocus(Qt::MouseFocusReason);
+    const auto position = event->position();
+    const auto* row = rowAt(position.y(), false);
+    pressedClip = row ? clipAt(*row, position) : -1;
+    const int track = row ? row->track : selectedTrack;
+    if (pressedClip >= 0) {
+        pressedPosition = position.toPoint();
+        pressedTime = dragTimeAt(position.x());
+        const auto rect = bounds(*row, blocks[pressedClip]);
+        const double handle = rect.width() >= 18.0 ? std::min(7.0, rect.width() / 4.0) : 0;
+        gesture = Gesture::Move;
+        if (handle > 0 && position.x() - rect.left() <= handle)
+            gesture = Gesture::TrimIn;
+        else if (handle > 0 && rect.right() - position.x() <= handle)
+            gesture = Gesture::TrimOut;
+        const int clicked = pressedClip;
+        setSelectedClip(clicked);
+        selectTrack(track);
+        emit clipSelected(clicked);
+    } else if (position.x() >= gutterWidth) {
+        gesture = Gesture::Seek;
+        if (row)
+            selectTrack(track);
+        seek(timeAt(position.x()));
+    } else if (row) {
+        selectTrack(track);
+    }
+    event->accept();
+}
+
+void TimelineView::mouseMoveEvent(QMouseEvent* event)
+{
+    const auto position = event->position().toPoint();
+    if (gesture == Gesture::Seek) {
+        seek(timeAt(position.x()));
+        return;
+    }
+    if (pressedClip >= 0) {
+        const int distance = (position - pressedPosition).manhattanLength();
+        if (dragActive || distance >= QApplication::startDragDistance()) {
+            dragActive = true;
+            updateDrag(position, event->modifiers());
+            if (!dragScroll.isActive())
+                dragScroll.start();
+        }
+        return;
+    }
+
+    const auto* row = rowAt(position.y(), false);
+    const int clip = row ? clipAt(*row, position) : -1;
+    if (clip < 0) {
+        viewport()->unsetCursor();
+        return;
+    }
+    const auto rect = bounds(*row, blocks[clip]);
+    const bool nearEdge = rect.width() >= 18
+        && (position.x() - rect.left() <= 7 || rect.right() - position.x() <= 7);
+    viewport()->setCursor(nearEdge ? Qt::SizeHorCursor : Qt::OpenHandCursor);
+}
+
+void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers)
+{
+    dragPosition = position;
+    dragModifiers = modifiers;
+    const auto& block = blocks[pressedClip];
+    Change proposed{block.track, block.start, block.end, block.in, block.out};
+    const auto shift = dragTimeAt(position.x()) - pressedTime;
+    const bool snap = snapEnabled && !modifiers.testFlag(Qt::AltModifier);
+    const qint64 maxTime = std::max(EditProject::maxTimelineMs, duration);
+
+    if (gesture == Gesture::Move) {
+        const auto* row = rowAt(position.y(), true);
+        proposed.track = row ? row->track : block.track;
+        if (block.title && proposed.track < 0) {
+            change.reset();
+            viewport()->setCursor(Qt::ForbiddenCursor);
+            viewport()->update();
+            return;
+        }
+        const qint64 length = block.end - block.start;
+        proposed.start = std::clamp(block.start + shift, 0LL, std::max(0LL, maxTime - length));
+        if (snap)
+            proposed.start = std::clamp(proposed.start + snapDelta(proposed.start, proposed.start + length, pressedClip),
+                0LL, std::max(0LL, maxTime - length));
+        proposed.end = proposed.start + length;
+        viewport()->setCursor(Qt::ClosedHandCursor);
+    } else if (gesture == Gesture::TrimIn) {
+        qint64 start = std::max(0LL, block.start + shift);
+        if (snap)
+            start = std::max(0LL, start + snapDelta(start, std::nullopt, pressedClip));
+        const auto shortest = qMin(minimumSourceLength, block.out - block.in);
+        const auto earliestIn = std::max(0LL, block.in - qRound64(block.start * block.speed));
+        proposed.in = std::clamp(block.in + qRound64((start - block.start) * block.speed), earliestIn, block.out - shortest);
+        proposed.start = std::max(0LL, block.end - qRound64((block.out - proposed.in) / block.speed));
+        viewport()->setCursor(Qt::SizeHorCursor);
+    } else if (gesture == Gesture::TrimOut) {
+        qint64 end = std::clamp(block.end + shift, block.start, maxTime);
+        if (snap)
+            end = std::clamp(end + snapDelta(end, std::nullopt, pressedClip), block.start, maxTime);
+        const auto shortest = qMin(minimumSourceLength, block.out - block.in);
+        const auto latest = block.title ? std::min(EditProject::maxMediaMs,
+            block.in + qRound64((maxTime - block.start) * block.speed))
+            : std::max(block.out, block.sourceDuration);
+        proposed.out = std::clamp(block.in + qRound64((end - block.start) * block.speed), block.in + shortest, latest);
+        proposed.end = block.start + qRound64((proposed.out - block.in) / block.speed);
+        viewport()->setCursor(Qt::SizeHorCursor);
+    }
+    change = proposed;
+    viewport()->update();
+}
+
+void TimelineView::scrollDuringDrag()
+{
+    const int x = dragPosition.x();
+    const int y = dragPosition.y();
+    const auto beforeX = scrollOffset();
+    const int beforeY = verticalScrollBar()->value();
+    if (x >= viewport()->width() - edgeMargin) {
+        if (beforeX + edgeMargin >= maxOffset && dragTimeAt(viewport()->width()) < EditProject::maxTimelineMs) {
+            extendedEnd = std::max(extendedEnd,
+                std::min(EditProject::maxTimelineMs, dragTimeAt(viewport()->width() + 135)));
+            updateScrollRanges();
+        }
+        setScrollOffset(beforeX + 11);
+    } else if (x <= gutterWidth + edgeMargin) {
+        setScrollOffset(beforeX - 11);
+    }
+    if (gesture == Gesture::Move) {
+        if (y <= rulerHeight + edgeMargin)
+            verticalScrollBar()->setValue(beforeY - 7);
+        else if (y >= viewport()->height() - edgeMargin)
+            verticalScrollBar()->setValue(beforeY + 7);
+    }
+    if (scrollOffset() != beforeX || verticalScrollBar()->value() != beforeY)
+        updateDrag(dragPosition, dragModifiers);
+}
+
+void TimelineView::clearGesture()
+{
+    dragScroll.stop();
+    gesture = Gesture::None;
+    pressedClip = -1;
+    dragActive = false;
+    change.reset();
+    viewport()->unsetCursor();
+}
+
+void TimelineView::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() != Qt::LeftButton) {
+        QAbstractScrollArea::mouseReleaseEvent(event);
+        return;
+    }
+
+    if (!dragActive || !viewport()->rect().contains(event->position().toPoint())) {
+        clearGesture();
+        viewport()->update();
+        event->accept();
+        return;
+    }
+    updateDrag(event->position().toPoint(), event->modifiers());
+    const int clip = pressedClip;
+    const auto finalChange = change;
+    const auto action = gesture;
+    clearGesture();
+    viewport()->update();
+
+    if (finalChange) {
+        const auto& block = blocks[clip];
+        const auto& result = *finalChange;
+        if (action == Gesture::Move) {
+            if (result.track != block.track || result.start != block.start)
+                emit clipPlacementRequested(clip, result.track, result.start);
+        } else if (result.in != block.in || result.out != block.out) {
+            emit clipTrimRequested(clip, result.in, result.out, result.start);
+        }
+    }
+    event->accept();
+}
+
+void TimelineView::wheelEvent(QWheelEvent* event)
+{
+    const auto angles = event->angleDelta();
+    const auto pixels = event->pixelDelta();
+    const auto modifiers = event->modifiers();
+    if (modifiers.testFlag(Qt::ControlModifier)) {
+        const auto anchor = std::max(0.0, event->position().x() - gutterWidth);
+        const auto time = (anchor + scrollOffset()) / scale();
+        const double steps = (angles.y() != 0 ? angles.y() : pixels.y() * 3.0) / 120.0;
+        requestedScale = std::clamp(scale() * std::pow(1.3, steps), fitScale(), maxScale);
+        updateScrollRanges();
+        setScrollOffset(time * scale() - anchor);
+        viewport()->update();
+    } else if (!modifiers.testFlag(Qt::ShiftModifier) && angles.x() == 0 && pixels.x() == 0
+        && verticalScrollBar()->maximum() > 0) {
+        const auto delta = pixels.isNull() ? angles.y() / 2 : pixels.y();
+        verticalScrollBar()->setValue(verticalScrollBar()->value() - delta);
+    } else {
+        const auto delta = pixels.isNull() ? (angles.x() != 0 ? angles.x() : angles.y()) / 2
+                                          : (pixels.x() != 0 ? pixels.x() : pixels.y());
+        setScrollOffset(scrollOffset() - delta);
+    }
+    event->accept();
+}
+
+void TimelineView::selectAdjacentClip(int direction)
+{
+    const auto* row = rowForTrack(selectedTrack);
+    if (!row || row->clips.isEmpty())
+        return;
+    const auto current = row->clips.indexOf(selected);
+    if (current == -1) {
+        setSelectedClip(direction > 0 ? row->clips.front() : row->clips.back());
+        emit clipSelected(selected);
+    } else if (current + direction >= 0 && current + direction < row->clips.size()) {
+        setSelectedClip(row->clips[current + direction]);
+        emit clipSelected(selected);
+    }
+}
+
+void TimelineView::keyPressEvent(QKeyEvent* event)
+{
+    const int key = event->key();
+    const auto modifiers = event->modifiers();
+    const bool alt = modifiers.testFlag(Qt::AltModifier);
+    const auto step = modifiers.testFlag(Qt::ShiftModifier) ? 1000LL : 33LL;
+    if (key == Qt::Key_Escape && gesture != Gesture::None) {
+        clearGesture();
+        viewport()->update();
+    } else if (key == Qt::Key_F && modifiers == Qt::NoModifier) {
+        requestedScale = fitScale();
+        updateScrollRanges();
+        setScrollOffset(0);
+        viewport()->update();
+    } else if (key == Qt::Key_BracketLeft || key == Qt::Key_BracketRight) {
+        selectAdjacentClip(key == Qt::Key_BracketRight ? 1 : -1);
+    } else if (key == Qt::Key_Left || key == Qt::Key_Right) {
+        const int direction = key == Qt::Key_Left ? -1 : 1;
+        if (alt && selected >= 0) {
+            const auto& block = blocks[selected];
+            const auto maxStart = std::max(0LL, std::max(EditProject::maxTimelineMs, duration) - (block.end - block.start));
+            const auto start = std::clamp(block.start + direction * step, 0LL, maxStart);
+            if (start != block.start)
+                emit clipPlacementRequested(selected, block.track, start);
+        } else if (!alt) {
+            seek(std::clamp(playheadMs + direction * step, 0LL, std::max(EditProject::maxTimelineMs, duration)));
+        }
+    } else if (key == Qt::Key_Up || key == Qt::Key_Down) {
+        const int direction = key == Qt::Key_Up ? 1 : -1;
+        if (alt && selected >= 0) {
+            const auto& block = blocks[selected];
+            const int track = block.track + direction;
+            if (rowForTrack(track) && !(block.title && track < 0))
+                emit clipPlacementRequested(selected, track, block.start);
+        } else if (!alt && rowForTrack(selectedTrack + direction)) {
+            selectTrack(selectedTrack + direction);
+        }
+    } else {
+        QAbstractScrollArea::keyPressEvent(event);
+        return;
+    }
+    event->accept();
+}

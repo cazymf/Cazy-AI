@@ -1,61 +1,1072 @@
 #include "build_config.h"
+#include "clip_inspector.h"
+#include "edit_commands.h"
+#include "motion_tracking.h"
+#include "preview_monitor.h"
+#include "sequence_preview.h"
+#include "storage_paths.h"
+#include "timeline_view.h"
 #include "updater.h"
+
 #include <QApplication>
-#include <QMainWindow>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
 #include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QInputDialog>
+#include <QImageReader>
+#include <QKeySequence>
 #include <QLabel>
-#include <QPushButton>
 #include <QListWidget>
-#include <QTextEdit>
-#include <QVBoxLayout>
-#include <QStatusBar>
-#include <QMenuBar>
+#include <QMainWindow>
+#include <QMediaFormat>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QProgressBar>
-#include <QTimer>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
-#include <QFileDialog>
-#include <QSaveFile>
-#include <QFile>
-#include <QJsonDocument>
-#include <QJsonArray>
-#include <QJsonObject>
-#include <QFileInfo>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
 #include <QSslSocket>
-#include <QCloseEvent>
+#include <QStatusBar>
+#include <QTimer>
+#include <QUndoStack>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <functional>
 
-class Studio final: public QMainWindow {
+namespace {
+QString timeText(qint64 ms)
+{
+    return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
+        .arg(ms / 60000 % 60, 2, 10, QChar('0')).arg(ms / 1000 % 60, 2, 10, QChar('0'))
+        .arg(ms % 1000, 3, 10, QChar('0'));
+}
+
+bool isStillImage(const QString& path)
+{
+    static const QStringList formats{"jpg", "jpeg", "png", "bmp", "webp"};
+    return formats.contains(QFileInfo(path).suffix().toLower());
+}
+
+class Change final : public QUndoCommand {
 public:
-    Studio() {
-        setWindowTitle("Cazy AI  |  v" CAZY_VERSION); resize(1240,780);
-        setStyleSheet("QMainWindow,QWidget{background:#111722;color:#e5eaf3;font-size:13px} QDockWidget::title{background:#1e293b;padding:9px} QListWidget,QTextEdit{background:#182233;border:1px solid #344057;border-radius:6px;padding:6px} QPushButton{background:#7358c8;padding:10px;border:0;border-radius:5px;color:white} QPushButton:disabled{background:#293448;color:#8290a7} QMenuBar,QMenu{background:#1b2535} QMenu::item:selected{background:#7358c8} QProgressBar{border:1px solid #364258;text-align:center} QProgressBar::chunk{background:#a78bfa}");
-        auto* monitor=new QLabel("CAZY AI\n\nNative C++ foundation\n\nPlayback and GPU compositor are not implemented yet.");
-        monitor->setAlignment(Qt::AlignCenter); monitor->setStyleSheet("background:#090e16;color:#aab6cb;font-size:18px;border:1px solid #263247"); setCentralWidget(monitor);
-        auto dock=[this](const QString& title,Qt::DockWidgetArea area,QWidget* body){ auto* d=new QDockWidget(title,this); d->setObjectName(title); d->setWidget(body); addDockWidget(area,d); return d; };
-        auto* assets=new QWidget; auto* assetLayout=new QVBoxLayout(assets); auto* import=new QPushButton("Import media references"); media=new QListWidget; assetLayout->addWidget(import); assetLayout->addWidget(media); dock("MEDIA LIBRARY",Qt::LeftDockWidgetArea,assets);
-        connect(import,&QPushButton::clicked,this,[this]{ const auto paths=QFileDialog::getOpenFileNames(this,"Add media references",{},"Media (*.mp4 *.mov *.mkv *.webm *.wav *.mp3 *.png *.jpg);;All files (*)"); for(const auto& p:paths) if(media->findItems(p,Qt::MatchExactly).isEmpty()){media->addItem(p);dirty=true;} });
-        auto* ai=new QWidget; auto* aiLayout=new QVBoxLayout(ai); auto* intro=new QLabel("AI DIRECTOR\n\nThe editing action interface will be added in later versions. No AI model is connected."); intro->setWordWrap(true); auto* prompt=new QTextEdit; prompt->setPlaceholderText("AI commands will appear here in a future version"); prompt->setReadOnly(true); auto* generate=new QPushButton("Generate montage — not available"); generate->setEnabled(false); aiLayout->addWidget(intro); aiLayout->addWidget(prompt); aiLayout->addWidget(generate); dock("DIRECTOR",Qt::RightDockWidgetArea,ai);
-        auto* timeline=new QLabel("Timeline foundation  •  No clips  •  Editing engine pending"); timeline->setMinimumHeight(120); timeline->setAlignment(Qt::AlignCenter); dock("TIMELINE",Qt::BottomDockWidgetArea,timeline);
-        auto* f=menuBar()->addMenu("File"); f->addAction("New project",this,[this]{if(confirmDiscard()){media->clear();dirty=false;}}); f->addAction("Open project...",this,[this]{openProject();}); f->addAction("Save project...",this,[this]{saveProject();}); f->addSeparator(); f->addAction("Exit",this,&QWidget::close);
-        auto* h=menuBar()->addMenu("Help"); h->addAction("Check for updates",this,[this]{updater.check(true);}); h->addAction("About Cazy AI",this,[this]{QMessageBox::information(this,"About","Cazy AI v" CAZY_VERSION "\nNative C++ starter • Qt 6\nIndependent of Cazy Studio");});
-        auto* check=new QPushButton("Check for updates"); auto* bar=new QProgressBar; bar->setRange(0,100); bar->hide(); statusBar()->addPermanentWidget(bar); statusBar()->addPermanentWidget(check); statusBar()->showMessage("Foundation ready");
-        connect(check,&QPushButton::clicked,this,[this]{updater.check(true);});
-        connect(&updater,&Updater::status,this,[this,check](const QString& s){statusBar()->showMessage(s);check->setEnabled(!updater.busy());});
-        connect(&updater,&Updater::updateAvailable,this,[this](const QString& v){ if(QMessageBox::question(this,"Update available","Download Cazy AI "+v+"?")==QMessageBox::Yes) updater.download(); });
-        connect(&updater,&Updater::progress,this,[bar](qint64 n,qint64 total){bar->show();bar->setValue(total>0?int(100.0*n/total):0);});
-        connect(&updater,&Updater::failed,this,[this,bar](const QString& s,bool interactive){bar->hide();if(interactive)QMessageBox::warning(this,"Update",s);});
-        connect(&updater,&Updater::ready,this,[this,bar]{bar->hide();if(QMessageBox::question(this,"Install update","Installer verified. Install and close Cazy AI now?")==QMessageBox::Yes && confirmDiscard()) updater.install();});
-        QSettings settings; restoreGeometry(settings.value("window/geometry").toByteArray()); restoreState(settings.value("window/state").toByteArray());
-    }
-    ~Studio() override { QSettings s; s.setValue("window/geometry",saveGeometry()); s.setValue("window/state",saveState()); }
-    void startupCheck(){ updater.check(false); }
-protected:
-    void closeEvent(QCloseEvent* event) override { if(confirmDiscard())event->accept();else event->ignore(); }
+    Change(const QString& title, std::function<void()> before, std::function<void()> after)
+        : QUndoCommand(title), revert(std::move(before)), apply(std::move(after)) {}
+    void undo() override { revert(); }
+    void redo() override { apply(); }
 private:
-    QListWidget* media=nullptr; Updater updater; bool dirty=false;
-    bool confirmDiscard(){if(!dirty)return true; auto choice=QMessageBox::question(this,"Unsaved project","Save current changes?",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);if(choice==QMessageBox::Save)return saveProject();if(choice==QMessageBox::Discard){dirty=false;return true;}return false;}
-    bool saveProject(){auto p=QFileDialog::getSaveFileName(this,"Save project",{},"Cazy AI project (*.cazyai)");if(p.isEmpty())return false;if(!p.endsWith(".cazyai",Qt::CaseInsensitive))p+=".cazyai";QJsonArray a;for(int i=0;i<media->count();++i)a.append(media->item(i)->text()); QJsonObject obj{{"format","cazy-ai"},{"schema",1},{"media",a}};QSaveFile out(p);auto bytes=QJsonDocument(obj).toJson();if(!out.open(QIODevice::WriteOnly)||out.write(bytes)!=bytes.size()||!out.commit()){QMessageBox::warning(this,"Save project","Could not save project");return false;}dirty=false;statusBar()->showMessage("Project saved");return true;}
-    void openProject(){const auto p=QFileDialog::getOpenFileName(this,"Open project",{},"Cazy AI project (*.cazyai)");if(p.isEmpty())return;QFile in(p);if(!in.open(QIODevice::ReadOnly)||in.size()>16*1024*1024){QMessageBox::warning(this,"Open project","Cannot read project");return;} auto obj=QJsonDocument::fromJson(in.readAll()).object();if(obj.value("format").toString()!="cazy-ai"||obj.value("schema").toInt()!=1||!obj.value("media").isArray()){QMessageBox::warning(this,"Open project","Invalid or unsupported project");return;}if(!confirmDiscard())return;media->clear();for(const auto& x:obj.value("media").toArray())if(x.isString())media->addItem(x.toString());dirty=false;statusBar()->showMessage("Project opened");}
+    std::function<void()> revert, apply;
 };
-int main(int argc,char** argv){QApplication app(argc,argv);app.setOrganizationName("CazyAI");app.setApplicationName("CazyAI");app.setApplicationVersion(CAZY_VERSION); Studio studio; if(app.arguments().contains("--smoke-test")){if(!QSslSocket::supportsSsl())return 2;studio.show();QTimer::singleShot(300,&app,&QCoreApplication::quit);return app.exec();} studio.show();QTimer::singleShot(1200,&studio,[&studio]{studio.startupCheck();});return app.exec();}
+}
+
+class Studio final : public QMainWindow {
+public:
+    explicit Studio(bool persist = true) : persistent(persist), preview(cazyCacheDirectory())
+    {
+        resize(1440, 900);
+        setStyleSheet(R"(
+            QMainWindow,QWidget { background:#111721; color:#e6eaf0; }
+            QDockWidget::title,QMenuBar,QMenu { background:#1c2636; padding:6px; }
+            QPushButton,QSpinBox,QDoubleSpinBox,QComboBox { background:#263246; border:1px solid #3d4c63; border-radius:4px; padding:6px 9px; }
+            QPushButton:hover,QMenu::item:selected { background:#455584; }
+            QPushButton:disabled { background:#1c2533; color:#929bb0; }
+            QPushButton[primary="true"] { background:#624dbb; border-color:#7f69db; }
+            QListWidget,QLineEdit,QPlainTextEdit { background:#151e2a; border:1px solid #344057; padding:4px; }
+            QListWidget::item { padding:7px 5px; }
+            QListWidget::item:selected { background:#483886; color:#fff; }
+        )");
+        buildMonitor();
+        buildLibrary();
+        buildTimeline();
+        inspector = new ClipInspector;
+        inspector->setMinimumWidth(275);
+        dock("CLIP INSPECTOR", Qt::RightDockWidgetArea, inspector);
+        connect(inspector, &ClipInspector::settingsApplied, this, [this](const EditClip& clip) {
+            if (!hasSelection() || clip.timelineEndMs() > EditProject::maxTimelineMs)
+                return;
+            auto next = project;
+            next.clips[selected] = clip;
+            preserveClipFades(project.clips[selected], next.clips[selected]);
+            commit("Clip settings", std::move(next), selected);
+        });
+        buildMenus();
+        wirePreview();
+        wireJobs();
+        history.setUndoLimit(100);
+        connect(&history, &QUndoStack::cleanChanged, this, &Studio::updateTitle);
+        if (persistent) {
+            QSettings settings;
+            restoreGeometry(settings.value("window/geometry").toByteArray());
+            restoreState(settings.value("window/state").toByteArray());
+        }
+        refresh(true);
+        statusBar()->showMessage("Ready");
+    }
+
+    ~Studio() override
+    {
+        monitor->clear();
+        if (persistent) {
+            QSettings settings;
+            settings.setValue("window/geometry", saveGeometry());
+            settings.setValue("window/state", saveState());
+        }
+    }
+
+    void startupCheck() { updater.check(false); }
+
+protected:
+    void closeEvent(QCloseEvent* event) override
+    {
+        if (exporter.isRunning())
+            statusBar()->showMessage("Finish or cancel the export before closing.");
+        else if (confirmDiscard()) {
+            event->accept();
+            return;
+        }
+        event->ignore();
+    }
+
+private:
+    void dock(const QString& title, Qt::DockWidgetArea area, QWidget* body)
+    {
+        auto* panel = new QDockWidget(title, this);
+        panel->setObjectName(title);
+        panel->setWidget(body);
+        addDockWidget(area, panel);
+    }
+
+    void buildMonitor()
+    {
+        auto* body = new QWidget;
+        auto* layout = new QVBoxLayout(body);
+        auto* controls = new QHBoxLayout;
+        monitor = new PreviewMonitor;
+        previewTitle = new QLabel("Timeline preview");
+        play = new QPushButton("Play");
+        play->setMinimumWidth(74);
+        slider = new QSlider(Qt::Horizontal);
+        slider->setRange(0, 100000);
+        clock = new QLabel;
+        controls->addWidget(play);
+        controls->addWidget(slider, 1);
+        controls->addWidget(clock);
+        layout->addWidget(previewTitle);
+        layout->addWidget(monitor, 1);
+        layout->addLayout(controls);
+        setCentralWidget(body);
+        connect(play, &QPushButton::clicked, this, &Studio::togglePlayback);
+        connect(slider, &QSlider::valueChanged, this, [this](int value) {
+            const auto position = qRound64(displayDuration() * (value / double(slider->maximum())));
+            if (sourceMode)
+                monitor->transport()->setPosition(position);
+            else
+                seek(position);
+        });
+    }
+
+    void buildLibrary()
+    {
+        auto* body = new QWidget;
+        auto* layout = new QVBoxLayout(body);
+        body->setMinimumWidth(195);
+        auto* add = new QPushButton("Import media…");
+        add->setProperty("primary", true);
+        library = new QListWidget;
+        library->setTextElideMode(Qt::ElideMiddle);
+        append = new QPushButton("Add at playhead");
+        layout->addWidget(add);
+        layout->addWidget(library, 1);
+        layout->addWidget(append);
+        dock("MEDIA LIBRARY", Qt::LeftDockWidgetArea, body);
+        connect(add, &QPushButton::clicked, this, &Studio::importMedia);
+        connect(append, &QPushButton::clicked, this, &Studio::appendClip);
+        connect(library, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
+            if (item)
+                previewSource(item->data(Qt::UserRole).toString());
+        });
+        connect(library, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+            if (!sourceMode)
+                previewSource(item->data(Qt::UserRole).toString());
+        });
+        connect(library, &QListWidget::itemDoubleClicked, this, [this] { appendClip(); });
+    }
+
+    void buildTimeline()
+    {
+        auto* body = new QWidget;
+        auto* layout = new QVBoxLayout(body);
+        auto* row = new QHBoxLayout;
+        auto* trackMenu = new QMenu(this);
+        trackMenu->addAction("Add video track", this, [this] { changeTracks(true, 1); });
+        trackMenu->addAction("Add audio track", this, [this] { changeTracks(false, 1); });
+        trackMenu->addAction("Remove outermost empty video track", this, [this] { changeTracks(true, -1); });
+        trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
+        auto* tracks = new QPushButton("Tracks");
+        tracks->setMenu(trackMenu);
+        auto* title = new QPushButton("Add title…");
+        auto* transition = new QPushButton("Transition…");
+        cut = new QPushButton("Split");
+        remove = new QPushButton("Remove");
+        ripple = new QPushButton("Ripple delete");
+        ripple->setCheckable(true);
+        auto* snap = new QPushButton("Snap");
+        snap->setCheckable(true);
+        snap->setChecked(true);
+        exportButton = new QPushButton("Export MP4…");
+        exportButton->setProperty("primary", true);
+        for (auto* button : {tracks, title, transition, cut, remove, ripple, snap})
+            row->addWidget(button);
+        row->addStretch();
+        row->addWidget(exportButton);
+        layout->addLayout(row);
+        timeline = new TimelineView;
+        layout->addWidget(timeline, 1);
+        dock("TIMELINE", Qt::BottomDockWidgetArea, body);
+        connect(title, &QPushButton::clicked, this, &Studio::addTitle);
+        connect(transition, &QPushButton::clicked, this, &Studio::addTransition);
+        connect(cut, &QPushButton::clicked, this, &Studio::splitSelection);
+        connect(remove, &QPushButton::clicked, this, &Studio::deleteSelection);
+        connect(snap, &QPushButton::toggled, timeline, &TimelineView::setSnapping);
+        connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
+        connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
+        connect(timeline, &TimelineView::seekRequested, this, &Studio::seek);
+        connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
+        connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
+        connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
+    }
+
+    void buildMenus()
+    {
+        auto* file = menuBar()->addMenu("&File");
+        file->addAction("New project", QKeySequence::New, this, [this] { if (confirmDiscard()) open({}, {}); });
+        file->addAction("Open project…", QKeySequence::Open, this, &Studio::openProject);
+        file->addAction("Save project", QKeySequence::Save, this, [this] { saveProject(); });
+        file->addAction("Save project as…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
+        file->addSeparator();
+        file->addAction("Import media…", QKeySequence("Ctrl+I"), this, &Studio::importMedia);
+        file->addAction("Export MP4…", QKeySequence("Ctrl+E"), this, &Studio::exportProject);
+        auto* edit = menuBar()->addMenu("&Edit");
+        auto* undo = history.createUndoAction(this, "Undo");
+        undo->setShortcuts(QKeySequence::Undo);
+        edit->addAction(undo);
+        auto* redo = history.createRedoAction(this, "Redo");
+        redo->setShortcuts(QKeySequence::Redo);
+        edit->addAction(redo);
+        edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
+        edit->addAction("Audio mixer…", this, &Studio::adjustMix);
+        auto* player = menuBar()->addMenu("&Playback");
+        player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
+        auto* help = menuBar()->addMenu("&Help");
+        help->addAction("Check for updates", this, [this] { updater.check(true); });
+        help->addAction("About Cazy AI", this, [this] {
+            QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
+        });
+    }
+
+    void wirePreview()
+    {
+        scrub.setSingleShot(true);
+        scrub.setInterval(170);
+        connect(&scrub, &QTimer::timeout, this, [this] { requestPreview(false); });
+        connect(&preview, &SequencePreview::rendering, this, [this] {
+            if (!sourceMode)
+                previewTitle->setText("Rendering timeline preview…");
+        });
+        connect(&preview, &SequencePreview::unavailable, this, [this](const QString& reason) {
+            playback = false;
+            previewTitle->setText("Timeline preview unavailable");
+            statusBar()->showMessage(reason, 10000);
+            updateControls();
+        });
+        connect(&preview, &SequencePreview::ready, this,
+            [this](const QString& path, qint64 start, qint64 duration, qint64 position, bool playing) {
+                if (sourceMode || (playing && !playback))
+                    return;
+                proxyStart = start;
+                proxyDuration = duration;
+                previewTitle->setText("Timeline preview · 480p");
+                monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
+                updateControls();
+            });
+        auto* player = monitor->transport();
+        connect(monitor, &PreviewMonitor::cueReady, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::durationChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::seekableChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::hasAudioChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::hasVideoChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::playbackStateChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& error) {
+            if (!sourceMode)
+                playback = false;
+            statusBar()->showMessage(error, 8000);
+            updateControls();
+        });
+        connect(player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
+            if (!sourceMode && playback && !monitor->isLoading()) {
+                playhead = qMin(project.durationMs(), proxyStart + qMin(position, proxyDuration));
+                timeline->setPlayhead(playhead);
+            }
+            updateTime();
+        });
+        connect(player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus state) {
+            updateControls();
+            if (state != QMediaPlayer::EndOfMedia || sourceMode || !playback || monitor->isLoading())
+                return;
+            QTimer::singleShot(0, this, [this] {
+                if (sourceMode || !playback || monitor->transport()->mediaStatus() != QMediaPlayer::EndOfMedia)
+                    return;
+                playhead = qMin(project.durationMs(), proxyStart + proxyDuration);
+                timeline->setPlayhead(playhead);
+                if (playhead < project.durationMs())
+                    requestPreview(true);
+                else
+                    playback = false;
+                updateControls();
+            });
+        });
+    }
+
+    void wireJobs()
+    {
+        progress = new QProgressBar;
+        progress->setRange(0, 100);
+        progress->setFixedWidth(150);
+        progress->hide();
+        cancelExport = new QPushButton("Cancel export");
+        cancelExport->hide();
+        statusBar()->addPermanentWidget(progress);
+        statusBar()->addPermanentWidget(cancelExport);
+        connect(cancelExport, &QPushButton::clicked, &exporter, &VideoExport::cancel);
+        connect(&exporter, &VideoExport::progressChanged, progress, &QProgressBar::setValue);
+        connect(&exporter, &VideoExport::finished, this, [this](bool success, const QString& detail) {
+            progress->hide();
+            cancelExport->hide();
+            updateControls();
+            statusBar()->showMessage(success ? "Export saved to " + detail : detail, 8000);
+            if (success)
+                QMessageBox::information(this, "Export complete", detail);
+            else if (!detail.contains("cancel", Qt::CaseInsensitive))
+                QMessageBox::warning(this, "Export failed", detail);
+        });
+        connect(&updater, &Updater::status, this, [this](const QString& text) { statusBar()->showMessage(text); });
+        connect(&updater, &Updater::updateAvailable, this, [this](const QString& version) {
+            if (QMessageBox::question(this, "Update available", "Download Cazy AI " + version + "?") == QMessageBox::Yes)
+                updater.download();
+        });
+        connect(&updater, &Updater::progress, this, [this](qint64 bytes, qint64 total) {
+            if (total > 0)
+                statusBar()->showMessage(QString("Downloading update · %1%").arg(100 * bytes / total));
+        });
+        connect(&updater, &Updater::failed, this, [this](const QString& message, bool interactive) {
+            if (interactive)
+                QMessageBox::warning(this, "Update", message);
+        });
+        connect(&updater, &Updater::ready, this, [this] {
+            if (exporter.isRunning()) {
+                statusBar()->showMessage("Finish the export before installing an update.");
+                return;
+            }
+            if (QMessageBox::question(this, "Install update", "Install the verified update and close Cazy AI?")
+                == QMessageBox::Yes && confirmDiscard())
+                updater.install();
+        });
+        inspector->setTrackingAvailable(MotionTracking::isAvailable());
+        connect(inspector, &ClipInspector::trackRequested, this, &Studio::trackMotion);
+        connect(&tracking, &MotionTracking::finished, this, &Studio::applyMotion);
+        connect(&tracking, &MotionTracking::progressChanged, this, [this](int percent) {
+            statusBar()->showMessage(QString("Tracking motion · %1%").arg(percent));
+        });
+    }
+
+    void importMedia()
+    {
+        const auto paths = QFileDialog::getOpenFileNames(this, "Import media", {},
+            "Media (*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.wav *.mp3 *.m4a *.aac *.flac *.ogg *.jpg *.jpeg *.png *.bmp *.webp);;All files (*)");
+        if (paths.isEmpty())
+            return;
+        auto next = project;
+        for (const auto& path : paths)
+            if (!next.media.contains(path))
+                next.media.append(path);
+        commit("Import media", std::move(next), selected);
+        library->setCurrentRow(project.media.indexOf(paths.first()));
+        previewSource(paths.first());
+    }
+
+    void previewSource(const QString& path)
+    {
+        stopPlayback();
+        sourceMode = true;
+        stillSource.clear();
+        previewTitle->setText("Source · " + QFileInfo(path).fileName());
+        if (isStillImage(path)) {
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            const auto size = reader.size();
+            if (qMax(size.width(), size.height()) > 1280)
+                reader.setScaledSize(size.scaled(1280, 1280, Qt::KeepAspectRatio));
+            auto frame = reader.read();
+            if (frame.isNull()) {
+                monitor->clear();
+                statusBar()->showMessage("Could not open the image: " + reader.errorString(), 8000);
+            } else {
+                stillSource = path;
+                monitor->showStill(std::move(frame));
+            }
+        } else {
+            monitor->load(path, 0, 1, 1, ClipLook::Normal, false);
+        }
+        updateControls();
+    }
+
+    void appendClip()
+    {
+        if (!append->isEnabled() || !library->currentItem())
+            return;
+        const auto* player = monitor->transport();
+        EditClip clip;
+        clip.path = library->currentItem()->data(Qt::UserRole).toString();
+        const bool still = clip.path == stillSource;
+        clip.endMs = still ? 5000 : player->duration();
+        clip.sourceDurationMs = still ? 0 : clip.endMs;
+        clip.track = still ? qMax(0, targetTrack)
+            : player->hasVideo() && targetTrack >= 0 ? targetTrack : qMin(-1, targetTrack);
+        clip.timelineStartMs = playhead;
+        if (clip.timelineEndMs() > EditProject::maxTimelineMs)
+            return;
+        auto next = project;
+        next.clips.append(clip);
+        commit("Add clip", std::move(next), int(project.clips.size()));
+    }
+
+    void addTitle()
+    {
+        bool accepted = false;
+        const auto text = QInputDialog::getMultiLineText(this, "Add title", "Title text", {}, &accepted).trimmed();
+        if (!accepted || text.isEmpty() || text.size() > 4096 || playhead + 3000 > EditProject::maxTimelineMs)
+            return;
+        EditClip clip;
+        clip.title = text;
+        clip.endMs = 3000;
+        clip.timelineStartMs = playhead;
+        clip.track = targetTrack <= 0 && project.videoTracks > 1 ? 1 : qMax(0, targetTrack);
+        auto next = project;
+        next.clips.append(clip);
+        commit("Add title", std::move(next), int(project.clips.size()));
+    }
+
+    void addTransition()
+    {
+        if (!hasSelection() || project.clips[selected].track < 0) {
+            statusBar()->showMessage("Select the incoming clip on a video track.", 5000);
+            return;
+        }
+        const auto& incoming = project.clips[selected];
+        int prior = -1;
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& candidate = project.clips[i];
+            if (i != selected && candidate.track == incoming.track && candidate.timelineStartMs < incoming.timelineStartMs
+                && (prior < 0 || candidate.timelineStartMs > project.clips[prior].timelineStartMs))
+                prior = i;
+        }
+        if (prior < 0) {
+            statusBar()->showMessage("Place a preceding clip on the same video track first.", 5000);
+            return;
+        }
+        const auto maxDuration = qMin(incoming.durationMs(), project.clips[prior].durationMs()) / 2;
+        if (maxDuration < 100) {
+            statusBar()->showMessage("Both clips need at least 0.2 seconds for a transition.", 5000);
+            return;
+        }
+
+        QDialog dialog(this);
+        dialog.setWindowTitle("Add transition to selected clip");
+        auto* fields = new QFormLayout(&dialog);
+        auto* kind = new QComboBox(&dialog);
+        kind->addItems({"Cross dissolve", "Slide from right", "Fade out / in"});
+        auto* duration = new QSpinBox(&dialog);
+        duration->setRange(100, int(qMin<qint64>(10'000, maxDuration)));
+        duration->setValue(int(qMin<qint64>(500, maxDuration)));
+        duration->setSingleStep(100);
+        duration->setSuffix(" ms");
+        fields->addRow("Transition", kind);
+        fields->addRow("Duration", duration);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        fields->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+
+        auto next = project;
+        auto& previous = next.clips[prior];
+        auto& current = next.clips[selected];
+        const qint64 length = duration->value();
+        const bool dip = kind->currentIndex() == 2;
+        current.timelineStartMs = previous.timelineEndMs() - (dip ? 0 : length);
+        if (current.timelineEndMs() > EditProject::maxTimelineMs)
+            return;
+        previous.audioFadeOutMs = length;
+        previous.audioOutFade = {};
+        current.audioFadeInMs = length;
+        current.audioInFade = {};
+        if (kind->currentIndex() == 1) {
+            auto entering = transformAt(current, 0);
+            const auto arrived = transformAt(current, length);
+            entering.x = qBound(-2.0, entering.x + 1.0, 2.0);
+            QList<TransformKeyframe> keys{{0, entering}, {length, arrived}};
+            for (const auto& key : current.keyframes)
+                if (key.timeMs > length)
+                    keys.append(key);
+            current.keyframes = std::move(keys);
+        } else {
+            current.fadeInMs = length;
+            current.videoInFade = {};
+            if (dip) {
+                previous.fadeOutMs = length;
+                previous.videoOutFade = {};
+            }
+        }
+        playhead = current.timelineStartMs;
+        int newSelection = selected;
+        if (!dip && selected < prior) {
+            next.clips.move(selected, prior);
+            newSelection = prior;
+        }
+        commit(kind->currentText(), std::move(next), newSelection);
+    }
+
+    void changeTracks(bool video, int adjustment)
+    {
+        auto next = project;
+        auto& count = video ? next.videoTracks : next.audioTracks;
+        if (count + adjustment < 1 || count + adjustment > EditProject::maxTracks)
+            return;
+        if (adjustment < 0) {
+            const int outermost = video ? count - 1 : -count;
+            for (const auto& clip : next.clips) {
+                if (clip.track == outermost) {
+                    statusBar()->showMessage("Move or remove the clips on the outermost track first.", 5000);
+                    return;
+                }
+            }
+            next.trackVolumes.remove(outermost);
+        }
+        count += adjustment;
+        commit(adjustment > 0 ? "Add track" : "Remove track", std::move(next), selected);
+    }
+
+    void placeClip(int index, int track, qint64 position)
+    {
+        if (index < 0 || index >= project.clips.size() || !project.containsTrack(track))
+            return;
+        auto next = project;
+        auto& clip = next.clips[index];
+        if ((clip.isTitle() && track < 0) || position < 0 || position > EditProject::maxTimelineMs - clip.durationMs())
+            return;
+        clip.track = track;
+        clip.timelineStartMs = position;
+        playhead = position;
+        commit("Move clip", std::move(next), index);
+    }
+
+    void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
+    {
+        if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut - sourceIn < 40
+            || sourceOut > EditProject::maxMediaMs || position < 0)
+            return;
+        auto next = project;
+        auto& clip = next.clips[index];
+        if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
+            || position > EditProject::maxTimelineMs - qRound64((sourceOut - sourceIn) / clip.speed))
+            return;
+        trimClip(clip, sourceIn, sourceOut, position);
+        playhead = position;
+        commit("Trim clip", std::move(next), index);
+    }
+
+    void splitSelection()
+    {
+        auto next = project;
+        if (!splitClip(next, selected, playhead)) {
+            statusBar()->showMessage("Place the playhead inside a selected clip to split it.", 5000);
+            return;
+        }
+        commit("Split clip", std::move(next), selected + 1);
+    }
+
+    void deleteSelection()
+    {
+        if (!hasSelection())
+            return;
+        auto next = project;
+        removeClip(next, selected, ripple->isChecked());
+        commit(ripple->isChecked() ? "Ripple delete" : "Remove clip", std::move(next), -1);
+    }
+
+    void adjustMix()
+    {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Audio mixer");
+        dialog.resize(315, qMin(520, 140 + 39 * (project.audioTracks + project.videoTracks)));
+        auto* panel = new QVBoxLayout(&dialog);
+        auto* controls = new QScrollArea(&dialog);
+        controls->setWidgetResizable(true);
+        auto* channels = new QWidget;
+        auto* form = new QFormLayout(channels);
+        controls->setWidget(channels);
+        panel->addWidget(controls, 1);
+        auto gain = [form, channels](const QString& name, double value) {
+            auto* field = new QSpinBox(channels);
+            field->setRange(0, 200);
+            field->setSingleStep(5);
+            field->setValue(qRound(value * 100));
+            field->setSuffix("%");
+            form->addRow(name, field);
+            return field;
+        };
+        const auto* master = gain("Master output", project.masterVolume);
+        QHash<int, QSpinBox*> tracks;
+        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
+            const auto label = track >= 0 ? QString("Video %1").arg(track + 1) : QString("Audio %1").arg(-track);
+            tracks.insert(track, gain(label, project.trackVolumes.value(track, 1)));
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        panel->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() == QDialog::Accepted) {
+            auto next = project;
+            next.masterVolume = master->value() / 100.0;
+            next.trackVolumes.clear();
+            for (auto track = tracks.cbegin(); track != tracks.cend(); ++track) {
+                if (track.value()->value() != 100)
+                    next.trackVolumes.insert(track.key(), track.value()->value() / 100.0);
+            }
+            commit("Audio mixer", std::move(next), selected);
+        }
+    }
+
+    void trackMotion()
+    {
+        if (!hasSelection() || tracking.isRunning())
+            return;
+        const auto& reference = project.clips[selected];
+        if (reference.track < 0 || reference.path.isEmpty())
+            return;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Track a point");
+        auto* form = new QFormLayout(&dialog);
+        auto* target = new QComboBox(&dialog);
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& candidate = project.clips[i];
+            if (candidate.track > reference.track && candidate.timelineEndMs() > reference.timelineStartMs
+                && candidate.timelineStartMs < reference.timelineEndMs())
+                target->addItem(candidate.isTitle() ? candidate.title : QFileInfo(candidate.path).fileName(), i);
+        }
+        if (target->count() == 0) {
+            QMessageBox::information(this, "Track a point", "Add a title or clip on a higher track overlapping this clip.");
+            return;
+        }
+        auto* x = new QSpinBox(&dialog);
+        auto* y = new QSpinBox(&dialog);
+        for (auto* coordinate : {x, y}) {
+            coordinate->setRange(5, 95);
+            coordinate->setValue(50);
+            coordinate->setSuffix("%");
+        }
+        form->addRow("Move this overlay", target);
+        form->addRow("Point from left", x);
+        form->addRow("Point from top", y);
+        auto* consent = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(consent);
+        connect(consent, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(consent, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        trackedTarget = target->currentData().toInt();
+        trackedReferenceStart = reference.timelineStartMs;
+        trackingRevision = revision;
+        stopPlayback();
+        tracking.start(reference, QPointF(x->value() / 100.0, y->value() / 100.0));
+    }
+
+    void applyMotion(bool success, const QList<MotionSample>& samples, const QString& detail)
+    {
+        if (!success || samples.size() < 2 || trackingRevision != revision || trackedTarget < 0
+            || trackedTarget >= project.clips.size()) {
+            statusBar()->showMessage(detail.isEmpty() ? "No motion keyframes were added." : detail, 8000);
+            return;
+        }
+        auto next = project;
+        auto& clip = next.clips[trackedTarget];
+        QList<MotionSample> positions;
+        for (const auto& sample : samples) {
+            const auto local = trackedReferenceStart + sample.timeMs - clip.timelineStartMs;
+            if (local >= 0 && local <= clip.durationMs())
+                positions.append({local, sample.position});
+        }
+        if (positions.size() < 2) {
+            statusBar()->showMessage("The tracked motion and overlay have too little overlap.", 8000);
+            return;
+        }
+        const auto original = clip;
+        const auto anchor = positions.first().position;
+        auto keys = original.keyframes;
+        for (const auto& sample : positions) {
+            auto transform = transformAt(original, sample.timeMs);
+            const auto delta = sample.position - anchor;
+            transform.x = qBound(-2.0, transform.x + delta.x(), 2.0);
+            transform.y = qBound(-2.0, transform.y + delta.y(), 2.0);
+            const auto existing = std::lower_bound(keys.begin(), keys.end(), sample.timeMs,
+                [](const TransformKeyframe& key, qint64 time) { return key.timeMs < time; });
+            if (existing != keys.end() && existing->timeMs == sample.timeMs)
+                existing->transform = transform;
+            else
+                keys.insert(existing, {sample.timeMs, transform});
+        }
+        clip.keyframes = std::move(keys);
+        commit("Track motion", std::move(next), trackedTarget);
+        statusBar()->showMessage(detail.isEmpty() ? "Motion keyframes added." : detail, 8000);
+    }
+
+    void selectClip(int index)
+    {
+        if (index < 0 || index >= project.clips.size())
+            return;
+        selected = index;
+        const auto& clip = project.clips[index];
+        targetTrack = clip.track;
+        timeline->setSelectedTrack(targetTrack);
+        timeline->setSelectedClip(index);
+        inspector->setClip(clip, clip.sourceDurationMs);
+        if (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
+            seek(clip.timelineStartMs);
+        else
+            updateControls();
+    }
+
+    void seek(qint64 position)
+    {
+        stopPlayback();
+        sourceMode = false;
+        stillSource.clear();
+        playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
+        timeline->setPlayhead(playhead);
+        if (playhead < project.durationMs())
+            scrub.start();
+        else {
+            monitor->clear();
+            previewTitle->setText("Timeline preview");
+        }
+        updateControls();
+    }
+
+    void stopPlayback()
+    {
+        playback = false;
+        scrub.stop();
+        preview.cancel();
+        monitor->transport()->pause();
+    }
+
+    void togglePlayback()
+    {
+        auto* player = monitor->transport();
+        if (sourceMode) {
+            if (player->isPlaying())
+                player->pause();
+            else if (!monitor->isLoading())
+                player->play();
+        } else if (playback) {
+            stopPlayback();
+        } else if (!project.clips.isEmpty()) {
+            scrub.stop();
+            if (playhead >= project.durationMs())
+                playhead = 0;
+            playback = true;
+            requestPreview(true);
+        }
+        updateControls();
+    }
+
+    void requestPreview(bool playing)
+    {
+        if (!sourceMode && playhead < project.durationMs())
+            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes);
+    }
+
+    qint64 displayDuration() const
+    {
+        return sourceMode ? monitor->transport()->duration() : project.durationMs();
+    }
+
+    void updateTime()
+    {
+        const auto position = sourceMode ? monitor->transport()->position() : playhead;
+        const auto duration = displayDuration();
+        const QSignalBlocker block(slider);
+        slider->setValue(duration > 0 ? qRound(qMin(1.0, position / double(duration)) * slider->maximum()) : 0);
+        clock->setText(timeText(position) + " / " + timeText(duration));
+        if (hasSelection())
+            inspector->setLocalPlayhead(qBound<qint64>(0, playhead - project.clips[selected].timelineStartMs,
+                project.clips[selected].durationMs()));
+    }
+
+    bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
+
+    void updateControls()
+    {
+        const auto* player = monitor->transport();
+        const auto* item = library->currentItem();
+        play->setText((sourceMode ? player->isPlaying() : playback) ? "Pause" : "Play");
+        play->setEnabled(sourceMode ? player->duration() > 0 && !monitor->isLoading() : !project.clips.isEmpty());
+        slider->setEnabled(displayDuration() > 0);
+        const auto source = item ? item->data(Qt::UserRole).toString() : QString{};
+        const bool stillReady = !source.isEmpty() && source == stillSource;
+        const bool playableReady = !monitor->isLoading() && player->isSeekable() && player->duration() >= 40
+            && player->duration() <= EditProject::maxMediaMs && (player->hasAudio() || player->hasVideo())
+            && player->source() == QUrl::fromLocalFile(source);
+        append->setEnabled(sourceMode && item && (stillReady || playableReady));
+        cut->setEnabled(hasSelection());
+        remove->setEnabled(hasSelection());
+        exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning());
+        updateTime();
+    }
+
+    void exportProject()
+    {
+        if (project.clips.isEmpty() || exporter.isRunning())
+            return;
+        if (!VideoExport::isAvailable()) {
+            QMessageBox::warning(this, "Export MP4", "The bundled media tools could not be opened.");
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle("MP4 export settings");
+        auto* form = new QFormLayout(&dialog);
+        auto options = [&dialog, form](const QString& label, const QStringList& entries, int chosen) {
+            auto* box = new QComboBox(&dialog);
+            box->addItems(entries);
+            box->setCurrentIndex(chosen);
+            form->addRow(label, box);
+            return box;
+        };
+        auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)"}, 1);
+        auto* rate = options("Frames per second", {"24", "25", "30", "50", "60"}, 2);
+        auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
+        auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        const int heights[] = {720, 1080, 1440, 2160};
+        const int qualities[] = {16, 20, 27};
+        ExportSettings settings;
+        settings.height = heights[size->currentIndex()];
+        settings.width = 16 * settings.height / 9;
+        settings.fps = rate->currentText().toInt();
+        settings.quality = qualities[quality->currentIndex()];
+        settings.preferHardware = encoder->currentIndex() == 0;
+        settings.masterVolume = project.masterVolume;
+        settings.trackVolumes = project.trackVolumes;
+        auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
+            QDir(cazyProjectsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
+            "MP4 video (*.mp4)");
+        if (path.isEmpty())
+            return;
+        if (!path.endsWith(".mp4", Qt::CaseInsensitive))
+            path += ".mp4";
+        stopPlayback();
+        progress->setValue(0);
+        progress->show();
+        cancelExport->show();
+        statusBar()->showMessage("Exporting timeline…");
+        exporter.start(project.clips, path, settings);
+        updateControls();
+    }
+
+    void commit(const QString& title, EditProject next, int newSelection)
+    {
+        if (next == project)
+            return;
+        const int oldSelection = selected;
+        history.push(new Change(title, [this, before = project, oldSelection] {
+            project = before;
+            selected = oldSelection;
+            refresh();
+        }, [this, after = std::move(next), newSelection] {
+            project = after;
+            selected = newSelection;
+            refresh();
+        }));
+    }
+
+    void refresh(bool reset = false)
+    {
+        stopPlayback();
+        ++revision;
+        const auto existing = library->currentItem() ? library->currentItem()->data(Qt::UserRole).toString() : QString{};
+        {
+            const QSignalBlocker blocked(library);
+            library->clear();
+            for (const auto& path : project.media) {
+                auto* item = new QListWidgetItem(QFileInfo(path).fileName(), library);
+                item->setData(Qt::UserRole, path);
+                item->setToolTip(path);
+            }
+            if (!reset)
+                library->setCurrentRow(project.media.indexOf(existing));
+        }
+        if (!project.containsTrack(targetTrack))
+            targetTrack = 0;
+        timeline->setTrackCounts(project.videoTracks, project.audioTracks);
+        timeline->setClips(project.clips);
+        timeline->setSelectedClip(hasSelection() ? selected : -1);
+        if (hasSelection()) {
+            const auto& clip = project.clips[selected];
+            targetTrack = clip.track;
+            inspector->setClip(clip, clip.sourceDurationMs);
+        } else {
+            selected = -1;
+            inspector->clear();
+        }
+        timeline->setSelectedTrack(targetTrack);
+        seek(reset ? 0 : playhead);
+        updateTitle();
+    }
+
+    void updateTitle()
+    {
+        const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
+        setWindowTitle(name + "[*] · Cazy AI v" CAZY_VERSION);
+        setWindowModified(!history.isClean());
+    }
+
+    bool confirmDiscard()
+    {
+        if (history.isClean())
+            return true;
+        const auto choice = QMessageBox::question(this, "Unsaved project", "Save current changes?",
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+        return choice == QMessageBox::Discard || (choice == QMessageBox::Save && saveProject());
+    }
+
+    bool saveProject(bool choosePath = false)
+    {
+        auto path = projectPath;
+        if (choosePath || path.isEmpty())
+            path = QFileDialog::getSaveFileName(this, "Save project", path.isEmpty() ? cazyProjectsDirectory() : path,
+                "Cazy AI project (*.cazyai)");
+        if (path.isEmpty())
+            return false;
+        if (!path.endsWith(".cazyai", Qt::CaseInsensitive))
+            path += ".cazyai";
+        QString error;
+        if (!project.save(path, error)) {
+            QMessageBox::warning(this, "Save project", error);
+            return false;
+        }
+        projectPath = path;
+        history.setClean();
+        updateTitle();
+        statusBar()->showMessage("Project saved", 5000);
+        return true;
+    }
+
+    void openProject()
+    {
+        const auto path = QFileDialog::getOpenFileName(this, "Open project", cazyProjectsDirectory(), "Cazy AI project (*.cazyai)");
+        if (path.isEmpty())
+            return;
+        EditProject opened;
+        QString error;
+        if (!EditProject::load(path, opened, error)) {
+            QMessageBox::warning(this, "Open project", error);
+            return;
+        }
+        if (confirmDiscard()) {
+            open(std::move(opened), path);
+            statusBar()->showMessage("Project opened", 5000);
+        }
+    }
+
+    void open(EditProject next, const QString& path)
+    {
+        project = std::move(next);
+        projectPath = path;
+        selected = -1;
+        targetTrack = 0;
+        history.clear();
+        refresh(true);
+    }
+
+    EditProject project;
+    QString projectPath;
+    QString stillSource;
+    QUndoStack history;
+    bool persistent;
+    bool sourceMode = false;
+    bool playback = false;
+    int selected = -1;
+    int targetTrack = 0;
+    int trackedTarget = -1;
+    qint64 playhead = 0;
+    qint64 proxyStart = 0;
+    qint64 proxyDuration = 0;
+    qint64 trackedReferenceStart = 0;
+    quint64 revision = 0;
+    quint64 trackingRevision = 0;
+    QTimer scrub;
+    QListWidget* library = nullptr;
+    TimelineView* timeline = nullptr;
+    PreviewMonitor* monitor = nullptr;
+    ClipInspector* inspector = nullptr;
+    QLabel* previewTitle = nullptr;
+    QLabel* clock = nullptr;
+    QSlider* slider = nullptr;
+    QPushButton* append = nullptr;
+    QPushButton* play = nullptr;
+    QPushButton* cut = nullptr;
+    QPushButton* remove = nullptr;
+    QPushButton* ripple = nullptr;
+    QPushButton* exportButton = nullptr;
+    QPushButton* cancelExport = nullptr;
+    QProgressBar* progress = nullptr;
+    Updater updater;
+    VideoExport exporter;
+    SequencePreview preview;
+    MotionTracking tracking;
+};
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    app.setOrganizationName("CazyAI");
+    app.setApplicationName("CazyAI");
+    app.setApplicationVersion(CAZY_VERSION);
+    const bool smoke = app.arguments().contains("--smoke-test");
+    if (smoke && !QSslSocket::supportsSsl())
+        return 2;
+    if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
+        return 3;
+    Studio studio(!smoke);
+    studio.show();
+    if (smoke)
+        QTimer::singleShot(300, &app, &QCoreApplication::quit);
+    else
+        QTimer::singleShot(1200, &studio, [&studio] { studio.startupCheck(); });
+    return app.exec();
+}
