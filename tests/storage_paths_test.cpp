@@ -34,6 +34,27 @@ int main(int argc, char** argv)
         return 4;
     if (saveCazyStorageConfig({primary.filePath("missing"), archive.path(), 0}, error))
         return 5;
+    const auto portable = primary.filePath("Development/PreviewApp");
+    if (!QDir().mkpath(portable) || !QDir().mkpath(primary.filePath("Models")))
+        return 8;
+    const auto writeFixture = [](const QString& path, const QByteArray& data) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    if (!writeFixture(QDir(portable).filePath("editor"), "editor")
+        || !writeFixture(primary.filePath("Development/source"), "source file")
+        || !writeFixture(primary.filePath("Models/weights"), "weights"))
+        return 9;
+    const auto measured = cazyResourceUsage({primary.path(), archive.path()}, portable);
+    const auto usageBytes = [&measured](const QString& category) -> qint64 {
+        for (const auto& item : measured)
+            if (item.category == category)
+                return item.bytes;
+        return -2;
+    };
+    if (usageBytes("Application") != 6 || usageBytes("Source, builds and dependencies") != 11
+        || usageBytes("Primary models") != 7 || usageBytes("Archived models") != -1)
+        return 10;
     const auto outside = qEnvironmentVariable("CAZY_TEST_SECONDARY");
     if (!outside.isEmpty()) {
         QTemporaryDir external(QDir(outside).filePath("storage-test-XXXXXX"));

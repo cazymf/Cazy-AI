@@ -83,3 +83,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The isolated Windows SDK fixture worker now accepts a real top-down RGBA frame per invocation and returns the plugin-rendered RGBA buffer. The new worker driver and generated SDK clip adapter use caller dimensions, square pixels and explicit Source and Output buffers.
 - Rebuilt the host and fixture from existing dependency sources copied to the NVMe. Reference CTest passed exact RGBA comparison at a non-PAL resolution, rejection of a mismatched byte count and refusal to overwrite a valid output.
 - The fixture still uses a CPU effect at frame zero. Next, add persistent worker sessions, enumerate opt-in filter capabilities and parameters, and measure frame transfer before connecting OpenFX to the shared preview and export path.
+
+## Storage usage checkpoint
+
+- Storage and Resources measures application, model, creative asset, plugin, cache, project, archive, and development folder sizes on demand in the background. The usage scanner skips links and junctions and avoids counting the nested portable build twice.
+- Windows MSVC build and four CTest checks passed, including a folder usage fixture for the nested portable build and the optional reserve and cross-drive staging checks.
+- Next, route managed cached sources into preview and export while preserving original project references. Add automatic placement and eviction only after the renderer can tolerate a missing cache entry. For OpenFX, create a persistent frame worker and compare shared timeline output against the isolated fixture.

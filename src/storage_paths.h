@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QString>
 
 struct CazyStorageConfig {
@@ -23,3 +24,11 @@ struct CazyStagedAsset {
 };
 
 CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config);
+
+struct CazyResourceUsage {
+    QString category;
+    qint64 bytes;
+    bool partial;
+};
+
+QList<CazyResourceUsage> cazyResourceUsage(const CazyStorageConfig& config, const QString& application);

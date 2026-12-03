@@ -42,6 +42,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -341,6 +342,49 @@ private:
         row("Secondary archive", secondary);
         form->addRow("Primary free-space reserve", reserve);
         form->addRow(status);
+        auto* scan = new QPushButton("Measure folder usage", &dialog);
+        auto* usage = new QPlainTextEdit(&dialog);
+        usage->setReadOnly(true);
+        usage->setVisible(false);
+        form->addRow(scan);
+        form->addRow(usage);
+        connect(scan, &QPushButton::clicked, &dialog, [scan, usage, primary, secondary] {
+            scan->setEnabled(false);
+            usage->setVisible(true);
+            usage->setPlainText("Measuring storage…");
+            auto* watcher = new QFutureWatcher<QList<CazyResourceUsage>>(usage);
+            connect(watcher, &QFutureWatcher<QList<CazyResourceUsage>>::finished, usage, [watcher, scan, usage] {
+                constexpr auto gib = 1024.0 * 1024 * 1024;
+                QStringList lines;
+                qint64 total = 0;
+                bool partial = false;
+                for (const auto& item : watcher->result()) {
+                    total += qMax<qint64>(0, item.bytes);
+                    partial |= item.partial;
+                    lines.append(item.category + " · " + (item.bytes < 0 ? QString("Unavailable")
+                        : QString("%1 GiB%2").arg(item.bytes / gib, 0, 'f', 2).arg(item.partial ? " (partial)" : "")));
+                }
+                lines.prepend(QString("Measured folder usage · %1 GiB%2").arg(total / gib, 0, 'f', 2)
+                    .arg(partial ? " (partial)" : ""));
+                usage->setPlainText(lines.join('\n'));
+                scan->setEnabled(true);
+                watcher->deleteLater();
+            });
+            const CazyStorageConfig config{primary->text().trimmed(), secondary->text().trimmed()};
+            if (!config.primary.isEmpty() && !QDir::isAbsolutePath(config.primary)) {
+                usage->setPlainText("Use an absolute primary workspace path.");
+                scan->setEnabled(true);
+                watcher->deleteLater();
+                return;
+            }
+            if (!config.secondary.isEmpty() && !QDir::isAbsolutePath(config.secondary)) {
+                usage->setPlainText("Use an absolute secondary archive path.");
+                scan->setEnabled(true);
+                watcher->deleteLater();
+                return;
+            }
+            watcher->setFuture(QtConcurrent::run(cazyResourceUsage, config, QCoreApplication::applicationDirPath()));
+        });
         form->addRow(createCazyModelInventory(&dialog));
         auto* timer = new QTimer(&dialog);
         connect(timer, &QTimer::timeout, &dialog, update);
