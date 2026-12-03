@@ -125,3 +125,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Storage and Resources now samples Windows physical RAM and NVIDIA VRAM while the dialog is open. It uses Windows system memory reporting and the existing NVIDIA driver utility, and displays system-wide values alongside Ollama per-model VRAM.
 - Windows Release and all four CTest checks passed. The live widget integration check verified RAM reporting, RTX 4080 VRAM, both managed disk stores and the dedicated local Ollama service.
 - Remaining infrastructure work includes usage-aware cache eviction, provider detection and download/resume, model scheduling, and a verified registered-installer cutover. Continue creative work with OpenFX parameter mapping and shared preview/export dispatch.
+
+## Updater storage and preview isolation checkpoint
+
+- The stable updater now observes the free-space reserve, avoids system-drive fallback when a primary workspace is configured but unavailable, and reuses a cached installer only after checking its length and SHA-256. The portable development marker prevents the preview from applying a stable installation.
+- Windows Release and all four CTest checks passed. A separate updater test exercised automatic and interactive checking from a marked preview folder. The registered Windows installation remains v0.3.1 on the archive drive. Installer relocation remains blocked by automatic approval and has not been verified end to end.
+- Next, complete a supported updater/installation cutover with authorization and verify it before removing any original. Continue cache eviction, additional AI providers and shared OpenFX timeline integration from the existing development checkout.

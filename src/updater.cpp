@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,7 +12,23 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStorageInfo>
 #include <QVersionNumber>
+
+namespace {
+bool isDevelopmentPreview()
+{
+    return QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
+}
+
+bool matchesInstaller(const QString& path, qint64 size, const QByteArray& checksum)
+{
+    QFile installer(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return installer.open(QIODevice::ReadOnly) && installer.size() == size
+        && hash.addData(&installer) && hash.result() == checksum;
+}
+}
 
 Updater::Updater(QObject* parent): QObject(parent) {}
 QNetworkRequest Updater::request(const QUrl& url) const {
@@ -27,6 +44,11 @@ void Updater::error(const QString& message,bool interactive) {
     emit failed(message,interactive);
 }
 void Updater::check(bool interactive) {
+    if (isDevelopmentPreview()) {
+        if (interactive)
+            emit status("This development copy updates from the development branch.");
+        return;
+    }
     if(active) return;
     active=true; interactiveCheck=interactive; assetUrl=QUrl(); expectedHash.clear(); downloadedPath.clear();
     emit status("Checking GitHub releases...");
@@ -52,7 +74,7 @@ void Updater::check(bool interactive) {
             static const QRegularExpression sha("^sha256:([0-9a-fA-F]{64})$");
             auto dm=sha.match(digest);
             auto size=a.value("size").toInteger();
-            if(a.value("browser_download_url").toString()!=expected || !dm.hasMatch() || size<=0 || size>2LL*1024*1024*1024) continue;
+            if(a.value("browser_download_url").toString()!=expected || !dm.hasMatch() || size<=0) continue;
             assetUrl=QUrl(expected); expectedHash=QByteArray::fromHex(dm.captured(1).toLatin1()); expectedSize=size; break;
         }
         if(assetUrl.isEmpty()) { error("Release has no verifiable Windows installer",interactiveCheck); return; }
@@ -60,13 +82,33 @@ void Updater::check(bool interactive) {
     });
 }
 void Updater::download() {
-    if(active || assetUrl.isEmpty() || expectedHash.size()!=32) return;
+    if(isDevelopmentPreview() || active || assetUrl.isEmpty() || expectedHash.size()!=32) return;
     active=true; hash.reset(); emit status("Downloading update...");
+    const auto config = cazyStorageConfig();
     const auto cache = cazyCacheDirectory();
+    const QStorageInfo cacheVolume(cache);
+    const QStorageInfo primary(config.primary);
+    if (!config.primary.isEmpty() && (!QFileInfo(config.primary).isDir() || !primary.isReady()
+        || !primary.isValid() || primary.isReadOnly() || cacheVolume.rootPath() != primary.rootPath())) {
+        error("The primary workspace is unavailable for the update download.");
+        return;
+    }
     if (cache.isEmpty()) { error("Cannot locate update folder"); return; }
     const QString folder=QDir(cache).filePath("updates");
     if(!QDir().mkpath(folder)) { error("Cannot create update folder"); return; }
     downloadedPath=folder+"/CazyAI-Setup-"+QString::fromLatin1(expectedHash.toHex())+".exe";
+    if (matchesInstaller(downloadedPath, expectedSize, expectedHash)) {
+        active = false;
+        emit status("Verified update ready to install");
+        emit ready();
+        return;
+    }
+    const auto available = QStorageInfo(folder).bytesAvailable();
+    const auto reserve = config.primary.isEmpty() ? 0 : config.reserveBytes;
+    if (available < reserve || expectedSize > available - reserve) {
+        error("The update download would cross the storage free-space reserve.");
+        return;
+    }
     file=std::make_unique<QSaveFile>(downloadedPath);
     if(!file->open(QIODevice::WriteOnly)) { file.reset(); error("Cannot save installer"); return; }
     auto* reply=network.get(request(assetUrl));
@@ -91,11 +133,11 @@ void Updater::download() {
     });
 }
 void Updater::install() {
-    if(active || downloadedPath.isEmpty()) return;
-    QFile installer(downloadedPath);
-    QCryptographicHash verify(QCryptographicHash::Sha256);
-    if(!installer.open(QIODevice::ReadOnly) || installer.size()!=expectedSize || !verify.addData(&installer) || verify.result()!=expectedHash) { error("Installer integrity check failed"); return; }
-    installer.close();
+    if(isDevelopmentPreview() || active || downloadedPath.isEmpty()) return;
+    if (!matchesInstaller(downloadedPath, expectedSize, expectedHash)) {
+        error("Installer integrity check failed");
+        return;
+    }
     QStringList arguments;
     QDir deployment(QCoreApplication::applicationDirPath());
     if (deployment.dirName().compare("Application", Qt::CaseInsensitive) == 0 && deployment.cdUp()
