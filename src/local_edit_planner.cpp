@@ -25,6 +25,8 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "history.redo"}}};
     if (command == "cut here" || command == "split here" || command == "split at the playhead")
         return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
+    if (command == "duplicate this clip" || command == "duplicate the selected clip" || command == "duplicate clip")
+        return {QJsonObject{{"tool", "clip.duplicate"}}};
     if ((command == "cut this section on beat" || command == "cut this section on the beat"
         || command == "cut on beats") && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
         return {QJsonObject{{"tool", "clip.cutAtBeats"}, {"parameters", QJsonObject{

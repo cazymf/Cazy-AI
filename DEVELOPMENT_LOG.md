@@ -200,3 +200,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The native Quality Lab now reports render stage, available frame counts, elapsed time and an estimated time remaining. It uses the pinned Studio weighted-progress estimator and keeps the estimate separate from archive delivery. Cancellation clears active progress feedback.
 - A 30-second Native Fluid Motion gameplay comparison matched 1,800 frame hashes and identical output size against the original Studio renderer. The worker reported timing events, and a cancellation regression preserved the destination file. The editor's standalone render check now also verifies the completion timing display.
 - Modified the Quality Lab worker protocol and Qt view, the Quality Lab comparison harness and the parity pages. Continue with Studio editor template import and remaining editor-only rendering, timeline and typography parity. Keep the experimental installer gated on the full verification.
+
+## Studio clip duplication checkpoint
+
+- The editor has a Duplicate button and Ctrl+D, matching Studio's placement after the current clip. In the multitrack editor only later clips on the selected track move. The new clip keeps its trim, effects, transforms and keyframes and can be edited independently.
+- The Director and structured action registry use the same undoable operation. The editor test verifies the ordinary-language instruction, selection, undo and redo. The action test verifies the copied effect stack and exact timing on both affected and unrelated tracks.
+- Modified timeline commands and controls, the action registry and planner, the creative renderer test and Studio parity pages. Next, port Studio editor templates, native gameplay audio detach/relink, timeline waveforms and the remaining rendering and text workflows. Keep the experimental installation and multimodal resumption gated on verified manual parity.

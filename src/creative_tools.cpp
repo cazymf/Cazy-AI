@@ -158,7 +158,7 @@ QString easedExpression(const QString& p, const QString& mode)
     return p;
 }
 
-enum class EditOperation { Move, Trim, TrimRange, Split, CutRange, Remove, ClearEffects,
+enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
     MotionBlur, TransitionDuration, CutAtBeats, AlignImpact };
 
 struct EditParameter {
@@ -202,6 +202,7 @@ const QList<EditTool>& editingTools()
             EditOperation::TransitionDuration, {{"durationMs", 100, 10000, QJsonValue::Undefined}}},
         {"clip.split", "Split a clip at a timeline position", EditOperation::Split,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.duplicate", "Insert a copy after the target, shifting later clips on its track", EditOperation::Duplicate, {}},
         {"clip.remove", "Remove a clip, optionally closing the gap on its track", EditOperation::Remove,
             {{"ripple", 0, 0, false, true}}},
         {"effects.clear", "Clear the registered effect stack", EditOperation::ClearEffects, {}},
@@ -403,6 +404,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         if (selection > target)
+            ++selection;
+        break;
+    case EditOperation::Duplicate:
+        if (!duplicateClip(project, target)) {
+            error = "The duplicate or a following clip would extend past the timeline limit.";
+            return false;
+        }
+        if (selection >= target)
             ++selection;
         break;
     case EditOperation::Remove:

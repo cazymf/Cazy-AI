@@ -468,7 +468,7 @@ int main(int argc, char** argv)
             return 2;
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 15)
+        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 16)
         return 3;
     EditProject project;
     project.media = {base.path};
@@ -515,6 +515,17 @@ int main(int argc, char** argv)
         || scoped.clips.first().timelineStartMs != 200 || scoped.clips.first().startMs != 200
         || scoped.clips.first().endMs != 650 || scoped.clips.last() != separate)
         return 32;
+    auto copies = originalScoped;
+    auto following = base;
+    following.timelineStartMs = 1000;
+    copies.clips.append(following);
+    auto expectedCopy = edited;
+    expectedCopy.timelineStartMs = 1000;
+    following.timelineStartMs = 2000;
+    int copySelection = 0;
+    if (!applyCreativeBatch(copies, copySelection, directCopilotCommand("Duplicate this clip", {}), detail)
+        || copySelection != 1 || copies.clips != QList<EditClip>{edited, expectedCopy, separate, following})
+        return 39;
     EditProject restored;
     if (!project.save(path("test.cazyai"), detail) || !EditProject::load(path("test.cazyai"), restored, detail)
         || restored != project)

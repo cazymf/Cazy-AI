@@ -272,7 +272,15 @@ public:
         if (!executeDirectCopilot("Cut this section", {1600, 1000, 1600}) || project.clips.size() != 3
             || project.clips[1].timelineStartMs != 1600 || project.clips.last() != overlay)
             return false;
-        return executeDirectCopilot("Undo", {}) && project == fixture;
+        if (!executeDirectCopilot("Undo", {}) || project != fixture)
+            return false;
+        selected = 0;
+        if (!executeDirectCopilot("Duplicate this clip", {}) || project.clips.size() != 3
+            || project.clips[1].timelineStartMs != foreground.durationMs() || project.clips.last() != overlay
+            || selected != 1)
+            return false;
+        return executeDirectCopilot("Undo", {}) && project == fixture
+            && executeDirectCopilot("Redo", {}) && project.clips.size() == 3;
     }
 
 protected:
@@ -368,6 +376,7 @@ private:
         auto* title = new QPushButton("Add title…");
         auto* transition = new QPushButton("Transition…");
         cut = new QPushButton("Split");
+        duplicate = new QPushButton("Duplicate");
         remove = new QPushButton("Remove");
         ripple = new QPushButton("Ripple delete");
         ripple->setCheckable(true);
@@ -376,7 +385,7 @@ private:
         snap->setChecked(true);
         exportButton = new QPushButton("Export MP4…");
         exportButton->setProperty("primary", true);
-        for (auto* button : {tracks, title, transition, cut, remove, ripple, snap})
+        for (auto* button : {tracks, title, transition, cut, duplicate, remove, ripple, snap})
             row->addWidget(button);
         row->addStretch();
         row->addWidget(exportButton);
@@ -387,6 +396,7 @@ private:
         connect(title, &QPushButton::clicked, this, &Studio::addTitle);
         connect(transition, &QPushButton::clicked, this, &Studio::addTransition);
         connect(cut, &QPushButton::clicked, this, &Studio::splitSelection);
+        connect(duplicate, &QPushButton::clicked, this, &Studio::duplicateSelection);
         connect(remove, &QPushButton::clicked, this, &Studio::deleteSelection);
         connect(snap, &QPushButton::toggled, timeline, &TimelineView::setSnapping);
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
@@ -658,6 +668,7 @@ private:
         redo->setShortcuts(QKeySequence::Redo);
         edit->addAction(redo);
         edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
+        edit->addAction("Duplicate selected clip", QKeySequence("Ctrl+D"), this, &Studio::duplicateSelection);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
@@ -1481,6 +1492,18 @@ private:
         commit("Split clip", std::move(next), selected + 1);
     }
 
+    void duplicateSelection()
+    {
+        if (!hasSelection())
+            return;
+        auto next = project;
+        if (!duplicateClip(next, selected)) {
+            statusBar()->showMessage("The duplicate or a following clip would extend past the timeline limit.", 5000);
+            return;
+        }
+        commit("Duplicate clip", std::move(next), selected + 1);
+    }
+
     void deleteSelection()
     {
         if (!hasSelection())
@@ -1727,6 +1750,7 @@ private:
             && source == previewedSource && player->source() == QUrl::fromLocalFile(previewedMedia);
         append->setEnabled(sourceMode && item && (stillReady || playableReady));
         cut->setEnabled(hasSelection());
+        duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning());
         updateTime();
@@ -2141,6 +2165,7 @@ private:
     QPushButton* append = nullptr;
     QPushButton* play = nullptr;
     QPushButton* cut = nullptr;
+    QPushButton* duplicate = nullptr;
     QPushButton* remove = nullptr;
     QPushButton* ripple = nullptr;
     QPushButton* exportButton = nullptr;

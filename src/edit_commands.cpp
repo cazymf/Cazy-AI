@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 void trimFade(qint64 oldDuration, const ClipFade& oldAnchor, qint64& editedDuration,
@@ -100,6 +101,28 @@ bool splitClip(EditProject& project, int index, qint64 positionMs)
     trimClip(right, source, right.endMs, left.timelineEndMs());
     project.clips[index] = std::move(left);
     project.clips.insert(index + 1, std::move(right));
+    return true;
+}
+
+bool duplicateClip(EditProject& project, int index)
+{
+    if (index < 0 || index >= project.clips.size())
+        return false;
+    auto copy = project.clips[index];
+    const auto duration = copy.durationMs();
+    const auto insertion = copy.timelineEndMs();
+    const int track = copy.track;
+    if (duration <= 0 || insertion > EditProject::maxTimelineMs - duration)
+        return false;
+    for (const auto& clip : std::as_const(project.clips))
+        if (clip.track == track && clip.timelineStartMs >= insertion
+            && clip.timelineEndMs() > EditProject::maxTimelineMs - duration)
+            return false;
+    for (auto& clip : project.clips)
+        if (clip.track == track && clip.timelineStartMs >= insertion)
+            clip.timelineStartMs += duration;
+    copy.timelineStartMs = insertion;
+    project.clips.insert(index + 1, std::move(copy));
     return true;
 }
 
