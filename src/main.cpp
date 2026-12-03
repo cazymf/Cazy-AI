@@ -12,6 +12,7 @@
 #include "quality_lab.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
+#include "studio_import.h"
 #include "timeline_view.h"
 #include "updater.h"
 
@@ -606,6 +607,7 @@ private:
         auto* file = menuBar()->addMenu("&File");
         file->addAction("New project", QKeySequence::New, this, [this] { if (confirmDiscard()) open({}, {}); });
         file->addAction("Open project…", QKeySequence::Open, this, &Studio::openProject);
+        file->addAction("Import Cazy Studio project…", this, &Studio::openStudioProject);
         file->addAction("Save project", QKeySequence::Save, this, [this] { saveProject(); });
         file->addAction("Save project as…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
         file->addSeparator();
@@ -1703,7 +1705,7 @@ private:
         fit->addItems({"Fit inside canvas", "Fill and crop", "Blurred video background"});
         fit->setCurrentIndex(int(project.canvas.mode));
         auto* rate = new QSpinBox(&dialog);
-        rate->setRange(1, 120);
+        rate->setRange(1, 240);
         rate->setValue(project.canvas.fps);
         auto* blur = new QSpinBox(&dialog);
         blur->setRange(0, 100);
@@ -1749,7 +1751,7 @@ private:
         };
         auto* size = options("Resolution", {"720p", "1080p", "1440p", "2160p (4K)", "1080 × 1920 (vertical)", "Project canvas"},
             project.canvas == ProjectCanvas{} ? 1 : 5);
-        auto* rate = options("Frames per second", {"24", "25", "30", "50", "60", "120"}, 2);
+        auto* rate = options("Frames per second", {"24", "25", "30", "50", "60", "120", "240"}, 2);
         const auto canvasRate = QString::number(project.canvas.fps);
         if (rate->findText(canvasRate) < 0)
             rate->addItem(canvasRate);
@@ -1889,6 +1891,28 @@ private:
         return true;
     }
 
+    void openStudioProject()
+    {
+        const auto path = QFileDialog::getOpenFileName(this, "Import a Cazy Studio project", {},
+            "Cazy Studio project (*.cazy.json *.json)");
+        if (path.isEmpty())
+            return;
+        EditProject imported;
+        QString error;
+        QStringList notes;
+        if (!importStudioProject(path, imported, notes, error)) {
+            QMessageBox::warning(this, "Import Cazy Studio project", error);
+            return;
+        }
+        if (!confirmDiscard())
+            return;
+        open(std::move(imported), {});
+        history.resetClean();
+        statusBar()->showMessage("Imported as a new editable Cazy AI project.", 7000);
+        if (!notes.isEmpty())
+            QMessageBox::information(this, "Studio import notes", notes.join('\n'));
+    }
+
     void openProject()
     {
         const auto path = QFileDialog::getOpenFileName(this, "Open project", cazyProjectsDirectory(), "Cazy AI project (*.cazyai)");
@@ -2000,7 +2024,10 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--gpu-transition-worker")
         return runGlTransitionWorker(app.arguments().mid(2));
     app.setOrganizationName("CazyAI");
-    app.setApplicationName(CAZY_EXPERIMENTAL ? "CazyAIExperimental" : "CazyAI");
+    const bool portableDevelopment = QFileInfo(QDir(app.applicationDirPath())
+        .filePath(".cazy-development-preview")).isFile();
+    app.setApplicationName(CAZY_EXPERIMENTAL ? "CazyAIExperimental"
+        : (portableDevelopment ? "CazyAIDevelopment" : "CazyAI"));
     if (app.arguments().value(1) == "--configure-storage") {
         if (app.arguments().size() != 4)
             return 2;

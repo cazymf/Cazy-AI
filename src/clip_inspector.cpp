@@ -186,7 +186,7 @@ void ClipInspector::buildClipTab()
     sourceIn->setObjectName("sourceIn");
     sourceOut = timeField();
     sourceOut->setObjectName("sourceOut");
-    speed = decimal(.25, 4, .05, 2, "×");
+    speed = decimal(.10, 4, .05, 2, "×");
     speed->setObjectName("clipSpeed");
     timing->addRow(tr("Source in"), sourceIn);
     timing->addRow(tr("Source out"), sourceOut);

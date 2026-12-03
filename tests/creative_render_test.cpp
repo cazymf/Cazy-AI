@@ -5,6 +5,8 @@
 #include "music_analysis.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
+#include "studio_import.h"
+#include <QFile>
 #include <QSettings>
 #include <QDir>
 #include "video_export.h"
@@ -346,6 +348,40 @@ int main(int argc, char** argv)
         settings.preferHardware = false;
         return success && render(project.clips, path("planned.mp4"), settings) ? 0 : 11;
     }
+    const auto studioFile = path("legacy.cazy.json");
+    const auto arabic = QString::fromUtf8("\xd9\x84\xd9\x82\xd8\xb7\xd8\xa9") + " 12";
+    const QJsonObject legacyClip{{"path", "source.mp4"}, {"kind", "video"}, {"start", 0.1}, {"end", 0.4},
+        {"speed", 0.1}, {"volume", 0.7}, {"caption", arabic}, {"caption_x", 0.4}, {"caption_y", 0.7},
+        {"caption_scale", 1.05}, {"foreground_scale", 1.65}};
+    const QJsonObject studio{{"format", "cazy-studio"}, {"version", 1}, {"width", 1080}, {"height", 1920},
+        {"fps", 120}, {"canvas_mode", "blur"}, {"clips", QJsonArray{legacyClip}},
+        {"cazy_audio_links", QJsonArray{"audio-link"}}, {"cazy_detached_audio", QJsonArray{
+            QJsonObject{{"path", "source.mp4"}, {"start", 0.1}, {"position", 0}, {"duration", 3},
+                {"speed", 0.1}, {"volume", .7}, {"fade_in", .1}}}}};
+    const auto legacy = QJsonDocument(studio).toJson(QJsonDocument::Compact);
+    QFile fixture(studioFile);
+    if (!fixture.open(QIODevice::WriteOnly) || fixture.write(legacy) != legacy.size())
+        return 47;
+    fixture.close();
+    EditProject migrated;
+    QStringList importNotes;
+    QString importError;
+    if (!importStudioProject(studioFile, migrated, importNotes, importError)
+        || migrated.clips.size() != 3 || migrated.clips[0].speed != .1 || migrated.clips[0].volume != 0
+        || migrated.clips[1].title != arabic || migrated.clips[2].track != -2
+        || migrated.canvas != ProjectCanvas{1080, 1920, 120, CanvasMode::Blurred, 50, 85})
+        return 48;
+    EditProject savedMigration;
+    if (!migrated.save(path("imported.cazyai"), importError)
+        || !EditProject::load(path("imported.cazyai"), savedMigration, importError) || savedMigration != migrated)
+        return 49;
+    const auto unchanged = fixture.open(QIODevice::ReadOnly) && fixture.readAll() == legacy;
+    fixture.close();
+    ExportSettings migratedSettings{180, 320, 30, 20, false};
+    migratedSettings.canvas = migrated.canvas;
+    if (!unchanged || !render(migrated.clips, path("studio-import.mp4"), migratedSettings))
+        return 50;
+
     EditProject correction;
     correction.clips = {base};
     for (const auto& tool : creativeTools()) {

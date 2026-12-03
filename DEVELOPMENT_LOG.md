@@ -174,3 +174,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Added a persistent project canvas with built-in Studio frame sizes, portrait timeline preview, fit or fill, and a blurred track-one background. The blurred mode follows Studio's reduced-resolution center crop, Gaussian blur and limited-range luma gain in Cazy AI's shared render graph. Existing projects retain their default landscape fit. Project canvas changes are undoable.
 - Windows build and all five CTest checks passed. The canvas test rendered fit, fill and blurred versions. The gameplay fixture decoded a 480 x 854 interactive proxy and exported 1080 x 1920 at 60 fps with the native GPU transition and blurred canvas. An interior preview range and final export had 0.585 mean channel difference.
 - Next, import legacy Studio projects as editable Cazy AI projects while preserving the source JSON. Direct preview transform handles and exact Studio templates remain separate parity milestones.
+
+## Studio project import checkpoint
+
+- Added File → Import Cazy Studio project for the original version 1 project JSON. Converts relative media links, ordered video and image clips, trims, frame dimensions and frame rate, blur and foreground framing, editable captions, music and detached game audio into a new Cazy AI project. Reports unsupported Studio track/FX metadata when present.
+- The native renderer now accepts Studio's 0.10x minimum speed and up to 240 fps. Audio tempo chains remain within FFmpeg's preferred range. The local development preview now saves its own application settings separately from both registered editions.
+- Windows build and five CTest checks passed. The Studio-format fixture verified a 0.10x clip, mixed Arabic/Numeric title, detached audio, portrait canvas, import/save/reopen, and shared rendering. The original Studio JSON matched its original bytes after import.
+- Next, apply Studio's original track-level audio effect recipes in the shared preview/export mixer. Keep full manual parity and the experimental cutover open.

@@ -35,7 +35,7 @@ bool validProjectSettings(const EditProject& project)
     const auto& canvas = project.canvas;
     if (canvas.width < 16 || canvas.width > 7680 || canvas.width % 2
         || canvas.height < 16 || canvas.height > 4320 || canvas.height % 2
-        || !between(canvas.fps, 1, 120) || !between(int(canvas.mode), 0, int(CanvasMode::Blurred))
+        || !between(canvas.fps, 1, 240) || !between(int(canvas.mode), 0, int(CanvasMode::Blurred))
         || !between(canvas.blur, 0, 100) || !between(canvas.brightness, 0, 150))
         return false;
     if (!between(project.videoTracks, 1, EditProject::maxTracks)
@@ -235,7 +235,7 @@ bool validClip(const EditClip& c, const EditProject& project)
         || !project.containsTrack(c.track) || c.startMs < 0 || c.endMs <= c.startMs
         || c.endMs > EditProject::maxMediaMs || c.sourceDurationMs < 0
         || c.sourceDurationMs > EditProject::maxMediaMs || (c.sourceDurationMs && c.endMs > c.sourceDurationMs)
-        || !between(c.speed, .25, 4) || !between(c.volume, 0, 2) || !between(c.pan, -1, 1)
+        || !between(c.speed, .1, 4) || !between(c.volume, 0, 2) || !between(c.pan, -1, 1)
         || c.timelineStartMs < 0 || c.timelineStartMs > EditProject::maxTimelineMs || c.durationMs() <= 0
         || c.timelineEndMs() > EditProject::maxTimelineMs)
         return false;

@@ -326,7 +326,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         return;
     }
     if (options.width < 16 || options.height < 16 || options.width > 7680 || options.height > 4320
-        || options.width % 2 != 0 || options.height % 2 != 0 || options.fps < 1 || options.fps > 120
+        || options.width % 2 != 0 || options.height % 2 != 0 || options.fps < 1 || options.fps > 240
         || options.quality < 0 || options.quality > 51 || options.rangeStartMs < 0 || options.rangeDurationMs < 0
         || !std::isfinite(options.masterVolume) || options.masterVolume < 0.0 || options.masterVolume > 2.0) {
         emit finished(false, tr("The output dimensions, frame rate, quality, or render range are invalid."));
@@ -348,7 +348,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     qint64 sequenceEnd = 0;
     for (const auto& clip : input) {
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
-            && std::isfinite(clip.speed) && clip.speed >= 0.25 && clip.speed <= 4.0;
+            && std::isfinite(clip.speed) && clip.speed >= 0.10 && clip.speed <= 4.0;
         if (!validTiming || clip.durationMs() <= 0 || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
             || clip.endMs > std::numeric_limits<qint64>::max() / 100000) {
             emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
@@ -808,7 +808,7 @@ void VideoExport::render()
             const auto visible = samplesFor(layer.frames, settings.fps);
             const auto local = samplesFor(layer.sourceFrame, settings.fps);
             const auto delay = samplesFor(layer.firstFrame, settings.fps);
-            const int tempoSteps = clip.speed < 0.5 || clip.speed > 2.0 ? 2 : 1;
+            const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
             QStringList filters{QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
                                 "aresample=48000:async=1000:first_pts=0",
                                 "asetpts=PTS-STARTPTS"};
