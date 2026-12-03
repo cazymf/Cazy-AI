@@ -156,8 +156,11 @@ int main(int argc, char** argv)
     transitionProject.clips.append(base);
     transitionProject.clips[1].timelineStartMs = 1000;
     selection = 1;
-    const auto styles = app.arguments().contains("--transition-library") ? libraryTransitions()
+    auto styles = app.arguments().contains("--transition-library") ? libraryTransitions()
         : QStringList{"wipeleft", "circleopen", "pixelize", "zoomin", "gl.crosswarp", "gl.swirl"};
+    styles.removeIf([](const QString& style) { return style.startsWith("gpu."); });
+    if (app.arguments().contains("--gpu-timeline"))
+        styles = {"gpu.CrossWarp", "gpu.Cube", "gpu.Swirl"};
     for (const auto& style : styles) {
         auto edit = transitionProject;
         const auto command = QJsonObject{{"tool", "transition.library"}, {"parameters",
@@ -171,7 +174,7 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "Failed transition %s\n", qPrintable(style));
             return 14;
         }
-        if (style == "wipeleft" || style == "gl.crosswarp") {
+        if (style == "wipeleft" || style == "gl.crosswarp" || style == "gpu.CrossWarp") {
             auto subset = settings;
             subset.rangeStartMs = 800;
             subset.rangeDurationMs = 150;

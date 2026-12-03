@@ -1,5 +1,6 @@
 #include "creative_tools.h"
 #include "edit_commands.h"
+#include "gl_transition_renderer.h"
 #include <QJsonArray>
 #include <QMap>
 #include <algorithm>
@@ -28,7 +29,13 @@ QStringList libraryTransitions()
         "vertclose horzopen horzclose dissolve pixelize diagtl diagtr diagbl diagbr hlslice hrslice vuslice vdslice "
         "hblur fadegrays wipetl wipetr wipebl wipebr squeezeh squeezev zoomin fadefast fadeslow hlwind hrwind vuwind "
         "vdwind coverleft coverright coverup coverdown revealleft revealright revealup revealdown").split(' ');
-    return styles + glPorts().keys();
+    static const auto gpuStyles = [] {
+        auto names = GlTransitionRenderer::catalog();
+        for (auto& name : names)
+            name.prepend("gpu.");
+        return names;
+    }();
+    return styles + glPorts().keys() + gpuStyles;
 }
 
 bool validLibraryTransition(const EditClip& clip)

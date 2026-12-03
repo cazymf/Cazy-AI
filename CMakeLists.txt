@@ -3,10 +3,13 @@ project(CazyAI VERSION 0.3.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network Multimedia MultimediaWidgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network Multimedia MultimediaWidgets OpenGL)
+set(CMAKE_AUTORCC ON)
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
+set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
+  ${CAZY_GL_SOURCES}
   src/main.cpp
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
@@ -22,7 +25,7 @@ qt_add_executable(CazyAI WIN32
   src/updater.cpp src/updater.h
 )
 target_include_directories(CazyAI PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets)
+target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL)
 if(MSVC)
   target_compile_options(CazyAI PRIVATE /W4 /utf-8)
 endif()
@@ -37,8 +40,13 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   src/edit_commands.cpp src/edit_project.cpp src/video_export.cpp src/video_export.h
-  src/local_edit_planner.cpp src/local_edit_planner.h)
+  src/local_edit_planner.cpp src/local_edit_planner.h ${CAZY_GL_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
-target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network)
+target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL)
 add_test(NAME creative-render COMMAND CazyCreativeTest)
 set_tests_properties(creative-render PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 100)
+add_executable(CazyGlTest tests/gl_transition_test.cpp ${CAZY_GL_SOURCES})
+target_include_directories(CazyGlTest PRIVATE src)
+target_link_libraries(CazyGlTest PRIVATE Qt6::OpenGL)
+add_test(NAME gl-transition COMMAND CazyGlTest)
+set_tests_properties(gl-transition PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

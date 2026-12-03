@@ -423,7 +423,9 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 `transition.library` exposes 58 built-in FFmpeg styles and 12 GL Transitions ports. Tested native families include directional wipes and slides, circle and rectangle reveals, black and white fades, dissolve, pixelize, zoom-in, horizontal blur, and radial. Duration is adjustable and the adjacent clips receive audio crossfades. Easing, intensity and motion-blur controls across the whole library remain open.
 
-The GL ports include CrossWarp, Crosshatch, Cube, Doorway, Dreamy, Hexagonalize, Pinwheel, PolkaDotsCurtain, RandomSquares, Swap, Swirl and WaterDrop. They run as fixed-parameter CPU expressions in FFmpeg. General-purpose custom shaders and OpenFX hosting remain open.
+The legacy GL ports include CrossWarp, Crosshatch, Cube, Doorway, Dreamy, Hexagonalize, Pinwheel, PolkaDotsCurtain, RandomSquares, Swap, Swirl and WaterDrop. They run as fixed-parameter CPU expressions in FFmpeg.
+
+The 450 compatible upstream two-input MIT shaders are **Tested** for direct OpenGL compilation and rendering with defaults on the RTX 4080. The same registry exposes them with the `gpu.` prefix. GPU CrossWarp, Cube and Swirl also passed timeline rendering, including a sampled preview/export comparison. External textures, arbitrary custom shaders, shader parameter animation and OpenFX hosting remain open.
 
 `blur.gaussian`, `blur.horizontal`, `blur.vertical`, `distort.chroma`, `distort.lens`, `retro.rgb`, `retro.grain`, `color.cas`, `color.deband`, `color.hue`, `color.lift`, `color.contrast`, `color.saturation`, `color.vignette`, `color.vibrance`, `color.exposure`, `color.chroma_denoise`, `color.isolate_red`, `style.mosaic`, `style.negative`, `style.mirror`, `style.flip`.
 

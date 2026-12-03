@@ -39,7 +39,7 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, Probe, Render, Assemble };
+    enum class Step { Idle, Probe, GpuCapture, GpuRender, Render, Assemble };
     struct Streams { int video = -1; int audio = -1; bool still = false; };
     struct Layer {
         EditClip clip;
@@ -52,8 +52,10 @@ private:
 
     qint64 frameAt(qint64 milliseconds) const;
     void planRenderWindows();
+    void boundGpuWindows();
     void probeNext();
     void render();
+    void encodeWindow(QStringList arguments);
     void assemble();
     void publishOutput();
     void launch(Step nextStep, const QString& program, const QStringList& arguments);
@@ -80,5 +82,8 @@ private:
     bool gpuEnabled = false;
     bool gpuComposite = false;
     bool cancelled = false;
+    QString glShader;
+    qint64 glStart = 0;
+    qint64 glLength = 0;
     std::unique_ptr<QTemporaryDir> temporary;
 };

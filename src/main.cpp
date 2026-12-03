@@ -2,6 +2,7 @@
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "edit_commands.h"
+#include "gl_transition_renderer.h"
 #include "local_edit_planner.h"
 #include "motion_tracking.h"
 #include "preview_monitor.h"
@@ -1321,6 +1322,8 @@ private:
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == "--gpu-transition-worker")
+        return runGlTransitionWorker(app.arguments().mid(2));
     app.setOrganizationName("CazyAI");
     app.setApplicationName("CazyAI");
     app.setApplicationVersion(CAZY_VERSION);

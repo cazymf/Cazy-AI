@@ -57,6 +57,7 @@ jobs:
           Copy-Item THIRD_PARTY.md stage/
           New-Item -ItemType Directory -Force stage/licenses | Out-Null
           Copy-Item licenses/GL-Transitions.txt stage/licenses/
+          Copy-Item third_party/gl-transitions/LICENSE stage/licenses/GL-Transitions-Upstream.txt
           $runtimeFiles = @('Qt6Core.dll', 'Qt6Multimedia.dll', 'Qt6MultimediaWidgets.dll', 'platforms/qwindows.dll',
             'vcruntime140.dll', 'multimedia/ffmpegmediaplugin.dll', 'avcodec-61.dll', 'avformat-61.dll',
             'avutil-59.dll', 'swresample-5.dll', 'swscale-8.dll')

@@ -407,6 +407,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     cancelled = false;
     process.setWorkingDirectory(temporary->path());
     planRenderWindows();
+    boundGpuWindows();
     probeNext();
 }
 
@@ -479,8 +480,44 @@ void VideoExport::probeNext()
     render();
 }
 
+void VideoExport::boundGpuWindows()
+{
+    QList<qint64> cuts;
+    const auto frameBytes = qint64(settings.width) * settings.height * 4;
+    const auto block = qMax<qint64>(1, (256 * 1024 * 1024) / frameBytes);
+    for (const auto& layer : layers) {
+        if (!layer.clip.transitionStyle.startsWith("gpu."))
+            continue;
+        const auto first = layer.firstFrame - layer.sourceFrame
+            - qRound64(layer.clip.transitionOffsetMs * settings.fps / 1000.0);
+        const auto end = qMin(totalFrames, first + qMax<qint64>(1, frameAt(layer.clip.transitionMs)));
+        for (qint64 i = qMax<qint64>(0, first); i < end; i += block)
+            cuts.append(i);
+        if (end > 0)
+            cuts.append(end);
+    }
+    if (cuts.isEmpty())
+        return;
+    std::sort(cuts.begin(), cuts.end());
+    QList<RenderWindow> bounded;
+    for (const auto& window : windows) {
+        auto cursor = window.firstFrame;
+        const auto end = cursor + window.frames;
+        for (const auto cut : cuts) {
+            if (cut > cursor && cut < end) {
+                bounded.append({cursor, cut - cursor});
+                cursor = cut;
+            }
+        }
+        bounded.append({cursor, end - cursor});
+    }
+    windows = std::move(bounded);
+}
+
 void VideoExport::render()
 {
+    glShader.clear();
+    QString glBefore;
     const auto window = windows[renderIndex];
     const auto renderFrames = window.frames;
     QList<Layer> renderLayers;
@@ -562,6 +599,10 @@ void VideoExport::render()
             return QStringLiteral("[%1:%2]").arg(inputIndex).arg(index);
         };
         if (hasVideo) {
+            if (!glShader.isEmpty()) {
+                finish(false, tr("Place the native GPU transition on the topmost video layer during its overlap."));
+                return;
+            }
             QStringList filters;
             const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
@@ -645,6 +686,7 @@ void VideoExport::render()
             const qint64 transitionFrames = qMax<qint64>(1, qRound64(clip.transitionMs * settings.fps / 1000.0));
             const bool withTransition = !clip.transitionStyle.isEmpty()
                 && transitionFrame + transitionFrames > layer.firstFrame && transitionFrame < renderFrames;
+            const bool nativeGl = withTransition && clip.transitionStyle.startsWith("gpu.");
             QString backdrop = base;
             const auto under = label("xfunder", i);
             const auto output = withTransition ? label("xfover", i) : composed;
@@ -682,7 +724,12 @@ void VideoExport::render()
                 graph << (blended + mask + QStringLiteral("alphamerge,format=yuva420p") + withAlpha);
                 graph << (blendUnder + withAlpha + normalOverlay(QStringLiteral("x=0:y=0"), false) + output);
             }
-            if (withTransition) {
+            if (nativeGl) {
+                glShader = clip.transitionStyle.mid(4);
+                glStart = transitionFrame;
+                glLength = transitionFrames;
+                glBefore = under;
+            } else if (withTransition) {
                 const auto a = label("xfa", i);
                 const auto b = label("xfb", i);
                 const qint64 pad = qMax<qint64>(0, -transitionFrame);
@@ -700,7 +747,7 @@ void VideoExport::render()
                     .arg(style, number(transitionFrames / double(settings.fps)),
                         number(offset / double(settings.fps))).arg(pad) + composed);
             }
-            base = composed;
+            base = nativeGl ? output : composed;
         }
 
         if (hasAudio) {
@@ -746,7 +793,10 @@ void VideoExport::render()
         ++inputIndex;
     }
 
-    graph << (base + (gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null")) + "[v]");
+    if (!glShader.isEmpty())
+        graph << (glBefore + "format=rgba[glfrom]") << (base + "format=rgba[glto]");
+    else
+        graph << (base + (gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null")) + "[v]");
     graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
                                            "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
                                   .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
@@ -761,8 +811,21 @@ void VideoExport::render()
         return;
     }
 
-    args += {"-filter_complex_script", "compose.ffgraph", "-map", "[v]", "-map", "[a]", "-map_metadata", "-1",
-             "-frames:v", QString::number(renderFrames)};
+    args += {"-filter_complex_script", "compose.ffgraph"};
+    if (!glShader.isEmpty()) {
+        args += {"-map", "[glfrom]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-before.rgba",
+            "-map", "[glto]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-after.rgba",
+            "-map", "[a]", "-c:a", "pcm_s16le", "gl-audio.wav"};
+        launch(Step::GpuCapture, ffmpeg, args);
+        return;
+    }
+    args += {"-map", "[v]", "-map", "[a]"};
+    encodeWindow(std::move(args));
+}
+
+void VideoExport::encodeWindow(QStringList args)
+{
+    args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
     args += encoderSettings(encoderIndex, settings);
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
     args += {"-pix_fmt", "yuv420p", "-bf", "0", "-video_track_timescale", timescale, "-movie_timescale", timescale};
@@ -884,6 +947,23 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         }
         streamCache.insert(path, streams);
         probeNext();
+        return;
+    }
+
+    if (step == Step::GpuCapture) {
+        const auto worker = QDir(QCoreApplication::applicationDirPath()).filePath("CazyAI.exe");
+        launch(Step::GpuRender, worker, {"--gpu-transition-worker", glShader, QString::number(settings.width),
+            QString::number(settings.height), QString::number(windows[renderIndex].frames), QString::number(glStart),
+            QString::number(glLength), QString::number(settings.fps)});
+        return;
+    }
+    if (step == Step::GpuRender) {
+        QFile::remove(temporary->filePath("gl-before.rgba"));
+        QFile::remove(temporary->filePath("gl-after.rgba"));
+        encodeWindow({"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
+            "-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
+            QString("%1x%2").arg(settings.width).arg(settings.height), "-framerate", QString::number(settings.fps),
+            "-i", "gl-result.rgba", "-i", "gl-audio.wav", "-map", "0:v:0", "-map", "1:a:0"});
         return;
     }
 
