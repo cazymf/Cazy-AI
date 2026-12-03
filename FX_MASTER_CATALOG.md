@@ -287,7 +287,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Waveform visualization | Not started |
+| Waveform visualization | Tested |
 | Beat detection | Tested |
 | BPM analysis | Tested |
 | Transient detection | Tested |

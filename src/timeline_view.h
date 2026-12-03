@@ -4,10 +4,13 @@
 
 #include <QAbstractScrollArea>
 #include <QList>
+#include <QHash>
+#include <QStringList>
 #include <QTimer>
 #include <optional>
 
 class QPainter;
+template <typename T> class QFutureWatcher;
 
 class TimelineView final : public QAbstractScrollArea {
     Q_OBJECT
@@ -53,6 +56,8 @@ private:
         int lane = 0;
         bool title = false;
         QList<qint64> keyframeTimes;
+        QString waveformSource;
+        QString waveformKey;
     };
 
     struct Row {
@@ -93,6 +98,7 @@ private:
     void updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers);
     void scrollDuringDrag();
     void clearGesture();
+    void requestWaveforms();
 
     QList<Block> blocks;
     QList<Row> rows;
@@ -119,4 +125,8 @@ private:
     QPoint dragPosition;
     Qt::KeyboardModifiers dragModifiers = Qt::NoModifier;
     QTimer dragScroll;
+    QTimer waveDelay;
+    QFutureWatcher<QList<float>>* waveformJob = nullptr;
+    QHash<QString, QList<float>> waveforms;
+    QStringList waveOrder;
 };

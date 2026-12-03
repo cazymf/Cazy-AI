@@ -233,3 +233,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The preview's Edit framing mode allows direct moves and corner resizing of selected captions and footage. The overlay follows the project canvas, source aspect where known, crop and current transform. Clips without animation receive a static change. Animated clips preserve other keyframes and add or update the current one. Each gesture is undoable.
 - Windows Release and six CTest checks passed. The editor framing check sent actual mouse events to the preview, verified position and scale at a 500 ms keyframe, and exercised undo and redo.
 - Modified the Qt preview/editor and Windows test registration. Next, port Studio's timeline audio waveforms and explicit gameplay audio links.
+
+## Audio waveform checkpoint
+
+- The timeline draws source-aligned waveforms for audio clips and video clips with sound. On-demand decoding uses Studio's 2 kHz mono peak approach with up to 180 peaks. It streams samples, caches visible source ranges, and updates the timeline off the UI thread.
+- Windows Release and six CTest checks passed. The reference checked a timed silence and tone, seeking to the trim point and a media file with no audio.
+- Next, implement explicit gameplay-audio detach/relink, including legacy project link import, round-trip persistence and shared audio routing.

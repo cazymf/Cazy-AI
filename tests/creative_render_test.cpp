@@ -1,4 +1,5 @@
 #include "creative_tools.h"
+#include "audio_waveform.h"
 #include "edit_project.h"
 #include "local_edit_planner.h"
 #include "preview_monitor.h"
@@ -549,6 +550,16 @@ int main(int argc, char** argv)
     const auto filtered = averageLevel(path("tone-lowpass.mp4"));
     if (unfiltered <= 0 || filtered < 0 || filtered > unfiltered * .45)
         return 54;
+    const auto waveFixture = path("waveform-tone.wav");
+    if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=250:sample_rate=48000:duration=0.5", "-af", "adelay=500:all=1",
+        "-c:a", "pcm_s16le", waveFixture}) != 0)
+        return 55;
+    const auto waveform = readAudioWaveform(waveFixture, 0, 1000);
+    const auto trimmedWaveform = readAudioWaveform(waveFixture, 500, 1000);
+    if (waveform.size() != 180 || waveform[20] > .001 || waveform[150] < .08
+        || trimmedWaveform.size() != 180 || trimmedWaveform[20] < .08 || !readAudioWaveform(base.path, 0, 1000).isEmpty())
+        return 55;
     EditProject correction;
     correction.clips = {base};
     for (const auto& tool : creativeTools()) {

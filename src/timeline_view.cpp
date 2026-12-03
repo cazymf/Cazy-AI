@@ -1,14 +1,18 @@
 #include "timeline_view.h"
+#include "audio_waveform.h"
 #include "edit_project.h"
+#include "storage_paths.h"
 
 #include <QApplication>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
 #include <QScrollBar>
 #include <QWheelEvent>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <array>
@@ -79,6 +83,9 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
         "QScrollBar::add-page,QScrollBar::sub-page { background:none; }");
     dragScroll.setInterval(24);
     connect(&dragScroll, &QTimer::timeout, this, &TimelineView::scrollDuringDrag);
+    waveDelay.setSingleShot(true);
+    waveDelay.setInterval(120);
+    connect(&waveDelay, &QTimer::timeout, this, &TimelineView::requestWaveforms);
     rebuildRows();
 }
 
@@ -95,7 +102,11 @@ void TimelineView::setClips(const QList<EditClip>& clips)
         const auto end = clip.timelineEndMs();
         Block block{clip.isTitle() ? clip.title.simplified() : QFileInfo(clip.path).fileName(),
                     clip.timelineStartMs, end, clip.startMs, clip.endMs, clip.sourceDurationMs,
-                    clip.speed, clip.track, 0, clip.isTitle(), {}};
+                    clip.speed, clip.track, 0, clip.isTitle(), {}, {}, {}};
+        if (!clip.isTitle() && clip.volume > 0) {
+            block.waveformSource = clip.path;
+            block.waveformKey = clip.path + QChar(0) + QString::number(clip.startMs) + ':' + QString::number(clip.endMs);
+        }
         block.keyframeTimes.reserve(clip.keyframes.size());
         for (const auto& keyframe : clip.keyframes)
             block.keyframeTimes.append(clip.timelineStartMs + keyframe.timeMs);
@@ -357,7 +368,20 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
     painter.setPen(ghost ? QPen(border, 1, Qt::DashLine) : QPen(border));
     painter.setBrush(color);
     painter.drawRoundedRect(rect, 4, 4);
-    const auto label = rect.intersected(painter.clipBoundingRect()).adjusted(9, 0, -9, 0);
+    const auto wave = waveforms.constFind(block.waveformKey);
+    const bool showWave = !ghost && wave != waveforms.cend() && !wave->isEmpty() && rect.width() >= 18;
+    auto label = rect.intersected(painter.clipBoundingRect()).adjusted(9, 0, -9, 0);
+    if (showWave) {
+        label.setBottom(qMin(label.bottom(), rect.top() + 20));
+        const auto space = (rect.width() - 10) / wave->size();
+        const auto middle = rect.bottom() - 8;
+        painter.setPen(QColor(audio ? "#9ddcbe" : "#97b8e2"));
+        for (qsizetype i = 0; i < wave->size(); ++i) {
+            const auto x = rect.left() + 5 + (i + .5) * space;
+            const auto height = qBound(0.65, wave->at(i) * 18.0, 6.0);
+            painter.drawLine(QPointF(x, middle - height), QPointF(x, middle + height));
+        }
+    }
     if (label.width() > 13) {
         painter.setPen(QColor("#f0effa"));
         painter.drawText(label, Qt::AlignVCenter,
@@ -417,6 +441,7 @@ void TimelineView::paintEvent(QPaintEvent*)
     const auto step = rulerStep(scale());
     const auto leftTime = timeAt(gutterWidth);
     const auto rightTime = timeAt(width);
+    bool needsWaveform = false;
     const auto firstTick = leftTime - leftTime % step;
     for (qint64 time = firstTick; time <= rightTime; time += step) {
         const int x = qRound(positionAt(time));
@@ -449,6 +474,7 @@ void TimelineView::paintEvent(QPaintEvent*)
             const auto rect = bounds(row, block);
             if (rect.bottom() < rulerHeight || rect.top() >= height)
                 continue;
+            needsWaveform |= rect.width() >= 18 && !block.waveformKey.isEmpty() && !waveforms.contains(block.waveformKey);
             if (change && index == pressedClip)
                 painter.setOpacity(0.38);
             drawBlock(painter, block, rect, index == selected, false);
@@ -509,6 +535,42 @@ void TimelineView::paintEvent(QPaintEvent*)
     if (hasFocus()) {
         painter.setPen(QColor("#9784d0"));
         painter.drawRect(viewport()->rect().adjusted(0, 0, -1, -1));
+    }
+    if (needsWaveform && !waveformJob && !waveDelay.isActive())
+        waveDelay.start();
+}
+
+void TimelineView::requestWaveforms()
+{
+    if (waveformJob || !isVisible())
+        return;
+    const auto visible = viewport()->rect().adjusted(gutterWidth, rulerHeight, 0, 0);
+    constexpr qsizetype maxVisibleWaveforms = 128;
+    qsizetype visibleCount = 0;
+    for (const auto& row : rows) {
+        for (const int index : row.clips) {
+            const auto& block = blocks[index];
+            const auto clipRect = bounds(row, block);
+            if (block.waveformKey.isEmpty() || clipRect.width() < 18 || !clipRect.intersects(visible))
+                continue;
+            if (++visibleCount > maxVisibleWaveforms)
+                return;
+            if (waveforms.contains(block.waveformKey))
+                continue;
+            const auto source = resolveCazyAsset(block.waveformSource, cazyStorageConfig());
+            waveformJob = new QFutureWatcher<QList<float>>(this);
+            connect(waveformJob, &QFutureWatcher<QList<float>>::finished, this, [this, key = block.waveformKey] {
+                if (waveOrder.size() >= 256)
+                    waveforms.remove(waveOrder.takeFirst());
+                waveOrder.append(key);
+                waveforms.insert(key, waveformJob->result());
+                waveformJob->deleteLater();
+                waveformJob = nullptr;
+                viewport()->update();
+            });
+            waveformJob->setFuture(QtConcurrent::run(readAudioWaveform, source, block.in, block.out));
+            return;
+        }
     }
 }
 
