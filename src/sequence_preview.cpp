@@ -2,12 +2,44 @@
 
 #include <QDir>
 #include <QFile>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace {
 constexpr qint64 firstPlaybackMs = 4000;
 constexpr qint64 maximumPrefetchMs = 12'000;
 constexpr qint64 scrubPlaybackMs = 250;
+}
+
+ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps)
+{
+    if (dimensions.isEmpty())
+        return canvas;
+    constexpr std::array formats{QSize(1280, 720), QSize(1920, 1080), QSize(2560, 1440), QSize(3840, 2160),
+        QSize(1080, 1920), QSize(1440, 2560), QSize(2160, 3840)};
+    const bool portrait = dimensions.height() > dimensions.width();
+    const auto area = double(dimensions.width()) * dimensions.height();
+    double nearest = std::numeric_limits<double>::infinity();
+    // The supported formats all use the same ratio within either orientation.
+    for (const auto& format : formats) {
+        if ((format.height() > format.width()) != portrait)
+            continue;
+        const auto distance = std::abs(std::log(double(format.width()) * format.height() / area));
+        if (distance < nearest) {
+            nearest = distance;
+            canvas.width = format.width();
+            canvas.height = format.height();
+        }
+    }
+    if (!std::isfinite(fps) || fps <= 0)
+        fps = 60;
+    canvas.fps = 24;
+    for (const int rate : {30, 60, 120, 240})
+        if (std::abs(rate - fps) < std::abs(canvas.fps - fps))
+            canvas.fps = rate;
+    return canvas;
 }
 
 SequencePreview::SequencePreview(const QString& directory, QObject* parent)
@@ -27,7 +59,7 @@ bool SequencePreview::Range::contains(const Request& request) const
 
 void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, double volume,
     qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes, const ProjectCanvas& canvas,
-    const QHash<int, TrackAudioEffect>& trackAudioEffects)
+    const QHash<int, TrackAudioEffect>& trackAudioEffects, const PreviewSettings& previewSettings)
 {
     if ((latestRevision && revision < *latestRevision) || position < 0 || position >= duration)
         return;
@@ -44,7 +76,7 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     }
 
     prefetchDelay.stop();
-    waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, volume, position, duration, play, revision};
+    waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, volume, position, duration, play, revision};
     drive();
 }
 
@@ -105,16 +137,19 @@ void SequencePreview::drive()
 void SequencePreview::start(const Request& request, const Range& range, bool prefetch)
 {
     ExportSettings settings;
-    if (request.canvas.width >= request.canvas.height) {
-        settings.width = 854;
-        settings.height = 2 * qRound(427.0 * request.canvas.height / request.canvas.width);
-    } else {
-        settings.height = 854;
-        settings.width = 2 * qRound(427.0 * request.canvas.width / request.canvas.height);
+    settings.width = request.canvas.width;
+    settings.height = request.canvas.height;
+    const auto longEdge = qMax(settings.width, settings.height);
+    const auto limit = request.previewSettings.longEdge;
+    if (limit > 0 && limit < longEdge) {
+        const auto halfScale = limit / (2.0 * longEdge);
+        settings.width = 2 * qRound(settings.width * halfScale);
+        settings.height = 2 * qRound(settings.height * halfScale);
     }
     settings.width = qMax(16, settings.width);
     settings.height = qMax(16, settings.height);
-    settings.fps = qMin(request.canvas.fps, 30);
+    settings.fps = request.previewSettings.maxFps > 0
+        ? qMin(request.canvas.fps, request.previewSettings.maxFps) : request.canvas.fps;
     settings.canvas = request.canvas;
     settings.trackAudioEffects = request.trackAudioEffects;
     settings.quality = 25;

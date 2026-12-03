@@ -107,8 +107,7 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
     if (input.isEmpty())
         return 21;
     const auto sourceVideo = input.at(0).toObject();
-    if (sourceVideo.value("width").toInt() != 2560 || sourceVideo.value("height").toInt() != 1440
-        || sourceVideo.value("avg_frame_rate").toString() != "60/1")
+    if (sourceVideo.value("width").toInt() != 2560 || sourceVideo.value("height").toInt() != 1440)
         return 21;
 
     PreviewMonitor monitor;
@@ -158,6 +157,10 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
         [](const QString& reason) { std::fprintf(stderr, "%s\n", qPrintable(reason)); });
     if (!plays(monitor, {480, 854}, [&] { preview.request(reopened.clips, duration, 1, 0, true, 1, {}, reopened.canvas); }))
         return 25;
+    if (!plays(monitor, {720, 1280}, [&] {
+            preview.request(reopened.clips, duration, 1, 0, true, 2, {}, reopened.canvas, {}, {1280, 60});
+        }))
+        return 25;
     preview.cancel();
 
     ExportSettings settings;
@@ -188,8 +191,8 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
         return 28;
     const auto difference = error(frame(full, output.filePath("export sample.png"), "1.700"),
         frame(subset, output.filePath("preview sample.png")));
-    std::printf("2560x1440 60 fps source and edited timeline played; 1080x1920 60 fps H.264/AAC export via %s\n",
-        qPrintable(encoder));
+    std::printf("2560x1440 source at %s fps and both portrait previews played; 1080x1920 60 fps H.264/AAC export via %s\n",
+        qPrintable(sourceVideo.value("avg_frame_rate").toString()), qPrintable(encoder));
     std::printf("Portrait preview range/export pixel mean difference: %.3f\n", difference);
     return difference < 6.0 ? 0 : 29;
 }
@@ -197,6 +200,11 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
 
 int main(int argc, char** argv)
 {
+    const ProjectCanvas initial{1920, 1080, 30, CanvasMode::Blurred, 37, 62};
+    if (matchCanvasToSource(initial, {1080, 1920}, 59.94) != ProjectCanvas{1080, 1920, 60, CanvasMode::Blurred, 37, 62}
+        || matchCanvasToSource(initial, {2560, 1440}, 119.88) != ProjectCanvas{2560, 1440, 120, CanvasMode::Blurred, 37, 62}
+        || matchCanvasToSource(initial, {1918, 816}, 0) != ProjectCanvas{1920, 1080, 60, CanvasMode::Blurred, 37, 62})
+        return 1;
     QApplication app(argc, argv);
     if (!VideoExport::isAvailable())
         return 77;

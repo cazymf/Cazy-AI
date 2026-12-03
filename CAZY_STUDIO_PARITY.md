@@ -16,7 +16,7 @@ Reference is Cazy Studio v0.4.29, commit 86fef0e5b16dceaaeb82cdd15da2962006fd63d
 | Quality Lab last-used recipe, custom scratch, recent output and open exported file | Partial | Add explicit controls or equivalent workspace behavior. Current scratch is routed by the storage manager |
 | Source playback, import media library, standard project operations, seeking, playback and preview audio | Existing Cazy AI | Verify direct Studio project imports and preview performance options |
 | Video and audio tracks, drag placement, trim, cut, split, delete, ripple, layers, undo and redo | Existing Cazy AI with its own multitrack engine | Add Studio duplicate and linked/detached game audio workflows and compare dedicated track controls |
-| Source matching, timeline zoom, preview quality and FPS selection, direct timeline audio waveforms | Partial | Port Studio source-match policy, advanced preview controls and waveform rendering |
+| Source matching, timeline zoom, preview quality and FPS selection, direct timeline audio waveforms | Partial | Match canvas to source and preview quality/FPS controls are available. Timeline audio waveforms and Studio monitor-scale Auto behavior remain open |
 | Speed, gain, pan, basic fades, track and master mix | Existing Cazy AI with per-clip and track controls | Studio Bass Boost, Voice Clarity, Low-pass and Compressor are available per track in shared preview and export. Natural slow motion, music segments, offsets and additional audio routing remain open |
 | Photo and video canvas, portrait templates, fit/fill, blurred source background, brightness and foreground frame handles | Partial | Native project canvas, portrait preview, fit/fill and blurred background are tested. Direct foreground frame handles and automatic source matching remain open |
 | Text/caption entry, clipboard and multiline text, direct select, drag and corner resize, visual monitor placements | Partial | Basic movable, scalable Cazy AI title clips exist. Add direct canvas editing and carry Studio text defaults |
@@ -46,4 +46,10 @@ The standalone Qt Quality Lab and the released Studio engine processed the same 
 | TikTok Master | 1080 × 1920 / 60 fps | 90 | 1,865,545 | 0.90 / 1.25 s |
 | Native Fluid Motion with scene guard | 1080 × 1920 / 60 fps | 90 | 1,871,971 | 2.37 / 2.89 s |
 
-The actual Qt editor also rendered and delivered a separate 1080 × 1920, 60 fps H.264/AAC sample to the archive drive. NVIDIA encoder use was confirmed from output metadata. Peak GPU utilization was outside this measurement. The compatibility binary is reused locally because the app's bundled LGPL build omits the original Studio brightness/contrast filter and x264 encoder. Neither models nor test footage are stored in Git.
+The actual Qt editor also rendered and delivered a separate 1080 × 1920, 60 fps H.264/AAC sample to the archive drive. NVIDIA encoder use was confirmed from output metadata. The short runs did not sample GPU load. The compatibility binary is reused locally because the app's bundled LGPL build omits the original Studio brightness/contrast filter and x264 encoder. Neither models nor test footage are stored in Git.
+
+## Sustained TikTok Master and editor comparison
+
+A separate 20-second TikTok Master run, starting at 18 seconds in the same gameplay file, produced 1,200 matching decoded frames at 1080 × 1920 and 60 fps. Both files were 86,652,476 bytes. Studio completed in 4.65 seconds and the Cazy AI worker in 4.94 seconds. System-wide NVIDIA sampling every 200 ms recorded peak GPU and encoder utilization of 12% and 46% during Studio, and 11% and 48% during Cazy AI. These are short wall-clock and system-wide GPU samples for this footage and recipe.
+
+The editor separately played the original 2560 × 1440, 120 fps source, cached a 480 × 854 proxy at 30 fps and a 720 × 1280 proxy at 60 fps, saved and reopened the test project, and exported a portrait 1080 × 1920, 60 fps H.264/AAC sequence. It used GPU CrossWarp, a saturation keyframe, blurred framing and NVENC. The sampled export and preview render had a 0.315 mean channel difference on a 0–255 scale.

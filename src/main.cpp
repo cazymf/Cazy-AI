@@ -49,6 +49,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QProcess>
 #include <QEventLoop>
 #include <QKeyEvent>
 #include <QPushButton>
@@ -78,6 +79,40 @@ bool isStillImage(const QString& path)
 {
     static const QStringList formats{"jpg", "jpeg", "png", "bmp", "webp"};
     return formats.contains(QFileInfo(path).suffix().toLower());
+}
+
+struct SourceFormat {
+    QString path;
+    QSize size;
+    double fps = 0;
+};
+
+SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageConfig& storage)
+{
+    const auto probe = VideoExport::ffprobeExecutable();
+    for (const auto& path : candidates) {
+        const auto media = resolveCazyAsset(path, storage);
+        if (isStillImage(media) || !QFileInfo(media).isFile())
+            continue;
+        QProcess process;
+        process.start(probe, {"-v", "error", "-select_streams", "V:0", "-show_entries",
+            "stream=width,height,avg_frame_rate", "-of", "json", media});
+        if (!process.waitForFinished(2500)) {
+            process.kill();
+            process.waitForFinished(1000);
+            continue;
+        }
+        const auto streams = QJsonDocument::fromJson(process.readAllStandardOutput()).object().value("streams").toArray();
+        if (process.exitCode() != 0 || streams.isEmpty())
+            continue;
+        const auto stream = streams.first().toObject();
+        const QSize size(stream.value("width").toInt(), stream.value("height").toInt());
+        const auto rate = stream.value("avg_frame_rate").toString().split('/');
+        const auto denominator = rate.value(1).toDouble();
+        if (!size.isEmpty())
+            return {path, size, denominator > 0 ? rate.value(0).toDouble() / denominator : 0};
+    }
+    return {};
 }
 
 class Change final : public QUndoCommand {
@@ -131,6 +166,8 @@ public:
             QSettings settings;
             restoreGeometry(settings.value("window/geometry").toByteArray());
             restoreState(settings.value("window/state").toByteArray());
+            previewSettings.longEdge = settings.value("preview/longEdge", previewSettings.longEdge).toInt();
+            previewSettings.maxFps = settings.value("preview/maxFps", previewSettings.maxFps).toInt();
         }
         directorDock->show();
         directorDock->raise();
@@ -655,9 +692,11 @@ private:
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
+        player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
         auto* workspaces = menuBar()->addMenu("&Workspace");
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
+        workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
         workspaces->addAction("Quality Lab…", this, [this] {
             if (!qualityLab)
                 qualityLab = new QualityLab(this);
@@ -1116,7 +1155,7 @@ private:
                     return;
                 proxyStart = start;
                 proxyDuration = duration;
-                previewTitle->setText("Timeline preview · 480p");
+                previewTitle->setText("Timeline preview");
                 monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
                 updateControls();
             });
@@ -1650,7 +1689,8 @@ private:
     void requestPreview(bool playing)
     {
         if (!sourceMode && playhead < project.durationMs())
-            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing, revision, project.trackVolumes, project.canvas, project.trackAudioEffects);
+            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing,
+                revision, project.trackVolumes, project.canvas, project.trackAudioEffects, previewSettings);
     }
 
     qint64 displayDuration() const
@@ -1690,6 +1730,86 @@ private:
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning());
         updateTime();
+    }
+
+    void matchCanvas()
+    {
+        if (matchingCanvas)
+            return;
+        QStringList candidates;
+        if (hasSelection() && project.clips[selected].track >= 0)
+            candidates.append(project.clips[selected].path);
+        for (const auto& clip : project.clips)
+            if (clip.track >= 0)
+                candidates.append(clip.path);
+        candidates.append(project.media);
+        candidates.removeAll(QString{});
+        candidates.removeDuplicates();
+        matchingCanvas = true;
+        statusBar()->showMessage("Reading the source video format…");
+        const auto requestedRevision = revision;
+        auto* watcher = new QFutureWatcher<SourceFormat>(this);
+        connect(watcher, &QFutureWatcher<SourceFormat>::finished, this, [this, watcher, requestedRevision] {
+            matchingCanvas = false;
+            const auto source = watcher->result();
+            watcher->deleteLater();
+            if (revision != requestedRevision) {
+                statusBar()->showMessage("The project changed while reading the source format.", 5000);
+                return;
+            }
+            if (source.size.isEmpty()) {
+                statusBar()->showMessage("Import a video to match its canvas format.", 5000);
+                return;
+            }
+            auto next = project;
+            const auto format = matchCanvasToSource(next.canvas, source.size, source.fps);
+            next.canvas = format;
+            commit("Match source canvas", std::move(next), selected);
+            statusBar()->showMessage(QString("Canvas matched to %1 × %2 at %3 fps (%4).")
+                .arg(format.width).arg(format.height).arg(format.fps).arg(QFileInfo(source.path).fileName()), 7000);
+        });
+        watcher->setFuture(QtConcurrent::run(readSourceFormat, candidates, cazyStorageConfig()));
+    }
+
+    void configurePreview()
+    {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Timeline preview");
+        auto* form = new QFormLayout(&dialog);
+        auto* quality = new QComboBox(&dialog);
+        quality->addItem("480p proxy", 854);
+        quality->addItem("720p", 1280);
+        quality->addItem("1080p", 1920);
+        quality->addItem("1440p", 2560);
+        quality->addItem("Project canvas", 0);
+        quality->setCurrentIndex(qMax(0, quality->findData(previewSettings.longEdge)));
+        auto* rate = new QComboBox(&dialog);
+        for (const int fps : {24, 30, 60, 120, 240})
+            rate->addItem(QString("Up to %1 fps").arg(fps), fps);
+        rate->addItem("Project frame rate", 0);
+        rate->setCurrentIndex(qMax(0, rate->findData(previewSettings.maxFps)));
+        form->addRow("Preview quality", quality);
+        form->addRow("Preview frame rate", rate);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        const PreviewSettings next{quality->currentData().toInt(), rate->currentData().toInt()};
+        if (next == previewSettings)
+            return;
+        previewSettings = next;
+        if (persistent) {
+            QSettings settings;
+            settings.setValue("preview/longEdge", next.longEdge);
+            settings.setValue("preview/maxFps", next.maxFps);
+        }
+        ++revision;
+        if (!sourceMode) {
+            stopPlayback();
+            requestPreview(false);
+        }
     }
 
     void configureCanvas()
@@ -1996,6 +2116,8 @@ private:
     QStringList directorLastAttachments;
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     CopilotContext copilotContext;
+    PreviewSettings previewSettings;
+    bool matchingCanvas = false;
     bool persistent;
     bool sourceMode = false;
     bool playback = false;

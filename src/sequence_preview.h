@@ -3,9 +3,18 @@
 #include "video_export.h"
 
 #include <QElapsedTimer>
+#include <QSize>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <optional>
+
+struct PreviewSettings {
+    int longEdge = 854;
+    int maxFps = 30;
+    bool operator==(const PreviewSettings&) const = default;
+};
+
+ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps);
 
 class SequencePreview final : public QObject {
     Q_OBJECT
@@ -14,7 +23,7 @@ public:
     explicit SequencePreview(const QString& cacheDirectory, QObject* parent = nullptr);
     void request(const QList<EditClip>& clips, qint64 duration, double volume,
         qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {}, const ProjectCanvas& canvas = {},
-        const QHash<int, TrackAudioEffect>& trackAudioEffects = {});
+        const QHash<int, TrackAudioEffect>& trackAudioEffects = {}, const PreviewSettings& previewSettings = {});
     void cancel();
 
 signals:
@@ -28,6 +37,7 @@ private:
         QHash<int, double> trackVolumes;
         ProjectCanvas canvas;
         QHash<int, TrackAudioEffect> trackAudioEffects;
+        PreviewSettings previewSettings;
         double volume;
         qint64 position;
         qint64 duration;

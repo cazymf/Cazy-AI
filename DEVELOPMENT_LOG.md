@@ -187,3 +187,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The native audio mixer now applies Studio v0.4.29's Bass Boost, Voice Clarity, Low-pass and Compressor recipes per track. The setting is undoable, saved with the project, imported for Studio's game, detached game and music tracks, and passed to the shared preview/export render graph.
 - Windows Release and all five CTest checks passed. The renderer test compared the processed track against its unfiltered reference using a 6500 Hz tone and confirmed attenuation. Modified files cover the edit project, Studio import, audio mixer, preview, export and render test.
 - Next, migrate studio editor templates and preserve per-clip canvas framing, then continue with Studio visual FX recipes and direct canvas controls.
+
+## Source matching and timeline preview checkpoint
+
+- Workspace → Match canvas to source uses Studio's supported-format and frame-rate selection policy. It examines the selected video first and then timeline and library fallbacks. Only the canvas dimensions and rate are changed, in one undo step.
+- Playback → Preview quality and frame rate sets portrait-aware proxies from 480p through the project canvas and a frame-rate limit through 240 fps. The preference is independent of export settings and is saved in the edition's workspace preferences.
+- Windows Release and five CTest checks passed. The real supplied 1440p/120 gameplay played at source and in both portrait proxies, and produced a verified 1080 × 1920 60 fps timeline export. The longer TikTok Master Quality Lab run independently matched 1,200 frame hashes and file size. See the [parity inventory](CAZY_STUDIO_PARITY.md) for timing and GPU measurements.
+- Modified preview settings, source matching, the shared sequence preview, the gameplay fixture and the Quality Lab comparison harness. Next, map the Studio editor template library and the project-only Visual FX and vector motion settings. Continue with timeline waveforms, direct text/frame handles and native audio relinking. A new experimental installer still awaits manual feature parity.
