@@ -5,6 +5,7 @@
 #include "gl_transition_renderer.h"
 #include "local_edit_planner.h"
 #include "motion_tracking.h"
+#include "model_inventory.h"
 #include "preview_monitor.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
@@ -340,6 +341,7 @@ private:
         row("Secondary archive", secondary);
         form->addRow("Primary free-space reserve", reserve);
         form->addRow(status);
+        form->addRow(createCazyModelInventory(&dialog));
         auto* timer = new QTimer(&dialog);
         connect(timer, &QTimer::timeout, &dialog, update);
         connect(primary, &QLineEdit::textChanged, &dialog, update);

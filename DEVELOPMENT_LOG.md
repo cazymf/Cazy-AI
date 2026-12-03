@@ -71,3 +71,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Added configurable storage roots and reserve, primary scratch with atomic secondary delivery, a Storage and Resources dialog, and explicit verified background staging. See [STORAGE_ARCHITECTURE.md](STORAGE_ARCHITECTURE.md).
 - Application payloads were smoke-tested on the primary drive. Installer registration still points at the earlier installation after an automatic approval rejection. Production updater cutover and full model/cache management are open.
 - Resume by verifying this branch from the NVMe checkout, then continue the OpenFX frame adapter and shader parameter work. Implement automatic cache placement and eviction as separate tested milestones.
+
+## Local model inventory checkpoint
+
+- Storage and Resources now discovers installed and loaded models across the same trusted loopback Ollama ports as the local planner. Search and refresh show each local service, model size, loaded state and reported VRAM without loading or downloading weights. Updated the inventory widget, shared request settings and editor wiring.
+- Windows build and four app tests passed. A separate Qt integration check exercised the inventory against the active NVMe Ollama service and verified search across a refresh. The relocated OpenFX reference target rebuilt from existing source and passed its reference render.
+- Provider discovery beyond Ollama, offline library indexing, model transfer, downloads and scheduling remain open. Next, pass real RGBA frames to the isolated OpenFX worker and verify the output before wiring preview and export.

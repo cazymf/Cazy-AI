@@ -20,6 +20,7 @@ qt_add_executable(CazyAI WIN32
   src/preview_monitor.cpp src/preview_monitor.h
   src/sequence_preview.cpp src/sequence_preview.h
   src/storage_paths.cpp src/storage_assets.cpp
+  src/model_inventory.cpp src/model_inventory.h src/ollama_request.h
   src/timeline_view.cpp src/timeline_view.h
   src/video_export.cpp src/video_export.h
   src/updater.cpp src/updater.h

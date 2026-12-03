@@ -1,22 +1,11 @@
 #include "local_edit_planner.h"
 #include "creative_tools.h"
 #include "edit_project.h"
+#include "ollama_request.h"
 
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QNetworkReply>
-#include <QNetworkRequest>
-
-namespace {
-QNetworkRequest localRequest(int port, const QString& route, int timeout)
-{
-    QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/api/%2").arg(port).arg(route)));
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setTransferTimeout(timeout);
-    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    return request;
-}
-}
 
 LocalEditPlanner::LocalEditPlanner(QObject* parent) : QObject(parent)
 {
@@ -44,7 +33,7 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         emit failed("This timeline exceeds the current local planning context limit.");
         return;
     }
-    discover({11436, 11435, 11434}, serialized, instruction);
+    discover(cazyOllamaPorts(), serialized, instruction);
 }
 
 void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& context, const QString& instruction)
@@ -54,7 +43,7 @@ void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& conte
         return;
     }
     const int port = ports.first();
-    auto* reply = network.get(localRequest(port, "tags", 2500));
+    auto* reply = network.get(cazyOllamaRequest(port, "tags", 2500));
     connect(reply, &QNetworkReply::finished, this, [this, reply, ports, port, context, instruction] {
         const auto available = QJsonDocument::fromJson(reply->readAll()).object().value("models").toArray();
         const auto ok = reply->error() == QNetworkReply::NoError;
@@ -110,7 +99,7 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
         {"options", QJsonObject{{"temperature", 0}, {"num_predict", 1500}, {"num_ctx", 8192}}},
         {"messages", QJsonArray{QJsonObject{{"role", "system"}, {"content", system}},
             QJsonObject{{"role", "user"}, {"content", instruction}}}}};
-    auto* reply = network.post(localRequest(port, "chat", 90000), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    auto* reply = network.post(cazyOllamaRequest(port, "chat", 90000), QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, model] {
         const auto response = QJsonDocument::fromJson(reply->readAll()).object();
         const auto ok = reply->error() == QNetworkReply::NoError;
