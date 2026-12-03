@@ -4,7 +4,7 @@ Updated December 3, 2026.
 
 ## Current checkpoint
 
-Development continues on `development`. Stable v0.3.0 was published from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4`. A v0.2.0-protocol updater check discovered, downloaded, and verified the release. The tested v0.3.1 patch is merged as `73dc8435072cc0eb29932d0a6a43467fd54b91cb`; its release workflow is running. [v0.3.0 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0) [v0.3.1 release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47126848297)
+Development continues on `development`. The latest stable updater release is v0.3.1, published from merge commit `73dc8435072cc0eb29932d0a6a43467fd54b91cb`. The v0.3.0 release from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4` remains intact. [v0.3.1 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.1) [v0.3.0 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0)
 
 ## Completed
 
@@ -33,6 +33,7 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 - Isolated installer tests passed for fresh install, verification failure, damaged-tool repair, and upgrade into the existing directory with a clean environment.
 - v0.3.0 passed the GitHub release workflow. Local v0.3.1 MSVC Release compilation and both CTest checks, startup and relocated storage, passed.
 - The first development checkpoint and the v0.3.1 pull request both passed Windows CI. Both runs skipped the stable publishing job. [Development build](https://github.com/cazymf/Cazy-AI/actions/runs/47125956036) [Pull-request build](https://github.com/cazymf/Cazy-AI/actions/runs/47126251121)
+- The v0.3.1 release workflow passed both the build and publishing jobs. The updater downloaded and verified the public v0.3.1 asset in a cache on the secondary drive. The v0.3.0 release asset retained its original SHA-256. [Passing v0.3.1 release workflow](https://github.com/cazymf/Cazy-AI/actions/runs/47126848297)
 
 ## Known limitations
 
@@ -44,5 +45,8 @@ Development continues on `development`. Stable v0.3.0 was published from commit 
 
 ## Current tasks and exact next steps
 
-1. Monitor the v0.3.1 main workflow. Confirm that it publishes v0.3.1, preserves v0.3.0, and that the updater can download and verify the new asset to a cache on the install drive.
-2. Record the release outcome on `development`. Before the next editor milestone, fetch both branches, check the worktree against the latest checkpoint, and read [ROADMAP.md](ROADMAP.md).
+There is no unfinished release work at this checkpoint.
+
+1. Fetch `development` and `main`, inspect the worktree, and resume on `development`. Read [ROADMAP.md](ROADMAP.md) before starting the next editor milestone.
+2. Start the linked audio and video edit milestone by reviewing clip persistence in `src/edit_clip.h` and `src/edit_project.cpp`, and move, trim, and split behavior in `src/main.cpp` and `src/edit_commands.cpp`. Define a link representation that keeps older clips unlinked by default.
+3. Verify that moving and trimming a linked pair preserves its audio and video timing through undo, save, reopen, preview, and export. Add the results here and push that milestone checkpoint.
