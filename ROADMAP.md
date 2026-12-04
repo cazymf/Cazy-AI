@@ -89,3 +89,7 @@ Video FX, transitions, title styles, generators and profiles now have searchable
 
 See VEGAS_MANUAL_PARITY.md for the current implementation status. Prioritize bounded-startup continuous playback, timeline interaction regressions, track controls and linked source events. Advance graph editing, audio automation and workspace improvements after these core paths are verified.
 - Measure live multitrack decoder timing across more codecs, devices and cut densities. Expand verified effect coverage, make expensive range caches reusable, and validate end-to-end synchronization before closing the playback milestone.
+
+## Stable v0.3.2 checkpoint
+
+Direct playback for supported multitrack edits and selected-clip time-range export are included. Remaining playback work includes sample-accurate mixing, frame-perfect timing, and fast handoffs between live and rendered ranges. Titles, velocity curves, transitions and most effects use rendered previews. See VEGAS_MANUAL_PARITY.md for the remaining manual editing work.

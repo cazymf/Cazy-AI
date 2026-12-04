@@ -1,4 +1,4 @@
-# Cazy AI v0.3.1
+# Cazy AI v0.3.2
 
 Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
 
@@ -6,7 +6,7 @@ Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
 
 For a first installation, run `CazyAI-Setup.exe` from [GitHub Releases](https://github.com/cazymf/Cazy-AI/releases). Setup is per user and defaults to `%LOCALAPPDATA%\Programs\Cazy AI`. Upgrades reuse the registered installation folder, including a folder on another drive.
 
-From an existing installation, choose **Help → Check for updates**. Cazy AI checks the release installer size and SHA-256 before launching it. Setup reuses matching media tools after verifying their files. If you need the tools for the first time, or the required version changes, Setup downloads and verifies an official upstream FFmpeg Builds archive during the same update. [Third-party notices](THIRD_PARTY.md)
+From an existing installation, choose **Help → Check for updates**. Cazy AI checks the release installer size and SHA-256 before launching it. The v0.3.2 installer includes the required media tools for offline installation. Existing installations retain their registered folder and user data. [Third-party notices](THIRD_PARTY.md)
 
 ## Make an edit
 
@@ -19,11 +19,11 @@ Use **Ctrl+mouse wheel** to zoom and **F** to fit. The project loader opens v0.1
 
 ## Preview and export
 
-Timeline preview renders adaptive 480p sections with the same composition pipeline used for export and prepares the next section during playback. Playback can pause if a new section needs more time to render. Source playback is available directly from the media library.
+Supported multitrack edits play directly from their source files. This includes separate music, trimmed and reordered clips, layering, animated transforms, opacity, mirror and flip. Titles, velocity curves, transitions and most effects require rendered previews. Frame-perfect playback and sample-accurate mixing remain open.
 
-**Export MP4** saves H.264 video with AAC audio at 720p through 4K, with selectable frame rate up to 60 fps and quality presets. Automatic mode uses NVIDIA CUDA compositing for supported layers and NVENC for encoding where available, with a software path for unsupported operations or hardware. Source codec support depends on the media file.
+**Export MP4** supports the whole timeline, a marked range or the selected clips’ time span. Automatic encoding uses NVIDIA hardware where supported and provides a software fallback. Quality Lab is available as a standalone workspace. AI Director is available with compatible local models and runtimes.
 
-AI control and the AI Director are deferred until the editing tools are ready.
+See the [changelog](CHANGELOG.md), [roadmap](ROADMAP.md) and [manual editing checklist](VEGAS_MANUAL_PARITY.md).
 
 ## Build for Windows
 

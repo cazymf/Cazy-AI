@@ -36,17 +36,22 @@ SetupLogging=yes
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: checkedonce
 [Files]
+#ifdef BundleMedia
+Source: "..\stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "..\stage\*"; DestDir: "{app}"; Excludes: "\tools\ffmpeg\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{tmp}\upstream-media\{#FFmpegPackage}\bin\*.dll"; DestDir: "{app}\tools\ffmpeg"; Flags: external ignoreversion; Check: InstallPreparedMedia
 Source: "{tmp}\upstream-media\{#FFmpegPackage}\bin\ffmpeg.exe"; DestDir: "{app}\tools\ffmpeg"; Flags: external ignoreversion; Check: InstallPreparedMedia
 Source: "{tmp}\upstream-media\{#FFmpegPackage}\bin\ffprobe.exe"; DestDir: "{app}\tools\ffmpeg"; Flags: external ignoreversion; Check: InstallPreparedMedia
 Source: "{tmp}\upstream-media\{#FFmpegPackage}\LICENSE.txt"; DestDir: "{app}\tools\ffmpeg"; Flags: external ignoreversion; Check: InstallPreparedMedia
+#endif
 [Icons]
 Name: "{group}\Cazy AI"; Filename: "{app}\CazyAI.exe"
 Name: "{autodesktop}\Cazy AI"; Filename: "{app}\CazyAI.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\CazyAI.exe"; Description: "Launch Cazy AI"; Flags: nowait postinstall skipifsilent
 
+#ifndef BundleMedia
 [Code]
 var
   MediaStaged: Boolean;
@@ -127,3 +132,5 @@ begin
     Result := 'The FFmpeg media tools could not be prepared. ' + GetExceptionMessage;
   end;
 end;
+
+#endif

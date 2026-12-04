@@ -152,7 +152,7 @@ jobs:
           path: dist/*
   publish:
     name: Publish stable update
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: windows-2022
     permissions:
