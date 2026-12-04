@@ -485,3 +485,7 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 - Verified installed mouse seek and immediate Play on landscape and portrait gameplay projects, including a separate music track and a visible gameplay waveform. Verified linked move, trim, split, removal and undo from the actual timeline. Startup, framing, keyboard shortcuts and storage checks passed. Quality Lab matched the reference SHA-256.
 - Installed v0.3.3 in place using the bundled installer. v0.3.2 rollback copy: F:/CazyAI_Storage/Backups/Stable032-before-hotfix-20261204-143045.
 - Added the timeline audio header mute and volume controls and the customizable U shortcut for unlinking gameplay audio. U also separates older embedded-audio clips and selects the independent audio event. Verified track mute, volume and the physical U then Delete workflow with actual gameplay and music in the packaged v0.3.4 editor. User asked to keep the existing editor open, so the verified installer is staged for later installation.
+
+## Update delivery
+
+Ship verified Cazy AI updates through Help > Check for updates by default. After targeted verification, publish a GitHub release with the tagged version, updater-compatible Windows x64 installer filename and SHA-256 checksum. Verify that GitHub exposes the release and installer digest on the intended stable or experimental channel. Keep development checkpoints on the development branch and use the in-place update path. Use a local-only installer when explicitly requested.
