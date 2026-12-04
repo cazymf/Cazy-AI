@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.7
+
+- Portrait export offers Fit, Fill/Crop, and Studio-style Auto Fill with a blurred background. Content-only export skips leading empty timeline space by default when present.
+- Ctrl-drag horizontally changes video and audio speed, preserves linked timing, and supports undo.
+- Preview controls offer Studio Filters, one-click TikTok Auto Fill, and reusable named editing templates.
+- Studio HQ export uses Lanczos scaling; Quality Lab includes an interactive still-frame comparison.
+- Existing rendering presets and earlier releases are retained. Full neural timeline rendering and hardware-specific visual parity remain unverified.
+
 ## v0.3.2
 
 Stable promotion of experimental.11. The existing v0.3.1 release remains available.

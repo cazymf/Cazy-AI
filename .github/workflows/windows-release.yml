@@ -152,7 +152,8 @@ jobs:
           path: dist/*
   publish:
     name: Publish stable update
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    # Explicit release commits can request publication; ordinary pushes only build/test.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v') && contains(github.event.head_commit.message, '[publish-release]')))
     needs: build
     runs-on: windows-2022
     permissions:
