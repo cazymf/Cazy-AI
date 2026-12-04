@@ -30,6 +30,8 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
     if (command == "slow this down on the beat"
         || command == "add a speed ramp on the beat" || command == "ramp speed on the beat")
         return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}}}}};
+    if (command == "slow this plunge down on the bass drop" || command == "slow this down on the bass hit")
+        return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}, {"bassHit", true}}}}};
     if (command == "remove the speed ramp" || command == "reset velocity")
         return {QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", QJsonArray{}}}}}};
     if (command == "enable optical flow" || command == "use optical flow interpolation")

@@ -199,9 +199,10 @@ const QList<EditTool>& editingTools()
              {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.alignImpact", "Move the clip so a user-specified impact time lines up with the nearest detected beat",
             EditOperation::AlignImpact, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
-        {"clip.beatRamp", "Slow down at an impact timeline position, then speed back up. Move the clip so that frame lands on the nearest detected beat.",
+        {"clip.beatRamp", "Slow down at an impact timeline position and speed back up. Move the clip so the impact lands on the nearest beat or bass hit.",
             EditOperation::BeatRamp, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
-                {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450}}},
+                {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450},
+                {"bassHit", 0, 0, false, true}}},
         {"clip.velocityMotion", "Set motion-compensated frame interpolation or vector-directed motion blur. The shutter is measured in degrees; zero disables blur.",
             EditOperation::VelocityMotion, {{"interpolate", 0, 0, QJsonValue::Null, true},
                 {"shutter", 0, 360, QJsonValue::Null}}},
@@ -597,15 +598,12 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     }
     case EditOperation::BeatRamp: {
         const auto impact = settings.value("impactMs").toInteger();
-        const auto beats = timelineBeats(project);
+        const auto beats = settings.value("bassHit").toBool() ? timelineBassHits(project) : timelineBeats(project);
         if (clip.track < 0 || clip.isTitle() || beats.isEmpty()
             || impact <= clip.timelineStartMs || impact >= clip.timelineEndMs()) {
             error = "Place the playhead on an impact inside the selected video clip and analyze the music first.";
             return false;
         }
-        const auto nearest = *std::min_element(beats.cbegin(), beats.cend(), [impact](auto first, auto second) {
-            return qAbs(first - impact) < qAbs(second - impact);
-        });
         const auto source = qRound64(clip.sourceForLocalTime(impact - clip.timelineStartMs));
         if (source <= clip.startMs || source >= clip.endMs) {
             error = "Choose an impact farther from the edge of the selected video clip.";
@@ -617,7 +615,18 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             {qMin(clip.endMs, source + settings.value("exitSourceMs").toInteger(450)), clip.speed}};
         auto ramp = clip;
         ramp.velocity = keys;
-        return setVelocity(project, target, keys, nearest - qRound64(ramp.localTimeForSource(source)), error);
+        const auto localImpact = qRound64(ramp.localTimeForSource(source));
+        const auto firstFit = std::lower_bound(beats.cbegin(), beats.cend(), localImpact);
+        const auto lastFit = std::upper_bound(firstFit, beats.cend(),
+            EditProject::maxTimelineMs - ramp.durationMs() + localImpact);
+        if (firstFit == lastFit) {
+            error = "No detected marker can fit this speed ramp inside the timeline.";
+            return false;
+        }
+        const auto nearest = *std::min_element(firstFit, lastFit, [impact](auto first, auto second) {
+            return qAbs(first - impact) < qAbs(second - impact);
+        });
+        return setVelocity(project, target, keys, nearest - localImpact, error);
     }
     case EditOperation::VelocityMotion:
         if (clip.isTitle() || clip.track < 0 || settings.isEmpty()) {

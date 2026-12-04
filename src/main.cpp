@@ -464,12 +464,14 @@ public:
         return !directorVision && project == beforeCancel;
     }
 
-    bool verifyBeatWorkflow(const QString& visual, const QString& soundtrack, const QString& report)
+    bool verifyBeatWorkflow(const QString& visual, const QString& soundtrack, const QString& report, bool ramp = false)
     {
         EditClip video;
         video.path = visual;
         video.endMs = 10000;
         video.volume = 0;
+        if (ramp)
+            video.timelineStartMs = 1000;
         EditClip music;
         music.path = soundtrack;
         music.endMs = 10000;
@@ -479,19 +481,35 @@ public:
         fixture.clips = {video, music};
         open(fixture, {});
         selectClip(0);
-        requestDirector("Cut this clip on the beat.", {}, false);
+        constexpr qint64 focusTime = 4200;
+        if (ramp)
+            seek(focusTime);
+        requestDirector(ramp ? "Slow this plunge down on the bass drop." : "Cut this clip on the beat.", {}, false);
         if (!musicJob)
             return false;
         QEventLoop wait;
         connect(musicJob, &QFutureWatcher<MusicAnalysisResult>::finished, &wait, &QEventLoop::quit);
         QTimer::singleShot(60000, &wait, &QEventLoop::quit);
         wait.exec();
+        if (ramp) {
+            if (directorProposal.isEmpty() || project != fixture || directorAnalyzedTrack != 1) {
+                if (!directorMessages.isEmpty())
+                    qWarning().noquote() << directorMessages.last().text;
+                return false;
+            }
+            applyDirectorProposal();
+            const auto& editedVideo = project.clips.first();
+            if (editedVideo.velocity.size() != 3
+                || !timelineBassHits(project).contains(editedVideo.timelineStartMs
+                    + qRound64(editedVideo.localTimeForSource(focusTime - video.timelineStartMs))))
+                return false;
+        }
         const auto edited = project;
         const auto cuts = edited.clips.size() - 2;
         const auto musicResult = edited.clips.last().music;
         auto originalAudio = edited.clips.last();
         originalAudio.music = {};
-        if (cuts < 2 || originalAudio != music || !history.canUndo())
+        if ((!ramp && cuts < 2) || originalAudio != music || !history.canUndo())
             return false;
         history.undo();
         if (project != fixture)
@@ -500,7 +518,7 @@ public:
         if (project != edited)
             return false;
         const auto directory = QFileInfo(report).dir();
-        const auto rendered = directory.filePath("director-beat-workflow.mp4");
+        const auto rendered = directory.filePath(ramp ? "director-bass-ramp.mp4" : "director-beat-workflow.mp4");
         VideoExport render;
         QEventLoop renderWait;
         bool renderedOk = false;
@@ -515,7 +533,7 @@ public:
             renderWait.exec();
         QSaveFile file(report);
         const auto result = QJsonDocument(QJsonObject{{"bpm", musicResult.bpm}, {"beats", musicResult.beats.size()},
-            {"cuts", cuts}, {"exportVerified", renderedOk}}).toJson();
+            {"bassHits", musicResult.bassHits.size()}, {"ramp", ramp}, {"cuts", cuts}, {"exportVerified", renderedOk}}).toJson();
         return renderedOk && file.open(QIODevice::WriteOnly) && file.write(result) == result.size() && file.commit();
     }
 
@@ -1121,7 +1139,7 @@ private:
         analyzeMusicTrack(selected, {});
     }
 
-    void analyzeMusicTrack(int index, const QJsonObject& beatCut)
+    void analyzeMusicTrack(int index, const QJsonObject& beatEdit)
     {
         if (index < 0 || index >= project.clips.size() || project.clips[index].isTitle()
             || musicJob || lyricsJob || directorPlanner || directorVision) {
@@ -1137,36 +1155,44 @@ private:
         director->setBusy(true);
         director->setActivity("Analyzing local audio for tempo, beats and transients…");
         statusBar()->showMessage("Analyzing the selected clip's music…");
-        connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip, snapshot, beatCut] {
+        connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip, snapshot, beatEdit] {
             if (!watcher->isCanceled()) {
                 const auto result = watcher->result();
                 if (!result.error.isEmpty()) {
                     statusBar()->showMessage(result.error, 10000);
                     director->setActivity(result.error);
                     addDirectorMessage("assistant", result.error);
-                } else if (index < project.clips.size() && project.clips[index] == clip && (beatCut.isEmpty() || project == snapshot)) {
+                } else if (index < project.clips.size() && project.clips[index] == clip && (beatEdit.isEmpty() || project == snapshot)) {
                     auto next = project;
                     next.clips[index].music = result.music;
                     auto message = QString("%1 BPM, %2 beats, %3 transients and %4 bass hits.")
                         .arg(result.music.bpm, 0, 'f', 1).arg(result.music.beats.size())
                         .arg(result.music.transients.size()).arg(result.music.bassHits.size());
-                    auto focus = selected;
-                    bool cut = false;
-                    if (!beatCut.isEmpty()) {
-                        focus = beatCut.value("clipIndex").toInt();
-                        QString error;
-                        cut = applyCreativeBatch(next, focus, {beatCut}, error);
-                        if (cut)
-                            message += QString(" Applied %1 cuts to the selected footage.").arg(next.clips.size() - project.clips.size());
-                        else {
-                            focus = selected;
-                            message += " " + error;
+                    if (beatEdit.value("tool") == QStringLiteral("clip.beatRamp")) {
+                        const int focus = beatEdit.value("clipIndex").toInt();
+                        if (offerBeatRamp(next, focus, beatEdit, message)) {
+                            directorAnalyzedTrack = index;
+                            directorAnalyzedMusic = result.music;
                         }
+                    } else {
+                        auto focus = selected;
+                        bool cut = false;
+                        if (!beatEdit.isEmpty()) {
+                            focus = beatEdit.value("clipIndex").toInt();
+                            QString error;
+                            cut = applyCreativeBatch(next, focus, {beatEdit}, error);
+                            if (cut)
+                                message += QString(" Applied %1 cuts to the selected footage.").arg(next.clips.size() - project.clips.size());
+                            else {
+                                focus = selected;
+                                message += " " + error;
+                            }
+                        }
+                        commit(cut ? "Analyze music and cut on beats" : "Analyze music", std::move(next), focus);
+                        director->setActivity(message);
+                        addDirectorMessage("assistant", message);
+                        statusBar()->showMessage(message, 8500);
                     }
-                    commit(cut ? "Analyze music and cut on beats" : "Analyze music", std::move(next), focus);
-                    director->setActivity(message);
-                    addDirectorMessage("assistant", message);
-                    statusBar()->showMessage(message, 8500);
                 } else {
                     statusBar()->showMessage("The music clip changed during analysis. Run analysis again.", 7000);
                     director->setActivity("The music clip changed during analysis. Run analysis again.");
@@ -1267,6 +1293,8 @@ private:
     void clearDirectorProposal()
     {
         directorProposal = {};
+        directorAnalyzedTrack = -1;
+        directorAnalyzedMusic = {};
         director->setProposal({});
     }
 
@@ -1356,7 +1384,13 @@ private:
                 return;
             }
             const auto tool = direct.first().toObject().value("tool").toString();
-            if (tool == "clip.beatRamp" || tool == "clip.velocity" || tool == "clip.velocityMotion" || tool == "text.style") {
+            if (tool == "clip.beatRamp") {
+                auto action = direct.first().toObject();
+                action.insert("clipIndex", selected);
+                startDirectorBeatRamp(action);
+                return;
+            }
+            if (tool == "clip.velocity" || tool == "clip.velocityMotion" || tool == "text.style") {
                 QString error;
                 if (!validateCopilotPlan(project, selected, direct, error)) {
                     addDirectorMessage("assistant", error);
@@ -1367,9 +1401,7 @@ private:
                 directorSnapshot = project;
                 directorProposal = direct;
                 director->setProposal(direct);
-                const QString message = tool == "clip.beatRamp"
-                    ? "Review the speed ramp. Applying it moves the selected clip so the current impact lands on the nearest detected beat."
-                    : tool == "clip.velocity" ? "Review the proposed velocity reset." : describeDirectorActions(direct);
+                const QString message = tool == "clip.velocity" ? "Review the proposed velocity reset." : describeDirectorActions(direct);
                 addDirectorMessage("assistant", message);
                 director->setActivity("Review proposed edit.");
                 return;
@@ -1410,6 +1442,72 @@ private:
             addDirectorMessage("assistant", error);
         });
         planner->request(project, selected, regenerate ? prompt + "\nMake a fresh proposal against the current timeline." : prompt, editor);
+    }
+
+    bool offerBeatRamp(const EditProject& available, int focus, const QJsonObject& action, const QString& summary = {})
+    {
+        QString error;
+        QJsonArray actions{action};
+        auto staged = available;
+        auto selection = focus;
+        if (!applyCreativeBatch(staged, selection, actions, error)) {
+            addDirectorMessage("assistant", summary.isEmpty() ? error : summary + " " + error);
+            director->setActivity(error);
+            return false;
+        }
+        directorSelection = focus;
+        directorSnapshot = project;
+        directorProposal = actions;
+        director->setProposal(actions);
+        const auto params = action.value("parameters").toObject();
+        const auto marker = params.value("bassHit").toBool() ? "bass hit" : "beat";
+        const auto& source = available.clips.at(focus);
+        const auto assetImpact = qRound64(source.sourceForLocalTime(params.value("impactMs").toInteger() - source.timelineStartMs));
+        const auto& ramp = staged.clips.at(focus);
+        const auto destination = ramp.timelineStartMs + qRound64(ramp.localTimeForSource(assetImpact));
+        auto message = QString("Apply will move the selected clip to %1 and land the impact on a detected %2 at %3.")
+            .arg(timeText(ramp.timelineStartMs), marker, timeText(destination));
+        if (!summary.isEmpty())
+            message.prepend(summary + "\n");
+        addDirectorMessage("assistant", message);
+        director->setActivity("Review the proposed speed ramp.");
+        return true;
+    }
+
+    void startDirectorBeatRamp(const QJsonObject& action)
+    {
+        const auto focus = action.value("clipIndex").toInt(-1);
+        const auto params = action.value("parameters").toObject();
+        const auto impact = params.value("impactMs").toInteger(-1);
+        if (focus < 0 || focus >= project.clips.size() || project.clips.at(focus).isTitle()
+            || project.clips.at(focus).track < 0 || impact <= project.clips.at(focus).timelineStartMs
+            || impact >= project.clips.at(focus).timelineEndMs()) {
+            addDirectorMessage("assistant", "Select a video clip and place the playhead on the impact within it.");
+            return;
+        }
+        const auto markers = params.value("bassHit").toBool() ? timelineBassHits(project) : timelineBeats(project);
+        if (!markers.isEmpty()) {
+            offerBeatRamp(project, focus, action);
+            return;
+        }
+        int audio = -1;
+        qint64 overlapMs = 0;
+        const auto& video = project.clips.at(focus);
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& clip = project.clips.at(i);
+            const auto overlap = qMin(video.timelineEndMs(), clip.timelineEndMs()) - qMax(video.timelineStartMs, clip.timelineStartMs);
+            if (clip.track < 0 && clip.volume > 0 && project.trackVolumes.value(clip.track, 1) > 0 && overlap > overlapMs) {
+                audio = i;
+                overlapMs = overlap;
+            }
+        }
+        if (audio < 0 && video.volume > 0 && video.builtInAudioEnabled())
+            audio = focus;
+        if (audio < 0) {
+            addDirectorMessage("assistant", "Add an audible soundtrack overlapping the selected video.");
+            return;
+        }
+        analyzeMusicTrack(audio, action);
     }
 
     void startDirectorBeatCut(QJsonObject action)
@@ -1609,16 +1707,10 @@ private:
             } else if (keep) {
                 review += "\nThe scan did not identify both matching and clearly absent sections. The timeline is unchanged.";
             } else if (intent == VisualIntent::RampAction && closest >= 0) {
-                QJsonArray actions{QJsonObject{{"tool", "clip.beatRamp"}, {"clipIndex", directorSelection},
-                    {"parameters", QJsonObject{{"impactMs", closest}}}}};
-                QString error;
-                if (validateCopilotPlan(project, directorSelection, actions, error)) {
-                    directorProposal = actions;
-                    director->setProposal(actions);
-                    review += "\nApply will place the sampled event nearest the playhead onto the nearest detected beat.";
-                } else {
-                    review += "\n" + error;
-                }
+                addDirectorMessage("assistant", review);
+                startDirectorBeatRamp(QJsonObject{{"tool", "clip.beatRamp"}, {"clipIndex", directorSelection},
+                    {"parameters", QJsonObject{{"impactMs", closest}}}});
+                return;
             } else if (motion && events.isEmpty()) {
                 review += "\nNo event had enough visible evidence to return a timestamp.";
             }
@@ -1640,7 +1732,18 @@ private:
         QString error;
         director->setActivity("Applying edits…");
         const auto actions = directorProposal;
-        if (!applyCreativeActions(actions, &error, directorSelection)) {
+        bool applied = false;
+        if (directorAnalyzedTrack >= 0) {
+            auto next = project;
+            auto selection = directorSelection;
+            next.clips[directorAnalyzedTrack].music = directorAnalyzedMusic;
+            applied = applyCreativeBatch(next, selection, actions, error);
+            if (applied)
+                commit("Analyze music and apply speed ramp", std::move(next), selection);
+        } else {
+            applied = applyCreativeActions(actions, &error, directorSelection);
+        }
+        if (!applied) {
             director->setActivity(error);
             addDirectorMessage("assistant", error);
             return;
@@ -3389,6 +3492,8 @@ private:
     QStringList directorLastAttachments;
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     QFutureWatcher<LyricsAnalysisResult>* lyricsJob = nullptr;
+    int directorAnalyzedTrack = -1;
+    ClipMusic directorAnalyzedMusic;
     CopilotContext copilotContext;
     PreviewSettings previewSettings;
     PreviewSettings effectivePreviewSettings;
@@ -3489,6 +3594,10 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--director-beat-test" && app.arguments().size() == 5) {
         Studio studio(false);
         return studio.verifyBeatWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4)) ? 0 : 9;
+    }
+    if (app.arguments().value(1) == "--director-ramp-test" && app.arguments().size() == 5) {
+        Studio studio(false);
+        return studio.verifyBeatWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4), true) ? 0 : 11;
     }
     if (app.arguments().value(1) == "--director-lyrics-test" && app.arguments().size() == 5) {
         Studio studio(false);

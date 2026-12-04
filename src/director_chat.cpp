@@ -39,6 +39,9 @@ QString describeDirectorActions(const QJsonArray& actions)
         auto line = labels.value(id, "Edit selected clip");
         if (id == "clip.keepRanges")
             line = QString("Keep %1 reviewed footage ranges and close the gaps").arg(options.value("ranges").toArray().size());
+        if (id == "clip.beatRamp")
+            line = options.value("bassHit").toBool() ? "Ramp speed onto the nearest detected bass hit"
+                : "Ramp speed onto the nearest detected beat";
         if (id == "transition.library")
             line = "Apply " + options.value("style").toString() + " transition";
         if (id == "text.placeLyrics")

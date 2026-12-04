@@ -545,14 +545,26 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
     return true;
 }
 
-QList<qint64> timelineBeats(const EditProject& project)
+namespace {
+QList<qint64> timelineMusicTimes(const EditProject& project, QList<qint64> ClipMusic::* markers)
 {
     QList<qint64> times;
     for (const auto& clip : project.clips)
-        for (const auto source : clip.music.beats)
+        for (const auto source : clip.music.*markers)
             if (source >= clip.startMs && source < clip.endMs)
                 times.append(clip.timelineStartMs + qRound64(clip.localTimeForSource(source)));
     std::sort(times.begin(), times.end());
     times.erase(std::unique(times.begin(), times.end()), times.end());
     return times;
+}
+}
+
+QList<qint64> timelineBeats(const EditProject& project)
+{
+    return timelineMusicTimes(project, &ClipMusic::beats);
+}
+
+QList<qint64> timelineBassHits(const EditProject& project)
+{
+    return timelineMusicTimes(project, &ClipMusic::bassHits);
 }

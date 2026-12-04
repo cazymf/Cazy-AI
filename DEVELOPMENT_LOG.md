@@ -347,3 +347,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Real Qwen2.5-VL gameplay verification returned two likely combat event timestamps from 12 temporal samples, with uncertainty on unclear portions. A Varesa identity reference cropped from the supplied gameplay correctly separated an earlier nonmatching section from visible matches. The actual Director proposed the keep-only edit, applied it, undid and redid it while preserving an unrelated overlay. The test also covered cancellation.
 - Windows Release and all six CTest checks passed. Modified the frame-analysis worker, structured vision schema, reference composition, cache fingerprint and Director review.
 - Temporal observations are sampled estimates. Independent reference images, obstructed action types and continuous tracking still need broader validation. The ramp proposal uses existing music beat markers and chooses the detected event nearest the playhead. Next, verify the integrated release package and exercise the new Copilot controls with the registered experimental app.
+
+## Automatic analysis for beat and bass ramps
+
+- The Director now analyzes overlapping music when a speed-ramp request needs markers. It displays the exact proposed clip position and impact time. Applying the proposal stores the markers and adjusts the clip in one undoable edit. Ramps select a marker that keeps the clip within the timeline.
+- Windows Release and all six CTest checks passed. The in-app bass-ramp request on supplied gameplay and local music detected 23 beats and 47 bass hits, applied the editable speed curve, undid and redid the result, and exported successfully. “Bass drop” requests use the detected bass-hit markers. Musical-drop section classification remains open.
+- Modified the beat marker mapper, action schema, Director planning and review and the app verification entry point. Next, finish the release package and verify the installed edition.

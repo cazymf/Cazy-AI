@@ -36,3 +36,4 @@ struct EditProject {
 };
 
 QList<qint64> timelineBeats(const EditProject& project);
+QList<qint64> timelineBassHits(const EditProject& project);
