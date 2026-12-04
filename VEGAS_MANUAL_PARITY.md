@@ -1,6 +1,6 @@
 # VEGAS Pro manual editing parity
 
-Reference baseline is the installed VEGAS Pro 15 editor and the official VEGAS documentation. The local accessibility inspection exposed the Track pane, snapping control, preview quality menu and Trimmer references. The previously inspected FX dock exposed categorized plug-ins and search. The other VEGAS behaviors below are documentation references unless noted. VEGAS Pro and Cazy Studio were left untouched.
+Reference baseline is the installed VEGAS Pro 15 editor and the official VEGAS documentation. The local accessibility inspection exposed the Track pane, snapping control, preview quality menu, Split Screen View, Loop Playback (Q), separate Play and Pause buttons, event and envelope tools, Render As and Trimmer references. The previously inspected FX dock exposed categorized plug-ins and search. The other VEGAS behaviors below are documentation references unless noted. VEGAS Pro and Cazy Studio were left untouched.
 
 | Area | VEGAS reference | Cazy AI equivalent and status |
 |---|---|---|
