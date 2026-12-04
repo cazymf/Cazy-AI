@@ -74,16 +74,6 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
         "wheel to zoom, F to fit, and brackets to select an adjacent clip."));
     horizontalScrollBar()->setSingleStep(45);
     verticalScrollBar()->setSingleStep(laneHeight);
-    setStyleSheet(
-        "QScrollBar { background:#1b2535; }"
-        "QScrollBar:horizontal { height:12px; }"
-        "QScrollBar:vertical { width:12px; }"
-        "QScrollBar::handle { background:#53698d; min-width:22px; min-height:22px; }"
-        "QScrollBar::handle:hover { background:#8192ad; }"
-        "QScrollBar::handle:disabled { background:#1b2535; }"
-        "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }"
-        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }"
-        "QScrollBar::add-page,QScrollBar::sub-page { background:none; }");
     dragScroll.setInterval(24);
     connect(&dragScroll, &QTimer::timeout, this, &TimelineView::scrollDuringDrag);
     waveDelay.setSingleShot(true);

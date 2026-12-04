@@ -131,20 +131,6 @@ ClipTransform transformAt(const QList<TransformKeyframe>& keys, qint64 time, con
 
 ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
 {
-    setStyleSheet(R"(
-        QTabWidget::pane { border:0; }
-        QTabBar::tab { background:#1c2636; color:#bcc8de; padding:7px 8px; margin-right:2px; }
-        QTabBar::tab:hover { background:#354464; }
-        QTabBar::tab:selected { background:#483886; color:#ffffff; }
-        QGroupBox { border:1px solid #344057; border-radius:5px; margin-top:8px; padding-top:8px; }
-        QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }
-        QScrollBar:vertical { background:#111721; width:9px; }
-        QScrollBar::handle:vertical { background:#50617d; border-radius:3px; min-height:24px; }
-        QScrollBar::handle:vertical:hover { background:#697e9e; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:none; }
-    )");
-
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);

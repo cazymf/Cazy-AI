@@ -83,7 +83,9 @@
 #include <QUuid>
 #include <QTextEdit>
 #include <QTableWidget>
+#include <QTabBar>
 #include <QTabWidget>
+#include <QPalette>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -207,17 +209,6 @@ public:
     explicit Studio(bool persist = true) : persistent(persist), preview(cazyCacheDirectory())
     {
         resize(1440, 900);
-        setStyleSheet(R"(
-            QMainWindow,QWidget { background:#111721; color:#e6eaf0; }
-            QDockWidget::title,QMenuBar,QMenu { background:#1c2636; padding:6px; }
-            QPushButton,QSpinBox,QDoubleSpinBox,QComboBox { background:#263246; border:1px solid #3d4c63; border-radius:4px; padding:6px 9px; }
-            QPushButton:hover,QMenu::item:selected { background:#455584; }
-            QPushButton:disabled { background:#1c2533; color:#929bb0; }
-            QPushButton[primary="true"] { background:#624dbb; border-color:#7f69db; }
-            QListWidget,QLineEdit,QPlainTextEdit { background:#151e2a; border:1px solid #344057; padding:4px; }
-            QListWidget::item { padding:7px 5px; }
-            QListWidget::item:selected { background:#483886; color:#fff; }
-        )");
         setDockNestingEnabled(true);
         buildLibrary();
         buildMonitor();
@@ -970,6 +961,8 @@ private:
         auto* resources = new QTabWidget;
         resources->setTabPosition(QTabWidget::South);
         resources->setUsesScrollButtons(true);
+        resources->setElideMode(Qt::ElideNone);
+        resources->tabBar()->setExpanding(false);
         resources->addTab(body, "Project Media");
         const auto addCatalog = [this, resources](const QString& title, bool transitions) {
             auto* page = new QWidget(resources);
@@ -4478,8 +4471,104 @@ private:
     QHash<QString, QSize> framingSources;
 };
 
+namespace {
+void applyDarkTheme(QApplication& app)
+{
+    app.setStyle("Fusion");
+    QPalette colors;
+    colors.setColor(QPalette::Window, QColor("#111721"));
+    colors.setColor(QPalette::WindowText, QColor("#e6eaf0"));
+    colors.setColor(QPalette::Base, QColor("#151e2a"));
+    colors.setColor(QPalette::AlternateBase, QColor("#1c2636"));
+    colors.setColor(QPalette::Text, QColor("#e6eaf0"));
+    colors.setColor(QPalette::Button, QColor("#263246"));
+    colors.setColor(QPalette::ButtonText, QColor("#e6eaf0"));
+    colors.setColor(QPalette::PlaceholderText, QColor("#a8b5cc"));
+    colors.setColor(QPalette::Highlight, QColor("#624dbb"));
+    colors.setColor(QPalette::HighlightedText, Qt::white);
+    colors.setColor(QPalette::ToolTipBase, QColor("#263246"));
+    colors.setColor(QPalette::ToolTipText, QColor("#e6eaf0"));
+    colors.setColor(QPalette::Link, QColor("#bdaeff"));
+    for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+        colors.setColor(QPalette::Disabled, role, QColor("#929bb0"));
+    app.setPalette(colors);
+
+    app.setStyleSheet(R"(
+        QDockWidget::title { background:#1c2636; padding:6px; }
+        QMenuBar, QMenu, QHeaderView::section { background:#1c2636; color:#e6eaf0; }
+        QMenu { border:1px solid #53617a; padding:4px; }
+        QMenu::item { padding:5px 24px; }
+        QMenu::separator { height:1px; background:#45536c; margin:4px 8px; }
+        QMenuBar::item:selected, QMenu::item:selected { background:#483886; color:#fff; }
+        QMenu::item:disabled { color:#929bb0; }
+        QToolTip { background:#263246; color:#e6eaf0; border:1px solid #697e9e; padding:4px; }
+
+        QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
+            background:#263246; border:1px solid #53617a; border-radius:4px; padding:6px 9px;
+        }
+        QComboBox { padding-right:24px; }
+        QComboBox::drop-down { width:22px; border-left:1px solid #53617a; }
+        QPushButton:hover, QComboBox:hover, QToolButton:hover { background:#354464; }
+        QPushButton:checked, QToolButton:checked { background:#483886; }
+        QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+            background:#1c2533; color:#929bb0;
+        }
+        QPushButton[primary="true"] { background:#624dbb; border-color:#937deb; }
+        QPushButton[primary="true"]:hover { background:#705ac5; }
+        QPushButton[primary="true"]:disabled { background:#252c40; border-color:#53617a; }
+        QAbstractItemView, QLineEdit, QPlainTextEdit, QTextEdit {
+            background:#151e2a; border:1px solid #45536c;
+            selection-background-color:#483886; selection-color:#fff;
+        }
+        QLineEdit, QPlainTextEdit, QTextEdit { padding:4px; }
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus,
+        QPushButton:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color:#a793ff; }
+        QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { background:transparent; border:none; padding:0; }
+        QComboBox QAbstractItemView { background:#1c2636; border:1px solid #697e9e; }
+        QListWidget::item { padding:7px 5px; }
+        QListWidget::item:hover { background:#293855; }
+        QListWidget::item:selected { background:#483886; color:#fff; }
+
+        QTabWidget::pane { background:#111721; border:1px solid #45536c; }
+        QTabBar { background:#111721; }
+        QTabBar::tab {
+            background:#1c2636; color:#e6eaf0; border:1px solid #45536c; border-radius:4px;
+            padding:6px 9px; margin:1px;
+        }
+        QTabBar::tab:hover { background:#354464; }
+        QTabBar::tab:selected { background:#624dbb; color:#fff; border-color:#a793ff; }
+        QTabBar::tab:disabled { background:#1c2533; color:#929bb0; }
+        QTabBar::scroller { width:44px; }
+        QTabBar QToolButton { background:#263246; border:1px solid #53617a; }
+        QTabBar QToolButton:hover { background:#354464; }
+
+        QScrollBar { background:#151e2a; }
+        QScrollBar:horizontal { height:12px; }
+        QScrollBar:vertical { width:12px; }
+        QScrollBar::handle { background:#647797; border:1px solid #252f42; border-radius:4px; }
+        QScrollBar::handle:horizontal { min-width:24px; }
+        QScrollBar::handle:vertical { min-height:24px; }
+        QScrollBar::handle:hover { background:#8da1c3; }
+        QScrollBar::handle:pressed { background:#a793ff; }
+        QScrollBar::handle:disabled { background:#263246; }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background:none; }
+        QAbstractScrollArea::corner { background:#151e2a; }
+
+        QSplitter::handle, QMainWindow::separator { background:#4e5f7c; }
+        QSplitter::handle:horizontal, QMainWindow::separator:vertical { width:6px; }
+        QSplitter::handle:vertical, QMainWindow::separator:horizontal { height:6px; }
+        QSplitter::handle:hover, QMainWindow::separator:hover { background:#937deb; }
+        QGroupBox { border:1px solid #45536c; border-radius:5px; margin-top:8px; padding-top:8px; }
+        QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }
+    )");
+}
+}
+
 int main(int argc, char** argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     if (app.arguments().value(1) == "--gpu-transition-worker")
         return runGlTransitionWorker(app.arguments().mid(2));
@@ -4499,6 +4588,7 @@ int main(int argc, char** argv)
         return saveCazyStorageConfig(config, error) ? 0 : 3;
     }
     app.setApplicationVersion(CAZY_DISPLAY_VERSION);
+    applyDarkTheme(app);
     const bool smoke = app.arguments().contains("--smoke-test");
     if (smoke && !QSslSocket::supportsSsl())
         return 2;

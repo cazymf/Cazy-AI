@@ -423,3 +423,10 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 - Windows Release compiled and all seven standard CTests passed. The real-media diagnostic and private in-place installation were in progress at this source checkpoint.
 - The real-media run used two 31-second timeline events from the supplied 2560 x 1440 at approximately 120 fps recording, plus the supplied music. The 854 x 480 at 30 fps NVENC preview opened one file. Time to first frame was 22,175 ms. Delivered frame and audio callback spans were 61,922 and 61,970 ms. Largest delivery gaps were 37 ms for video and 26 ms for audio. Largest observed decoder timestamp difference was 23 ms. Callback timing measures the software path and does not measure physical output latency.
 - Installed experimental.6 in G:/CazyAI/App, verified its application hash and registered version, and launched it from the primary location. The desktop has one Cazy AI shortcut. Installed startup, editor shortcut, framing and Copilot checks passed. The packaged Quality Lab TikTok Master render matched the verified baseline byte for byte. The rollback snapshot is F:/CazyAI_Storage/Backups/Before-manual-6-20261204-122010.
+
+## Dark theme consistency
+
+- Moved the editor-only theme into the application palette and stylesheet. Removed duplicate Clip Inspector tab and Timeline scrollbar styles so both use the shared colors.
+- Updated resource and inspector tabs, menus, dropdowns, input controls, dialog surfaces, scrollbars, splitter handles and main-window dock separators. Resource labels keep their natural width and use tab scroll buttons when space is limited.
+- Use themed Qt file and color dialogs to keep those controls consistent with the application. No timeline, rendering, storage or AI behavior was changed.
+- Windows Release and all seven CTests passed. Experimental.7 packaging and installed visual checks follow this source checkpoint.
