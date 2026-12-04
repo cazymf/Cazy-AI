@@ -5248,6 +5248,7 @@ int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    app.setWindowIcon(QIcon(":/branding/cazy-ai.ico"));
     if (app.arguments().value(1) == "--gpu-transition-worker")
         return runGlTransitionWorker(app.arguments().mid(2));
     app.setOrganizationName("CazyAI");

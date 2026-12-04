@@ -16,6 +16,7 @@ set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_ti
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
+  src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
