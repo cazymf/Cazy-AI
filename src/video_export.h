@@ -25,6 +25,7 @@ struct ExportSettings {
     QJsonArray studioFx;
     QJsonObject studioMotion;
     bool preview = false;
+    QString studioEncodeProfile; // Explicit Studio HQ output profile; empty retains native defaults.
 };
 
 class VideoExport final : public QObject {

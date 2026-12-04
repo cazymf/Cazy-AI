@@ -690,6 +690,28 @@ public:
 
     bool verifyEditorShortcuts()
     {
+        // Regression: S with no event selected must split both halves of a
+        // linked recording on the target track and preserve the two pairs.
+        EditClip linkedVideo;
+        linkedVideo.path = "linked-fixture.mp4";
+        linkedVideo.endMs = linkedVideo.sourceDurationMs = 3000;
+        linkedVideo.audioLink = "linked-fixture";
+        auto linkedAudio = linkedVideo;
+        linkedAudio.track = -1;
+        EditProject linkedFixture;
+        linkedFixture.clips = {linkedVideo, linkedAudio};
+        open(linkedFixture, {});
+        seek(1000);
+        splitSelection();
+        if (project.clips.size() != 4
+            || project.clips[0].endMs != 1000 || project.clips[2].endMs != 1000
+            || project.clips[1].startMs != 1000 || project.clips[3].startMs != 1000
+            || project.clips[0].audioLink == project.clips[1].audioLink
+            || linkedEvents(0).size() != 2 || linkedEvents(1).size() != 2)
+            return false;
+        history.undo();
+        if (project != linkedFixture)
+            return false;
         EditClip a;
         a.title = "First";
         a.endMs = 3000;
@@ -2100,6 +2122,12 @@ private:
                 qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
             }
             qualityLab->show();
+            if (hasSelection()) {
+                const auto& clip = project.clips.at(selected);
+                if (clip.track >= 0 && !clip.path.isEmpty() && !isStillImage(clip.path))
+                    qualityLab->loadSource(resolveCazyAsset(clip.path, cazyStorageConfig()),
+                        clip.startMs / 1000.0, (clip.endMs - clip.startMs) / 1000.0);
+            }
             qualityLab->raise();
             qualityLab->activateWindow();
         }), {"Ctrl+L"});
@@ -3118,7 +3146,10 @@ private:
     {
         scrub.setSingleShot(true);
         scrub.setInterval(170);
-        connect(&scrub, &QTimer::timeout, this, [this] { requestPreview(false); });
+        connect(&scrub, &QTimer::timeout, this, [this] {
+            if (!playback && !sourceMode)
+                requestPreview(false);
+        });
         previewResize.setSingleShot(true);
         previewResize.setInterval(180);
         connect(monitor, &PreviewMonitor::monitorResized, this, [this] {
@@ -3739,24 +3770,49 @@ private:
     {
         auto next = project;
         int focus = -1;
-        QMap<QString, QString> splitLinks;
-        for (const auto index : selectedClipIndices()) {
-            if (!splitClip(next, index, playhead))
-                continue;
-            focus = index + 1;
-            auto& right = next.clips[focus];
-            if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
-                if (!splitLinks.contains(right.audioLink))
-                    splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
-                right.audioLink = splitLinks.value(right.audioLink);
+        const auto splitEvents = [&](QList<int> indices) {
+            std::sort(indices.begin(), indices.end(), std::greater<int>());
+            QMap<QString, QString> splitLinks;
+            QSet<int> rejected;
+            // Validate each linked pair before changing either event. The original
+            // project supplies stable indices until the descending edits begin.
+            for (const int index : indices) {
+                const auto group = linkedEvents(index);
+                if (group.size() < 2)
+                    continue;
+                auto trial = project;
+                auto ordered = group;
+                std::sort(ordered.begin(), ordered.end(), std::greater<int>());
+                bool valid = true;
+                for (const int item : ordered)
+                    if (!splitClip(trial, item, playhead)) {
+                        valid = false;
+                        break;
+                    }
+                if (!valid)
+                    for (const int item : group)
+                        rejected.insert(item);
             }
-        }
-        if (focus < 0) {
-            for (int i = int(next.clips.size()) - 1; i >= 0; --i) {
-                if (next.clips.at(i).track == targetTrack && splitClip(next, i, playhead)) {
-                    focus = i + 1;
-                    break;
+            for (const int index : indices) {
+                if (rejected.contains(index) || !splitClip(next, index, playhead))
+                    continue;
+                focus = index + 1;
+                auto& right = next.clips[focus];
+                if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
+                    if (!splitLinks.contains(right.audioLink))
+                        splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
+                    right.audioLink = splitLinks.value(right.audioLink);
                 }
+            }
+        };
+        splitEvents(selectedClipIndices());
+        if (focus < 0) {
+            for (int i = int(project.clips.size()) - 1; i >= 0; --i) {
+                if (project.clips.at(i).track != targetTrack)
+                    continue;
+                splitEvents(linkedEvents(i));
+                if (focus >= 0)
+                    break;
             }
         }
         if (focus < 0) {
@@ -4947,11 +5003,32 @@ private:
         rate->setCurrentText(canvasRate);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
         const auto studioQuality = project.templateRender.value("quality").toString();
-        const auto studioCrf = studioTemplateQuality(studioQuality);
-        if (studioCrf >= 0) {
-            quality->addItem("Studio template · " + studioQuality);
-            quality->setCurrentIndex(quality->count() - 1);
+        for (const auto& profile : {QString("High"), QString("Balanced"), QString("Smaller File"),
+                QString("TikTok Optimized"), QString("TikTok Ultra"), QString("TikTok Maximum")}) {
+            quality->addItem("Studio HQ · " + profile, profile);
+            if (profile == studioQuality)
+                quality->setCurrentIndex(quality->count() - 1);
         }
+        auto* recipeHint = new QLabel(&dialog);
+        recipeHint->setWordWrap(true);
+        form->addRow(recipeHint);
+        const auto applyQuality = [quality, size, rate, recipeHint] {
+            const auto profile = quality->currentData().toString();
+            const bool tiktok = profile.startsWith("TikTok");
+            size->setEnabled(!tiktok);
+            rate->setEnabled(!tiktok);
+            if (tiktok) {
+                size->setCurrentIndex(4);
+                rate->setCurrentText("60");
+                const int mbps = profile == "TikTok Optimized" ? 12 : profile == "TikTok Ultra" ? 20 : 35;
+                recipeHint->setText(QString("Studio HQ H.264 · %1 Mbps target · 1080 × 1920 / 60 FPS").arg(mbps));
+            } else if (!profile.isEmpty())
+                recipeHint->setText("Studio HQ H.264 · quality-based encoding with adaptive quantization.");
+            else
+                recipeHint->setText("Native Cazy AI encoding.");
+        };
+        connect(quality, &QComboBox::currentIndexChanged, &dialog, [applyQuality](int) { applyQuality(); });
+        applyQuality();
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
@@ -4989,7 +5066,9 @@ private:
             settings.width = 16 * settings.height / 9;
         }
         settings.fps = rate->currentText().toInt();
-        settings.quality = quality->currentIndex() < 3 ? qualities[quality->currentIndex()] : studioCrf;
+        settings.studioEncodeProfile = quality->currentData().toString();
+        settings.quality = settings.studioEncodeProfile.isEmpty() ? qualities[quality->currentIndex()]
+            : studioTemplateQuality(settings.studioEncodeProfile);
         settings.preferHardware = encoder->currentIndex() == 0;
         if (region->currentData() == "selection") {
             settings.rangeStartMs = selectionStart;

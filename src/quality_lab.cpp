@@ -279,8 +279,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         QSettings store;
         store.beginGroup("qualityLab/presets");
         for (auto item = studio.constBegin(); item != studio.constEnd(); ++item)
-            if (item.value().isObject())
-                store.setValue(QString::fromLatin1(item.key().toUtf8().toHex()), QJsonDocument(item.value().toObject()).toJson(QJsonDocument::Compact));
+            if (item.value().isObject()) {
+                auto recipe = item.value().toObject();
+                if (recipe.contains("scratch_dir") && !recipe.contains("customScratch"))
+                    recipe.insert("customScratch", recipe.value("scratch_dir"));
+                store.setValue(QString::fromLatin1(item.key().toUtf8().toHex()), QJsonDocument(recipe).toJson(QJsonDocument::Compact));
+            }
         status->setText(QString("Imported %1 Quality Lab presets.").arg(studio.size()));
     });
     const QSettings store;
@@ -389,11 +393,17 @@ void QualityLab::chooseSource()
 {
     const auto file = QFileDialog::getOpenFileName(this, "Choose Quality Lab source", source,
         "Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)");
-    if (!file.isEmpty()) {
-        source = file;
-        setSettings({{"start", 0}, {"duration", 0}});
-        start("probe");
-    }
+    if (!file.isEmpty())
+        loadSource(file);
+}
+
+void QualityLab::loadSource(const QString& path, double startSeconds, double durationSeconds)
+{
+    if (isBusy() || path.isEmpty())
+        return;
+    source = path;
+    setSettings({{"start", startSeconds}, {"duration", durationSeconds}});
+    start("probe");
 }
 
 void QualityLab::chooseDestination(bool sample)
