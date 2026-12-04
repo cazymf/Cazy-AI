@@ -54,6 +54,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QRegularExpression>
 #include <QProcess>
 #include <QEventLoop>
 #include <QKeyEvent>
@@ -440,6 +441,61 @@ public:
             return false;
         return !directorVision && directorMessages.size() >= 2
             && directorMessages.at(1).text.startsWith("Visual review") && (actions.isEmpty() || editVerified);
+    }
+
+    bool verifyBeatWorkflow(const QString& visual, const QString& soundtrack, const QString& report)
+    {
+        EditClip video;
+        video.path = visual;
+        video.endMs = 10000;
+        video.volume = 0;
+        EditClip music;
+        music.path = soundtrack;
+        music.endMs = 10000;
+        music.track = -1;
+        EditProject fixture;
+        fixture.media = {visual, soundtrack};
+        fixture.clips = {video, music};
+        open(fixture, {});
+        selectClip(0);
+        requestDirector("Cut this clip on the beat.", {}, false);
+        if (!musicJob)
+            return false;
+        QEventLoop wait;
+        connect(musicJob, &QFutureWatcher<MusicAnalysisResult>::finished, &wait, &QEventLoop::quit);
+        QTimer::singleShot(60000, &wait, &QEventLoop::quit);
+        wait.exec();
+        const auto edited = project;
+        const auto cuts = edited.clips.size() - 2;
+        const auto musicResult = edited.clips.last().music;
+        auto originalAudio = edited.clips.last();
+        originalAudio.music = {};
+        if (cuts < 2 || originalAudio != music || !history.canUndo())
+            return false;
+        history.undo();
+        if (project != fixture)
+            return false;
+        history.redo();
+        if (project != edited)
+            return false;
+        const auto directory = QFileInfo(report).dir();
+        const auto rendered = directory.filePath("director-beat-workflow.mp4");
+        VideoExport render;
+        QEventLoop renderWait;
+        bool renderedOk = false;
+        connect(&render, &VideoExport::finished, &renderWait, [&](bool ok, const QString&) {
+            renderedOk = ok;
+            renderWait.quit();
+        });
+        QTimer::singleShot(60000, &renderWait, &QEventLoop::quit);
+        ExportSettings options{480, 270, 30, 20, true};
+        render.start(edited.clips, rendered, options);
+        if (render.isRunning())
+            renderWait.exec();
+        QSaveFile file(report);
+        const auto result = QJsonDocument(QJsonObject{{"bpm", musicResult.bpm}, {"beats", musicResult.beats.size()},
+            {"cuts", cuts}, {"exportVerified", renderedOk}}).toJson();
+        return renderedOk && file.open(QIODevice::WriteOnly) && file.write(result) == result.size() && file.commit();
     }
 
 protected:
@@ -930,36 +986,62 @@ private:
 
     void analyzeSelectedMusic()
     {
-        if (!hasSelection() || project.clips[selected].isTitle() || musicJob || directorPlanner) {
-            statusBar()->showMessage("Select a clip with audio. Only one analysis can run at a time.", 5000);
+        analyzeMusicTrack(selected, {});
+    }
+
+    void analyzeMusicTrack(int index, const QJsonObject& beatCut)
+    {
+        if (index < 0 || index >= project.clips.size() || project.clips[index].isTitle()
+            || musicJob || directorPlanner || directorVision) {
+            const QString message = "Select a clip with audio. Only one analysis can run at a time.";
+            statusBar()->showMessage(message, 5000);
+            director->setActivity(message);
             return;
         }
-        const auto index = selected;
         const auto clip = project.clips[index];
+        const auto snapshot = project;
         auto* watcher = new QFutureWatcher<MusicAnalysisResult>(this);
         musicJob = watcher;
+        director->setBusy(true);
+        director->setActivity("Analyzing local audio for tempo, beats and transients…");
         statusBar()->showMessage("Analyzing the selected clip's music…");
-        connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip] {
+        connect(watcher, &QFutureWatcher<MusicAnalysisResult>::finished, this, [this, watcher, index, clip, snapshot, beatCut] {
             if (!watcher->isCanceled()) {
                 const auto result = watcher->result();
                 if (!result.error.isEmpty()) {
                     statusBar()->showMessage(result.error, 10000);
                     director->setActivity(result.error);
                     addDirectorMessage("assistant", result.error);
-                } else if (index < project.clips.size() && project.clips[index] == clip) {
+                } else if (index < project.clips.size() && project.clips[index] == clip && (beatCut.isEmpty() || project == snapshot)) {
                     auto next = project;
                     next.clips[index].music = result.music;
-                    commit("Analyze music", std::move(next), selected);
-                    statusBar()->showMessage(QString("%1 BPM · %2 beats · %3 transients · %4 bass hits")
+                    auto message = QString("%1 BPM, %2 beats, %3 transients and %4 bass hits.")
                         .arg(result.music.bpm, 0, 'f', 1).arg(result.music.beats.size())
-                        .arg(result.music.transients.size()).arg(result.music.bassHits.size()), 8500);
+                        .arg(result.music.transients.size()).arg(result.music.bassHits.size());
+                    auto focus = selected;
+                    bool cut = false;
+                    if (!beatCut.isEmpty()) {
+                        focus = beatCut.value("clipIndex").toInt();
+                        QString error;
+                        cut = applyCreativeBatch(next, focus, {beatCut}, error);
+                        if (cut)
+                            message += QString(" Applied %1 cuts to the selected footage.").arg(next.clips.size() - project.clips.size());
+                        else {
+                            focus = selected;
+                            message += " " + error;
+                        }
+                    }
+                    commit(cut ? "Analyze music and cut on beats" : "Analyze music", std::move(next), focus);
+                    director->setActivity(message);
+                    addDirectorMessage("assistant", message);
+                    statusBar()->showMessage(message, 8500);
                 } else {
                     statusBar()->showMessage("The music clip changed during analysis. Run analysis again.", 7000);
                     director->setActivity("The music clip changed during analysis. Run analysis again.");
                 }
             }
             musicJob = nullptr;
-            director->setBusy(directorPlanner != nullptr);
+            director->setBusy(directorPlanner != nullptr || directorVision != nullptr);
             watcher->deleteLater();
         });
         watcher->setFuture(QtConcurrent::run([clip](QPromise<MusicAnalysisResult>& job) {
@@ -1056,7 +1138,7 @@ private:
 
     void runDirectorHistory(const QString& instruction)
     {
-        if (directorPlanner || directorVision)
+        if (directorPlanner || directorVision || musicJob)
             return;
         addDirectorMessage("user", instruction);
         QString error;
@@ -1072,7 +1154,7 @@ private:
 
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
-        if (directorPlanner || directorVision)
+        if (directorPlanner || directorVision || musicJob)
             return;
         if (!directorProposal.isEmpty())
             addDirectorMessage("assistant", "Previous proposal set aside while preparing another edit.");
@@ -1095,13 +1177,27 @@ private:
         directorLastInstruction = prompt;
         directorLastAttachments = files;
         director->setCanRegenerate(true);
-        const auto command = prompt.simplified().toLower();
+        const auto command = prompt.simplified().toLower().remove(QRegularExpression("[.!?]+$"));
         if (command == "analyze music" || command == "detect beats" || command == "analyze this track") {
             analyzeSelectedMusic();
             return;
         }
-        const auto direct = directCopilotCommand(prompt, editor);
+        auto direct = directCopilotCommand(prompt, editor);
+        if (direct.isEmpty() && hasSelection() && project.clips.at(selected).track >= 0
+            && editor.rangeStartMs < 0 && editor.rangeEndMs < 0) {
+            auto fullClip = editor;
+            const auto& clip = project.clips.at(selected);
+            fullClip.rangeStartMs = clip.timelineStartMs;
+            fullClip.rangeEndMs = clip.timelineEndMs();
+            const auto fallback = directCopilotCommand(prompt, fullClip);
+            if (!fallback.isEmpty() && fallback.first().toObject().value("tool") == QStringLiteral("clip.cutAtBeats"))
+                direct = fallback;
+        }
         if (!direct.isEmpty()) {
+            if (direct.first().toObject().value("tool") == QStringLiteral("clip.cutAtBeats")) {
+                startDirectorBeatCut(direct.first().toObject());
+                return;
+            }
             QString error;
             const bool applied = applyCreativeActions(direct, &error);
             addDirectorMessage("assistant", applied
@@ -1141,6 +1237,46 @@ private:
             addDirectorMessage("assistant", error);
         });
         planner->request(project, selected, regenerate ? prompt + "\nMake a fresh proposal against the current timeline." : prompt, editor);
+    }
+
+    void startDirectorBeatCut(QJsonObject action)
+    {
+        const auto parameters = action.value("parameters").toObject();
+        const auto start = parameters.value("startMs").toInteger();
+        const auto end = parameters.value("endMs").toInteger();
+        if (!hasSelection() || project.clips.at(selected).track < 0 || start < project.clips.at(selected).timelineStartMs
+            || end > project.clips.at(selected).timelineEndMs()) {
+            addDirectorMessage("assistant", "Select the footage to cut and keep the edit range inside that clip.");
+            return;
+        }
+        action.insert("clipIndex", selected);
+        const auto beats = timelineBeats(project);
+        if (std::any_of(beats.cbegin(), beats.cend(), [start, end](qint64 beat) { return beat > start && beat < end; })) {
+            QString error;
+            if (applyCreativeActions({action}, &error))
+                addDirectorMessage("assistant", "Cut the footage at the existing beat markers.");
+            else
+                addDirectorMessage("assistant", error);
+            return;
+        }
+        int audio = -1;
+        qint64 coverage = 0;
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& candidate = project.clips.at(i);
+            const auto overlap = qMin(end, candidate.timelineEndMs()) - qMax(start, candidate.timelineStartMs);
+            if (candidate.track < 0 && !candidate.path.isEmpty() && candidate.volume > 0
+                && project.trackVolumes.value(candidate.track, 1.0) > 0 && overlap > coverage) {
+                audio = i;
+                coverage = overlap;
+            }
+        }
+        if (audio < 0 && project.clips.at(selected).builtInAudioEnabled() && !project.clips.at(selected).isTitle())
+            audio = selected;
+        if (audio < 0) {
+            addDirectorMessage("assistant", "Add music or select footage with audio before asking for beat cuts.");
+            return;
+        }
+        analyzeMusicTrack(audio, action);
     }
 
     void startDirectorVision(const QString& prompt, const QStringList& files, VisualIntent intent)
@@ -2905,6 +3041,10 @@ int main(int argc, char** argv)
         Studio studio(false);
         return studio.verifyVision(app.arguments().at(2), app.arguments().at(3).toLongLong(),
             app.arguments().at(4).toLongLong(), app.arguments().at(5), app.arguments().at(6)) ? 0 : 8;
+    }
+    if (app.arguments().value(1) == "--director-beat-test" && app.arguments().size() == 5) {
+        Studio studio(false);
+        return studio.verifyBeatWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4)) ? 0 : 9;
     }
     Studio studio(!smoke);
     studio.show();

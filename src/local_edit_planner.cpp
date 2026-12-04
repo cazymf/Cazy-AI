@@ -27,8 +27,9 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
     if (command == "duplicate this clip" || command == "duplicate the selected clip" || command == "duplicate clip")
         return {QJsonObject{{"tool", "clip.duplicate"}}};
-    if ((command == "cut this section on beat" || command == "cut this section on the beat"
-        || command == "cut on beats") && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
+    static const QRegularExpression beatCut(
+        R"(^cut (?:(?:this|the) (?:section|clip|footage) |selected footage )?(?:on|to) (?:the )?(?:beats?|music)$)");
+    if (beatCut.match(command).hasMatch() && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
         return {QJsonObject{{"tool", "clip.cutAtBeats"}, {"parameters", QJsonObject{
             {"startMs", context.rangeStartMs}, {"endMs", context.rangeEndMs}}}}};
     if (context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs) {
