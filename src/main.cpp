@@ -712,6 +712,28 @@ public:
         history.undo();
         if (project != linkedFixture)
             return false;
+        // Both halves retime from either event; independent music retimes alone.
+        changeClipSpeed(1, .5);
+        if (project.clips[0].speed != .5 || project.clips[1].speed != .5
+            || project.clips[0].durationMs() != 6000 || project.clips[1].durationMs() != 6000)
+            return false;
+        history.undo();
+        if (project != linkedFixture)
+            return false;
+        auto musicFixture = linkedFixture;
+        EditClip music;
+        music.path = "music-fixture.wav";
+        music.track = -2;
+        music.endMs = music.sourceDurationMs = 3000;
+        musicFixture.clips.append(music);
+        open(musicFixture, {});
+        changeClipSpeed(2, 1.5);
+        if (project.clips[2].speed != 1.5 || project.clips[2].durationMs() != 2000
+            || project.clips[0] != linkedVideo || project.clips[1] != linkedAudio)
+            return false;
+        history.undo();
+        if (project != musicFixture)
+            return false;
         EditClip a;
         a.title = "First";
         a.endMs = 3000;
@@ -1223,6 +1245,42 @@ private:
         canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
         controls->addWidget(canvasButton);
         connect(canvasButton, &QPushButton::clicked, this, &Studio::configureCanvas);
+        auto* templatesButton = new QPushButton("Templates");
+        auto* templateMenu = new QMenu(templatesButton);
+        connect(templateMenu, &QMenu::aboutToShow, this, [this, templateMenu] {
+            templateMenu->clear();
+            templateMenu->addAction("TikTok · Auto Fill + Studio HQ", this, &Studio::applyQuickTikTokTemplate);
+            templateMenu->addAction("Save current setup as named template…", this, &Studio::saveNamedStudioTemplate);
+            templateMenu->addAction("Apply from original Studio library…", this, &Studio::applyEditingTemplateFromStudio);
+            QSettings store;
+            store.beginGroup("editorTemplates");
+            if (!store.childKeys().isEmpty())
+                templateMenu->addSeparator();
+            for (const auto& key : store.childKeys()) {
+                const auto name = QString::fromUtf8(QByteArray::fromHex(key.toLatin1()));
+                templateMenu->addAction(name, this, [this, key] {
+                    QSettings saved;
+                    const auto bytes = saved.value("editorTemplates/" + key).toByteArray();
+                    applyTemplateSettings(QJsonDocument::fromJson(bytes).object(), QDir::current(), "Saved editing template");
+                });
+            }
+        });
+        templatesButton->setMenu(templateMenu);
+        controls->addWidget(templatesButton);
+        auto* looksButton = new QPushButton("Studio Filters");
+        auto* looksMenu = new QMenu(looksButton);
+        const auto profiles = studioFxProfiles();
+        for (auto it = profiles.constBegin(); it != profiles.constEnd(); ++it) {
+            const auto name = it.key();
+            const auto stack = it.value().toArray();
+            looksMenu->addAction(name, this, [this, name, stack] {
+                auto next = project;
+                next.studioFx = stack;
+                commit("Studio filter: " + name, std::move(next), selected);
+            });
+        }
+        looksButton->setMenu(looksMenu);
+        controls->addWidget(looksButton);
         controls->addWidget(slider, 1);
         controls->addWidget(clock);
         auto* heading = new QHBoxLayout;
@@ -1379,8 +1437,10 @@ private:
             resources->addTab(page, title);
         };
         addCommands("Audio FX", {{"Track mix and audio effects…", [this] { adjustMix(); }}});
-        addCommands("Templates", {{"Apply template…", [this] { applyEditingTemplate(false); }},
-                                  {"Save project as template…", [this] { saveEditingTemplate(); }},
+        addCommands("Templates", {{"TikTok Auto Fill + Studio HQ", [this] { applyQuickTikTokTemplate(); }},
+                                  {"Save named template…", [this] { saveNamedStudioTemplate(); }},
+                                  {"Apply template file…", [this] { applyEditingTemplate(false); }},
+                                  {"Save template file…", [this] { saveEditingTemplate(); }},
                                   {"Apply from Studio library…", [this] { applyEditingTemplate(true); }}});
         dock("MEDIA LIBRARY", Qt::LeftDockWidgetArea, resources);
         connect(add, &QPushButton::clicked, this, &Studio::importMedia);
@@ -4843,6 +4903,58 @@ private:
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         fill(0);
         dialog.exec();
+    }
+
+    void applyTemplateSettings(const QJsonObject& settings, const QDir& base, const QString& label)
+    {
+        auto next = project;
+        QString error;
+        if (!applyStudioTemplate(next, settings, base, error)) {
+            QMessageBox::warning(this, "Apply editing template", error);
+            return;
+        }
+        commit(label, std::move(next), selected);
+        statusBar()->showMessage(label, 5000);
+    }
+
+    void applyQuickTikTokTemplate()
+    {
+        // Preserve the current effects and motion recipe, not replace it with a guessed filter.
+        auto recipe = captureStudioTemplate(project, -1, false);
+        auto style = recipe.value("style").toObject();
+        style.insert("foreground_scale", 1.65);
+        style.insert("foreground_x", .5);
+        style.insert("foreground_y", .5);
+        style.insert("frame_all_modes", false);
+        recipe.insert("style", style);
+        recipe.insert("format", QJsonObject{{"width", 1080}, {"height", 1920}, {"fps", 60}});
+        recipe.insert("canvas", QJsonObject{{"mode", "blur"}, {"blur", 50}, {"brightness", 85}});
+        recipe.insert("render", QJsonObject{{"pipeline", "NVIDIA Fast"}, {"sampling", "Every output frame"},
+            {"quality", "TikTok Maximum"}});
+        applyTemplateSettings(recipe, QDir::current(), "Apply TikTok Auto Fill template");
+    }
+
+    void saveNamedStudioTemplate()
+    {
+        bool accepted = false;
+        const auto name = QInputDialog::getText(this, "Save editing template", "Template name", QLineEdit::Normal,
+            "My TikTok Template", &accepted).trimmed();
+        if (!accepted || name.isEmpty() || name.size() > 100)
+            return;
+        auto recipe = captureStudioTemplate(project, selected, false);
+        if (recipe.value("render").toObject().isEmpty())
+            recipe.insert("render", QJsonObject{{"pipeline", "NVIDIA Fast"}, {"sampling", "Every output frame"}, {"quality", "High"}});
+        QSettings store;
+        const auto key = "editorTemplates/" + QString::fromLatin1(name.toUtf8().toHex());
+        if (store.contains(key) && QMessageBox::question(this, "Replace template", "Replace " + name + "?") != QMessageBox::Yes)
+            return;
+        store.setValue(key, QJsonDocument(recipe).toJson(QJsonDocument::Compact));
+        statusBar()->showMessage("Saved template: " + name, 5000);
+    }
+
+    void applyEditingTemplateFromStudio()
+    {
+        applyEditingTemplate(true);
     }
 
     void saveEditingTemplate()

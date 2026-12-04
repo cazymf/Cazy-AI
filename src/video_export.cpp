@@ -310,9 +310,10 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
                             number(clip.cropLeft), number(clip.cropTop));
     }
     const bool fill = settings.canvas.mode == CanvasMode::Fill && !clip.isTitle();
+    const bool hq = !settings.preview && !settings.studioEncodeProfile.isEmpty();
     filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=%3:"
                               "force_divisible_by=2:reset_sar=1:flags=%4")
-                   .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease", fill ? "lanczos" : "bicubic");
+                   .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease", fill || hq ? "lanczos" : "bicubic");
     if (fill)
         filters << QStringLiteral("crop=%1:%2").arg(settings.width).arg(settings.height);
     filters += colorFilters(clip);
@@ -346,7 +347,8 @@ QStringList transformFilters(const EditClip& clip, const ExportSettings& setting
     const auto scale = animated(clip, &ClipTransform::scale, time);
     if (scale != "1") {
         filters << QStringLiteral("scale=w='max(2,2*trunc(iw*(%1)/2))':"
-                                  "h='max(2,2*trunc(ih*(%1)/2))':eval=frame:flags=bicubic").arg(scale);
+                                  "h='max(2,2*trunc(ih*(%1)/2))':eval=frame:flags=%2").arg(scale,
+                                      !settings.preview && !settings.studioEncodeProfile.isEmpty() ? "lanczos" : "bicubic");
     }
     return filters;
 }

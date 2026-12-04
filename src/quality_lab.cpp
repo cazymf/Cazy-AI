@@ -24,6 +24,8 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSlider>
+#include <QPainter>
 #include <QStandardPaths>
 #include <QVBoxLayout>
 #ifdef Q_OS_WIN
@@ -555,16 +557,43 @@ void QualityLab::handleResult(const QJsonObject& response)
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle("Quality Lab spatial comparison");
-        auto* columns = new QHBoxLayout(dialog);
-        for (const auto& label : {QString("original"), QString("enhanced")}) {
-            auto* box = new QVBoxLayout;
-            box->addWidget(new QLabel(label == "original" ? "Original" : "Spatial enhancement", dialog));
-            auto* image = new QLabel(dialog);
-            const QPixmap content(response.value(label).toString());
-            image->setPixmap(content.scaled(380, 460, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            box->addWidget(image);
-            columns->addLayout(box);
-        }
+        auto* columns = new QVBoxLayout(dialog);
+        auto* label = new QLabel("Original ← drag to compare → Enhanced", dialog);
+        columns->addWidget(label);
+        auto* image = new QLabel(dialog);
+        image->setAlignment(Qt::AlignCenter);
+        columns->addWidget(image);
+        auto* split = new QSlider(Qt::Horizontal, dialog);
+        split->setRange(0, 100);
+        split->setValue(50);
+        columns->addWidget(split);
+        auto* note = new QLabel("Still-frame comparison: temporal and neural models are excluded.", dialog);
+        note->setWordWrap(true);
+        columns->addWidget(note);
+        const QPixmap original(response.value("original").toString());
+        const QPixmap enhanced(response.value("enhanced").toString());
+        const auto size = enhanced.size().scaled(780, 640, Qt::KeepAspectRatio);
+        const auto update = [=](int position) {
+            if (size.isEmpty() || original.isNull() || enhanced.isNull())
+                return;
+            QPixmap result(size);
+            result.fill(Qt::black);
+            QPainter painter(&result);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawPixmap(QRect(QPoint{}, size), enhanced);
+            const auto edge = size.width() * position / 100;
+            painter.setClipRect(0, 0, edge, size.height());
+            painter.drawPixmap(QRect(QPoint{}, size), original);
+            painter.setClipping(false);
+            if (position > 0 && position < 100) {
+                painter.setPen(QPen(Qt::white, 2));
+                painter.drawLine(edge, 0, edge, size.height());
+            }
+            painter.end();
+            image->setPixmap(result);
+        };
+        connect(split, &QSlider::valueChanged, dialog, update);
+        update(50);
         dialog->show();
         status->setText("Spatial preview ready.");
     }
