@@ -37,6 +37,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontComboBox>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -549,12 +550,29 @@ public:
             return false;
         }
         applyDirectorProposal();
-        const auto edited = project;
-        const auto count = edited.clips.size() - 2;
-        if (count < 4 || edited.clips.mid(0, 2) != fixture.clips || !history.canUndo())
+        const auto unstyled = project;
+        const auto count = unstyled.clips.size() - 2;
+        if (count < 4 || unstyled.clips.mid(0, 2) != fixture.clips || !history.canUndo())
             return false;
         history.undo();
         if (project != fixture)
+            return false;
+        history.redo();
+        if (project != unstyled)
+            return false;
+        for (const auto& command : {QString("Give the lyrics a cinematic style"), QString("Change the font to Segoe UI and animate each word"),
+            QString("Animate each character")}) {
+            requestDirector(command, {}, false);
+            if (directorProposal.isEmpty())
+                return false;
+            applyDirectorProposal();
+        }
+        const auto edited = project;
+        const auto& styled = edited.clips.at(2).titleStyle;
+        if (styled.family != "Segoe UI" || styled.revealMs != 600 || styled.gradientEnd.isEmpty() || !styled.glowRadius)
+            return false;
+        history.undo();
+        if (project.clips.at(2).titleStyle.revealMs != 0)
             return false;
         history.redo();
         if (project != edited)
@@ -1017,6 +1035,7 @@ private:
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         edit->addAction("Relink gameplay audio", this, &Studio::relinkSelectedAudio);
         edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
+        edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
@@ -1336,7 +1355,7 @@ private:
                 return;
             }
             const auto tool = direct.first().toObject().value("tool").toString();
-            if (tool == "clip.beatRamp" || tool == "clip.velocity" || tool == "clip.velocityMotion") {
+            if (tool == "clip.beatRamp" || tool == "clip.velocity" || tool == "clip.velocityMotion" || tool == "text.style") {
                 QString error;
                 if (!validateCopilotPlan(project, selected, direct, error)) {
                     addDirectorMessage("assistant", error);
@@ -1351,7 +1370,7 @@ private:
                     ? "Review the speed ramp. Applying it moves the selected clip so the current impact lands on the nearest detected beat."
                     : tool == "clip.velocity" ? "Review the proposed velocity reset." : describeDirectorActions(direct);
                 addDirectorMessage("assistant", message);
-                director->setActivity("Review proposed velocity edit.");
+                director->setActivity("Review proposed edit.");
                 return;
             }
             QString error;
@@ -2123,6 +2142,80 @@ private:
         trimClip(clip, sourceIn, sourceOut, position);
         playhead = position;
         commit("Trim clip", std::move(next), index);
+    }
+
+    void editTitleTypography()
+    {
+        if (!hasSelection() || !project.clips.at(selected).isTitle()) {
+            statusBar()->showMessage("Select a title or lyric word on the timeline.", 5000);
+            return;
+        }
+        const auto& clip = project.clips.at(selected);
+        const auto& style = clip.titleStyle;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Title typography");
+        auto* form = new QFormLayout(&dialog);
+        auto* font = new QFontComboBox(&dialog);
+        if (!style.family.isEmpty())
+            font->setCurrentFont(QFont(style.family));
+        const auto initialFont = font->currentFont().family();
+        form->addRow("Font", font);
+        const auto addColor = [&](const QString& label, const QString& value) {
+            auto* field = new QLineEdit(value, &dialog);
+            field->setMaxLength(7);
+            field->setPlaceholderText(label == "Gradient end" ? "Optional #RRGGBB" : "#RRGGBB");
+            form->addRow(label, field);
+            return field;
+        };
+        auto* color = addColor("Text color", clip.titleColor);
+        auto* gradient = addColor("Gradient end", style.gradientEnd);
+        auto* glowColor = addColor("Glow color", style.glowColor);
+        auto* outlineColor = addColor("Outline color", style.outlineColor);
+        const auto addNumber = [&](const QString& label, int value, int minimum, int maximum, const QString& suffix) {
+            auto* input = new QSpinBox(&dialog);
+            input->setRange(minimum, maximum);
+            input->setValue(value);
+            input->setSuffix(suffix);
+            form->addRow(label, input);
+            return input;
+        };
+        auto* glow = addNumber("Glow radius", style.glowRadius, 0, 48, " px");
+        auto* outline = addNumber("Outline width", style.outlineWidth, 0, 24, " px");
+        auto* spacing = addNumber("Letter spacing", style.letterSpacing, -8, 48, " px");
+        auto* reveal = addNumber("Character reveal", style.revealMs, 0, 1200, " ms");
+        auto* animation = new QComboBox(&dialog);
+        animation->addItem("Keep current");
+        animation->addItem("Clear animation", "none");
+        animation->addItem("Fade", "fade");
+        animation->addItem("Pop", "pop");
+        animation->addItem("Rise", "rise");
+        form->addRow("Title transition", animation);
+        auto* wholeTrack = new QCheckBox("Apply to all titles on this track", &dialog);
+        form->addRow(wholeTrack);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            QJsonObject settings{{"color", color->text().trimmed()}, {"gradientEnd", gradient->text().trimmed()},
+                {"glowColor", glowColor->text().trimmed()}, {"outlineColor", outlineColor->text().trimmed()},
+                {"glowRadius", glow->value()}, {"outlineWidth", outline->value()}, {"letterSpacing", spacing->value()},
+                {"revealMs", reveal->value()}, {"wholeTrack", wholeTrack->isChecked()}};
+            if (const auto family = font->currentFont().family(); family != initialFont || !style.family.isEmpty())
+                settings.insert("font", family);
+            if (animation->currentIndex() > 0)
+                settings.insert("animation", animation->currentData().toString());
+            auto next = project;
+            int selection = selected;
+            QString error;
+            if (!applyCreativeBatch(next, selection, {QJsonObject{{"tool", "text.style"}, {"parameters", settings}}}, error)) {
+                QMessageBox::warning(&dialog, "Title typography", error);
+                return;
+            }
+            if (next != project)
+                commit("Change title typography", std::move(next), selection);
+            dialog.accept();
+        });
+        dialog.exec();
     }
 
     void editVelocityCurve()

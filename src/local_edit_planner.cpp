@@ -36,6 +36,27 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", true}}}}};
     if (command == "add cinematic motion blur" || command == "add smooth motion blur")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"shutter", 180}}}}};
+    if (command == "make the text more cinematic" || command == "give the lyrics a cinematic style")
+        return {QJsonObject{{"tool", "text.style"}, {"parameters", QJsonObject{
+            {"color", "#fff4de"}, {"gradientEnd", "#e4a46a"}, {"outlineWidth", 3},
+            {"glowRadius", 8}, {"glowColor", "#de7328"}, {"animation", "rise"},
+            {"wholeTrack", command == "give the lyrics a cinematic style"}}}}};
+    if (command == "animate each word")
+        return {QJsonObject{{"tool", "text.style"}, {"parameters", QJsonObject{{"animation", "pop"}, {"wholeTrack", true}}}}};
+    if (command == "animate each character" || command == "add a typewriter reveal")
+        return {QJsonObject{{"tool", "text.style"}, {"parameters", QJsonObject{{"revealMs", 600}}}}};
+    static const QRegularExpression fontChange(
+        R"(^(?:change|set) (?:the )?font to ([^\r\n]{1,128}?)(?: and animate each word)?[.!?]?$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto font = fontChange.match(instruction.simplified());
+    if (font.hasMatch()) {
+        QJsonObject style{{"font", font.captured(1).trimmed()}};
+        if (command.endsWith("and animate each word")) {
+            style.insert("animation", "pop");
+            style.insert("wholeTrack", true);
+        }
+        return {QJsonObject{{"tool", "text.style"}, {"parameters", style}}};
+    }
     static const QRegularExpression beatCut(
         R"(^cut (?:(?:this|the) (?:section|clip|footage) |selected footage )?(?:on|to) (?:the )?(?:beats?|music)$)");
     if (beatCut.match(command).hasMatch() && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
@@ -95,6 +116,14 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
             {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()},
             {"constantSpeed", clip.speed}, {"velocity", velocity}, {"motionInterpolation", clip.motionInterpolation},
             {"velocityShutter", clip.velocityShutter}});
+        if (clip.isTitle() && index == selection) {
+            auto current = timeline.last().toObject();
+            const auto& style = clip.titleStyle;
+            current.insert("titleStyle", QJsonObject{{"font", style.family}, {"color", clip.titleColor},
+                {"gradientEnd", style.gradientEnd}, {"glowRadius", style.glowRadius},
+                {"outlineWidth", style.outlineWidth}, {"revealMs", style.revealMs}});
+            timeline.replace(timeline.size() - 1, current);
+        }
     }
     QJsonObject context{{"selected", selection}, {"timeline", timeline}, {"playheadMs", editor.playheadMs},
         {"videoTracks", project.videoTracks}, {"audioTracks", project.audioTracks},

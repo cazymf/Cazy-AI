@@ -58,6 +58,19 @@ struct ClipMusic {
     bool operator==(const ClipMusic&) const = default;
 };
 
+struct TitleStyle {
+    QString family;
+    QString gradientEnd;
+    QString glowColor = "#68cfff";
+    QString outlineColor = "#081018";
+    int glowRadius = 0;
+    int outlineWidth = 0;
+    int letterSpacing = 0;
+    int revealMs = 0;
+
+    bool operator==(const TitleStyle&) const = default;
+};
+
 enum class TrackAudioEffect { None, BassBoost, VoiceClarity, LowPass, Compressor };
 
 enum class CanvasMode { Fit, Fill, Blurred };
@@ -116,6 +129,7 @@ struct EditClip {
     QString title;
     QString titleColor = "#ffffff";
     int titleSize = 72;
+    TitleStyle titleStyle;
     // A trim keeps the original gain ramp. Duration controls show its remaining visible portion.
     ClipFade videoInFade;
     ClipFade videoOutFade;

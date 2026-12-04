@@ -385,6 +385,39 @@ int main(int argc, char** argv)
     base.path = path("source.mp4");
     base.endMs = 1000;
     {
+        EditClip title;
+        title.title = QString::fromUtf8("\xd9\x84\xd9\x82\xd8\xb7\xd8\xa9") + " Velocity";
+        title.endMs = 1000;
+        EditProject titles;
+        titles.clips = {title};
+        int focus = 0;
+        QString detail;
+        auto actions = directCopilotCommand("Make the text more cinematic", {});
+        actions.append(directCopilotCommand("Animate each character", {}).first());
+        if (!validateCopilotPlan(titles, focus, actions, detail)
+            || !applyCreativeBatch(titles, focus, actions, detail)) {
+            std::fprintf(stderr, "%s\n", qPrintable(detail));
+            return 73;
+        }
+        EditProject reopened;
+        if (!titles.save(path("type.cazyai"), detail) || !EditProject::load(path("type.cazyai"), reopened, detail)
+            || reopened != titles || reopened.clips.first().titleStyle.revealMs != 600)
+            return 74;
+        ExportSettings settings{320, 180, 30, 18, false};
+        if (!render(reopened.clips, path("type-full.mp4"), settings))
+            return 75;
+        settings.rangeStartMs = 300;
+        settings.rangeDurationMs = 250;
+        if (!render(reopened.clips, path("type-preview.mp4"), settings))
+            return 75;
+        const auto first = frame(path("type-full.mp4"), path("type-first.png"), "0.1");
+        const auto late = frame(path("type-full.mp4"), path("type-last.png"), "0.7");
+        const auto full = frame(path("type-full.mp4"), path("type-full.png"), "0.3");
+        const auto preview = frame(path("type-preview.mp4"), path("type-preview.png"));
+        if (first.isNull() || late.isNull() || error(first, late) < .4 || error(full, preview) > 3.0)
+            return 76;
+    }
+    {
         EditProject project;
         auto curve = base;
         curve.velocity = {{0, 1.5}, {300, .3}, {700, .8}, {1000, 1.5}};

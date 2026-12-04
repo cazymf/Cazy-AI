@@ -15,6 +15,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPainterPath>
+#include <QGlyphRun>
+#include <QTextBoundaryFinder>
+#include <QTextLayout>
 #include <QMap>
 #include <QStandardPaths>
 #include <QTimer>
@@ -135,7 +139,61 @@ QString animated(const EditClip& clip, double ClipTransform::* member, const QSt
                 0, clip.keyframes.size() - 1);
 }
 
-bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path)
+QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFont& font, const QRect& rect,
+    double localMs, double revealDuration)
+{
+    QPainterPath shape;
+    shape.setFillRule(Qt::WindingFill);
+    qsizetype visible = clip.title.size();
+    if (revealDuration > 0 && localMs < revealDuration) {
+        QList<qsizetype> ends;
+        QTextBoundaryFinder boundaries(QTextBoundaryFinder::Grapheme, clip.title);
+        for (auto end = boundaries.toNextBoundary(); end >= 0; end = boundaries.toNextBoundary())
+            ends.append(end);
+        if (!ends.isEmpty())
+            visible = ends.at(qBound<qsizetype>(0, qsizetype(localMs / revealDuration * ends.size()), ends.size() - 1));
+    }
+    double height = 0;
+    qsizetype offset = 0;
+    for (const auto& paragraph : clip.title.split('\n')) {
+        if (paragraph.isEmpty()) {
+            height += painter.fontMetrics().height();
+            ++offset;
+            continue;
+        }
+        QTextLayout layout(paragraph, font, painter.device());
+        QTextOption options(Qt::AlignHCenter);
+        options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(options);
+        layout.beginLayout();
+        for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+            line.setLineWidth(rect.width());
+            line.setPosition(QPointF(0, height));
+            height += line.height();
+        }
+        layout.endLayout();
+        const auto runs = layout.glyphRuns(-1, -1, QTextLayout::RetrieveGlyphIndexes
+            | QTextLayout::RetrieveGlyphPositions | QTextLayout::RetrieveStringIndexes);
+        for (const auto& run : runs) {
+            const auto raw = run.rawFont();
+            const auto glyphs = run.glyphIndexes();
+            const auto positions = run.positions();
+            const auto indices = run.stringIndexes();
+            for (qsizetype i = 0; i < glyphs.size() && i < positions.size(); ++i) {
+                if (i < indices.size() && offset + indices.at(i) >= visible)
+                    continue;
+                auto glyph = raw.pathForGlyph(glyphs.at(i));
+                glyph.translate(positions.at(i));
+                shape.addPath(glyph);
+            }
+        }
+        offset += paragraph.size() + 1;
+    }
+    shape.translate(rect.left(), rect.top() + (rect.height() - height) * .5);
+    return shape;
+}
+
+bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path, double localMs = 0)
 {
     QImage frame(settings.width, settings.height, QImage::Format_ARGB32_Premultiplied);
     if (frame.isNull())
@@ -146,12 +204,47 @@ bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QSt
         painter.setPen(QColor(clip.titleColor));
         QFont font = painter.font();
         font.setWeight(QFont::DemiBold);
-        font.setPixelSize(qMax(1, qRound(clip.titleSize * settings.height / 1080.0)));
+        const auto scale = settings.height / 1080.0;
+        font.setPixelSize(qMax(1, qRound(clip.titleSize * scale)));
+        const auto& style = clip.titleStyle;
+        if (!style.family.isEmpty())
+            font.setFamily(style.family);
+        if (style.letterSpacing)
+            font.setLetterSpacing(QFont::AbsoluteSpacing, style.letterSpacing * scale);
         painter.setFont(font);
         painter.setRenderHint(QPainter::TextAntialiasing);
         const auto margin = qRound(settings.width * .045);
-        painter.drawText(frame.rect().adjusted(margin, 0, -margin, 0),
-                         Qt::AlignCenter | Qt::TextWordWrap, clip.title);
+        const auto rect = frame.rect().adjusted(margin, 0, -margin, 0);
+        if (style.gradientEnd.isEmpty() && style.glowRadius == 0 && style.outlineWidth == 0 && style.revealMs == 0) {
+            painter.drawText(rect, Qt::AlignCenter | Qt::TextWordWrap, clip.title);
+        } else {
+            painter.setRenderHint(QPainter::Antialiasing);
+            const auto revealDuration = qMin(double(style.revealMs), clip.durationMs() * .75);
+            const auto shape = styledTitleShape(clip, painter, font, rect, localMs, revealDuration);
+            auto glow = QColor(style.glowColor);
+            if (style.glowRadius > 0) {
+                constexpr int rings = 8;
+                for (int i = rings; i > 0; --i) {
+                    const auto fraction = i / double(rings);
+                    glow.setAlphaF(.04 + .18 * (1 - fraction) * (1 - fraction));
+                    painter.strokePath(shape, QPen(glow, 2 * style.glowRadius * scale * fraction,
+                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                }
+            }
+            if (style.outlineWidth > 0)
+                painter.strokePath(shape, QPen(QColor(style.outlineColor), 2 * style.outlineWidth * scale,
+                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const auto fill = QColor(clip.titleColor);
+            if (style.gradientEnd.isEmpty()) {
+                painter.fillPath(shape, fill);
+            } else {
+                QLinearGradient gradient(0, rect.center().y() - .5 * font.pixelSize(),
+                    0, rect.center().y() + .5 * font.pixelSize());
+                gradient.setColorAt(0, fill);
+                gradient.setColorAt(1, QColor(style.gradientEnd));
+                painter.fillPath(shape, gradient);
+            }
+        }
     }
     return frame.save(path, "PNG");
 }
@@ -833,17 +926,37 @@ void VideoExport::render()
             continue;
 
         auto path = clip.path;
+        bool titleSequence = false;
         if (clip.isTitle()) {
-            path = QStringLiteral("title-%1.png").arg(i);
-            if (!renderTitle(clip, settings, temporary->filePath(path))) {
-                finish(false, tr("Could not draw a title in the render folder."));
-                return;
+            const auto start = layer.sourceFrame - layer.prerollFrames;
+            const auto reveal = qMin(double(clip.titleStyle.revealMs), clip.durationMs() * .75);
+            const auto end = qCeil(reveal * settings.fps / 1000.0);
+            titleSequence = end > start;
+            if (titleSequence) {
+                const auto prefix = QString("title-%1-").arg(i);
+                const auto frames = qMin<qint64>(end - start + 1, layer.frames + layer.prerollFrames);
+                for (qint64 frame = 0; frame < frames; ++frame) {
+                    const auto name = prefix + QString("%1.png").arg(frame, 4, 10, QChar('0'));
+                    if (!renderTitle(clip, settings, temporary->filePath(name), (start + frame) * 1000.0 / settings.fps)) {
+                        finish(false, tr("Could not draw an animated title frame."));
+                        return;
+                    }
+                }
+                path = prefix + "%04d.png";
+            } else {
+                path = QStringLiteral("title-%1.png").arg(i);
+                if (!renderTitle(clip, settings, temporary->filePath(path), start * 1000.0 / settings.fps)) {
+                    finish(false, tr("Could not draw a title in the render folder."));
+                    return;
+                }
             }
         }
         args += {"-protocol_whitelist", "file", "-threads", "2"};
         double sourceLength = 0.0;
         double startMs = clip.startMs;
-        if (streams.still) {
+        if (titleSequence) {
+            args += {"-f", "image2", "-start_number", "0", "-framerate", fps};
+        } else if (streams.still) {
             args += {"-loop", "1", "-framerate", fps, "-t",
                      number((layer.frames + layer.prerollFrames + 1) / double(settings.fps))};
         } else {

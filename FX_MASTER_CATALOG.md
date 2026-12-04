@@ -316,14 +316,14 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Advanced text editor | Not started |
 | Arabic and RTL verification | Not started |
 | Animated typography | Not started |
-| Per-character animation | Not started |
+| Per-character animation | Tested (cluster-aware typewriter reveal using shaped glyphs) |
 | Word-by-word animation | Not started |
 | Kinetic typography | Not started |
 | Typewriter effects | Not started |
 | Text tracking | Not started |
 | Text masking | Not started |
-| Text gradients | Not started |
-| Text glow | Not started |
+| Text gradients | Tested (two-color vertical fill) |
+| Text glow | Tested (adjustable color and radius) |
 | Text distortion | Not started |
 | 3D-style text | Not started |
 | Automatic subtitles | Not started |

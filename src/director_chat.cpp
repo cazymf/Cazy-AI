@@ -43,6 +43,13 @@ QString describeDirectorActions(const QJsonArray& actions)
             line = "Apply " + options.value("style").toString() + " transition";
         if (id == "text.placeLyrics")
             line = QString("Add %1 editable lyric titles").arg(options.value("words").toArray().size());
+        if (id == "text.style") {
+            line = options.value("wholeTrack").toBool() ? "Style titles on the selected track" : "Style the selected title";
+            if (!options.value("font").toString().isEmpty())
+                line += " · " + options.value("font").toString();
+            if (options.contains("animation"))
+                line += " · " + options.value("animation").toString();
+        }
         if (id == "clip.velocity") {
             const auto points = options.value("points").toArray().size();
             line = points ? QString("Apply a continuous velocity curve with %1 points").arg(points)

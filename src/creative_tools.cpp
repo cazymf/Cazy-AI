@@ -2,8 +2,10 @@
 #include "edit_commands.h"
 #include "gl_transition_renderer.h"
 #include "lyrics_analysis.h"
+#include <QFontDatabase>
 #include <QJsonArray>
 #include <QMap>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -369,6 +371,97 @@ bool placeLyrics(EditProject& project, int& selection, int target, const QJsonOb
     return true;
 }
 
+QJsonArray titleStyleParameters()
+{
+    QJsonArray parameters;
+    for (const auto* name : {"font", "color", "gradientEnd", "glowColor", "outlineColor", "animation"})
+        parameters.append(QJsonObject{{"name", name}, {"type", "string"}});
+    const auto add = [&parameters](const char* name, int minimum, int maximum) {
+        parameters.append(QJsonObject{{"name", name}, {"type", "integer"}, {"minimum", minimum}, {"maximum", maximum}});
+    };
+    add("glowRadius", 0, 48);
+    add("outlineWidth", 0, 24);
+    add("letterSpacing", -8, 48);
+    add("revealMs", 0, 1200);
+    add("size", 8, 300);
+    parameters.append(QJsonObject{{"name", "wholeTrack"}, {"type", "boolean"}, {"default", false}});
+    return parameters;
+}
+
+bool styleTitle(EditProject& project, int target, const QJsonObject& settings, QString& error)
+{
+    const auto& selected = project.clips.at(target);
+    if (!selected.isTitle() || settings.isEmpty()) {
+        error = "Select an editable title and choose at least one text style change.";
+        return false;
+    }
+    auto remaining = settings;
+    static const QRegularExpression hex(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+    for (const auto& item : titleStyleParameters()) {
+        const auto definition = item.toObject();
+        const auto name = definition.value("name").toString();
+        const auto value = remaining.take(name);
+        if (value.isUndefined())
+            continue;
+        const auto kind = definition.value("type").toString();
+        const auto number = value.toInteger(-1000);
+        const auto text = value.toString();
+        const bool valid = kind == "integer" ? number >= definition.value("minimum").toInt() && number <= definition.value("maximum").toInt()
+            : kind == "boolean" ? value.isBool()
+            : !value.isString() ? false
+            : name == "font" ? (text.isEmpty() || (text.size() <= 128
+                && QFontDatabase::families().contains(text, Qt::CaseInsensitive)))
+            : name == "animation" ? QStringList{"none", "fade", "pop", "rise"}.contains(text)
+            : (name == "gradientEnd" && text.isEmpty()) || hex.match(text).hasMatch();
+        if (!valid) {
+            error = "Invalid title style parameter: " + name;
+            return false;
+        }
+    }
+    if (!remaining.isEmpty()) {
+        error = "Unsupported title style parameter.";
+        return false;
+    }
+    const int track = selected.track;
+    const bool wholeTrack = settings.value("wholeTrack").toBool();
+    for (int index = 0; index < project.clips.size(); ++index) {
+        auto& clip = project.clips[index];
+        if (!clip.isTitle() || (index != target && (!wholeTrack || clip.track != track)))
+            continue;
+        auto& style = clip.titleStyle;
+        style.family = settings.value("font").toString(style.family);
+        style.gradientEnd = settings.value("gradientEnd").toString(style.gradientEnd);
+        style.glowColor = settings.value("glowColor").toString(style.glowColor);
+        style.outlineColor = settings.value("outlineColor").toString(style.outlineColor);
+        style.glowRadius = settings.value("glowRadius").toInt(style.glowRadius);
+        style.outlineWidth = settings.value("outlineWidth").toInt(style.outlineWidth);
+        style.letterSpacing = settings.value("letterSpacing").toInt(style.letterSpacing);
+        style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+        clip.titleColor = settings.value("color").toString(clip.titleColor);
+        clip.titleSize = settings.value("size").toInt(clip.titleSize);
+        const auto animation = settings.value("animation").toString();
+        if (animation.isEmpty())
+            continue;
+        clip.keyframes.clear();
+        if (animation == "none" || clip.durationMs() < 12)
+            continue;
+        auto entrance = clip.transform;
+        entrance.opacity *= .2;
+        if (animation == "pop")
+            entrance.scale = qMax(.05, entrance.scale * .76);
+        if (animation == "rise")
+            entrance.y = qMin(2.0, entrance.y + .065);
+        const auto duration = clip.durationMs();
+        const auto enterMs = qMin(160LL, duration / 3);
+        const auto exitMs = qMin(120LL, duration / 4);
+        clip.keyframes = {{0, entrance}, {enterMs, clip.transform}, {duration - exitMs, clip.transform}};
+        auto exit = clip.transform;
+        exit.opacity = 0;
+        clip.keyframes.append({duration, exit});
+    }
+    return true;
+}
+
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
     const QJsonObject& settings, QString& error)
 {
@@ -628,6 +721,9 @@ QJsonObject creativeManifest()
             QJsonObject{{"name", "words"}, {"type", "array"}, {"required", true}},
             QJsonObject{{"name", "animated"}, {"type", "boolean"}, {"default", true}}}},
         {"undo", true}, {"keyframes", false}});
+    tools.append(QJsonObject{{"id", "text.style"}, {"category", "Text"},
+        {"description", "Style editable titles with an installed font, #RRGGBB colors, gradient, glow, outline, character reveal and a transition. Animation choices: none, fade, pop, rise. wholeTrack applies to every title on the selected track."},
+        {"parameters", titleStyleParameters()}, {"undo", true}, {"keyframes", false}});
     for (const auto& mode : {QString("undo"), QString("redo")})
         tools.append(QJsonObject{{"id", "history." + mode}, {"description", mode + " the last eligible editor change as a single action"},
             {"category", "History"}, {"parameters", QJsonArray{}}, {"undo", true}, {"keyframes", false}});
@@ -689,6 +785,12 @@ QJsonObject creativeActionSchema()
                     definition.insert("minItems", 1);
                     definition.insert("maxItems", maxLyricWords);
                 }
+                if (id == "text.style" && name == "animation")
+                    definition.insert("enum", QJsonArray{"none", "fade", "pop", "rise"});
+                if (id == "text.style" && (name == "color" || name.endsWith("Color") || name == "gradientEnd"))
+                    definition.insert("pattern", name == "gradientEnd" ? QString("^(#[0-9a-fA-F]{6})?$") : QString("^#[0-9a-fA-F]{6}$"));
+                if (id == "text.style" && name == "font")
+                    definition.insert("maxLength", 128);
                 if (!name.isEmpty())
                     fields.insert(name, definition);
             }
@@ -949,6 +1051,7 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
             : id == "clip.keepRanges" ? keepTimelineRanges(next, active, index, parameters.toObject(), error)
             : id == "clip.velocity" ? setVelocityAction(next, index, parameters.toObject(), error)
             : id == "text.placeLyrics" ? placeLyrics(next, active, index, parameters.toObject(), error)
+            : id == "text.style" ? styleTitle(next, index, parameters.toObject(), error)
             : tool == tools.cend()
             ? executeCreativeAction(next.clips[index], action, error)
             : editTimeline(next, active, index, *tool, parameters.toObject(), error);
