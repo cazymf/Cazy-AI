@@ -503,6 +503,42 @@ public:
             && playhead == clickedTime && project == fixture;
     }
 
+    bool verifyTimelineLoop()
+    {
+        EditClip clip;
+        clip.title = "Loop fixture";
+        clip.endMs = 3000;
+        EditProject fixture;
+        fixture.canvas = {640, 360, 30};
+        fixture.clips = {clip};
+        open(fixture, {});
+        show();
+        copilotContext.rangeStartMs = 500;
+        copilotContext.rangeEndMs = 1500;
+        loopMarkedRange = true;
+        seek(2000);
+        togglePlayback();
+        QEventLoop wait;
+        QTimer poll;
+        bool advanced = false;
+        bool wrapped = false;
+        connect(&poll, &QTimer::timeout, &wait, [&] {
+            if (playhead > 900 && playhead <= 1500 && monitor->transport()->isPlaying())
+                advanced = true;
+            if (advanced && playhead >= 500 && playhead < 750 && monitor->transport()->isPlaying()) {
+                wrapped = true;
+                wait.quit();
+            }
+        });
+        QTimer::singleShot(12'000, &wait, &QEventLoop::quit);
+        poll.start(20);
+        wait.exec();
+        if (!wrapped || proxyStart != 500 || proxyDuration != 1000)
+            return false;
+        togglePlayback();
+        return !playback && !monitor->transport()->isPlaying() && project == fixture;
+    }
+
     bool verifyEditorShortcuts()
     {
         EditClip a;
@@ -1850,6 +1886,14 @@ private:
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
+        auto* loopRange = player->addAction("Loop marked timeline range");
+        loopRange->setCheckable(true);
+        connect(loopRange, &QAction::toggled, this, [this](bool enabled) {
+            if (!sourceMode && playback)
+                stopPlayback();
+            loopMarkedRange = enabled;
+            updateControls();
+        });
         player->addAction("Clear marked timeline range", this, [this] {
             copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
             showCopilotRange();
@@ -2009,6 +2053,8 @@ private:
 
     void showCopilotRange()
     {
+        if (playback && loopMarkedRange)
+            stopPlayback();
         timeline->setEditRange(copilotContext.rangeStartMs, copilotContext.rangeEndMs);
         updateDirectorContext();
         if (copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs)
@@ -2977,9 +3023,12 @@ private:
             QTimer::singleShot(0, this, [this] {
                 if (sourceMode || !playback || monitor->transport()->mediaStatus() != QMediaPlayer::EndOfMedia)
                     return;
-                playhead = qMin(project.durationMs(), proxyStart + proxyDuration);
+                const auto limit = previewPlaybackEnd();
+                playhead = qMin(limit, proxyStart + proxyDuration);
+                if (playhead >= limit && loopingRange())
+                    playhead = copilotContext.rangeStartMs;
                 timeline->setPlayhead(playhead);
-                if (playhead < project.durationMs())
+                if (playhead < limit)
                     requestPreview(true);
                 else
                     playback = false;
@@ -3860,8 +3909,12 @@ private:
                 requestPreview(false);
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
-            if (playhead >= project.durationMs())
+            if (loopingRange() && (playhead < copilotContext.rangeStartMs || playhead >= previewPlaybackEnd())) {
+                playhead = copilotContext.rangeStartMs;
+                timeline->setPlayhead(playhead);
+            } else if (playhead >= project.durationMs()) {
                 playhead = 0;
+            }
             playback = true;
             previewTitle->setText(previewSettings.continuous ? "Preparing continuous preview…" : "Buffering timeline preview…");
             requestPreview(true);
@@ -3869,9 +3922,21 @@ private:
         updateControls();
     }
 
+    bool loopingRange() const
+    {
+        return loopMarkedRange && copilotContext.rangeStartMs >= 0
+            && copilotContext.rangeStartMs < qMin(project.durationMs(), copilotContext.rangeEndMs);
+    }
+
+    qint64 previewPlaybackEnd() const
+    {
+        return loopingRange() ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
+    }
+
     void requestPreview(bool playing)
     {
-        if (!sourceMode && playhead < project.durationMs()) {
+        const auto end = playing ? previewPlaybackEnd() : project.durationMs();
+        if (!sourceMode && playhead < end) {
             auto options = previewSettings;
             if (!playing) {
                 if (pausedQuality != -3)
@@ -3888,11 +3953,12 @@ private:
                 options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
             else if (options.maximum)
                 options.longEdge = 0;
-            if (options != effectivePreviewSettings) {
+            if (options != effectivePreviewSettings || lastPreviewEnd != end) {
                 effectivePreviewSettings = options;
+                lastPreviewEnd = end;
                 ++revision;
             }
-            preview.request(project.clips, project.durationMs(), project.masterVolume, playhead, playing,
+            preview.request(project.clips, end, project.masterVolume, playhead, playing,
                 revision, project.trackVolumes, project.canvas, project.trackAudioEffects, options,
                 project.studioFx, project.studioMotion);
         }
@@ -4742,6 +4808,8 @@ private:
     bool persistent;
     bool sourceMode = false;
     bool playback = false;
+    bool loopMarkedRange = false;
+    qint64 lastPreviewEnd = -1;
     int selected = -1;
     QSet<int> multiSelection;
     QList<EditClip> clipClipboard;
@@ -4924,6 +4992,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);
         return studio.verifyVisualCatalog() ? 0 : 13;
+    }
+    if (app.arguments().contains("--timeline-loop-test")) {
+        Studio studio(false);
+        return studio.verifyTimelineLoop() ? 0 : 15;
     }
     if (app.arguments().contains("--timeline-gestures-test")) {
         Studio studio(false);
