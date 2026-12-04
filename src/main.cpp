@@ -506,6 +506,11 @@ public:
             qWarning() << "Migration cache missing" << success << manualPreviews.size() << statusBar()->currentMessage();
             return false;
         }
+        if (manualProgressPanel->isHidden() || manualProgressBar->value() != 100
+            || !manualProgressText->text().startsWith("Pre-render ready")) {
+            qWarning() << "Pre-render completion status missing";
+            return false;
+        }
         const auto path = manualPreviews.first().path;
         seek(800);
         if (monitor->transport()->source() != QUrl::fromLocalFile(path)) {
@@ -1374,6 +1379,33 @@ private:
         heading->addWidget(previewOptions);
         layout->addLayout(heading);
         layout->addWidget(monitor, 1);
+        manualProgressPanel = new QWidget(body);
+        manualProgressPanel->setObjectName("manualPrerenderProgress");
+        auto* manualLayout = new QVBoxLayout(manualProgressPanel);
+        manualLayout->setContentsMargins(0, 2, 0, 2);
+        manualProgressText = new QLabel(manualProgressPanel);
+        manualProgressText->setWordWrap(true);
+        manualProgressText->setTextFormat(Qt::PlainText);
+        manualLayout->addWidget(manualProgressText);
+        auto* manualRow = new QHBoxLayout;
+        manualProgressBar = new QProgressBar(manualProgressPanel);
+        manualProgressBar->setRange(0, 100);
+        manualProgressBar->setAccessibleName("Pre-render progress");
+        manualRow->addWidget(manualProgressBar, 1);
+        manualCancel = new QPushButton("Cancel pre-render", manualProgressPanel);
+        connect(manualCancel, &QPushButton::clicked, this, [this] {
+            if (manualRenderer.isRunning()) {
+                manualCancel->setEnabled(false);
+                manualProgressText->setText("Cancelling pre-render…");
+                manualRenderer.cancel();
+            } else {
+                manualProgressPanel->hide();
+            }
+        });
+        manualRow->addWidget(manualCancel);
+        manualLayout->addLayout(manualRow);
+        layout->addWidget(manualProgressPanel);
+        manualProgressPanel->hide();
         layout->addLayout(controls);
         auto* previewPanel = dock("VIDEO PREVIEW", Qt::TopDockWidgetArea, body);
         splitDockWidget(findChild<QDockWidget*>("MEDIA LIBRARY"), previewPanel, Qt::Horizontal);
@@ -3328,6 +3360,8 @@ private:
     void invalidateManualPreviews()
     {
         manualPendingValid = false;
+        manualProgressTimer.stop();
+        if (manualProgressPanel) manualProgressPanel->hide();
         if (manualRenderer.isRunning()) manualRenderer.cancel();
         if (isManualPreviewSource()) monitor->clear();
         for (const auto& cache : manualPreviews) QFile::remove(cache.path);
@@ -3384,6 +3418,14 @@ private:
         settings.studioMotion = project.studioMotion;
         manualPending = {start, end, manualCacheDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4")};
         manualPendingValid = true;
+        manualElapsed.start();
+        manualPercent = 0;
+        manualCancel->setText("Cancel pre-render");
+        manualCancel->setEnabled(true);
+        manualProgressBar->setRange(0, 0);
+        manualProgressPanel->show();
+        updateManualProgress();
+        manualProgressTimer.start(1000);
         previewTitle->setText("Pre-rendering selected range…");
         statusBar()->showMessage("Pre-rendering full-quality timeline preview · Shift+B");
         manualRenderer.start(project.clips, manualPending.path, settings);
@@ -3408,15 +3450,44 @@ private:
         return false;
     }
 
+    void updateManualProgress()
+    {
+        if (!manualPendingValid || !manualElapsed.isValid() || !manualCancel->isEnabled())
+            return;
+        const auto elapsed = manualElapsed.elapsed();
+        const auto eta = manualPercent >= 3 && manualPercent < 100
+            ? timeText(elapsed * (100 - manualPercent) / manualPercent) : QString("estimating…");
+        manualProgressText->setText(QString("Pre-render · %1 · elapsed %2 · remaining %3")
+            .arg(manualPercent > 0 ? QString::number(manualPercent) + "%" : QString("Preparing…"), timeText(elapsed), eta));
+    }
+
     void wirePreview()
     {
+        connect(&manualProgressTimer, &QTimer::timeout, this, &Studio::updateManualProgress);
         connect(&manualRenderer, &VideoExport::progressChanged, this, [this](int percent) {
-            if (manualPendingValid)
-                statusBar()->showMessage(QString("Pre-rendering selected range · %1%").arg(percent));
+            if (!manualPendingValid || !manualCancel->isEnabled()) return;
+            manualPercent = qBound(0, percent, 100);
+            if (manualPercent > 0) {
+                manualProgressBar->setRange(0, 100);
+                manualProgressBar->setValue(manualPercent);
+            } else {
+                manualProgressBar->setRange(0, 0);
+            }
+            updateManualProgress();
         });
         connect(&manualRenderer, &VideoExport::finished, this, [this](bool success, const QString& detail) {
             const bool valid = manualPendingValid;
             manualPendingValid = false;
+            manualProgressTimer.stop();
+            if (valid) {
+                manualProgressBar->setRange(0, 100);
+                manualProgressBar->setValue(success ? 100 : 0);
+                manualProgressText->setText(success
+                    ? QString("Pre-render ready · %1 · cached range marked green").arg(timeText(manualElapsed.elapsed()))
+                    : QString("Pre-render stopped: %1").arg(detail));
+                manualCancel->setText("Dismiss");
+                manualCancel->setEnabled(true);
+            }
             if (!success || !valid) {
                 QFile::remove(manualPending.path);
                 if (valid) statusBar()->showMessage(detail, 8000);
@@ -6251,6 +6322,13 @@ private:
     struct ManualPreview { qint64 start = 0; qint64 end = 0; QString path; };
     QTemporaryDir manualCacheDirectory;
     VideoExport manualRenderer;
+    QWidget* manualProgressPanel = nullptr;
+    QLabel* manualProgressText = nullptr;
+    QProgressBar* manualProgressBar = nullptr;
+    QPushButton* manualCancel = nullptr;
+    QElapsedTimer manualElapsed;
+    QTimer manualProgressTimer;
+    int manualPercent = 0;
     ManualPreview manualPending;
     bool manualPendingValid = false;
     QList<ManualPreview> manualPreviews;
