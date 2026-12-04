@@ -599,6 +599,12 @@ void TimelineView::paintEvent(QPaintEvent*)
             painter.fillRect(QRectF(left, rulerHeight, right - left, height - rulerHeight), QColor(144, 120, 230, 38));
         }
     }
+    for (const auto& range : preRenderedRanges) {
+        const double left = qMax<double>(gutterWidth, positionAt(range.first));
+        const double right = qMin<double>(width, positionAt(range.second));
+        if (right > left)
+            painter.fillRect(QRectF(left, rulerHeight - 4, right - left, 4), QColor("#55c29e"));
+    }
     painter.setPen(QColor("#e4b46f"));
     auto beat = std::lower_bound(beatMarkers.cbegin(), beatMarkers.cend(), leftTime);
     for (; beat != beatMarkers.cend() && *beat <= rightTime; ++beat) {

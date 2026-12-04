@@ -31,6 +31,10 @@ public:
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
     void setEditRange(qint64 start, qint64 end);
+    void setPreRenderedRanges(const QList<QPair<qint64, qint64>>& ranges) {
+        preRenderedRanges = ranges;
+        viewport()->update();
+    }
     void setBeatMarkers(QList<qint64> beats);
     void setGameplayMarkers(QList<qint64> markers);
 
@@ -134,6 +138,7 @@ private:
     QList<qint64> gameplayMarkers;
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
+    QList<QPair<qint64, qint64>> preRenderedRanges;
     double requestedScale = 0.055;
     double maxOffset = 0;
     int selected = -1;

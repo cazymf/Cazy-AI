@@ -190,7 +190,8 @@ private:
 
 class Studio final : public QMainWindow {
 public:
-    explicit Studio(bool persist = true) : persistent(persist), preview(cazyCacheDirectory())
+    explicit Studio(bool persist = true) : persistent(persist), preview(cazyCacheDirectory()),
+        manualCacheDirectory(QDir(cazyCacheDirectory()).filePath("cazy-prerender-XXXXXX"))
     {
         resize(1440, 900);
         setDockNestingEnabled(true);
@@ -2168,6 +2169,13 @@ private:
             copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
             showCopilotRange();
         });
+        registerShortcut("playback.prerender", player->addAction("Pre-render selected clips / range", this, &Studio::prerenderSelection), {"Shift+B"});
+        player->addAction("Cancel pre-render", this, [this] { manualRenderer.cancel(); });
+        player->addAction("Clear pre-render cache", this, [this] {
+            stopPlayback();
+            invalidateManualPreviews();
+            seek(playhead);
+        });
         registerShortcut("playback.toggle", player->addAction("Play / pause", this, &Studio::togglePlayback), {"Space"});
         registerShortcut("playback.first", player->addAction("Go to timeline start", this, [this] { seek(0); }), {"Home"}, true);
         registerShortcut("playback.last", player->addAction("Go to timeline end", this, [this] { seek(project.durationMs()); }), {"End"}, true);
@@ -3235,8 +3243,128 @@ private:
         commit("Edit effect stack", std::move(next), selected);
     }
 
+    void updateManualPreviewMarkers()
+    {
+        QList<QPair<qint64, qint64>> ranges;
+        for (const auto& cache : manualPreviews)
+            ranges.append({cache.start, cache.end});
+        timeline->setPreRenderedRanges(ranges);
+    }
+
+    bool isManualPreviewSource() const
+    {
+        const auto source = monitor->transport()->source().toLocalFile();
+        for (const auto& cache : manualPreviews)
+            if (cache.path == source) return true;
+        return false;
+    }
+
+    void invalidateManualPreviews()
+    {
+        manualPendingValid = false;
+        if (manualRenderer.isRunning()) manualRenderer.cancel();
+        if (isManualPreviewSource()) monitor->clear();
+        for (const auto& cache : manualPreviews) QFile::remove(cache.path);
+        manualPreviews.clear();
+        updateManualPreviewMarkers();
+    }
+
+    void prerenderSelection()
+    {
+        if (manualRenderer.isRunning() || exporter.isRunning()) {
+            statusBar()->showMessage("Finish or cancel the active render first.", 5000);
+            return;
+        }
+        qint64 start = project.durationMs(), end = 0;
+        for (const int index : selectedClipIndices()) {
+            const auto& clip = project.clips.at(index);
+            start = qMin(start, clip.timelineStartMs);
+            end = qMax(end, clip.timelineEndMs());
+        }
+        if (end <= start && copilotContext.rangeEndMs > copilotContext.rangeStartMs) {
+            start = qMax<qint64>(0, copilotContext.rangeStartMs);
+            end = qMin(project.durationMs(), copilotContext.rangeEndMs);
+        }
+        if (end <= start || !manualCacheDirectory.isValid() || !VideoExport::isAvailable()) {
+            statusBar()->showMessage("Select timeline clips or mark a range to pre-render; media tools and cache must be available.", 6000);
+            return;
+        }
+        for (const auto& cache : manualPreviews) {
+            if (cache.start <= start && cache.end >= end && QFile::exists(cache.path)) {
+                statusBar()->showMessage("This range is already pre-rendered.", 5000);
+                seek(start);
+                return;
+            }
+        }
+        stopPlayback();
+        sourceMode = false;
+        if (live) live->release();
+        ExportSettings settings;
+        settings.width = project.canvas.width;
+        settings.height = project.canvas.height;
+        settings.fps = project.canvas.fps;
+        settings.canvas = project.canvas;
+        settings.quality = 16;
+        settings.preview = false;
+        settings.studioEncodeProfile = "High";
+        settings.rangeStartMs = start;
+        settings.rangeDurationMs = end - start;
+        settings.masterVolume = project.masterVolume;
+        settings.trackVolumes = project.trackVolumes;
+        settings.trackAudioEffects = project.trackAudioEffects;
+        settings.studioFx = project.studioFx;
+        settings.studioMotion = project.studioMotion;
+        manualPending = {start, end, manualCacheDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4")};
+        manualPendingValid = true;
+        previewTitle->setText("Pre-rendering selected range…");
+        statusBar()->showMessage("Pre-rendering full-quality timeline preview · Shift+B");
+        manualRenderer.start(project.clips, manualPending.path, settings);
+    }
+
+    bool useManualPreview(bool playing, qint64 limit)
+    {
+        if (sourceMode) return false;
+        for (auto it = manualPreviews.crbegin(); it != manualPreviews.crend(); ++it) {
+            if (playhead < it->start || playhead >= it->end || (playing && it->end > limit) || !QFile::exists(it->path))
+                continue;
+            if (live) live->release();
+            preview.cancel();
+            proxyStart = it->start;
+            proxyDuration = it->end - it->start;
+            timelineTransport = true;
+            monitor->load(it->path, playhead - proxyStart, 1, 1, ClipLook::Normal, playing);
+            previewTitle->setText("Pre-rendered timeline preview");
+            updateControls();
+            return true;
+        }
+        return false;
+    }
+
     void wirePreview()
     {
+        connect(&manualRenderer, &VideoExport::progressChanged, this, [this](int percent) {
+            if (manualPendingValid)
+                statusBar()->showMessage(QString("Pre-rendering selected range · %1%").arg(percent));
+        });
+        connect(&manualRenderer, &VideoExport::finished, this, [this](bool success, const QString& detail) {
+            const bool valid = manualPendingValid;
+            manualPendingValid = false;
+            if (!success || !valid) {
+                QFile::remove(manualPending.path);
+                if (valid) statusBar()->showMessage(detail, 8000);
+                return;
+            }
+            manualPreviews.append(manualPending);
+            while (manualPreviews.size() > 4) {
+                const auto old = manualPreviews.takeFirst();
+                if (monitor->transport()->source().toLocalFile() == old.path) monitor->clear();
+                QFile::remove(old.path);
+            }
+            updateManualPreviewMarkers();
+            statusBar()->showMessage("Pre-render ready · green range on timeline", 8000);
+            if (!sourceMode && !playback && playhead >= manualPending.start && playhead < manualPending.end)
+                requestPreview(false);
+        });
         scrub.setSingleShot(true);
         scrub.setInterval(170);
         connect(&scrub, &QTimer::timeout, this, [this] {
@@ -3282,7 +3410,7 @@ private:
         connect(player, &QMediaPlayer::hasVideoChanged, this, &Studio::updateControls);
         connect(player, &QMediaPlayer::playbackStateChanged, this, [this, player] {
             if (!sourceMode && player->isPlaying())
-                previewTitle->setText("Timeline preview");
+                previewTitle->setText(isManualPreviewSource() ? "Pre-rendered timeline preview" : "Timeline preview");
             updateControls();
         });
         connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& error) {
@@ -4451,6 +4579,8 @@ private:
         playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
         timeline->setPlayhead(playhead);
         if (playhead < project.durationMs()) {
+            if (useManualPreview(false, project.durationMs()))
+                return;
             if (live && live->isVisible() && !framingButton->isChecked())
                 scrub.start(24);
             else if (directSizes.isEmpty() || !directPreview(false))
@@ -4578,7 +4708,7 @@ private:
 
     bool directPreview(bool playing)
     {
-        if (project.clips.isEmpty() || loopingRange() || project.canvas.mode != CanvasMode::Fit || !project.studioFx.isEmpty()
+        if (project.clips.isEmpty() || loopingRange() || playSelectedRange || (playing && !manualPreviews.isEmpty()) || project.canvas.mode != CanvasMode::Fit || !project.studioFx.isEmpty()
             || !project.studioMotion.isEmpty() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
             return false;
         const auto& clip = project.clips.first();
@@ -4641,6 +4771,12 @@ private:
         timelineTransport = false;
         auto end = playing ? previewPlaybackEnd() : project.durationMs();
         if (!sourceMode && playhead < end) {
+            if (useManualPreview(playing, end))
+                return;
+            if (playing)
+                for (const auto& cache : manualPreviews)
+                    if (cache.start > playhead && QFile::exists(cache.path))
+                        end = qMin(end, cache.start);
             if (directPreview(playing))
                 return;
             if (livePreview(playing, end))
@@ -5354,6 +5490,10 @@ private:
     {
         if (project.clips.isEmpty() || exporter.isRunning())
             return;
+        if (manualRenderer.isRunning()) {
+            statusBar()->showMessage("Finish or cancel the pre-render before exporting.", 5000);
+            return;
+        }
         if (!VideoExport::isAvailable()) {
             QMessageBox::warning(this, "Export MP4", "The bundled media tools could not be opened.");
             return;
@@ -5523,6 +5663,7 @@ private:
     void refresh(bool reset = false)
     {
         stopPlayback();
+        invalidateManualPreviews();
         ++revision;
         const auto existing = library->currentItem() ? library->currentItem()->data(Qt::UserRole).toString() : QString{};
         {
@@ -5770,6 +5911,12 @@ private:
     Updater updater;
     VideoExport exporter;
     SequencePreview preview;
+    struct ManualPreview { qint64 start = 0; qint64 end = 0; QString path; };
+    QTemporaryDir manualCacheDirectory;
+    VideoExport manualRenderer;
+    ManualPreview manualPending;
+    bool manualPendingValid = false;
+    QList<ManualPreview> manualPreviews;
     MotionTracking tracking;
     QHash<QString, QSize> framingSources;
     QHash<QString, QSize> directSizes;
