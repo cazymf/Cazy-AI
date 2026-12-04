@@ -690,6 +690,28 @@ public:
 
     bool verifyEditorShortcuts()
     {
+        // Regression: S with no event selected must split both halves of a
+        // linked recording on the target track and preserve the two pairs.
+        EditClip linkedVideo;
+        linkedVideo.path = "linked-fixture.mp4";
+        linkedVideo.endMs = linkedVideo.sourceDurationMs = 3000;
+        linkedVideo.audioLink = "linked-fixture";
+        auto linkedAudio = linkedVideo;
+        linkedAudio.track = -1;
+        EditProject linkedFixture;
+        linkedFixture.clips = {linkedVideo, linkedAudio};
+        open(linkedFixture, {});
+        seek(1000);
+        splitSelection();
+        if (project.clips.size() != 4
+            || project.clips[0].endMs != 1000 || project.clips[2].endMs != 1000
+            || project.clips[1].startMs != 1000 || project.clips[3].startMs != 1000
+            || project.clips[0].audioLink == project.clips[1].audioLink
+            || linkedEvents(0).size() != 2 || linkedEvents(1).size() != 2)
+            return false;
+        history.undo();
+        if (project != linkedFixture)
+            return false;
         EditClip a;
         a.title = "First";
         a.endMs = 3000;
@@ -3118,7 +3140,10 @@ private:
     {
         scrub.setSingleShot(true);
         scrub.setInterval(170);
-        connect(&scrub, &QTimer::timeout, this, [this] { requestPreview(false); });
+        connect(&scrub, &QTimer::timeout, this, [this] {
+            if (!playback && !sourceMode)
+                requestPreview(false);
+        });
         previewResize.setSingleShot(true);
         previewResize.setInterval(180);
         connect(monitor, &PreviewMonitor::monitorResized, this, [this] {
@@ -3739,24 +3764,49 @@ private:
     {
         auto next = project;
         int focus = -1;
-        QMap<QString, QString> splitLinks;
-        for (const auto index : selectedClipIndices()) {
-            if (!splitClip(next, index, playhead))
-                continue;
-            focus = index + 1;
-            auto& right = next.clips[focus];
-            if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
-                if (!splitLinks.contains(right.audioLink))
-                    splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
-                right.audioLink = splitLinks.value(right.audioLink);
+        const auto splitEvents = [&](QList<int> indices) {
+            std::sort(indices.begin(), indices.end(), std::greater<int>());
+            QMap<QString, QString> splitLinks;
+            QSet<int> rejected;
+            // Validate each linked pair before changing either event. The original
+            // project supplies stable indices until the descending edits begin.
+            for (const int index : indices) {
+                const auto group = linkedEvents(index);
+                if (group.size() < 2)
+                    continue;
+                auto trial = project;
+                auto ordered = group;
+                std::sort(ordered.begin(), ordered.end(), std::greater<int>());
+                bool valid = true;
+                for (const int item : ordered)
+                    if (!splitClip(trial, item, playhead)) {
+                        valid = false;
+                        break;
+                    }
+                if (!valid)
+                    for (const int item : group)
+                        rejected.insert(item);
             }
-        }
-        if (focus < 0) {
-            for (int i = int(next.clips.size()) - 1; i >= 0; --i) {
-                if (next.clips.at(i).track == targetTrack && splitClip(next, i, playhead)) {
-                    focus = i + 1;
-                    break;
+            for (const int index : indices) {
+                if (rejected.contains(index) || !splitClip(next, index, playhead))
+                    continue;
+                focus = index + 1;
+                auto& right = next.clips[focus];
+                if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
+                    if (!splitLinks.contains(right.audioLink))
+                        splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
+                    right.audioLink = splitLinks.value(right.audioLink);
                 }
+            }
+        };
+        splitEvents(selectedClipIndices());
+        if (focus < 0) {
+            for (int i = int(project.clips.size()) - 1; i >= 0; --i) {
+                if (project.clips.at(i).track != targetTrack)
+                    continue;
+                splitEvents(linkedEvents(i));
+                if (focus >= 0)
+                    break;
             }
         }
         if (focus < 0) {
