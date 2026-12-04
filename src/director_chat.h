@@ -12,6 +12,8 @@ class QPlainTextEdit;
 class QPushButton;
 class QTextBrowser;
 
+QString describeDirectorActions(const QJsonArray& actions);
+
 class DirectorChat final : public QWidget {
     Q_OBJECT
 public:
@@ -35,6 +37,7 @@ signals:
     void analyzeRequested();
     void undoRequested();
     void redoRequested();
+    void cancelRequested();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -58,6 +61,7 @@ private:
     QPushButton* reject = nullptr;
     QPushButton* retry = nullptr;
     QPushButton* analyze = nullptr;
+    QPushButton* cancel = nullptr;
     QPushButton* clearFiles = nullptr;
     QStringList attachments;
     bool busy = false;

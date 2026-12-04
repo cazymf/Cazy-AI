@@ -285,6 +285,11 @@ public:
 
     bool verifyCopilotEdits()
     {
+        const auto review = describeDirectorActions({
+            QJsonObject{{"tool", "retro.grain"}, {"clipIndex", 0}, {"parameters", QJsonObject{{"strength", 12}}}}});
+        if (!review.contains("film grain", Qt::CaseInsensitive) || !review.contains("Clip 1")
+            || !review.contains("12") || review.contains("retro.grain"))
+            return false;
         EditClip scanned;
         scanned.startMs = 100;
         scanned.endMs = 1100;
@@ -439,8 +444,18 @@ public:
         const auto bytes = QJsonDocument(QJsonObject{{"history", messages}, {"proposed", actions}, {"editVerified", editVerified}}).toJson();
         if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
             return false;
-        return !directorVision && directorMessages.size() >= 2
+        const bool reviewed = !directorVision && directorMessages.size() >= 2
             && directorMessages.at(1).text.startsWith("Visual review") && (actions.isEmpty() || editVerified);
+        if (!reviewed)
+            return false;
+        open(fixture, {});
+        selectClip(0);
+        const auto beforeCancel = project;
+        requestDirector(instruction, {}, true);
+        if (!directorVision)
+            return false;
+        cancelDirector();
+        return !directorVision && project == beforeCancel;
     }
 
     bool verifyBeatWorkflow(const QString& visual, const QString& soundtrack, const QString& report)
@@ -877,6 +892,7 @@ private:
         connect(director, &DirectorChat::analyzeRequested, this, &Studio::analyzeSelectedMusic);
         connect(director, &DirectorChat::undoRequested, this, [this] { runDirectorHistory("Undo"); });
         connect(director, &DirectorChat::redoRequested, this, [this] { runDirectorHistory("Redo"); });
+        connect(director, &DirectorChat::cancelRequested, this, &Studio::cancelDirector);
     }
 
     void buildMenus()
@@ -1039,6 +1055,8 @@ private:
                     statusBar()->showMessage("The music clip changed during analysis. Run analysis again.", 7000);
                     director->setActivity("The music clip changed during analysis. Run analysis again.");
                 }
+            } else if (!directorPlanner && !directorVision) {
+                director->setActivity("Ready");
             }
             musicJob = nullptr;
             director->setBusy(directorPlanner != nullptr || directorVision != nullptr);
@@ -1152,6 +1170,21 @@ private:
         }
     }
 
+    void cancelDirector()
+    {
+        if (!directorVision && !directorPlanner && (!musicJob || musicJob->isCanceled()))
+            return;
+        delete directorVision;
+        directorVision = nullptr;
+        delete directorPlanner;
+        directorPlanner = nullptr;
+        if (musicJob)
+            musicJob->cancel();
+        director->setBusy(musicJob != nullptr);
+        director->setActivity(musicJob ? "Stopping audio analysis…" : "Ready");
+        addDirectorMessage("assistant", "Stopped the current Director request.");
+    }
+
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
         if (directorPlanner || directorVision || musicJob)
@@ -1200,9 +1233,7 @@ private:
             }
             QString error;
             const bool applied = applyCreativeActions(direct, &error);
-            addDirectorMessage("assistant", applied
-                ? "Executed " + direct.first().toObject().value("tool").toString() + "."
-                : error);
+            addDirectorMessage("assistant", applied ? describeDirectorActions(direct) : error);
             director->setActivity(applied ? "Ready" : error);
             return;
         }
@@ -1226,8 +1257,7 @@ private:
             director->setProposal(actions);
             director->setBusy(false);
             director->setActivity("Review " + QString::number(actions.size()) + " proposed actions from " + model + ".");
-            addDirectorMessage("assistant", model + " proposed "
-                + QString::fromUtf8(QJsonDocument(actions).toJson(QJsonDocument::Compact)));
+            addDirectorMessage("assistant", model + " proposed these edits.\n" + describeDirectorActions(actions));
         });
         connect(planner, &LocalEditPlanner::failed, this, [this, planner](const QString& error) {
             directorPlanner = nullptr;

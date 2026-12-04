@@ -1,6 +1,6 @@
 # Development log
 
-Updated December 3, 2026.
+Updated December 4, 2026.
 
 ## Current checkpoint
 
@@ -302,3 +302,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Windows Release and all six CTest checks passed. The real Qt Director test used supplied gameplay and a local music track. It found 116.13 BPM and 21 beats, made 21 cuts, preserved the original music clip, undid and redid the edit, and exported the result.
 - A separate visual run sampled 18 frames in a 12-second gameplay section. Qwen labeled possible in-frame Varesa visibility, produced a reviewable keep-ranges proposal, and the editor applied, undid and redid it. Character labels are sampled model observations and still need broader reference-guided accuracy checks.
 - Next, keep Director proposals readable and cancellable, expand scene-boundary and character checks, then implement a single continuous clip-time mapping shared by preview, export and pitch-preserving audio. Word-level transcription and animated typography remain open. The registered experimental build remains the earlier testing snapshot.
+
+## Director review and cancellation checkpoint
+
+- Director remembers the selected local model between launches, presents validated proposals in editor language, and provides Stop during analysis. The structured action registry and validation remain the execution path. A cancelled visual request leaves the project unchanged.
+- Windows Release and all six CTest checks passed. The local model proposed a real grain edit on the supplied gameplay and the app applied it and undid it. The live visual regression also exercised proposal application, undo and redo, and cancellation.
+- The experimental.2 build remains installed for preliminary Studio testing. The G-drive development shortcut has the newer Director changes. The stable branch remains at v0.3.1.
+- Next, verify scene boundaries and character observations with independent reference images. Build a monotonic shared clip-time map for true velocity curves and evaluate variable-ratio audio stretching using the existing FFmpeg pipeline and Rubber Band interface. Continue word-level lyrics and typography with a local Whisper backend after retiming.
