@@ -208,9 +208,19 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     timing->setTextFormat(Qt::PlainText);
     timing->hide();
     layout->addWidget(timing);
-    timingExpiry.setSingleShot(true);
-    timingExpiry.setInterval(15000);
-    connect(&timingExpiry, &QTimer::timeout, timing, &QWidget::hide);
+    timingExpiry.setInterval(1000);
+    connect(&timingExpiry, &QTimer::timeout, this, [this] {
+        if (!isBusy() || !renderClock.isValid()) return;
+        const auto elapsed = renderClock.elapsed() / 1000;
+        const auto clock = QString("%1:%2:%3").arg(elapsed / 3600, 2, 10, QChar('0'))
+            .arg(elapsed / 60 % 60, 2, 10, QChar('0')).arg(elapsed % 60, 2, 10, QChar('0'));
+        const bool stale = lastProgressClock.isValid() && lastProgressClock.elapsed() > 30000;
+        const auto eta = stale || remainingEstimate.isEmpty() ? QString("estimating…") : remainingEstimate;
+        progress->setFormat(QString("%p% · ETA %1").arg(eta));
+        timing->setText(QString("Elapsed %1 · ETA %2%3").arg(clock, eta,
+            stale ? " · Waiting for next processing update" : ""));
+        timing->show();
+    });
     cancel = new QPushButton("Cancel processing", this);
     cancel->setEnabled(false);
     layout->addWidget(cancel);
@@ -285,6 +295,8 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (error == QProcess::FailedToStart) {
             ramWatch.stop();
             ramJob.close();
+            timingExpiry.stop();
+            progress->setFormat("Failed");
             status->setText(worker.errorString());
             controls->setEnabled(true);
             cancel->setEnabled(false);
@@ -305,8 +317,11 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             status->setText(ramFailure);
         else if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
             status->setText(diagnostics.right(1500));
-        if (code != 0 || exit != QProcess::NormalExit)
-            timing->hide();
+        if (code != 0 || exit != QProcess::NormalExit || renderFailed || !ramFailure.isEmpty()) {
+            progress->setFormat("Stopped · %p%");
+            timing->setText("Processing stopped. See the error above.");
+            timing->show();
+        }
         timingExpiry.stop();
         customScratch.reset();
         controls->setEnabled(true);
@@ -563,6 +578,10 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     if (isBusy())
         return;
     ramFailure.clear();
+    renderFailed = false;
+    lastPercent = -1;
+    remainingEstimate.clear();
+    currentMode = mode;
     const auto pressure = CazyRam::pressure();
     if (!pressure.isEmpty()) {
         status->setText(pressure);
@@ -633,7 +652,12 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     controls->setEnabled(false);
     cancel->setEnabled(mode == "render" || mode == "setup");
     progress->setValue(0);
-    timing->hide();
+    progress->setFormat("0% · ETA estimating…");
+    renderClock.start();
+    lastProgressClock.start();
+    timing->setText("Elapsed 00:00:00 · ETA estimating…");
+    timing->show();
+    if (mode == "render" || mode == "setup" || mode == "compare") timingExpiry.start();
     status->setText("Starting Quality Lab…");
     worker.setWorkingDirectory(workspace.path());
     worker.start(python, {"-B", workspace.filePath("quality_worker.py"), workspace.filePath("job.json")});
@@ -668,23 +692,28 @@ void QualityLab::handleResult(const QJsonObject& response)
     } else if (event == "progress") {
         if (!cancel->isEnabled())
             return;
-        progress->setValue(qRound(response.value("percent").toDouble()));
+        const auto percent = qBound(0, qRound(response.value("percent").toDouble()), 100);
+        if (percent != lastPercent) {
+            lastPercent = percent;
+            lastProgressClock.restart();
+        }
+        progress->setValue(percent);
         auto stage = response.value("text").toString();
         if (response.value("done").isDouble() && response.value("total").isDouble())
             stage += QString(" · %L1 / %L2 frames").arg(response.value("done").toInteger()).arg(response.value("total").toInteger());
         status->setText(stage);
         const auto elapsed = response.value("elapsed").toString();
-        const auto remaining = response.value("remaining").toString();
-        auto text = QString("Elapsed %1").arg(elapsed);
-        if (!remaining.isEmpty())
-            text += QString(" · About %1 remaining").arg(remaining);
-        timing->setText(text);
+        remainingEstimate = response.value("remaining").toString();
+        const auto eta = remainingEstimate.isEmpty() ? QString("estimating…") : remainingEstimate;
+        progress->setFormat(QString("%p% · ETA %1").arg(eta));
+        timing->setText(QString("Elapsed %1 · ETA %2").arg(elapsed, eta));
         timing->show();
-        timingExpiry.start();
     } else if (event == "status" || event == "error" || event == "delivery") {
         status->setText(response.value("text").toString());
-        if (event != "status")
-            timing->hide();
+        if (event == "error") {
+            renderFailed = true;
+            progress->setFormat("Failed · %p%");
+        }
     } else if (event == "complete") {
         timelineSucceeded = true;
         timelineResult = response.value("output").toString();
@@ -699,6 +728,7 @@ void QualityLab::handleResult(const QJsonObject& response)
             openOutput->setEnabled(QFileInfo(lastOutput).isFile());
         }
         progress->setValue(100);
+        progress->setFormat("100% · Complete");
         status->setText("Quality Lab export complete · " + response.value("output").toString());
         timing->setText(QString("Render time %1").arg(response.value("elapsed").toString()));
         timing->show();

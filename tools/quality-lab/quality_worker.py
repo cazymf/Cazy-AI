@@ -138,8 +138,21 @@ def main():
 
         def run_realbasicvsr_compatible(arguments, *args, **kwargs):
             if len(arguments) > 1 and Path(arguments[1]).name == "inference_realbasicvsr.py":
-                arguments = [item.replace("--max-seq-len=", "--max_seq_len=", 1)
-                             if item.startswith("--max-seq-len=") else item for item in arguments]
+                # The x4 temporal model has very large intermediate feature maps.
+                # Limit inference sequence length rather than silently replacing
+                # the selected model or modifying the user's source resolution.
+                arguments = ["--max_seq_len=2" if item.startswith(("--max-seq-len=", "--max_seq_len="))
+                             else item for item in arguments]
+                emit("status", text="RealBasicVSR: reduced inference sequence length to 2 frames for memory protection.")
+                try:
+                    return creative_run(arguments, *args, **kwargs)
+                except RuntimeError as error:
+                    message = str(error)
+                    if any(term in message.lower() for term in ("out of memory", "not enough memory", "alloc_failed", "bad allocation")):
+                        raise RuntimeError("RealBasicVSR ran out of memory at the current source resolution. "
+                                           "Turn Temporal restoration Off or use a smaller source. "
+                                           "The selected model is not silently replaced.\n" + message[-600:]) from error
+                    raise
             return creative_run(arguments, *args, **kwargs)
 
         quality._creative_run = run_realbasicvsr_compatible

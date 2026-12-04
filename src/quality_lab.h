@@ -8,6 +8,7 @@
 #include "render_ram_guard.h"
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <memory>
 #include <functional>
 
@@ -56,6 +57,12 @@ private:
     QLabel* status = nullptr;
     QLabel* timing = nullptr;
     QTimer timingExpiry;
+    QElapsedTimer renderClock;
+    QElapsedTimer lastProgressClock;
+    QString remainingEstimate;
+    QString currentMode;
+    bool renderFailed = false;
+    int lastPercent = -1;
     QTimer recipeAutosave;
     QCheckBox* useTimelineTrim = nullptr;
     double timelineStart = 0;
