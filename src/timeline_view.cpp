@@ -7,6 +7,8 @@
 #include "storage_paths.h"
 
 #include <QApplication>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QKeyEvent>
@@ -685,6 +687,22 @@ void TimelineView::selectTrack(int track)
         setSelectedTrack(track);
         emit trackSelected(track);
     }
+}
+
+void TimelineView::contextMenuEvent(QContextMenuEvent* event)
+{
+    const auto* row = rowAt(event->pos().y(), false);
+    if (!row || event->pos().x() >= gutterWidth) {
+        QAbstractScrollArea::contextMenuEvent(event);
+        return;
+    }
+    const int track = row->track;
+    QMenu menu(this);
+    auto* remove = menu.addAction(tr("Delete track…"));
+    remove->setEnabled((track < 0 ? audioTrackCount : videoTrackCount) > 1);
+    if (menu.exec(event->globalPos()) == remove)
+        emit trackDeletionRequested(track);
+    event->accept();
 }
 
 void TimelineView::mousePressEvent(QMouseEvent* event)

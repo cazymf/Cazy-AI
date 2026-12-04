@@ -21,3 +21,4 @@ References: [VEGAS cursor and selection](https://help.magix-hub.com/video/vegas/
 
 Stable v0.3.2 promotes the experimental.11 playback checkpoint. Titles, velocity curves, transitions and most effects still require rendered previews. Frame-perfect playback and sample-accurate audio synchronization remain open.
 - Audio track headers expose mute and volume. U separates or unlinks gameplay events and selects the audio event for independent editing.
+- Track headers support undoable deletion of any track while retaining at least one track of each type.

@@ -1605,6 +1605,7 @@ private:
             showCopilotRange();
         });
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
+        connect(timeline, &TimelineView::trackDeletionRequested, this, &Studio::deleteTimelineTrack);
         connect(timeline, &TimelineView::trackGainRequested, this, &Studio::setTimelineTrackGain);
         connect(timeline, &TimelineView::trackMuteRequested, this, [this](int track) {
             const double gain = project.trackVolumes.value(track, 1.);
@@ -3433,6 +3434,50 @@ private:
             newSelection = prior;
         }
         commit(kind->currentText(), std::move(next), newSelection);
+    }
+
+    void deleteTimelineTrack(int track)
+    {
+        if (!project.containsTrack(track) || (track < 0 ? project.audioTracks : project.videoTracks) <= 1)
+            return;
+        const auto occupants = std::count_if(project.clips.cbegin(), project.clips.cend(),
+            [track](const EditClip& clip) { return clip.track == track; });
+        if (occupants && QMessageBox::question(this, "Delete track",
+                QString("Delete this track and its %1 clip(s)? You can undo this edit.").arg(occupants),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+
+        auto next = project;
+        const auto shift = [track](int value) {
+            if (track >= 0 && value > track) return value - 1;
+            if (track < 0 && value < track) return value + 1;
+            return value;
+        };
+        QList<EditClip> remaining;
+        QSet<int> remainingSelection;
+        int focus = -1;
+        for (int i = 0; i < next.clips.size(); ++i) {
+            auto clip = next.clips.at(i);
+            if (clip.track == track) continue;
+            clip.track = shift(clip.track);
+            if (i == selected) focus = int(remaining.size());
+            if (multiSelection.contains(i)) remainingSelection.insert(int(remaining.size()));
+            remaining.append(std::move(clip));
+        }
+        next.clips = std::move(remaining);
+        const auto moveTrackSettings = [&shift, track](auto& settings) {
+            const auto previous = std::exchange(settings, {});
+            for (auto it = previous.cbegin(); it != previous.cend(); ++it)
+                if (it.key() != track) settings.insert(shift(it.key()), it.value());
+        };
+        moveTrackSettings(next.trackVolumes);
+        moveTrackSettings(next.trackAudioEffects);
+        trackGainBeforeMute.clear();
+        if (track < 0) --next.audioTracks;
+        else --next.videoTracks;
+        targetTrack = targetTrack == track ? (track < 0 ? qMax(track, -next.audioTracks) : qMin(track, next.videoTracks - 1))
+            : shift(targetTrack);
+        commit("Delete track", std::move(next), focus, remainingSelection);
     }
 
     void changeTracks(bool video, int adjustment)

@@ -489,3 +489,4 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 ## Update delivery
 
 Ship verified Cazy AI updates through Help > Check for updates by default. After targeted verification, publish a GitHub release with the tagged version, updater-compatible Windows x64 installer filename and SHA-256 checksum. Verify that GitHub exposes the release and installer digest on the intended stable or experimental channel. Keep development checkpoints on the development branch and use the in-place update path. Use a local-only installer when explicitly requested.
+- v0.3.5 adds Delete track to the timeline header context menu. Empty tracks are removed immediately. Occupied tracks require confirmation and deletion is undoable. Verified both paths in the packaged app using a copy of a gameplay and music project. Startup, framing and keyboard checks passed.

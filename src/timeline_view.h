@@ -42,6 +42,7 @@ signals:
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
     void trackSelected(int track);
+    void trackDeletionRequested(int track);
     void trackGainRequested(int track, double gain);
     void trackMuteRequested(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
@@ -51,6 +52,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void scrollContentsBy(int dx, int dy) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
