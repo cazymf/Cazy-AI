@@ -1,3 +1,28 @@
+# Cazy AI 0.3.1-experimental.4
+
+Private Windows build from development checkpoint `cd24484`. The offline setup targets `G:/CazyAI/Experimental` and the **Cazy AI Experimental** desktop shortcut. The editor uses G: for the active workspace and F: for the archive.
+
+| Workflow | Where to find it |
+| --- | --- |
+| Studio-style editing | Use S or Shift+S to split, Delete to remove, Ctrl+C/V/D for the timeline clipboard and duplicate, Ctrl+Z and either redo binding, and Ctrl-click or Shift-click for multiple clips. **Settings → Keyboard Shortcuts** shows the searchable command list and supports conflict checking, remapping and reset. |
+| Preview | Choose Auto, Performance, Low, Balanced, High, Native or Maximum above the monitor. **Preview settings** controls playback and paused quality and frame rate independently. Maximum paused quality can render a single full-resolution frame. |
+| Varesa's entire party | Select the clip and ask “Keep only chambers with Varesa in the party in the entire footage.” Confirmed parties continue through burst animations and character switches. Uncertain footage is kept when applying proposed cuts. |
+| Impact timing and ramps | Pick a Vision quality preset and ask for visible hits or a plunge landing. Open **Copilot → Review gameplay events** to step through source frames and confirm or correct a marker. Confirmed markers save with the project. **Confirm and ramp to beat** anchors a continuous speed curve to music. |
+
+On the supplied 48.6-second, 1440p/120 fps Abyss recording, OCR recognized two parties and carried the Varesa, Durin, Nicole and Xianyun roster through HUD loss to the end of the tested combat. On the manually inspected ending burst, the dense scan surfaced a 46.208-second landing candidate near the visible contact flash around 46.20 seconds. The model produced additional less accurate guesses. Use the frame review before aligning a marker. A separate retry recovered a malformed combat label in the 27–29.932 second source window.
+
+Vision works from source frames independently of timeline preview quality. The OCR crop was verified with the supplied English HUD at its recorded layout. Qwen2.5-VL 7B was tested locally. The selector accepts compatible Qwen3-VL tags when installed. Full-resolution preview and high-density analysis can take longer to prepare.
+
+The registered experimental installation passed startup, shortcut, Director and framing smoke tests. The packaged build passed all seven CTest checks and the RTX 4080 rendered all 450 catalog shaders. The real-media checks covered both portrait playback profiles, a full-resolution paused frame and NVENC export at 1080 × 1920 and 60 fps. Installed Quality Lab matched the verified baseline byte for byte. The stable binary checksum also matched its pre-install value.
+
+The installed build repeated the actual Varesa party and reference-image apply/undo/redo checks. The installed gameplay event dialog stepped the source time, saved the corrected plunge marker, and exercised undo and redo.
+
+Existing Copilot regressions passed on the installed build. A bass-synchronized speed ramp exported successfully and local animated transcription produced 22 editable timed words with matching preview and export.
+
+Offline setup at `G:/CazyAI/Build/ExperimentalRelease4/dist/CazyAI-Experimental-Setup.exe`. Setup SHA-256 `bc2fc21c3c1d1027ec5529763d6f81740778d8ce8ccf2e6838adee25aee6cf69`. The previous experimental installation was backed up under the F: archive.
+
+---
+
 # Cazy AI 0.3.1-experimental.3
 
 Built December 4, 2026 from development checkpoint `dcc2f79`. Open **Cazy AI Experimental 3** on the desktop to use the packaged test app on G:. The private setup is at `G:/CazyAI/Build/ExperimentalRelease3/dist/CazyAI-Experimental-Setup.exe`. It upgrades the separately registered experimental edition if run. The desktop test shortcut can be used alongside the existing registered editions.

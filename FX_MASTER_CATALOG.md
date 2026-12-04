@@ -343,7 +343,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Speech recognition | Not started |
 | Automatic captioning | Not started |
 | Audio analysis | Not started |
-| Gameplay highlight recognition | In development (tested sampled attack and impact observations with timeline timestamps) |
+| Gameplay highlight recognition | In development (adaptive scan and manual source-marker confirmation tested on combat and a Varesa plunge) |
 | Video content understanding | In development |
 | Automatic reframing | Not started |
 | Shot selection | Not started |

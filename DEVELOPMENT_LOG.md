@@ -385,3 +385,11 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 
 - A partial roster can extend continuity but cannot mark footage absent or replace a confirmed party. The complete-recording apply/undo/redo test still passed after this guard. Full-resolution paused inspection uses the project frame rate when the paused rate is inherited.
 - Windows Release and all seven CTest checks passed. Regenerate and install the private experimental.4 setup from this verified source checkpoint.
+
+## Installed experimental.4 release
+
+- Built and installed the private experiment from source checkpoint `cd24484`. Verified the registered version, desktop shortcut, offline setup checksum, G: active storage and F: archive. Backed up the previous experimental edition on F:. The stable binary retained its checksum.
+- All seven automated checks passed, along with the installed smoke tests and the full 450-shader RTX 4080 sweep. The Quality Lab TikTok Master output matched the previous verified baseline byte for byte.
+- The installed app repeated the real Varesa party and reference-guided keep/cut tests and the source-frame plunge marker review. The observed timing precision depends on visual cues and manual confirmation. Additional HUD layouts, independently confirmed combat events and Qwen3-VL inference remain open for verification.
+- The installed bass-ramp and animated lyric preview/export regressions also passed with the real gameplay and local music.
+- Updated the release notes, log and gameplay status. Next, collect personal-test findings, profile slower preview and vision settings, and compare OCR on more Abyss recordings with changing parties and hidden HUDs.
