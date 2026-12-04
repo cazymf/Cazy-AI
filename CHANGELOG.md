@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.1 — Render and playback reliability
+
+- Persistent Shift+B progress below the preview, including stage, percentage, elapsed time, estimated remaining time and cancellation. Ready and failure states remain visible.
+- Play during pre-render resumes the selected range when ready; cached media can be used for shorter selected ranges, and edited clip timing updates the selected range. Expensive motion processing uses shorter automatic playback batches.
+- Configurable Render RAM protection defaults to 48 GiB on a 64 GiB PC. Native export, automatic preview, Shift+B and Quality Lab workers check total physical memory and stop on pressure; Windows job limits also protect worker processes and their descendants when available. This is a best-effort threshold, not a hard cap on other applications.
+- Actual optical-flow/retiming and vector-motion frame progress, stage-aware display and approximate ETA in render progress bars. Motion processing stops if no frames are reported for five minutes. FFmpeg retiming and OpenCV use bounded thread counts.
+- Quality Lab keeps ETA alongside progress and displays terminal failures rather than leaving an indefinite rendering state. Unknown or stale estimates are explicitly marked as estimating.
+- RealBasicVSR uses a shorter temporal inference sequence (2 frames) to reduce peak memory. This can change temporal output; the model is not silently replaced. Full-resolution inference can still exceed available RAM/VRAM; actual hardware verification remains necessary.
+
 ## v0.4.0 — Studio Quality Update
 
 - Simplified clip speed controls with natural slow motion, optical-flow interpolation and vector shutter presets. Ctrl-drag right slows and stretches; left speeds up and compresses, including linked audio.
