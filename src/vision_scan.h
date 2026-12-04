@@ -7,7 +7,7 @@
 #include <QProcess>
 #include <QQueue>
 
-enum class VisualIntent { None, Inspect, KeepMatches };
+enum class VisualIntent { None, Inspect, KeepMatches, InspectAction, RampAction };
 VisualIntent visualIntent(const QString& instruction);
 QJsonArray confirmedVisualKeepRanges(const EditClip& clip, const QJsonArray& observations);
 
@@ -21,18 +21,20 @@ public:
 
 signals:
     void activity(const QString& message);
-    void evaluated(const QJsonArray& intervals, int samples, qint64 strideMs, const QString& visualSummary);
+    void evaluated(const QJsonArray& intervals, int samples, qint64 strideMs, const QString& visualSummary,
+        const QJsonArray& events);
     void failed(const QString& reason);
 
 private:
     void discover(const QList<int>& ports);
     void next();
-    void classify(const QByteArray& jpeg);
+    void extractNextFrame();
+    void classify();
     bool accept(const QJsonObject& result);
     void finish();
     QString cachedSample() const;
 
-    struct Sample { QString state; QString description; };
+    struct Sample { QString state; QString description; qint64 eventMs = -1; };
     EditClip source;
     QString instruction;
     QString media;
@@ -41,7 +43,11 @@ private:
     QString cache;
     QString requestedModel;
     bool sceneDescription = false;
+    bool temporal = false;
+    bool characterComparison = false;
     QJsonArray referenceImages;
+    QJsonArray frames;
+    QList<qint64> times;
     QQueue<qint64> queue;
     QMap<qint64, Sample> observations;
     qint64 current = 0;

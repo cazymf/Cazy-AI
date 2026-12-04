@@ -406,7 +406,8 @@ public:
         return resized.size() == 3 && resized[1].transform.scale > 1 && resized[1].transform.x == 0;
     }
 
-    bool verifyVision(const QString& asset, qint64 start, qint64 end, const QString& instruction, const QString& report)
+    bool verifyVision(const QString& asset, qint64 start, qint64 end, const QString& instruction, const QString& report,
+        const QStringList& references = {})
     {
         EditProject fixture;
         EditClip clip;
@@ -423,7 +424,7 @@ public:
         fixture.clips = {clip, unrelated};
         open(fixture, {});
         selectClip(0);
-        requestDirector(instruction, {}, false);
+        requestDirector(instruction, references, false);
         if (!directorVision)
             return false;
         QEventLoop loop;
@@ -456,7 +457,7 @@ public:
         open(fixture, {});
         selectClip(0);
         const auto beforeCancel = project;
-        requestDirector(instruction, {}, true);
+        requestDirector(instruction, references, true);
         if (!directorVision)
             return false;
         cancelDirector();
@@ -1381,7 +1382,7 @@ private:
         }
 
         if (const auto intent = visualIntent(prompt); intent != VisualIntent::None) {
-            startDirectorVision(prompt, editor.attachments, intent);
+            startDirectorVision(prompt, editor, intent);
             return;
         }
 
@@ -1525,7 +1526,7 @@ private:
         }));
     }
 
-    void startDirectorVision(const QString& prompt, const QStringList& files, VisualIntent intent)
+    void startDirectorVision(const QString& prompt, const CopilotContext& editor, VisualIntent intent)
     {
         if (!hasSelection() || project.clips.at(selected).track < 0 || project.clips.at(selected).isTitle()
             || isStillImage(project.clips.at(selected).path)) {
@@ -1533,6 +1534,17 @@ private:
             return;
         }
         const auto clip = project.clips.at(selected);
+        auto examined = clip;
+        if (intent != VisualIntent::KeepMatches && editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs) {
+            const auto start = qMax(clip.timelineStartMs, editor.rangeStartMs);
+            const auto end = qMin(clip.timelineEndMs(), editor.rangeEndMs);
+            if (end <= start) {
+                addDirectorMessage("assistant", "The marked range does not overlap the selected video.");
+                return;
+            }
+            examined.startMs = qRound64(clip.sourceForLocalTime(start - clip.timelineStartMs));
+            examined.endMs = qMin(clip.endMs, qRound64(clip.sourceForLocalTime(end - clip.timelineStartMs)));
+        }
         auto* scan = new VisionScan(this);
         directorVision = scan;
         directorSnapshot = project;
@@ -1546,25 +1558,40 @@ private:
             director->setActivity(error);
             addDirectorMessage("assistant", error);
         });
-        connect(scan, &VisionScan::evaluated, this, [this, scan, intent, clip](const QJsonArray& spans, int frames,
-            qint64 strideMs, const QString& evidence) {
+        connect(scan, &VisionScan::evaluated, this, [this, scan, intent, clip, focus = editor.playheadMs](
+            const QJsonArray& spans, int frames, qint64 strideMs, const QString& evidence, const QJsonArray& events) {
             directorVision = nullptr;
             scan->deleteLater();
             director->setBusy(false);
             const bool keep = intent == VisualIntent::KeepMatches;
-            QString review = QString("Visual review of %1 sampled frames, initially every %2 seconds.")
-                .arg(frames).arg(strideMs / 1000.0, 0, 'f', 2);
-            const auto timeline = [&clip](qint64 time) {
-                return timeText(clip.timelineStartMs + qRound64(clip.localTimeForSource(time)));
+            const bool motion = intent == VisualIntent::InspectAction || intent == VisualIntent::RampAction;
+            QString review = QString("Visual review of %1 %2, initially every %3 seconds.")
+                .arg(frames).arg(motion ? "motion samples" : "sampled frames").arg(strideMs / 1000.0, 0, 'f', 2);
+            const auto timelineMs = [&clip](qint64 time) {
+                return clip.timelineStartMs + qRound64(clip.localTimeForSource(time));
             };
             for (const auto& value : spans) {
                 const auto span = value.toObject();
                 const auto state = span.value("state").toString();
-                review += QString("\n%1–%2  %3").arg(timeline(span.value("startMs").toInteger()),
-                    timeline(span.value("endMs").toInteger()), keep ? state : state == "uncertain" ? "uncertain" : "readable");
+                review += QString("\n%1–%2  %3").arg(timeText(timelineMs(span.value("startMs").toInteger())),
+                    timeText(timelineMs(span.value("endMs").toInteger())), keep || motion ? state
+                    : state == "uncertain" ? "uncertain" : "readable");
             }
             if (!evidence.isEmpty())
                 review += "\n\n" + evidence;
+            qint64 closest = -1;
+            for (const auto& value : events) {
+                const auto event = value.toObject();
+                const auto at = timelineMs(event.value("sourceMs").toInteger());
+                if (at > clip.timelineStartMs && at < clip.timelineEndMs()
+                    && (closest < 0 || qAbs(at - focus) < qAbs(closest - focus)))
+                    closest = at;
+            }
+            for (qsizetype i = 0; i < qMin<qsizetype>(6, events.size()); ++i) {
+                const auto event = events.at(i).toObject();
+                review += "\nLikely event at " + timeText(timelineMs(event.value("sourceMs").toInteger()))
+                    + "  " + event.value("evidence").toString();
+            }
             const auto retained = keep ? confirmedVisualKeepRanges(clip, spans) : QJsonArray{};
             if (project != directorSnapshot) {
                 review += "\nThe timeline changed during analysis. Regenerate to use these findings for edits.";
@@ -1581,12 +1608,25 @@ private:
                 }
             } else if (keep) {
                 review += "\nThe scan did not identify both matching and clearly absent sections. The timeline is unchanged.";
+            } else if (intent == VisualIntent::RampAction && closest >= 0) {
+                QJsonArray actions{QJsonObject{{"tool", "clip.beatRamp"}, {"clipIndex", directorSelection},
+                    {"parameters", QJsonObject{{"impactMs", closest}}}}};
+                QString error;
+                if (validateCopilotPlan(project, directorSelection, actions, error)) {
+                    directorProposal = actions;
+                    director->setProposal(actions);
+                    review += "\nApply will place the sampled event nearest the playhead onto the nearest detected beat.";
+                } else {
+                    review += "\n" + error;
+                }
+            } else if (motion && events.isEmpty()) {
+                review += "\nNo event had enough visible evidence to return a timestamp.";
             }
-            director->setActivity(directorProposal.isEmpty() ? "Visual review ready." : "Review the proposed visual cuts.");
+            director->setActivity(directorProposal.isEmpty() ? "Visual review ready." : "Review the proposed visual edit.");
             addDirectorMessage("assistant", review);
         });
         const auto describe = intent == VisualIntent::Inspect && prompt.contains("describe", Qt::CaseInsensitive);
-        scan->start(clip, prompt, files, director->selectedModel(), director->selectedPort(), describe);
+        scan->start(examined, prompt, editor.attachments, director->selectedModel(), director->selectedPort(), describe);
     }
 
     void applyDirectorProposal()
@@ -3441,10 +3481,10 @@ int main(int argc, char** argv)
         Studio studio(false);
         return !app.arguments().value(2).isEmpty() && studio.verifyDirectorChat(app.arguments().at(2)) ? 0 : 5;
     }
-    if (app.arguments().value(1) == "--director-vision-test" && app.arguments().size() == 7) {
+    if (app.arguments().value(1) == "--director-vision-test" && (app.arguments().size() == 7 || app.arguments().size() == 8)) {
         Studio studio(false);
         return studio.verifyVision(app.arguments().at(2), app.arguments().at(3).toLongLong(),
-            app.arguments().at(4).toLongLong(), app.arguments().at(5), app.arguments().at(6)) ? 0 : 8;
+            app.arguments().at(4).toLongLong(), app.arguments().at(5), app.arguments().at(6), app.arguments().mid(7)) ? 0 : 8;
     }
     if (app.arguments().value(1) == "--director-beat-test" && app.arguments().size() == 5) {
         Studio studio(false);

@@ -30,6 +30,8 @@ See [THIRD_PARTY.md](THIRD_PARTY.md) for pinned build recipes, notices and corre
 
 Timeline velocity interpolation invokes the bundled FFmpeg `minterpolate` filter with bidirectional block-motion estimation and scene-change detection. Its output can pass through the same Studio Vector Motion implementation used for dense optical-flow blur. The retimed intermediate uses FFV1 and the Studio Quality Lab rendering algorithms remain untouched. [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#minterpolate)
 
+The local Ollama vision adapter passes ordered JPEG frames with explicit timestamps for short gameplay actions. It uses the installed Qwen2.5-VL weights and the provider's image request interface. [Qwen2.5-VL technical report](https://arxiv.org/abs/2502.13923)
+
 ## Candidate assessment
 
 These are research candidates. No versions or weights are selected, imported, or approved for redistribution.
