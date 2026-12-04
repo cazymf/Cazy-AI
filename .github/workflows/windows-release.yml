@@ -27,7 +27,7 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Configure, compile and test
+      - name: Configure and compile
         id: compile
         shell: pwsh
         run: |
@@ -41,8 +41,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'Configure failed' }
           cmake --build build
           if ($LASTEXITCODE) { throw 'Compile failed' }
-          ctest --test-dir build --output-on-failure
-          if ($LASTEXITCODE) { throw 'Test failed' }
       - name: Verify OpenFX reference host
         shell: pwsh
         run: |
@@ -138,12 +136,14 @@ jobs:
           } finally { $env:PATH=$oldPath }
           $hash=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  CazyAI-Setup.exe" | Set-Content dist/CazyAI-Setup.exe.sha256 -Encoding ascii
-      - name: Verify shared creative rendering
+      - name: Run editor smoke tests and verify shared creative rendering
         shell: pwsh
         run: |
           $tools = Join-Path $env:RUNNER_TEMP 'CazyAI-Install-Test/tools/ffmpeg'
           if (!(Test-Path -LiteralPath (Join-Path $tools 'ffmpeg.exe'))) { throw 'Missing installed FFmpeg' }
           $env:PATH = "$tools;$env:PATH"
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE) { throw 'Test failed' }
           & build/CazyCreativeTest.exe --transition-library
           if ($LASTEXITCODE -ne 0) { throw "Creative render verification failed: $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4

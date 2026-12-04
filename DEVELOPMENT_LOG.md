@@ -2,6 +2,12 @@
 
 Updated December 4, 2026.
 
+## v0.3.6 release checkpoint
+
+- Reproduced the Windows editor-shortcuts failure without FFmpeg. The assertion immediately after starting timeline playback expected the Play button to show “Cancel playback.” The preview reports unavailable tools and stops playback when FFmpeg or FFprobe is missing.
+- The Windows workflow runs CTest with the FFmpeg and FFprobe already verified by the installer checks. v0.3.6 includes the linked-audio and seek fixes and the Studio HQ profiles on development.
+- The local MSVC Release build, startup and editor-shortcuts passed. Next, verify the Windows pull request checks and publish through the stable workflow on main.
+
 ## Current checkpoint
 
 Development continues on `development`. The latest stable updater release is v0.3.1, published from merge commit `73dc8435072cc0eb29932d0a6a43467fd54b91cb`. The v0.3.0 release from commit `2d4cb18be055b993128d8c3309fdd03238d3c5a4` remains intact. [v0.3.1 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.1) [v0.3.0 release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.3.0)
