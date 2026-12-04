@@ -1,0 +1,255 @@
+#include <algorithm>
+#include "live_timeline.h"
+#include "edit_commands.h"
+#include <QAudioBufferOutput>
+#include <QAudioBuffer>
+#include "storage_paths.h"
+#include <QAudioOutput>
+#include <QGraphicsScene>
+#include <QGraphicsVideoItem>
+#include <QMediaPlayer>
+#include <QOpenGLWidget>
+#include <QVideoSink>
+#include <QVideoFrame>
+#include <QFileInfo>
+
+struct LiveTimeline::Decoder {
+    QAudioOutput audio;
+    QMediaPlayer player;
+    std::unique_ptr<QGraphicsVideoItem> video;
+    qint64 target = 0;
+    qint64 correctedAt = -1;
+    std::unique_ptr<QAudioBufferOutput> probe;
+    bool ready = false, started = false;
+};
+
+LiveTimeline::LiveTimeline(QWidget* parent) : QGraphicsView(parent)
+{
+    setScene(new QGraphicsScene(this));
+    setViewport(new QOpenGLWidget);
+    setViewportUpdateMode(FullViewportUpdate);
+    setBackgroundBrush(Qt::black);
+    setFrameShape(QFrame::NoFrame);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    timer.setTimerType(Qt::PreciseTimer);
+    timer.setInterval(8);
+    connect(&timer, &QTimer::timeout, this, &LiveTimeline::tick);
+}
+
+LiveTimeline::~LiveTimeline() { release(); }
+
+bool LiveTimeline::supports(const EditProject& project)
+{
+    if (project.clips.isEmpty() || !project.studioFx.isEmpty() || !project.studioMotion.isEmpty()
+        || project.canvas.mode != CanvasMode::Fit)
+        return false;
+    for (const auto& c : project.clips) {
+        EditClip supported;
+        supported.path = c.path;
+        supported.startMs = c.startMs;
+        supported.endMs = c.endMs;
+        supported.sourceDurationMs = c.sourceDurationMs;
+        supported.timelineStartMs = c.timelineStartMs;
+        supported.track = c.track;
+        supported.transform = c.transform;
+        supported.volume = c.volume;
+        supported.keyframes = c.keyframes;
+        supported.music = c.music;
+        supported.gameplayMarkers = c.gameplayMarkers;
+        for (const auto& fx : c.creativeEffects) {
+            if ((fx.id != "style.mirror" && fx.id != "style.flip") || !fx.keys.isEmpty())
+                return false;
+            supported.creativeEffects.append(fx);
+        }
+        const auto ext = QFileInfo(c.path).suffix().toLower();
+        if (c != supported || !QStringList{"mp4","mkv","mov","avi","webm","m4v","wav","mp3","flac","m4a","ogg","aac"}.contains(ext)
+            || project.trackAudioEffects.value(c.track) != TrackAudioEffect::None
+            || c.volume * project.trackVolumes.value(c.track, 1.) * project.masterVolume > 1.)
+            return false;
+    }
+    return true;
+}
+
+void LiveTimeline::pause()
+{
+    timer.stop();
+    requested = advancing = false;
+    for (auto& [i, d] : decoders) {
+        d->player.pause();
+        d->started = false;
+    }
+}
+
+void LiveTimeline::release()
+{
+    pause();
+    decoders.clear();
+    sequence = {};
+}
+
+void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
+{
+    pause();
+    if (sequence.clips != project.clips || sequence.canvas != project.canvas
+        || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes)
+        decoders.clear();
+    sequence = project;
+    origin = position;
+    limit = end;
+    requested = play;
+    setSceneRect(0, 0, project.canvas.width, project.canvas.height);
+    fitInView(sceneRect(), Qt::KeepAspectRatio);
+    for (auto& [i, d] : decoders) {
+        const auto& c = sequence.clips[i];
+        d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+        if (d->ready)
+            d->player.setPosition(d->target);
+    }
+    timer.start();
+    tick();
+}
+
+LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
+{
+    auto& slot = decoders[i];
+    if (slot)
+        return *slot;
+    slot = std::make_unique<Decoder>();
+    auto* d = slot.get();
+    const auto& c = sequence.clips[i];
+    d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+    d->audio.setVolume(c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.));
+    d->player.setAudioOutput(&d->audio);
+    if (c.track < 0) {
+        d->probe = std::make_unique<QAudioBufferOutput>();
+        d->player.setAudioBufferOutput(d->probe.get());
+        connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, this, [this,d,i](const QAudioBuffer& buffer) {
+            if (advancing && d->started && buffer.isValid()) {
+                const auto& clip = sequence.clips[i];
+                const auto pts = clip.timelineStartMs + buffer.startTime()/1000 - clip.startMs;
+                const auto now = origin + clock.elapsed();
+                if (measure) emit delivered(false, pts, now);
+                if (i == audioMaster && qAbs(pts - now) < 250)
+                    origin += std::clamp<qint64>(pts - now, -2, 2);
+            }
+        });
+    }
+    if (c.track >= 0) {
+        d->video = std::make_unique<QGraphicsVideoItem>();
+        scene()->addItem(d->video.get());
+        d->video->setVisible(false);
+        d->video->setSize(sceneRect().size());
+        d->video->setTransformOriginPoint(sceneRect().center());
+        d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
+        d->player.setVideoOutput(d->video.get());
+        connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, this, [this,d,i](const QVideoFrame& frame) {
+                if (!measure) return;
+                if (!requested && frame.isValid())
+                    emit seekFrame(sequence.clips[i].timelineStartMs + frame.startTime()/1000 - sequence.clips[i].startMs);
+                if (advancing && d->started && frame.isValid()) {
+                    const auto& clip = sequence.clips[i];
+                    emit delivered(true, clip.timelineStartMs + frame.startTime()/1000 - clip.startMs, origin + clock.elapsed());
+                }
+            });
+    }
+    connect(&d->player, &QMediaPlayer::mediaStatusChanged, this, [d](QMediaPlayer::MediaStatus status) {
+        if (status == QMediaPlayer::LoadedMedia && !d->ready) {
+            d->ready = true;
+            d->player.pause();
+            d->player.setPosition(d->target);
+        }
+    });
+    connect(&d->player, &QMediaPlayer::errorOccurred, this, [this,i,d](QMediaPlayer::Error, const QString& message) {
+        QTimer::singleShot(0, this, [this,i,d,message] {
+            const auto found = decoders.find(i);
+            if (found != decoders.end() && found->second.get() == d) { pause(); emit failed(message); }
+        });
+    });
+    d->player.setSource(QUrl::fromLocalFile(resolveCazyAsset(c.path, cazyStorageConfig())));
+    return *d;
+}
+
+void LiveTimeline::tick()
+{
+    const auto position = origin + (advancing ? clock.elapsed() : 0);
+    if (position >= limit) {
+        pause();
+        emit positionChanged(limit);
+        emit ended();
+        return;
+    }
+    bool ready = true;
+    for (int i = 0; i < sequence.clips.size(); ++i) {
+        const auto& c = sequence.clips[i];
+        if (c.timelineEndMs() <= position || c.timelineStartMs > position + 700) {
+            decoders.erase(i);
+            continue;
+        }
+        auto& d = prepare(i, position);
+        if (position >= c.timelineStartMs && !d.ready)
+            ready = false;
+    }
+    audioMaster = -1;
+    for (const auto& [i, decoder] : decoders) {
+        const auto& clip = sequence.clips[i];
+        if (clip.track < 0 && clip.timelineStartMs <= position && decoder->ready) {
+            audioMaster = i;
+            break;
+        }
+    }
+    if (requested && ready && !advancing) {
+        advancing = true;
+        clock.start();
+    }
+    for (auto& [i, decoder] : decoders) {
+        auto& d = *decoder;
+        const auto& c = sequence.clips[i];
+        const auto local = position - c.timelineStartMs;
+        if (d.video) {
+            d.video->setVisible(local >= 0);
+            const auto t = transformAt(c, qMax<qint64>(0, local));
+            d.video->setPos(t.x * sceneRect().width(), t.y * sceneRect().height());
+            d.video->setRotation(t.rotation);
+            d.video->setOpacity(t.opacity);
+            d.video->setScale(t.scale);
+            bool mirror = false, flip = false;
+            for (const auto& fx : c.creativeEffects) {
+                if (fx.id == "style.mirror") mirror = !mirror;
+                if (fx.id == "style.flip") flip = !flip;
+            }
+            QTransform reflect;
+            reflect.translate(mirror ? sceneRect().width() : 0, flip ? sceneRect().height() : 0);
+            reflect.scale(mirror ? -1 : 1, flip ? -1 : 1);
+            d.video->setTransform(reflect);
+        }
+        if (advancing && d.ready && local >= 0 && !d.started) {
+            if (qAbs(d.player.position() - (c.startMs + local)) > 40)
+                d.player.setPosition(c.startMs + local);
+            d.started = true;
+            d.correctedAt = position;
+            d.player.setPlaybackRate(1.);
+            d.player.play();
+        } else if (advancing && d.started && position - d.correctedAt > 400) {
+            d.correctedAt = position;
+            const auto error = c.startMs + local - d.player.position();
+            if (i == audioMaster) {
+                d.player.setPlaybackRate(1.);
+            } else if (qAbs(error) > 180)
+                d.player.setPosition(c.startMs + local);
+            else
+                d.player.setPlaybackRate(error > 65 ? 1.015 : error < -65 ? 0.985 : 1.);
+        }
+    }
+    if (advancing)
+        emit positionChanged(position);
+    else if (!requested && ready)
+        timer.stop();
+}
+
+void LiveTimeline::resizeEvent(QResizeEvent* event)
+{
+    QGraphicsView::resizeEvent(event);
+    if (!sceneRect().isEmpty())
+        fitInView(sceneRect(), Qt::KeepAspectRatio);
+}

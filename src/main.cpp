@@ -2,6 +2,10 @@
 #include <initializer_list>
 #include <memory>
 #include "build_config.h"
+#include "live_timeline.h"
+#include <QStackedLayout>
+#include <QScreen>
+#include <QOpenGLWidget>
 #include "catalog_grid.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
@@ -232,6 +236,7 @@ public:
 
     ~Studio() override
     {
+        if (live) live->release();
         if (assetTransfer)
             assetTransfer->cancel();
         if (musicJob)
@@ -548,6 +553,93 @@ public:
         std::fprintf(stderr, "Direct timeline first frame: %lld ms, seek verified: %d\n",
             static_cast<long long>(startup), int(positioned));
         return startup < 1000 && positioned && !player->isPlaying();
+    }
+
+    bool verifyLiveGameplay(const QString& gameplay, const QString& music)
+    {
+        EditProject fixture;
+        fixture.canvas = {1280, 720, 60};
+        EditClip first;
+        first.path = gameplay;
+        first.sourceDurationMs = 48683;
+        first.startMs = 12000;
+        first.endMs = 33000;
+        auto second = first;
+        second.startMs = 1000;
+        second.endMs = 22000;
+        second.timelineStartMs = 21000;
+        second.creativeEffects.append({"style.mirror", 0});
+        auto third = first;
+        third.startMs = 22000;
+        third.endMs = 42000;
+        third.timelineStartMs = 42000;
+        auto overlay = second;
+        overlay.track = 1;
+        overlay.timelineStartMs = 35000;
+        overlay.endMs = 5000;
+        overlay.transform.scale = 0.5;
+        overlay.transform.opacity = 0.6;
+        overlay.volume = 0;
+        EditClip sound;
+        sound.track = -1;
+        sound.path = music;
+        sound.volume = 0.5;
+        sound.endMs = sound.sourceDurationMs = 62000;
+        fixture.clips = {first, second, third, overlay, sound};
+        open(fixture, {});
+        show();
+        QElapsedTimer time;
+        time.start();
+        togglePlayback();
+        if (!live)
+            return false;
+        live->measure = true;
+        qint64 firstVideo = -1, firstAudio = -1, lastVideo = 0, lastAudio = 0;
+        qint64 videoGap = 0, audioGap = 0, videoError = 0, audioError = 0;
+        QEventLoop wait;
+        connect(live, &LiveTimeline::delivered, &wait, [&](bool video, qint64 pts, qint64 now) {
+            const auto wall = time.elapsed();
+            auto& first = video ? firstVideo : firstAudio;
+            auto& last = video ? lastVideo : lastAudio;
+            auto& gap = video ? videoGap : audioGap;
+            auto& error = video ? videoError : audioError;
+            if (first < 0) first = wall;
+            else gap = qMax(gap, wall - last);
+            last = wall;
+            error = qMax(error, qAbs(pts - now));
+        });
+        connect(live, &LiveTimeline::ended, &wait, &QEventLoop::quit);
+        connect(live, &LiveTimeline::failed, &wait, &QEventLoop::quit);
+        bool visibleColors = false;
+        QTimer::singleShot(2500, &wait, [&] {
+            auto* gl = qobject_cast<QOpenGLWidget*>(live->viewport());
+            std::fprintf(stderr, "Live surface visible %d, selected %d, size %dx%d\n", live->isVisible(), monitor->showingLive(), live->width(), live->height());
+            if (!gl || !live->isVisible()) return;
+            const QRect area(live->mapTo(this, QPoint(0, 0)), live->size());
+            const auto image = screen()->grabWindow(winId(), area.x(), area.y(), area.width(), area.height()).toImage().scaled(24, 16);
+            QSet<QRgb> colors;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    colors.insert(image.pixel(x,y));
+            visibleColors = colors.size() > 20;
+            std::fprintf(stderr, "Live framebuffer distinct sample colors %lld\n", qint64(colors.size()));
+        });
+        QTimer::singleShot(68000, &wait, &QEventLoop::quit);
+        wait.exec();
+        std::fprintf(stderr, "LIVE first video/audio %lld/%lld ms, span %lld/%lld ms, max gaps %lld/%lld ms, max PTS offsets %lld/%lld ms\n",
+            firstVideo,firstAudio,lastVideo-firstVideo,lastAudio-firstAudio,videoGap,audioGap,videoError,audioError);
+        QEventLoop seekWait;
+        qint64 seekMs = -1;
+        time.restart();
+        connect(live, &LiveTimeline::seekFrame, &seekWait, [&](qint64 pts) {
+            if (qAbs(pts - 25000) <= 50) { seekMs = time.elapsed(); seekWait.quit(); }
+        });
+        seek(25000);
+        QTimer::singleShot(2000, &seekWait, &QEventLoop::quit);
+        seekWait.exec();
+        std::fprintf(stderr, "Live viewport image verified: %d, paused seek latency: %lld ms\n", visibleColors, seekMs);
+        return visibleColors && seekMs >= 0 && seekMs < 1000 && firstVideo >= 0 && firstVideo < 1000 && firstAudio >= 0 && firstAudio < 1000
+            && lastVideo-firstVideo > 60000 && lastAudio-firstAudio > 60000 && videoGap < 200 && audioGap < 150;
     }
 
     bool verifyTimelineLoop()
@@ -3051,13 +3143,14 @@ private:
             updateControls();
         });
         connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& error) {
+            if (monitor->showingLive()) return;
             if (!sourceMode)
                 playback = false;
             statusBar()->showMessage(error, 8000);
             updateControls();
         });
         connect(player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
-            if (!sourceMode && playback && !monitor->isLoading()) {
+            if (!sourceMode && playback && !(live && live->running()) && !monitor->isLoading()) {
                 playhead = qMin(project.durationMs(), proxyStart + qMin(position, proxyDuration));
                 timeline->setPlayhead(playhead);
             }
@@ -3924,8 +4017,10 @@ private:
         playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
         timeline->setPlayhead(playhead);
         if (playhead < project.durationMs()) {
-            if (directSizes.isEmpty() || !directPreview(false))
-                scrub.start();
+            if (live && live->isVisible() && !framingButton->isChecked())
+                scrub.start(24);
+            else if (directSizes.isEmpty() || !directPreview(false))
+                scrub.start(170);
         }
         else {
             monitor->clear();
@@ -3937,6 +4032,7 @@ private:
     void stopPlayback()
     {
         wantedDirectProbe.clear();
+        if (live) live->pause();
         playback = false;
         scrub.stop();
         preview.cancel();
@@ -3952,7 +4048,8 @@ private:
             else if (!monitor->isLoading())
                 player->play();
         } else if (playback) {
-            const bool keepDecodedPreview = player->isPlaying() && pausedQuality == -3 && pausedFps < 0;
+            const bool keepDecodedPreview = (player->isPlaying() || (live && live->running()))
+                && pausedQuality == -3 && pausedFps < 0;
             stopPlayback();
             previewTitle->setText("Timeline preview paused");
             if (!keepDecodedPreview)
@@ -3981,6 +4078,67 @@ private:
     qint64 previewPlaybackEnd() const
     {
         return loopingRange() ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
+    }
+
+    bool livePreview(bool playing, qint64& end)
+    {
+        if (framingButton->isChecked() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
+            return false;
+        EditProject span = project;
+        span.clips.clear();
+        for (const auto& clip : project.clips) {
+            if (clip.timelineEndMs() <= playhead || clip.timelineStartMs >= end)
+                continue;
+            EditProject check;
+            check.canvas = project.canvas;
+            check.masterVolume = project.masterVolume;
+            check.trackVolumes = project.trackVolumes;
+            check.trackAudioEffects = project.trackAudioEffects;
+            check.clips = {clip};
+            if (!LiveTimeline::supports(check)) {
+                if (clip.timelineStartMs > playhead)
+                    end = qMin(end, clip.timelineStartMs);
+                else {
+                    end = qMin(end, clip.timelineEndMs());
+                    return false;
+                }
+            } else
+                span.clips.append(clip);
+        }
+        if (!LiveTimeline::supports(span))
+            return false;
+        if (!live) {
+            live = new LiveTimeline(monitor);
+            static_cast<QStackedLayout*>(monitor->layout())->addWidget(live);
+            connect(live, &LiveTimeline::positionChanged, this, [this](qint64 position) {
+                if (playback && !sourceMode) {
+                    playhead = position;
+                    timeline->setPlayhead(playhead);
+                    play->setText("Pause");
+                    updateTime();
+                }
+            });
+            connect(live, &LiveTimeline::ended, this, [this] {
+                if (!playback) return;
+                if (playhead >= previewPlaybackEnd() && loopingRange())
+                    playhead = copilotContext.rangeStartMs;
+                if (playhead < previewPlaybackEnd())
+                    requestPreview(true);
+                else
+                    stopPlayback();
+                updateControls();
+            });
+            connect(live, &LiveTimeline::failed, this, [this](const QString& message) {
+                stopPlayback();
+                statusBar()->showMessage(message, 8000);
+                updateControls();
+            });
+        }
+        preview.cancel();
+        monitor->showLive(live);
+        live->cue(span, playhead, end, playing);
+        previewTitle->setText("Live timeline");
+        return true;
     }
 
     bool directPreview(bool playing)
@@ -4044,10 +4202,14 @@ private:
     void requestPreview(bool playing)
     {
         wantedDirectProbe.clear();
-        const auto end = playing ? previewPlaybackEnd() : project.durationMs();
+        auto end = playing ? previewPlaybackEnd() : project.durationMs();
         if (!sourceMode && playhead < end) {
             if (directPreview(playing))
                 return;
+            if (livePreview(playing, end))
+                return;
+            if (live)
+                live->release();
             auto options = previewSettings;
             if (!playing) {
                 if (pausedQuality != -3)
@@ -4152,7 +4314,7 @@ private:
     {
         const auto* player = monitor->transport();
         const auto* item = library->currentItem();
-        play->setText(player->isPlaying() ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
+        play->setText((player->isPlaying() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
         play->setEnabled(sourceMode ? player->duration() > 0 && !monitor->isLoading() : !project.clips.isEmpty());
         slider->setEnabled(displayDuration() > 0);
         const auto source = item ? item->data(Qt::UserRole).toString() : QString{};
@@ -4960,6 +5122,7 @@ private:
     QHash<QString, QSize> directSizes;
     QSet<QString> pendingDirectProbes;
     QString wantedDirectProbe;
+    LiveTimeline* live = nullptr;
 };
 
 namespace {
@@ -5106,6 +5269,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);
         return studio.verifyVisualCatalog() ? 0 : 13;
+    }
+    if (app.arguments().value(1) == "--live-gameplay-test") {
+        Studio studio(false);
+        return studio.verifyLiveGameplay(app.arguments().value(2), app.arguments().value(3)) ? 0 : 17;
     }
     if (app.arguments().value(1) == "--direct-gameplay-test") {
         Studio studio(false);

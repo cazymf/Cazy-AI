@@ -185,6 +185,7 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     player.setAudioOutput(&audio);
     player.setVideoOutput(video);
     connect(&player, &QMediaPlayer::mediaStatusChanged, this, [this] {
+        if (external) return;
         const auto s = player.mediaStatus();
         if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia)
             cue();
@@ -202,6 +203,7 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
 
 void PreviewMonitor::load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play)
 {
+    external = false;
     const auto source = QUrl::fromLocalFile(path);
     const bool changeSource = player.source() != source || player.mediaStatus() == QMediaPlayer::InvalidMedia;
     seekPending = true;
@@ -236,8 +238,17 @@ void PreviewMonitor::pause()
     player.pause();
 }
 
+void PreviewMonitor::showLive(QWidget* surface)
+{
+    external = true;
+    seekPending = playPending = holdingFrame = false;
+    player.pause();
+    views->setCurrentWidget(surface);
+}
+
 void PreviewMonitor::clear()
 {
+    external = false;
     seekPending = false;
     playPending = false;
     holdingFrame = false;
@@ -317,6 +328,7 @@ void PreviewMonitor::cue()
 void PreviewMonitor::setLook(ClipLook effect)
 {
     look = effect;
+    if (external) return;
     if (holdingFrame) {
         views->setCurrentWidget(image);
         return;
@@ -334,7 +346,7 @@ void PreviewMonitor::setLook(ClipLook effect)
 
 void PreviewMonitor::showFrame(const QVideoFrame& frame)
 {
-    if (!frame.isValid() || seekPending)
+    if (external || !frame.isValid() || seekPending)
         return;
     if (holdingFrame) {
         holdingFrame = false;

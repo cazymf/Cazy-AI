@@ -3,7 +3,7 @@ project(CazyAI VERSION 0.3.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network Multimedia MultimediaWidgets OpenGL Concurrent)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network Multimedia MultimediaWidgets OpenGL OpenGLWidgets Concurrent)
 set(CMAKE_AUTORCC ON)
 option(CAZY_EXPERIMENTAL "Build the standalone experimental edition" OFF)
 set(CAZY_EXPERIMENTAL_REVISION "2" CACHE STRING "Private experimental build revision")
@@ -18,6 +18,7 @@ set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/ca
 qt_add_executable(CazyAI WIN32
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  src/live_timeline.cpp src/live_timeline.h
   src/catalog_grid.cpp src/catalog_grid.h
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
@@ -35,7 +36,7 @@ qt_add_executable(CazyAI WIN32
   src/updater.cpp src/updater.h
 )
 target_include_directories(CazyAI PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL Qt6::Concurrent)
+target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Concurrent)
 if(MSVC)
   target_compile_options(CazyAI PRIVATE /W4 /utf-8)
 endif()

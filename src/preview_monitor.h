@@ -21,6 +21,8 @@ public:
     void showStill(QImage frame);
     void clear();
     void pause();
+    void showLive(QWidget* surface);
+    bool showingLive() const { return external; }
     void setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
         const QSize& sourceSize = {});
     void clearFraming();
@@ -49,6 +51,7 @@ private:
     qint64 pendingPosition = 0;
     bool seekPending = false;
     bool playPending = false;
+    bool external = false;
     bool framing = false;
     bool holdingFrame = false;
 };
