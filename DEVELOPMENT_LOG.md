@@ -380,3 +380,8 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The dense scan surfaced a candidate at 46.208 seconds for the manually inspected landing. The actual Qt review dialog stepped a source frame, confirmed its marker and exercised undo and redo. The combat rescan recovered a malformed model response and presented valid observations, with imperfect timestamps still requiring review.
 - Windows Release and all seven CTest checks passed. The real portrait workflow played two proxy profiles, rendered a single full-resolution paused frame and exported 1080 × 1920 at 60 fps using NVENC. File drops, header resizing, framing wheel control and a monitor framing reset were added after the shortcut checkpoint.
 - Modified Director, the vision worker and Python resource, project marker serialization, timeline marker rendering, editor interactions, tests and parity documentation. Next, run the final release regression and install the separately registered experimental build on G:.
+
+## Final party and paused-preview guard
+
+- A partial roster can extend continuity but cannot mark footage absent or replace a confirmed party. The complete-recording apply/undo/redo test still passed after this guard. Full-resolution paused inspection uses the project frame rate when the paused rate is inherited.
+- Windows Release and all seven CTest checks passed. Regenerate and install the private experimental.4 setup from this verified source checkpoint.

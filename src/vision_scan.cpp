@@ -134,8 +134,8 @@ QJsonArray partyIntervals(const EditClip& clip, const QJsonArray& readings, cons
     const auto emitInterval = [&](qint64 end, const QStringList& names) {
         if (end <= cursor)
             return;
-        const auto state = names.isEmpty() || target.isEmpty() ? "uncertain"
-            : names.contains(target, Qt::CaseInsensitive) ? "present" : "absent";
+        const auto state = target.isEmpty() ? "uncertain"
+            : names.contains(target, Qt::CaseInsensitive) ? "present" : names.size() == 4 ? "absent" : "uncertain";
         result.append(QJsonObject{{"state", state}, {"startMs", cursor}, {"endMs", end},
             {"party", QJsonArray::fromStringList(names)}});
         cursor = end;
@@ -152,6 +152,10 @@ QJsonArray partyIntervals(const EditClip& clip, const QJsonArray& readings, cons
                 active = names;
             lastSeen = at;
             pending.clear();
+            continue;
+        }
+        if (!active.isEmpty() && names.size() < 4) {
+            // A cropped HUD can omit a member. Only a complete new roster can end a confirmed party.
             continue;
         }
         if (pending.isEmpty() || at - pendingAt > 4500 || sharedNames(pending, names) < 2) {

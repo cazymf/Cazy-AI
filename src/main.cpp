@@ -3409,6 +3409,8 @@ private:
             options.adaptive = playing && options.longEdge == -1;
             options.maximum = options.longEdge == -2;
             options.singleFrame = !playing && (options.maximum || pausedQuality == 0);
+            if (options.singleFrame && pausedFps < 0)
+                options.maxFps = 0;
             if (options.longEdge == -1)
                 options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
             else if (options.maximum)
