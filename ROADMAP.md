@@ -68,3 +68,7 @@ Next, review the user's hands-on results. Remaining priorities include faster mo
 The editor has the released Studio shortcut defaults, configurable bindings, grouped clipboard and selection operations, adjustable playback quality and full-resolution paused inspection. Director supports an adaptive source scan, party continuity across transient HUD loss and source-frame confirmation of gameplay markers before beat alignment.
 
 Next, validate more HUD sizes and languages, additional reference portraits and Abyss rotations. Extend action timing beyond the tested footage and evaluate stronger compatible local vision models. The usability audit tracks remaining Studio-specific behaviors and export recipes.
+
+## Primary installer and channels
+
+The supported personal installation is G:/CazyAI/App with one Cazy AI shortcut. Ship experimental and stable updates through the same registered product. Verify the first higher-version prerelease end to end when it becomes available and test rollback restoration. Permanent projects and shared resources remain outside the application directory.

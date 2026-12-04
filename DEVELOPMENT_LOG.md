@@ -393,3 +393,11 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The installed app repeated the real Varesa party and reference-guided keep/cut tests and the source-frame plunge marker review. The observed timing precision depends on visual cues and manual confirmation. Additional HUD layouts, independently confirmed combat events and Qwen3-VL inference remain open for verification.
 - The installed bass-ramp and animated lyric preview/export regressions also passed with the real gameplay and local music.
 - Updated the release notes, log and gameplay status. Next, collect personal-test findings, profile slower preview and vision settings, and compare OCR on more Abyss recordings with changing parties and hidden HUDs.
+
+## Single primary installation and update channels
+
+- Traced the outdated title to the old experimental.3 staging executable. Verified experimental.4 and consolidated the desktop launch path to the single Cazy AI shortcut targeting G:/CazyAI/App. Backed up the old applications on F: before removing obsolete launch paths and uninstalling the old registrations.
+- Stable and experimental setups share one registration and shortcut. The updater passes the current directory to both installers, verifies GitHub asset size and digest, and snapshots the primary app for rollback. Help → Include experimental updates enables eligible GitHub prereleases. The primary path keeps the existing experimental settings through stable and experimental updates.
+- All seven Windows Release CTest checks passed for the combined package. No GitHub prerelease was published. A future experimental feed entry must be a prerelease tagged vMAJOR.MINOR.PATCH-experimental.N with the immutable CazyAI-Experimental-Setup.exe asset and GitHub SHA-256 digest. The previous stable release remains on GitHub.
+
+Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the title showing v0.3.1-experimental.4. Installed startup, shortcut, framing and Copilot smoke tests passed. The unified offline setup is under Build/PrimaryChannel/dist, SHA-256 6655a800add7832718d0d2ab4cf2c8663ec2a34176d62f11b88780ff0587d171.

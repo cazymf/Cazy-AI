@@ -2,13 +2,14 @@
   #error AppVersion must be supplied by the build pipeline
 #endif
 
-#define AppName "Cazy AI Experimental"
+#define AppName "Cazy AI"
 [Setup]
-AppId=CazyAI.Experimental.2026
+AppId={{7CDB6AD9-CB62-4D43-B301-FD7260A642A1}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Cazy
-DefaultDirName=G:\CazyAI\Experimental
+DefaultDirName=G:\CazyAI\App
+UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -41,8 +42,8 @@ var
 begin
   Result := '';
   Target := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  if CompareText(Target, 'G:\CazyAI\Experimental') <> 0 then
-    Result := 'Install this personal testing build in G:\CazyAI\Experimental to keep it separate from the registered stable app.';
+  if CompareText(Target, 'G:\CazyAI\App') <> 0 then
+    Result := 'Install Cazy AI in the primary G:\CazyAI\App folder.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

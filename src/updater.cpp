@@ -3,6 +3,7 @@
 #include "storage_paths.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -13,13 +14,15 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
+#include <QSettings>
 #include <QVersionNumber>
+#include <QUuid>
+#include <limits>
 
 namespace {
 bool isDevelopmentPreview()
 {
-    return CAZY_EXPERIMENTAL
-        || QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
+    return QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
 }
 
 bool matchesInstaller(const QString& path, qint64 size, const QByteArray& checksum)
@@ -47,31 +50,52 @@ void Updater::error(const QString& message,bool interactive) {
 void Updater::check(bool interactive) {
     if (isDevelopmentPreview()) {
         if (interactive)
-            emit status(CAZY_EXPERIMENTAL ? "This experimental build is updated with its own local installer."
-                : "This development copy updates from the development branch.");
+            emit status("This development copy updates from the development branch.");
         return;
     }
     if(active) return;
     active=true; interactiveCheck=interactive; assetUrl=QUrl(); expectedHash.clear(); downloadedPath.clear();
     emit status("Checking GitHub releases...");
-    auto req=request(QUrl(QStringLiteral("https://api.github.com/repos/" CAZY_RELEASE_REPO "/releases/latest")));
+    const bool experimental = QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool();
+    const auto endpoint = experimental ? "/releases?per_page=100" : "/releases/latest";
+    auto req=request(QUrl(QStringLiteral("https://api.github.com/repos/" CAZY_RELEASE_REPO) + endpoint));
     req.setRawHeader("Accept","application/vnd.github+json");
     req.setRawHeader("X-GitHub-Api-Version","2022-11-28");
     auto* reply=network.get(req);
-    connect(reply,&QNetworkReply::finished,this,[this,reply] {
+    connect(reply,&QNetworkReply::finished,this,[this,reply,experimental] {
         const auto data=reply->readAll(); const auto err=reply->error(); const auto detail=reply->errorString(); reply->deleteLater();
         if(err!=QNetworkReply::NoError) { error("Update check unavailable: "+detail,interactiveCheck); return; }
         QJsonParseError parse; const auto doc=QJsonDocument::fromJson(data,&parse);
-        if(parse.error!=QJsonParseError::NoError || !doc.isObject()) { error("Invalid GitHub release response",interactiveCheck); return; }
-        const auto release=doc.object(); const auto tag=release.value("tag_name").toString();
-        static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)$");
-        auto match=semver.match(tag);
-        if(!match.hasMatch() || release.value("draft").toBool() || release.value("prerelease").toBool()) { error("No valid stable release",interactiveCheck); return; }
-        const auto latest=QVersionNumber::fromString(match.captured(1));
-        if(latest<=QVersionNumber::fromString(QStringLiteral(CAZY_VERSION))) { active=false; emit status("You are up to date (v" CAZY_VERSION ")"); return; }
-        const QString expected=QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")+tag+"/CazyAI-Setup.exe";
+        if(parse.error!=QJsonParseError::NoError || (experimental ? !doc.isArray() : !doc.isObject())) { error("Invalid GitHub release response",interactiveCheck); return; }
+        static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)(?:-experimental\\.([1-9][0-9]*))?$");
+        const auto version = [](const QRegularExpressionMatch& match) {
+            const auto base = QVersionNumber::fromString(match.captured(1)).segments();
+            auto parts = base;
+            parts.append(match.captured(2).isEmpty() ? std::numeric_limits<int>::max() : match.captured(2).toInt());
+            return QVersionNumber(parts);
+        };
+        auto latest = version(semver.match(QStringLiteral("v" CAZY_DISPLAY_VERSION)));
+        QJsonObject release;
+        for (const auto& item : experimental ? doc.array() : QJsonArray{doc.object()}) {
+            const auto candidate = item.toObject();
+            const auto match = semver.match(candidate.value("tag_name").toString());
+            if (!match.hasMatch() || candidate.value("draft").toBool()
+                || candidate.value("prerelease").toBool() != !match.captured(2).isEmpty())
+                continue;
+            if (CAZY_EXPERIMENTAL && match.captured(2).isEmpty() && match.captured(1) == QStringLiteral(CAZY_VERSION))
+                continue;
+            const auto candidateVersion = version(match);
+            if (candidateVersion > latest) {
+                latest = candidateVersion;
+                release = candidate;
+            }
+        }
+        if (release.isEmpty()) { active=false; emit status("No newer release on the selected channel"); return; }
+        const auto tag = release.value("tag_name").toString();
+        const QString installerName = release.value("prerelease").toBool() ? "CazyAI-Experimental-Setup.exe" : "CazyAI-Setup.exe";
+        const QString expected=QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")+tag+"/"+installerName;
         for(const auto& value:release.value("assets").toArray()) {
-            auto a=value.toObject(); if(a.value("name").toString()!="CazyAI-Setup.exe") continue;
+            auto a=value.toObject(); if(a.value("name").toString()!=installerName) continue;
             auto digest=a.value("digest").toString();
             static const QRegularExpression sha("^sha256:([0-9a-fA-F]{64})$");
             auto dm=sha.match(digest);
@@ -140,12 +164,23 @@ void Updater::install() {
         error("Installer integrity check failed");
         return;
     }
-    QStringList arguments;
-    QDir deployment(QCoreApplication::applicationDirPath());
-    if (deployment.dirName().compare("Application", Qt::CaseInsensitive) == 0 && deployment.cdUp()
-        && deployment.dirName().compare("CazyAI", Qt::CaseInsensitive) == 0) {
-        arguments << ("/DIR=" + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()));
+    const QDir installation(QCoreApplication::applicationDirPath());
+    const auto workspace = cazyStorageConfig().primary;
+    if (!workspace.isEmpty() && installation.absolutePath().compare(QDir(workspace).filePath("App"), Qt::CaseInsensitive) == 0) {
+        const QDir backup(QDir(workspace).filePath("Rollback/" + QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        QDirIterator files(installation.absolutePath(), QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto path = files.next();
+            const auto relative = installation.relativeFilePath(path);
+            const auto destination = backup.filePath(relative);
+            if (!QDir().mkpath(QFileInfo(destination).absolutePath()) || !QFile::copy(path, destination)) {
+                error("Could not preserve the previous application for rollback.");
+                return;
+            }
+        }
     }
+    QStringList arguments;
+    arguments << ("/DIR=" + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()));
     if (!QProcess::startDetached(downloadedPath, arguments)) { error("Could not start the installer"); return; }
     QCoreApplication::quit();
 }

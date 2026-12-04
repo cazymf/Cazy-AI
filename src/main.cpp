@@ -1470,6 +1470,12 @@ private:
         transferLabel->hide();
         statusBar()->addPermanentWidget(transferLabel);
         auto* help = menuBar()->addMenu("&Help");
+        auto* experimentalChannel = help->addAction("Include experimental updates");
+        experimentalChannel->setCheckable(true);
+        experimentalChannel->setChecked(QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool());
+        connect(experimentalChannel, &QAction::toggled, this, [](bool enabled) {
+            QSettings().setValue("updates/experimental", enabled);
+        });
         help->addAction("Check for updates", this, [this] { updater.check(true); });
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
@@ -4298,7 +4304,8 @@ int main(int argc, char** argv)
     app.setOrganizationName("CazyAI");
     const bool portableDevelopment = QFileInfo(QDir(app.applicationDirPath())
         .filePath(".cazy-development-preview")).isFile();
-    app.setApplicationName(CAZY_EXPERIMENTAL ? "CazyAIExperimental"
+    const auto primaryInstall = QDir::cleanPath(app.applicationDirPath()).compare("G:/CazyAI/App", Qt::CaseInsensitive) == 0;
+    app.setApplicationName((CAZY_EXPERIMENTAL || primaryInstall) ? "CazyAIExperimental"
         : (portableDevelopment ? "CazyAIDevelopment" : "CazyAI"));
     if (app.arguments().value(1) == "--configure-storage") {
         if (app.arguments().size() != 4)
