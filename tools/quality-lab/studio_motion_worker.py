@@ -18,21 +18,40 @@ def main():
     tempfile.tempdir = str(Path.cwd())
     request = json.loads(Path("studio-motion.json").read_text(encoding="utf-8"))
     cancelled = Cancellation()
-    for job in request["clips"]:
+    jobs = request["clips"]
+    # Report actual frame progress from both the retiming and vector passes.
+    # Work is weighted by frame count; the C++ caller reserves a share for composition.
+    total = max(1, sum(job["frames"] * (2 if "retimeFilter" in job else 1) for job in jobs))
+    done = 0
+    def report(value):
+        print(f"motion_progress={min(10000, int(10000 * value / total))}", flush=True)
+    try:
+        import cv2
+        cv2.setNumThreads(4)
+    except ImportError:
+        pass
+    for job in jobs:
         project = SimpleNamespace(fps=request["fps"], vector_motion=job.get("motion", request["settings"]))
         clip = SimpleNamespace(path=job["path"], start=job["start"], end=job["end"], speed=job["speed"])
         info = SimpleNamespace(width=job["width"], height=job["height"])
         ffmpeg = request["ffmpeg"]
         if "retimeFilter" not in job:
-            quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled)
+            print("motion_stage=Vector motion blur", flush=True)
+            quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled,
+                progress=lambda fraction: report(done + fraction * job["frames"]))
+            done += job["frames"]
+            report(done)
             continue
         with tempfile.TemporaryDirectory(prefix="retimed-") as folder:
             normalized = str(Path(folder) / "frames.mkv")
+            progress_file = Path(folder) / "progress.txt"
+            print("motion_stage=Optical flow / retiming", flush=True)
             command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                       "-filter_threads", "2", "-threads", "4", "-progress", str(progress_file),
                        "-ss", job["retimeSeek"], "-noaccurate_seek", "-protocol_whitelist", "file",
                        "-i", clip.path, "-map", f"0:{job['retimeStream']}", "-an", "-sn", "-dn",
                        "-vf", job["retimeFilter"], "-frames:v", str(job["frames"]),
-                       "-fps_mode", "passthrough", "-c:v", "ffv1", normalized]
+                       "-fps_mode", "passthrough", "-c:v", "ffv1", "-threads", "4", normalized]
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             with tempfile.TemporaryFile() as diagnostics:
                 with subprocess.Popen(command, stdin=subprocess.DEVNULL, stderr=diagnostics, creationflags=flags) as process:
@@ -40,6 +59,16 @@ def main():
                         while process.poll() is None:
                             if cancelled.is_set():
                                 raise RuntimeError("Cancelled by user.")
+                            try:
+                                if progress_file.is_file():
+                                    with progress_file.open("rb") as stream:
+                                        stream.seek(max(0, progress_file.stat().st_size - 8192))
+                                        rows = stream.read().decode(errors="ignore").splitlines()
+                                    frames = [int(line[6:].strip()) for line in rows if line.startswith("frame=") and line[6:].strip().isdigit()]
+                                    if frames:
+                                        report(done + min(job["frames"], max(frames)))
+                            except OSError:
+                                pass
                             try:
                                 process.wait(timeout=.2)
                             except subprocess.TimeoutExpired:
@@ -50,8 +79,14 @@ def main():
                     finally:
                         if process.poll() is None:
                             process.kill()
+            done += job["frames"]
+            report(done)
+            print("motion_stage=Vector motion blur", flush=True)
             clip = SimpleNamespace(path=normalized, start=0, end=job["frames"] / project.fps, speed=1)
-            quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled)
+            quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled,
+                progress=lambda fraction: report(done + fraction * job["frames"]))
+            done += job["frames"]
+            report(done)
 
 
 if __name__ == "__main__":

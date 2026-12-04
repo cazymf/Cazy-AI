@@ -452,7 +452,10 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
     connect(&process, &QProcess::started, this, [this] { ramJob.attach(process.processId()); });
     connect(&ramWatch, &QTimer::timeout, this, [this] {
         if (!isRunning() || !ramFailure.isEmpty()) return;
-        const auto reason = CazyRam::pressure();
+        auto reason = CazyRam::pressure();
+        if (reason.isEmpty() && step == Step::PrepareStudioMotion && motionActivity.isValid()
+            && motionActivity.elapsed() >= 300000)
+            reason = tr("Motion processing stopped: no new frames for five minutes. Try a lower preview resolution or disable optical flow / vector blur.");
         if (reason.isEmpty()) return;
         ramFailure = reason;
         cancelled = true;
@@ -508,6 +511,9 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     if (isRunning())
         return;
     ramFailure.clear();
+    motionPrepared = false;
+    motionProgress = -1;
+    motionActivity.invalidate();
     const auto pressure = CazyRam::pressure();
     if (!pressure.isEmpty()) {
         emit finished(false, pressure);
@@ -885,6 +891,9 @@ void VideoExport::prepareStudioMotion()
         return;
     }
     file.close();
+    motionActivity.start();
+    motionProgress = -1;
+    emit stageChanged(tr("Preparing optical flow / vector motion"));
     launch(Step::PrepareStudioMotion, python, {"-B", "studio_motion_worker.py"});
 }
 
@@ -1429,6 +1438,21 @@ void VideoExport::readOutput()
     for (auto end = standardOutput.indexOf('\n'); end >= 0; end = standardOutput.indexOf('\n')) {
         const auto line = standardOutput.first(end).trimmed();
         standardOutput.remove(0, end + 1);
+        if (step == Step::PrepareStudioMotion) {
+            if (line.startsWith("motion_stage=")) {
+                motionActivity.restart();
+                emit stageChanged(QString::fromUtf8(line.mid(13)));
+            } else if (line.startsWith("motion_progress=")) {
+                bool valid = false;
+                const int next = qBound(0, line.mid(16).toInt(&valid), 10000);
+                if (valid && next > motionProgress) {
+                    motionProgress = next;
+                    motionActivity.restart();
+                    emit progressChanged(next * 70 / 10000);
+                }
+            }
+            continue;
+        }
         if (!line.startsWith("out_time_us="))
             continue;
         bool ok = false;
@@ -1437,12 +1461,14 @@ void VideoExport::readOutput()
             const auto frames = timestamp * (settings.fps / 1000000.0);
             if (step == Step::Assemble) {
                 const bool lossless = !settings.preview && !settings.studioEncodeProfile.isEmpty();
-                emit progressChanged((lossless ? 70 : 95) + int((lossless ? 29 : 4) * std::clamp(frames / totalFrames, 0.0, 1.0)));
+                const int value = (lossless ? 70 : 95) + int((lossless ? 29 : 4) * std::clamp(frames / totalFrames, 0.0, 1.0));
+                emit progressChanged(motionPrepared ? 70 + value * 29 / 99 : value);
             } else if (step == Step::Render) {
                 const auto window = windows[renderIndex];
                 const auto completed = window.firstFrame + std::clamp(frames, 0.0, double(window.frames));
                 const bool lossless = windows.size() > 1 && !settings.preview && !settings.studioEncodeProfile.isEmpty();
-                emit progressChanged(int((windows.size() == 1 ? 99 : lossless ? 70 : 95) * completed / totalFrames));
+                const int value = int((windows.size() == 1 ? 99 : lossless ? 70 : 95) * completed / totalFrames);
+                emit progressChanged(motionPrepared ? 70 + value * 29 / 99 : value);
             }
         }
     }
@@ -1482,7 +1508,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             ++encoderIndex;
             // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
             renderIndex = 0;
-            emit progressChanged(0);
+            emit progressChanged(motionPrepared ? 70 : 0);
             render();
             return;
         }
@@ -1552,6 +1578,9 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
     if (step == Step::PrepareStudioMotion) {
+        motionPrepared = true;
+        emit progressChanged(70);
+        emit stageChanged(tr("Compositing and encoding"));
         render();
         return;
     }

@@ -3440,6 +3440,7 @@ private:
         manualPendingValid = true;
         manualElapsed.start();
         manualPercent = 0;
+        manualStage = "Preparing media";
         manualCancel->setText("Cancel pre-render");
         manualCancel->setEnabled(true);
         manualProgressBar->setRange(0, 0);
@@ -3477,13 +3478,18 @@ private:
         const auto elapsed = manualElapsed.elapsed();
         const auto eta = manualPercent >= 3 && manualPercent < 100
             ? timeText(elapsed * (100 - manualPercent) / manualPercent) : QString("estimating…");
-        manualProgressText->setText(QString("Pre-render · %1 · elapsed %2 · remaining %3")
-            .arg(manualPercent > 0 ? QString::number(manualPercent) + "%" : QString("Preparing…"), timeText(elapsed), eta));
+        manualProgressBar->setFormat(QString("%p% · ETA %1").arg(eta));
+        manualProgressText->setText(QString("Pre-render · %1 · %2 · ETA %3 · elapsed %4")
+            .arg(manualStage, QString::number(manualPercent) + "%", eta, timeText(elapsed)));
     }
 
     void wirePreview()
     {
         connect(&manualProgressTimer, &QTimer::timeout, this, &Studio::updateManualProgress);
+        connect(&manualRenderer, &VideoExport::stageChanged, this, [this](const QString& stage) {
+            manualStage = stage;
+            updateManualProgress();
+        });
         connect(&manualRenderer, &VideoExport::progressChanged, this, [this](int percent) {
             if (!manualPendingValid || !manualCancel->isEnabled()) return;
             manualPercent = qBound(0, percent, 100);
@@ -3502,6 +3508,7 @@ private:
             if (valid) {
                 manualProgressBar->setRange(0, 100);
                 manualProgressBar->setValue(success ? 100 : 0);
+                manualProgressBar->setFormat(success ? "100% · Complete" : "Stopped");
                 manualProgressText->setText(success
                     ? QString("Pre-render ready · %1 · cached range marked green").arg(timeText(manualElapsed.elapsed()))
                     : QString("Pre-render stopped: %1").arg(detail));
@@ -3633,11 +3640,27 @@ private:
         });
     }
 
+    void updateExportProgress()
+    {
+        if (!exportElapsed.isValid() || !exportDialog) return;
+        const auto elapsed = exportElapsed.elapsed();
+        const auto eta = exportPercent >= 3 && exportPercent < 100
+            ? timeText(elapsed * (100 - exportPercent) / exportPercent) : QString("estimating…");
+        const auto label = QString("%1 · %2% · ETA %3 · elapsed %4")
+            .arg(exportStage).arg(exportPercent).arg(eta, timeText(elapsed));
+        statusBar()->showMessage(label);
+        progress->setFormat(QString("%p% · ETA %1").arg(eta));
+        exportDialog->setLabelText(label);
+        if (auto* bar = exportDialog->findChild<QProgressBar*>())
+            bar->setFormat(QString("%p% · ETA %1").arg(eta));
+        exportDialog->setValue(exportPercent);
+    }
+
     void wireJobs()
     {
         progress = new QProgressBar;
         progress->setRange(0, 100);
-        progress->setFixedWidth(150);
+        progress->setFixedWidth(240);
         progress->hide();
         cancelExport = new QPushButton("Cancel export");
         cancelExport->hide();
@@ -3645,18 +3668,17 @@ private:
         statusBar()->addPermanentWidget(cancelExport);
         connect(cancelExport, &QPushButton::clicked, &exporter, &VideoExport::cancel);
         connect(&exporter, &VideoExport::progressChanged, progress, &QProgressBar::setValue);
+        connect(&exportProgressTimer, &QTimer::timeout, this, &Studio::updateExportProgress);
+        connect(&exporter, &VideoExport::stageChanged, this, [this](const QString& stage) {
+            exportStage = stage;
+            updateExportProgress();
+        });
         connect(&exporter, &VideoExport::progressChanged, this, [this](int percent) {
-            if (!exportElapsed.isValid()) return;
-            const auto elapsed = exportElapsed.elapsed();
-            const auto eta = percent >= 3 && percent < 100 ? timeText(elapsed * (100 - percent) / percent) : QString("estimating…");
-            const auto label = QString("Rendering · %1% · elapsed %2 · remaining %3").arg(percent).arg(timeText(elapsed), eta);
-            statusBar()->showMessage(label);
-            if (exportDialog) {
-                exportDialog->setLabelText(label);
-                exportDialog->setValue(percent);
-            }
+            exportPercent = qBound(0, percent, 100);
+            updateExportProgress();
         });
         connect(&exporter, &VideoExport::finished, this, [this](bool success, const QString& detail) {
+            exportProgressTimer.stop();
             progress->hide();
             cancelExport->hide();
             if (exportDialog) {
@@ -6079,6 +6101,8 @@ private:
         }
         stopPlayback();
         exportElapsed.restart();
+        exportPercent = 0;
+        exportStage = "Preparing render";
         exportDialog = new QProgressDialog("Preparing render…", "Cancel", 0, 100, this);
         exportDialog->setWindowTitle("Cazy AI render progress");
         exportDialog->setWindowModality(Qt::NonModal);
@@ -6089,6 +6113,8 @@ private:
         connect(exportDialog, &QProgressDialog::canceled, &exporter, &VideoExport::cancel);
         exportDialog->setValue(0);
         exportDialog->show();
+        updateExportProgress();
+        exportProgressTimer.start(1000);
         progress->setValue(0);
         progress->show();
         cancelExport->show();
@@ -6379,6 +6405,9 @@ private:
     Updater updater;
     VideoExport exporter;
     QElapsedTimer exportElapsed;
+    QTimer exportProgressTimer;
+    int exportPercent = 0;
+    QString exportStage;
     QProgressDialog* exportDialog = nullptr;
     QTemporaryDir timelineQualityDirectory{QDir(cazyTempDirectory()).filePath("cazy-timeline-quality-XXXXXX")};
     QString timelineMasterPath;
@@ -6397,6 +6426,7 @@ private:
     QElapsedTimer manualElapsed;
     QTimer manualProgressTimer;
     int manualPercent = 0;
+    QString manualStage;
     ManualPreview manualPending;
     bool manualPendingValid = false;
     QList<ManualPreview> manualPreviews;

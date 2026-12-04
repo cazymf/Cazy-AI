@@ -8,6 +8,7 @@
 #include <QList>
 #include <QProcess>
 #include <QTimer>
+#include <QElapsedTimer>
 #include "render_ram_guard.h"
 #include <QTemporaryDir>
 #include <memory>
@@ -46,6 +47,7 @@ public:
 
 signals:
     void progressChanged(int percent);
+    void stageChanged(const QString& stage);
     void finished(bool success, const QString& detail);
 
 private:
@@ -84,6 +86,9 @@ private:
     CazyRam::WorkerJob ramJob;
     QTimer ramWatch;
     QString ramFailure;
+    QElapsedTimer motionActivity;
+    int motionProgress = -1;
+    bool motionPrepared = false;
     Step step = Step::Idle;
     QList<Layer> layers;
     QList<RenderWindow> windows;
