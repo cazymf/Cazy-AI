@@ -1239,7 +1239,23 @@ private:
         slider = new QSlider(Qt::Horizontal);
         slider->setRange(0, 100000);
         clock = new QLabel;
+        const auto frameButton = [this, controls, body](int direction) {
+            auto* button = new QPushButton(direction < 0 ? "◀|" : "|▶", body);
+            button->setToolTip(direction < 0 ? "Previous frame (hold to repeat)" : "Next frame (hold to repeat)");
+            button->setAccessibleName(direction < 0 ? "Previous frame" : "Next frame");
+            button->setAutoRepeat(true);
+            button->setAutoRepeatDelay(420);
+            button->setAutoRepeatInterval(140);
+            connect(button, &QPushButton::clicked, this, [this, direction] {
+                const auto fps = qMax(1, project.canvas.fps);
+                const auto position = qRound64((qRound64(playhead * fps / 1000.) + direction) * 1000. / fps);
+                seek(qBound<qint64>(0, position, project.durationMs()));
+            });
+            controls->addWidget(button);
+        };
+        frameButton(-1);
         controls->addWidget(play);
+        frameButton(1);
         controls->addWidget(framingButton);
         auto* canvasButton = new QPushButton("Canvas / Auto Fill…");
         canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
@@ -1284,6 +1300,11 @@ private:
         controls->addWidget(slider, 1);
         controls->addWidget(clock);
         auto* heading = new QHBoxLayout;
+        auto* properties = new QPushButton("⚙", body);
+        properties->setAccessibleName("Project properties");
+        properties->setToolTip("Project properties and canvas templates");
+        connect(properties, &QPushButton::clicked, this, &Studio::configureCanvas);
+        heading->addWidget(properties);
         heading->addWidget(previewTitle, 1);
         playbackQuality = new QComboBox;
         playbackQuality->setAccessibleName("Playback preview quality");
@@ -1668,6 +1689,7 @@ private:
         connect(snap, &QPushButton::toggled, timeline, &TimelineView::setSnapping);
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
+        connect(timeline, &TimelineView::clipDoubleClicked, this, &Studio::selectClipPlaybackRange);
         timeline->setAcceptDrops(true);
         timeline->viewport()->setAcceptDrops(true);
         connect(timeline, &TimelineView::effectDropped, this, &Studio::applyCatalogItem);
@@ -1684,7 +1706,10 @@ private:
             timeline->setZoomPercent(0);
         });
         connect(timeline, &TimelineView::clipSelectionModified, this, &Studio::modifyClipSelection);
-        connect(timeline, &TimelineView::seekRequested, this, &Studio::seek);
+        connect(timeline, &TimelineView::seekRequested, this, [this](qint64 position) {
+            playSelectedRange = false;
+            seek(position);
+        });
         connect(timeline, &TimelineView::editRangeRequested, this, [this](qint64 start, qint64 end) {
             copilotContext.rangeStartMs = start;
             copilotContext.rangeEndMs = end;
@@ -2083,7 +2108,8 @@ private:
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         registerShortcut("timeline.unlinkAudio", edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio), {"U"}, true);
         edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
-        edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
+        edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
+        edit->addAction("Advanced velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
@@ -2303,7 +2329,9 @@ private:
 
     void showCopilotRange()
     {
-        if (playback && loopMarkedRange)
+        if (copilotContext.rangeStartMs < 0 || copilotContext.rangeEndMs <= copilotContext.rangeStartMs)
+            playSelectedRange = false;
+        if (playback && (loopMarkedRange || playSelectedRange))
             stopPlayback();
         timeline->setEditRange(copilotContext.rangeStartMs, copilotContext.rangeEndMs);
         updateDirectorContext();
@@ -3662,6 +3690,11 @@ private:
 
     void changeClipSpeed(int index, double speed)
     {
+        applyClipSpeed(index, speed, -1, -1);
+    }
+
+    void applyClipSpeed(int index, double speed, int interpolation, int shutter)
+    {
         if (index < 0 || index >= project.clips.size() || !std::isfinite(speed) || speed < .10 || speed > 4.)
             return;
         auto next = project;
@@ -3674,6 +3707,10 @@ private:
             }
             const double factor = clip.speed / speed;
             clip.speed = speed;
+            if (clip.track >= 0 && !isStillImage(clip.path)) {
+                if (interpolation >= 0) clip.motionInterpolation = interpolation != 0;
+                if (shutter >= 0) clip.velocityShutter = shutter;
+            }
             const auto duration = clip.durationMs();
             if (duration < 1 || clip.timelineStartMs > EditProject::maxTimelineMs - duration)
                 return;
@@ -3783,6 +3820,76 @@ private:
             dialog.accept();
         });
         dialog.exec();
+    }
+
+    void editSimpleSpeed()
+    {
+        if (!hasSelection() || project.clips.at(selected).isTitle())
+            return;
+        const int index = selected;
+        const auto clip = project.clips.at(index);
+        if (!clip.velocity.isEmpty()) {
+            editVelocityCurve();
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle("Speed / Smooth slow motion");
+        auto* form = new QFormLayout(&dialog);
+        auto* speed = new QSpinBox(&dialog);
+        speed->setRange(10, 400);
+        speed->setSuffix("%");
+        speed->setValue(qRound(clip.speed * 100));
+        auto* rate = new QSlider(Qt::Horizontal, &dialog);
+        rate->setRange(10, 400);
+        rate->setValue(speed->value());
+        connect(speed, &QSpinBox::valueChanged, rate, &QSlider::setValue);
+        connect(rate, &QSlider::valueChanged, speed, &QSpinBox::setValue);
+        form->addRow("Playback speed", speed);
+        form->addRow(rate);
+        auto* presets = new QHBoxLayout;
+        for (const int percent : {10, 25, 50, 75, 100, 200}) {
+            auto* button = new QPushButton(QString("%1%").arg(percent), &dialog);
+            connect(button, &QPushButton::clicked, speed, [speed, percent] { speed->setValue(percent); });
+            presets->addWidget(button);
+        }
+        form->addRow(presets);
+        auto* duration = new QLabel(&dialog);
+        const auto refreshDuration = [=](int percent) {
+            duration->setText(QString("%1 seconds · %2x").arg((clip.endMs - clip.startMs) / (10.0 * percent), 0, 'f', 2)
+                .arg(percent / 100., 0, 'f', 2));
+        };
+        connect(speed, &QSpinBox::valueChanged, &dialog, refreshDuration);
+        refreshDuration(speed->value());
+        form->addRow("New duration", duration);
+        int videoIndex = -1;
+        for (int item : linkedEvents(index))
+            if (project.clips.at(item).track >= 0 && !isStillImage(project.clips.at(item).path)) videoIndex = item;
+        auto* interpolation = new QCheckBox("Generate intermediate frames (optical flow)", &dialog);
+        interpolation->setChecked(videoIndex >= 0 && project.clips.at(videoIndex).motionInterpolation);
+        interpolation->setEnabled(videoIndex >= 0);
+        form->addRow(interpolation);
+        auto* shutter = new QSpinBox(&dialog);
+        shutter->setRange(0, 360);
+        shutter->setSpecialValueText("Off");
+        shutter->setSuffix("°");
+        shutter->setValue(videoIndex >= 0 ? project.clips.at(videoIndex).velocityShutter : 0);
+        shutter->setEnabled(videoIndex >= 0);
+        form->addRow("Vector motion blur", shutter);
+        if (videoIndex >= 0) {
+            auto* silky = new QPushButton("Silky slow motion · 25% + optical flow + 180°", &dialog);
+            connect(silky, &QPushButton::clicked, &dialog, [=] {
+                speed->setValue(25);
+                interpolation->setChecked(true);
+                shutter->setValue(180);
+            });
+            form->addRow(silky);
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() == QDialog::Accepted)
+            applyClipSpeed(index, speed->value() / 100., interpolation->isChecked(), shutter->value());
     }
 
     void editVelocityCurve()
@@ -4304,6 +4411,28 @@ private:
         }
     }
 
+    void selectClipPlaybackRange(int index)
+    {
+        if (index < 0 || index >= project.clips.size())
+            return;
+        if (!multiSelection.contains(index))
+            selectClip(index);
+        else
+            focusClip(index, false);
+        qint64 start = project.durationMs(), end = 0;
+        for (const int item : selectedClipIndices()) {
+            const auto& clip = project.clips.at(item);
+            start = qMin(start, clip.timelineStartMs);
+            end = qMax(end, clip.timelineEndMs());
+        }
+        if (end <= start) return;
+        copilotContext.rangeStartMs = start;
+        copilotContext.rangeEndMs = end;
+        playSelectedRange = true;
+        showCopilotRange();
+        seek(start);
+    }
+
     void selectAllClips()
     {
         if (project.clips.isEmpty())
@@ -4362,7 +4491,7 @@ private:
                 requestPreview(false);
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
-            if (loopingRange() && (playhead < copilotContext.rangeStartMs || playhead >= previewPlaybackEnd())) {
+            if ((loopingRange() || playSelectedRange) && (playhead < copilotContext.rangeStartMs || playhead >= previewPlaybackEnd())) {
                 playhead = copilotContext.rangeStartMs;
                 timeline->setPlayhead(playhead);
             } else if (playhead >= project.durationMs()) {
@@ -4383,7 +4512,7 @@ private:
 
     qint64 previewPlaybackEnd() const
     {
-        return loopingRange() ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
+        return loopingRange() || playSelectedRange ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
     }
 
     bool livePreview(bool playing, qint64& end)
@@ -5083,8 +5212,17 @@ private:
         static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
             {1080, 1920}, {1440, 2560}, {2160, 3840}};
         QDialog dialog(this);
-        dialog.setWindowTitle("Canvas templates / Auto Fill");
-        auto* form = new QFormLayout(&dialog);
+        dialog.setWindowTitle("Project properties");
+        dialog.resize(540, 420);
+        auto* outer = new QVBoxLayout(&dialog);
+        auto* tabs = new QTabWidget(&dialog);
+        auto* videoPage = new QWidget(tabs);
+        auto* canvasPage = new QWidget(tabs);
+        auto* form = new QFormLayout(videoPage);
+        auto* canvasForm = new QFormLayout(canvasPage);
+        tabs->addTab(videoPage, "Video");
+        tabs->addTab(canvasPage, "Canvas");
+        outer->addWidget(tabs, 1);
         auto* size = new QComboBox(&dialog);
         int chosen = -1;
         for (const auto& format : formats) {
@@ -5132,18 +5270,60 @@ private:
             brightness->setValue(85);
             foreground->setValue(165);
         });
-        form->addRow(quick);
-        form->addRow("Canvas resolution", size);
-        form->addRow("Frame rate", rate);
-        form->addRow("Background template", fit);
-        form->addRow("Background blur", blur);
-        form->addRow("Background brightness (%)", brightness);
-        form->addRow("Foreground size — current clip", foreground);
+        auto* templates = new QComboBox(&dialog);
+        templates->addItem("Custom project");
+        QSettings saved;
+        saved.beginGroup("projectPropertiesTemplates");
+        for (const auto& key : saved.childKeys())
+            templates->addItem(QString::fromUtf8(QByteArray::fromHex(key.toLatin1())), key);
+        auto* saveTemplate = new QPushButton("Save template…", &dialog);
+        auto* templateRow = new QHBoxLayout;
+        templateRow->addWidget(templates, 1);
+        templateRow->addWidget(saveTemplate);
+        form->addRow("Template", templateRow);
+        form->addRow("Resolution", size);
+        form->addRow("Frame rate (FPS)", rate);
+        canvasForm->addRow(quick);
+        canvasForm->addRow("Canvas mode", fit);
+        canvasForm->addRow("Background blur", blur);
+        canvasForm->addRow("Background brightness (%)", brightness);
+        canvasForm->addRow("Foreground size — current clip", foreground);
+        connect(templates, &QComboBox::activated, &dialog, [=](int index) {
+            if (!index) return;
+            QSettings store;
+            const auto data = store.value("projectPropertiesTemplates/" + templates->currentData().toString()).toList();
+            if (data.size() != 6) return;
+            const auto dimensions = data[0].toSize();
+            if (!dimensions.isValid()) return;
+            if (size->findData(dimensions) < 0)
+                size->addItem(QString("%1 × %2").arg(dimensions.width()).arg(dimensions.height()), dimensions);
+            size->setCurrentIndex(size->findData(dimensions));
+            rate->setValue(data[1].toInt());
+            fit->setCurrentIndex(qBound(0, data[2].toInt(), 2));
+            blur->setValue(data[3].toInt());
+            brightness->setValue(data[4].toInt());
+            foreground->setValue(data[5].toInt());
+        });
+        connect(saveTemplate, &QPushButton::clicked, &dialog, [=, &dialog] {
+            bool ok = false;
+            const auto name = QInputDialog::getText(&dialog, "Save project properties", "Template name",
+                QLineEdit::Normal, "", &ok).trimmed();
+            if (!ok || name.isEmpty() || name.size() > 100) return;
+            const auto key = QString::fromLatin1(name.toUtf8().toHex());
+            QSettings store;
+            const auto path = "projectPropertiesTemplates/" + key;
+            if (store.contains(path) && QMessageBox::question(&dialog, "Replace template", "Replace " + name + "?") != QMessageBox::Yes)
+                return;
+            store.setValue(path, QVariantList{size->currentData(), rate->value(), fit->currentIndex(),
+                blur->value(), brightness->value(), foreground->value()});
+            if (templates->findData(key) < 0) templates->addItem(name, key);
+            templates->setCurrentIndex(templates->findData(key));
+        });
         auto* note = new QLabel("Apply, then use Edit framing in the preview to drag or scroll to resize the foreground.", &dialog);
         note->setWordWrap(true);
-        form->addRow(note);
+        canvasForm->addRow(note);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        form->addRow(buttons);
+        outer->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
@@ -5498,6 +5678,7 @@ private:
         targetTrack = 0;
         history.clear();
         copilotContext = {};
+        playSelectedRange = false;
         showCopilotRange();
         refresh(true);
         pendingArchiveAssets.clear();
@@ -5553,6 +5734,7 @@ private:
     bool sourceMode = false;
     bool playback = false;
     bool loopMarkedRange = false;
+    bool playSelectedRange = false;
     qint64 lastPreviewEnd = -1;
     int selected = -1;
     QSet<int> multiSelection;

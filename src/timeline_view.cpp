@@ -800,6 +800,21 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     event->accept();
 }
 
+void TimelineView::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+        const auto* row = rowAt(event->position().y(), false);
+        const int index = row ? clipAt(*row, event->position()) : -1;
+        if (index >= 0) {
+            clearGesture();
+            emit clipDoubleClicked(index);
+            event->accept();
+            return;
+        }
+    }
+    QAbstractScrollArea::mouseDoubleClickEvent(event);
+}
+
 void TimelineView::mouseMoveEvent(QMouseEvent* event)
 {
     const auto position = event->position().toPoint();

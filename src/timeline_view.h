@@ -36,6 +36,7 @@ public:
 
 signals:
     void clipSelected(int index);
+    void clipDoubleClicked(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void effectDropped(int index, QString id, bool transition);
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
@@ -55,6 +56,7 @@ protected:
     void scrollContentsBy(int dx, int dy) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
