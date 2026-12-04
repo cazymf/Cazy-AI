@@ -167,6 +167,25 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
         }))
         return 25;
     preview.cancel();
+    SequencePreview inspection(cazyCacheDirectory());
+    QEventLoop inspectionWait;
+    bool nativeFrame = false;
+    QObject::connect(&inspection, &SequencePreview::ready, &inspectionWait,
+        [&](const QString& finished, qint64 start, qint64, qint64, bool playing) {
+            const auto streams = probeStreams(finished);
+            if (!streams.isEmpty()) {
+                const auto stream = streams.first().toObject();
+                nativeFrame = start == 800 && !playing && stream.value("width").toInt() == 1080
+                    && stream.value("height").toInt() == 1920 && stream.value("nb_frames").toString() == "1";
+            }
+            inspectionWait.quit();
+        });
+    QObject::connect(&inspection, &SequencePreview::unavailable, &inspectionWait, &QEventLoop::quit);
+    QTimer::singleShot(20000, &inspectionWait, &QEventLoop::quit);
+    inspection.request(reopened.clips, duration, 1, 800, false, 1, {}, reopened.canvas, {}, {0, 0, false, true, true});
+    inspectionWait.exec();
+    if (!nativeFrame)
+        return 25;
 
     ExportSettings settings;
     settings.width = 1080;
@@ -196,7 +215,7 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
         return 28;
     const auto difference = error(frame(full, output.filePath("export sample.png"), "1.700"),
         frame(subset, output.filePath("preview sample.png")));
-    std::printf("2560x1440 source at %s fps and both portrait previews played; 1080x1920 60 fps H.264/AAC export via %s\n",
+    std::printf("2560x1440 source at %s fps and both portrait previews played; native 1080x1920 paused frame and 60 fps H.264/AAC export via %s\n",
         qPrintable(sourceVideo.value("avg_frame_rate").toString()), qPrintable(encoder));
     std::printf("Portrait preview range/export pixel mean difference: %.3f\n", difference);
     return difference < 6.0 ? 0 : 29;
@@ -421,11 +440,18 @@ int main(int argc, char** argv)
         EditProject project;
         auto curve = base;
         curve.velocity = {{0, 1.5}, {300, .3}, {700, .8}, {1000, 1.5}};
+        curve.gameplayMarkers = {{500, "Manually confirmed frame", 120}};
         const auto splitAt = qRound64(curve.localTimeForSource(500));
         for (const auto source : {0, 80, 300, 310, 499, 700, 999, 1000})
             if (std::abs(curve.sourceForLocalTime(curve.localTimeForSource(source)) - source) > 0.01)
                 return 60;
         project.clips = {curve};
+        project.media = {curve.path};
+        QString markerError;
+        EditProject reopened;
+        if (!project.save(path("confirmed-marker.cazyai"), markerError)
+            || !EditProject::load(path("confirmed-marker.cazyai"), reopened, markerError) || reopened != project)
+            return 60;
         if (!splitClip(project, 0, splitAt) || project.clips.at(1).startMs != 500
             || qAbs(project.clips.last().timelineEndMs() - curve.durationMs()) > 1)
             return 60;

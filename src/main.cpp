@@ -35,6 +35,8 @@
 #include <QDoubleSpinBox>
 #include <QDir>
 #include <QDockWidget>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFile>
 #include <QFileInfo>
@@ -55,6 +57,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -78,9 +81,13 @@
 #include <QTableWidget>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 QString timeText(qint64 ms)
@@ -199,6 +206,7 @@ public:
         buildDirector();
         buildMenus();
         qApp->installEventFilter(this);
+        setAcceptDrops(true);
         wirePreview();
         wireJobs();
         history.setUndoLimit(100);
@@ -480,7 +488,12 @@ public:
         send(QEvent::MouseMove, outward, Qt::NoButton, Qt::LeftButton);
         send(QEvent::MouseButtonRelease, outward, Qt::LeftButton, Qt::NoButton);
         const auto resized = project.clips.first().keyframes;
-        return resized.size() == 3 && resized[1].transform.scale > 1 && resized[1].transform.x == 0;
+        if (resized.size() != 3 || resized[1].transform.scale <= 1 || resized[1].transform.x != 0)
+            return false;
+        QWheelEvent wheel(from, surface->mapToGlobal(from.toPoint()), {}, QPoint(0, 120), Qt::NoButton,
+            Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(surface, &wheel);
+        return project.clips.first().keyframes.at(1).transform.scale > resized.at(1).transform.scale;
     }
 
     bool verifyVision(const QString& asset, qint64 start, qint64 end, const QString& instruction, const QString& report,
@@ -523,12 +536,50 @@ public:
             history.redo();
             editVerified = editVerified && project == edited;
         }
+        bool reviewVerified = gameplayEvents.isEmpty();
+        if (!gameplayEvents.isEmpty()) {
+            bool usedControls = false;
+            QTimer::singleShot(0, this, [this, &usedControls] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog || dialog->windowTitle() != "Gameplay events")
+                    return;
+                auto* stamp = dialog->findChild<QSpinBox*>();
+                auto* list = dialog->findChild<QComboBox*>();
+                if (!stamp || !list) {
+                    dialog->reject();
+                    return;
+                }
+                list->setCurrentIndex(list->count() - 1);
+                const auto starting = stamp->value();
+                bool stepped = false;
+                for (auto* button : dialog->findChildren<QPushButton*>())
+                    if (button->text() == "Next source frame") {
+                        button->click();
+                        stepped = stamp->value() > starting || starting == stamp->maximum();
+                    }
+                for (auto* button : dialog->findChildren<QPushButton*>())
+                    if (stepped && button->text() == "Confirm timing") {
+                        button->click();
+                        usedControls = project.clips.first().gameplayMarkers.size() == 1;
+                    }
+                dialog->accept();
+            });
+            reviewGameplayEvents();
+            if (usedControls && history.canUndo()) {
+                const auto marked = project;
+                history.undo();
+                reviewVerified = project == fixture;
+                history.redo();
+                reviewVerified = reviewVerified && project == marked;
+            }
+        }
         QSaveFile output(report);
-        const auto bytes = QJsonDocument(QJsonObject{{"history", messages}, {"proposed", actions}, {"editVerified", editVerified}}).toJson();
+        const auto bytes = QJsonDocument(QJsonObject{{"history", messages}, {"proposed", actions},
+            {"editVerified", editVerified}, {"reviewVerified", reviewVerified}, {"events", gameplayEvents}}).toJson();
         if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
             return false;
         const bool reviewed = !directorVision && directorMessages.size() >= 2
-            && directorMessages.at(1).text.startsWith("Visual review") && (actions.isEmpty() || editVerified);
+            && directorMessages.at(1).text.startsWith("Visual review") && (actions.isEmpty() || editVerified) && reviewVerified;
         if (!reviewed)
             return false;
         open(fixture, {});
@@ -723,6 +774,27 @@ public:
     }
 
 protected:
+    void dragEnterEvent(QDragEnterEvent* event) override
+    {
+        const auto urls = event->mimeData()->urls();
+        if (std::any_of(urls.cbegin(), urls.cend(), [](const QUrl& url) {
+            return url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile();
+        }))
+            event->acceptProposedAction();
+    }
+
+    void dropEvent(QDropEvent* event) override
+    {
+        QStringList paths;
+        for (const auto& url : event->mimeData()->urls())
+            if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile())
+                paths.append(url.toLocalFile());
+        if (!paths.isEmpty()) {
+            addMedia(paths);
+            event->acceptProposedAction();
+        }
+    }
+
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (event->type() != QEvent::KeyPress)
@@ -819,6 +891,22 @@ private:
             refreshFraming();
         });
         connect(monitor, &PreviewMonitor::framingEdited, this, &Studio::applyFraming);
+        monitor->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(monitor, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+            if (!hasSelection() || project.clips.at(selected).track < 0)
+                return;
+            QMenu menu(this);
+            menu.addAction("Reset selected clip framing", this, [this] {
+                framingButton->setChecked(true);
+                if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
+                    || playhead >= project.clips.at(selected).timelineEndMs())
+                    seek(project.clips.at(selected).timelineStartMs);
+                else if (playback)
+                    seek(playhead);
+                applyFraming(ClipTransform{});
+            });
+            menu.exec(monitor->mapToGlobal(position));
+        });
         connect(slider, &QSlider::valueChanged, this, [this](int value) {
             const auto position = qRound64(displayDuration() * (value / double(slider->maximum())));
             if (sourceMode)
@@ -1301,6 +1389,7 @@ private:
             }
         });
         copilot->addAction("Analyze selected clip audio…", this, &Studio::analyzeSelectedMusic);
+        copilot->addAction("Review gameplay events…", this, &Studio::reviewGameplayEvents);
         copilot->addAction("Clear edit range", this, [this] {
             copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
             showCopilotRange();
@@ -1886,7 +1975,11 @@ private:
         }
         const auto clip = project.clips.at(selected);
         auto examined = clip;
-        if (intent != VisualIntent::KeepMatches && editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs) {
+        static const QRegularExpression wholeRange(R"(\b(?:entire|whole|full)\s+(?:clip|video|footage)\b)",
+            QRegularExpression::CaseInsensitiveOption);
+        const bool party = intent == VisualIntent::KeepParty || intent == VisualIntent::InspectParty;
+        if (intent != VisualIntent::KeepMatches && intent != VisualIntent::KeepParty && !wholeRange.match(prompt).hasMatch()
+            && editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs) {
             const auto start = qMax(clip.timelineStartMs, editor.rangeStartMs);
             const auto end = qMin(clip.timelineEndMs(), editor.rangeEndMs);
             if (end <= start) {
@@ -1909,24 +2002,29 @@ private:
             director->setActivity(error);
             addDirectorMessage("assistant", error);
         });
-        connect(scan, &VisionScan::evaluated, this, [this, scan, intent, clip, focus = editor.playheadMs](
+        connect(scan, &VisionScan::evaluated, this, [this, scan, intent, clip, party, focus = editor.playheadMs](
             const QJsonArray& spans, int frames, qint64 strideMs, const QString& evidence, const QJsonArray& events) {
             directorVision = nullptr;
             scan->deleteLater();
             director->setBusy(false);
-            const bool keep = intent == VisualIntent::KeepMatches;
+            const bool keep = intent == VisualIntent::KeepMatches || intent == VisualIntent::KeepParty;
             const bool motion = intent == VisualIntent::InspectAction || intent == VisualIntent::RampAction;
             QString review = QString("Visual review of %1 %2, initially every %3 seconds.")
-                .arg(frames).arg(motion ? "motion samples" : "sampled frames").arg(strideMs / 1000.0, 0, 'f', 2);
+                .arg(frames).arg(party ? "HUD observations" : motion ? "motion samples" : "sampled frames")
+                .arg(strideMs / 1000.0, 0, 'f', 2);
             const auto timelineMs = [&clip](qint64 time) {
                 return clip.timelineStartMs + qRound64(clip.localTimeForSource(time));
             };
             for (const auto& value : spans) {
                 const auto span = value.toObject();
                 const auto state = span.value("state").toString();
+                QStringList roster;
+                for (const auto& name : span.value("party").toArray())
+                    roster.append(name.toString());
+                const auto label = party ? (roster.isEmpty() ? "Party uncertain" : "Party " + roster.join(", "))
+                    : keep || motion ? state : state == "uncertain" ? "uncertain" : "readable";
                 review += QString("\n%1–%2  %3").arg(timeText(timelineMs(span.value("startMs").toInteger())),
-                    timeText(timelineMs(span.value("endMs").toInteger())), keep || motion ? state
-                    : state == "uncertain" ? "uncertain" : "readable");
+                    timeText(timelineMs(span.value("endMs").toInteger())), label);
             }
             if (!evidence.isEmpty())
                 review += "\n\n" + evidence;
@@ -1934,14 +2032,25 @@ private:
             for (const auto& value : events) {
                 const auto event = value.toObject();
                 const auto at = timelineMs(event.value("sourceMs").toInteger());
-                if (at > clip.timelineStartMs && at < clip.timelineEndMs()
+                if (event.value("confidence") == QStringLiteral("likely") && at > clip.timelineStartMs && at < clip.timelineEndMs()
                     && (closest < 0 || qAbs(at - focus) < qAbs(closest - focus)))
                     closest = at;
             }
             for (qsizetype i = 0; i < qMin<qsizetype>(6, events.size()); ++i) {
                 const auto event = events.at(i).toObject();
-                review += "\nLikely event at " + timeText(timelineMs(event.value("sourceMs").toInteger()))
+                review += (event.value("confidence") == QStringLiteral("likely") ? QString("\nLikely event at ") : QString("\nCandidate at "))
+                    + timeText(timelineMs(event.value("sourceMs").toInteger()))
                     + "  " + event.value("evidence").toString();
+            }
+            if (!events.isEmpty() && project == directorSnapshot) {
+                gameplayEvents = events;
+                gameplayClip = clip;
+                gameplayClipIndex = directorSelection;
+                review += "\nOpen Copilot → Review gameplay events to inspect source frames and confirm timing.";
+            }
+            if (party && project == directorSnapshot) {
+                partyFootage = clip.path;
+                confirmedPartyContext = spans;
             }
             const auto retained = keep ? confirmedVisualKeepRanges(clip, spans) : QJsonArray{};
             if (project != directorSnapshot) {
@@ -1953,16 +2062,33 @@ private:
                 if (validateCopilotPlan(project, directorSelection, actions, error)) {
                     directorProposal = actions;
                     director->setProposal(actions);
-                    review += "\nApply will remove the sampled absent sections and compact this clip. Uncertain sections are retained.";
+                    review += party
+                        ? "\nApply will remove footage assigned to a different confirmed party. Burst and uncertain sections are retained."
+                        : "\nApply will remove the sampled absent sections and compact this clip. Uncertain sections are retained.";
                 } else {
                     review += "\n" + error;
                 }
             } else if (keep) {
                 review += "\nThe scan did not identify both matching and clearly absent sections. The timeline is unchanged.";
             } else if (intent == VisualIntent::RampAction && closest >= 0) {
+                if (clip.gameplayMarkers.isEmpty()) {
+                    director->setActivity("Confirm an event before aligning it to music.");
+                    addDirectorMessage("assistant", review + "\nConfirm the impact frame in Gameplay events to prepare the ramp.");
+                    return;
+                }
+                const auto confirmed = std::min_element(clip.gameplayMarkers.cbegin(), clip.gameplayMarkers.cend(),
+                    [&timelineMs, closest](const auto& a, const auto& b) {
+                        return qAbs(timelineMs(a.sourceMs) - closest) < qAbs(timelineMs(b.sourceMs) - closest);
+                    });
+                const auto confirmedTime = timelineMs(confirmed->sourceMs);
+                if (qAbs(confirmedTime - closest) > 400) {
+                    director->setActivity("Confirm the sampled impact frame first.");
+                    addDirectorMessage("assistant", review);
+                    return;
+                }
                 addDirectorMessage("assistant", review);
                 startDirectorBeatRamp(QJsonObject{{"tool", "clip.beatRamp"}, {"clipIndex", directorSelection},
-                    {"parameters", QJsonObject{{"impactMs", closest}}}});
+                    {"parameters", QJsonObject{{"impactMs", confirmedTime}}}});
                 return;
             } else if (motion && events.isEmpty()) {
                 review += "\nNo event had enough visible evidence to return a timestamp.";
@@ -1971,7 +2097,145 @@ private:
             addDirectorMessage("assistant", review);
         });
         const auto describe = intent == VisualIntent::Inspect && prompt.contains("describe", Qt::CaseInsensitive);
-        scan->start(examined, prompt, editor.attachments, director->selectedModel(), director->selectedPort(), describe);
+        scan->start(examined, prompt, editor.attachments, director->selectedModel(), director->selectedPort(), describe,
+            director->visionQuality(), partyFootage == clip.path ? confirmedPartyContext : QJsonArray{});
+    }
+
+    void reviewGameplayEvents()
+    {
+        if ((gameplayEvents.isEmpty() || gameplayClipIndex < 0 || gameplayClipIndex >= project.clips.size()
+            || project.clips.at(gameplayClipIndex) != gameplayClip) && hasSelection()
+            && !project.clips.at(selected).gameplayMarkers.isEmpty()) {
+            gameplayClipIndex = selected;
+            gameplayClip = project.clips.at(selected);
+            gameplayEvents = {};
+            for (const auto& marker : gameplayClip.gameplayMarkers)
+                if (marker.sourceMs >= gameplayClip.startMs && marker.sourceMs < gameplayClip.endMs)
+                    gameplayEvents.append(QJsonObject{{"sourceMs", marker.sourceMs}, {"sourceFps", marker.sourceFps},
+                        {"confidence", "confirmed"}, {"evidence", marker.evidence}});
+        }
+        if (gameplayEvents.isEmpty() || gameplayClipIndex < 0 || gameplayClipIndex >= project.clips.size()
+            || project.clips.at(gameplayClipIndex) != gameplayClip) {
+            director->setActivity("Run a gameplay action scan on the current edit to review source events.");
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle("Gameplay events");
+        dialog.resize(820, 630);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* list = new QComboBox(&dialog);
+        for (const auto& value : gameplayEvents) {
+            const auto event = value.toObject();
+            const auto at = event.value("sourceMs").toInteger();
+            const auto timelineTime = gameplayClip.timelineStartMs + qRound64(gameplayClip.localTimeForSource(at));
+            list->addItem(timeText(timelineTime) + "  " + event.value("confidence").toString());
+        }
+        layout->addWidget(list);
+        auto* evidence = new QLabel(&dialog);
+        evidence->setWordWrap(true);
+        layout->addWidget(evidence);
+        auto* image = new QLabel(&dialog);
+        image->setAlignment(Qt::AlignCenter);
+        image->setMinimumSize(400, 260);
+        layout->addWidget(image, 1);
+        auto* controls = new QHBoxLayout;
+        auto* previous = new QPushButton("Previous source frame", &dialog);
+        auto* next = new QPushButton("Next source frame", &dialog);
+        auto* stamp = new QSpinBox(&dialog);
+        stamp->setRange(int(gameplayClip.startMs), int(gameplayClip.endMs - 1));
+        stamp->setSuffix(" ms source");
+        auto* confirm = new QPushButton("Confirm timing", &dialog);
+        auto* align = new QPushButton("Confirm and ramp to beat", &dialog);
+        for (auto* button : {previous, next})
+            controls->addWidget(button);
+        controls->addWidget(stamp);
+        controls->addStretch();
+        controls->addWidget(confirm);
+        controls->addWidget(align);
+        layout->addLayout(controls);
+        QProcess reader;
+#ifdef Q_OS_WIN
+        reader.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
+#endif
+        QTimer load;
+        load.setSingleShot(true);
+        load.setInterval(65);
+        const auto media = resolveCazyAsset(gameplayClip.path, cazyStorageConfig());
+        connect(&load, &QTimer::timeout, &dialog, [&] {
+            if (reader.state() != QProcess::NotRunning) {
+                load.start();
+                return;
+            }
+            reader.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-ss",
+                QString::number(stamp->value() / 1000.0, 'f', 3), "-protocol_whitelist", "file", "-i", media,
+                "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=w=960:h=540:force_original_aspect_ratio=decrease",
+                "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"});
+        });
+        connect(&reader, &QProcess::finished, &dialog, [&](int code) {
+            const auto data = reader.readAllStandardOutput();
+            if (!code && !load.isActive()) {
+                const auto picture = QPixmap::fromImage(QImage::fromData(data));
+                if (!picture.isNull())
+                    image->setPixmap(picture.scaled(image->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            }
+        });
+        const auto select = [&] {
+            const auto event = gameplayEvents.at(list->currentIndex()).toObject();
+            evidence->setText(event.value("evidence").toString());
+            stamp->setValue(int(event.value("sourceMs").toInteger()));
+            load.start();
+        };
+        connect(list, &QComboBox::currentIndexChanged, &dialog, select);
+        connect(stamp, &QSpinBox::valueChanged, &dialog, [&] { load.start(); });
+        const auto step = [&](int direction) {
+            const auto fps = qMax(1, gameplayEvents.at(list->currentIndex()).toObject().value("sourceFps").toInt(120));
+            stamp->setValue(int(qRound64((qRound64(stamp->value() * fps / 1000.0) + direction) * 1000.0 / fps)));
+        };
+        connect(previous, &QPushButton::clicked, &dialog, [&] { step(-1); });
+        connect(next, &QPushButton::clicked, &dialog, [&] { step(1); });
+        const auto store = [&] {
+            auto event = gameplayEvents.at(list->currentIndex()).toObject();
+            const auto former = event.value("sourceMs").toInteger();
+            const auto wasConfirmed = event.value("confidence") == QStringLiteral("confirmed");
+            event.insert("sourceMs", stamp->value());
+            event.insert("confidence", "confirmed");
+            auto modified = project;
+            auto& markers = modified.clips[gameplayClipIndex].gameplayMarkers;
+            markers.erase(std::remove_if(markers.begin(), markers.end(), [&](const GameplayMarker& marker) {
+                return marker.sourceMs == stamp->value() || (wasConfirmed && marker.sourceMs == former);
+            }), markers.end());
+            if (markers.size() >= 512) {
+                QMessageBox::information(&dialog, "Gameplay events", "This clip already contains 512 confirmed markers.");
+                return qint64(-1);
+            }
+            markers.append({stamp->value(), event.value("evidence").toString().left(320),
+                event.value("sourceFps").toInt(120)});
+            std::sort(markers.begin(), markers.end(), [](const auto& left, const auto& right) {
+                return left.sourceMs < right.sourceMs;
+            });
+            commit("Confirm gameplay marker", std::move(modified), gameplayClipIndex);
+            gameplayClip = project.clips.at(gameplayClipIndex);
+            gameplayEvents.replace(list->currentIndex(), event);
+            const auto at = gameplayClip.timelineStartMs + qRound64(gameplayClip.localTimeForSource(stamp->value()));
+            list->setItemText(list->currentIndex(), timeText(at) + "  confirmed");
+            return at;
+        };
+        connect(confirm, &QPushButton::clicked, &dialog, [&] { store(); });
+        connect(align, &QPushButton::clicked, &dialog, [&] {
+            const auto impact = store();
+            if (impact < 0)
+                return;
+            dialog.accept();
+            clearDirectorProposal();
+            startDirectorBeatRamp(QJsonObject{{"tool", "clip.beatRamp"}, {"clipIndex", gameplayClipIndex},
+                {"parameters", QJsonObject{{"impactMs", impact}}}});
+        });
+        select();
+        dialog.exec();
+        if (reader.state() != QProcess::NotRunning) {
+            reader.kill();
+            reader.waitForFinished(1000);
+        }
     }
 
     void applyDirectorProposal()
@@ -2311,6 +2575,11 @@ private:
     {
         const auto paths = QFileDialog::getOpenFileNames(this, "Import media", {},
             "Media (*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.wav *.mp3 *.m4a *.aac *.flac *.ogg *.jpg *.jpeg *.png *.bmp *.webp);;All files (*)");
+        addMedia(paths);
+    }
+
+    void addMedia(const QStringList& paths)
+    {
         if (paths.isEmpty())
             return;
         auto next = project;
@@ -3795,6 +4064,13 @@ private:
         timeline->setClips(project.clips);
         timeline->setFrameRate(project.canvas.fps);
         timeline->setBeatMarkers(timelineBeats(project));
+        QList<qint64> confirmedEvents;
+        for (const auto& clip : project.clips)
+            if (clip.track >= 0)
+                for (const auto& marker : clip.gameplayMarkers)
+                    if (marker.sourceMs >= clip.startMs && marker.sourceMs < clip.endMs)
+                        confirmedEvents.append(clip.timelineStartMs + qRound64(clip.localTimeForSource(marker.sourceMs)));
+        timeline->setGameplayMarkers(confirmedEvents);
         timeline->setSelectedClip(hasSelection() ? selected : -1);
         timeline->setSelectedClips(multiSelection);
         if (hasSelection()) {
@@ -3915,6 +4191,10 @@ private:
         projectPath = path;
         selected = -1;
         multiSelection.clear();
+        gameplayEvents = {};
+        gameplayClipIndex = -1;
+        partyFootage.clear();
+        confirmedPartyContext = {};
         targetTrack = 0;
         history.clear();
         copilotContext = {};
@@ -3941,6 +4221,11 @@ private:
     QDockWidget* directorDock = nullptr;
     LocalEditPlanner* directorPlanner = nullptr;
     VisionScan* directorVision = nullptr;
+    QJsonArray gameplayEvents;
+    EditClip gameplayClip;
+    int gameplayClipIndex = -1;
+    QString partyFootage;
+    QJsonArray confirmedPartyContext;
     QList<DirectorMessage> directorMessages;
     QList<DirectorMessage> savedDirectorMessages;
     QJsonArray directorProposal;

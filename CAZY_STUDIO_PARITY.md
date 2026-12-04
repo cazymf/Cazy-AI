@@ -10,7 +10,8 @@ Reference is Cazy Studio v0.4.29, commit 86fef0e5b16dceaaeb82cdd15da2962006fd63d
 | Selection and drag | Studio uses single-clip hit testing plus separate music and detached-audio selections. Cazy AI adds Ctrl toggle, Shift range and Select All. Clipboard and group drag retain relative offsets and tracks. Trimming remains a clip-edge operation. |
 | Timeline navigation | Studio uses its timeline mouse controls. Cazy AI adds frame-accurate arrows, track navigation, Home/End, scroll-wheel and keyboard zoom, clip traversal and nudging. |
 | Preview | Studio exposes frame-rate and quality controls in the monitor area. Cazy AI exposes a direct selector with adaptive playback and separately configurable paused quality, keeping preview settings outside export. |
-| Framing and titles | Both editors support preview drag and corner resize. Studio also binds monitor right-click reset and canvas wheel and supports resizing track headers. Those mouse interactions remain separate parity items. |
+| Framing and titles | Both editors support preview drag, corner resize, wheel scaling in framing mode, a monitor context reset and drag-resizable track headers. |
+| Dropping media | Local files can be dropped onto Cazy AI to import them into the library. Use Add at playhead to choose timeline placement. |
 | Export | Cazy AI retains presets and explicit resolution and frame rate. Studio recipe parity is tracked below. |
 
 | Studio capability | Cazy AI state | Remaining migration or verification |

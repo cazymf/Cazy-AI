@@ -133,6 +133,13 @@ void TimelineView::setBeatMarkers(QList<qint64> beats)
     viewport()->update();
 }
 
+void TimelineView::setGameplayMarkers(QList<qint64> markers)
+{
+    std::sort(markers.begin(), markers.end());
+    gameplayMarkers = std::move(markers);
+    viewport()->update();
+}
+
 void TimelineView::setEditRange(qint64 start, qint64 end)
 {
     rangeStart = start;
@@ -238,7 +245,7 @@ void TimelineView::rebuildRows()
             else
                 *lane = block.end;
         }
-        row.height = std::max(1, int(laneEnds.size())) * laneHeight;
+        row.height = std::max(1, int(laneEnds.size())) * trackLaneSizes.value(row.track, laneHeight);
         top += row.height;
     }
     if (!rowForTrack(selectedTrack))
@@ -341,9 +348,10 @@ int TimelineView::clipAt(const Row& row, const QPointF& position) const
 QRectF TimelineView::bounds(const Row& row, const Block& block) const
 {
     const double left = positionAt(block.start);
-    const double top = rulerHeight + row.top + block.lane * laneHeight - verticalScrollBar()->value();
+    const auto lane = trackLaneSizes.value(row.track, laneHeight);
+    const double top = rulerHeight + row.top + block.lane * lane - verticalScrollBar()->value();
     return {left, top + lanePadding, std::max(1.0, (block.end - block.start) * scale() - 1.0),
-            laneHeight - 2.0 * lanePadding};
+            lane - 2.0 * lanePadding};
 }
 
 qint64 TimelineView::snapDelta(qint64 start, std::optional<qint64> end, int skip) const
@@ -534,6 +542,14 @@ void TimelineView::paintEvent(QPaintEvent*)
         const auto x = qRound(positionAt(*beat));
         painter.drawLine(x, rulerHeight - 10, x, rulerHeight);
     }
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor("#f2a2c9"));
+    auto impact = std::lower_bound(gameplayMarkers.cbegin(), gameplayMarkers.cend(), leftTime);
+    for (; impact != gameplayMarkers.cend() && *impact <= rightTime; ++impact) {
+        const auto x = qRound(positionAt(*impact));
+        const auto y = rulerHeight - 12;
+        painter.drawPolygon(QPolygon{{x - 4, y}, {x, y - 4}, {x + 4, y}, {x, y + 4}});
+    }
     const double marker = positionAt(playheadMs);
     if (marker >= gutterWidth && marker < width) {
         const int x = qRound(marker);
@@ -624,6 +640,18 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     setFocus(Qt::MouseFocusReason);
     const auto position = event->position();
     const auto* row = rowAt(position.y(), false);
+    if (row && position.x() < gutterWidth) {
+        const auto boundary = rulerHeight + row->top + row->height - verticalScrollBar()->value();
+        if (boundary - position.y() <= 5) {
+            gesture = Gesture::ResizeTrack;
+            resizeTrack = row->track;
+            resizeOrigin = qRound(position.y());
+            resizeHeight = trackLaneSizes.value(resizeTrack, laneHeight);
+            viewport()->setCursor(Qt::SizeVerCursor);
+            event->accept();
+            return;
+        }
+    }
     pressedClip = row ? clipAt(*row, position) : -1;
     const int track = row ? row->track : selectedTrack;
     if (pressedClip >= 0) {
@@ -664,6 +692,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
 void TimelineView::mouseMoveEvent(QMouseEvent* event)
 {
     const auto position = event->position().toPoint();
+    if (gesture == Gesture::ResizeTrack) {
+        trackLaneSizes.insert(resizeTrack, qBound(36, resizeHeight + position.y() - resizeOrigin, 154));
+        rebuildRows();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::Seek) {
         seek(timeAt(position.x()));
         return;
@@ -789,7 +823,7 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
-    if (!dragActive || !viewport()->rect().contains(event->position().toPoint())) {
+    if (gesture == Gesture::ResizeTrack || !dragActive || !viewport()->rect().contains(event->position().toPoint())) {
         clearGesture();
         viewport()->update();
         event->accept();

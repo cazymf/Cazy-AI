@@ -71,6 +71,13 @@ struct TitleStyle {
     bool operator==(const TitleStyle&) const = default;
 };
 
+struct GameplayMarker {
+    qint64 sourceMs;
+    QString evidence;
+    int sourceFps;
+    bool operator==(const GameplayMarker&) const = default;
+};
+
 enum class TrackAudioEffect { None, BassBoost, VoiceClarity, LowPass, Compressor };
 
 enum class CanvasMode { Fit, Fill, Blurred };
@@ -123,6 +130,7 @@ struct EditClip {
     ClipEffect effect = ClipEffect::None;
     QList<CreativeEffect> creativeEffects;
     ClipMusic music;
+    QList<GameplayMarker> gameplayMarkers;
     QString transitionStyle;
     qint64 transitionMs = 0;
     qint64 transitionOffsetMs = 0;

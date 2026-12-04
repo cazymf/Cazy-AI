@@ -8,6 +8,7 @@
 #include <QVideoFrame>
 #include <QVideoSink>
 #include <QVideoWidget>
+#include <QWheelEvent>
 #include <cmath>
 #include <functional>
 
@@ -104,6 +105,19 @@ protected:
         unsetCursor();
         if (finished && origin != transform)
             finished(transform);
+        event->accept();
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        if (gesture != Gesture::None || canvas.isEmpty() || !event->angleDelta().y()) {
+            event->ignore();
+            return;
+        }
+        auto resized = transform;
+        resized.scale = qBound(.05, transform.scale * std::pow(1.1, event->angleDelta().y() / 120.0), 4.0);
+        if (resized != transform && finished)
+            finished(resized);
         event->accept();
     }
 

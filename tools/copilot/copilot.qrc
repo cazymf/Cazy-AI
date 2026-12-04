@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/copilot">
     <file>analyze_music.py</file>
+    <file>scan_gameplay.py</file>
   </qresource>
 </RCC>

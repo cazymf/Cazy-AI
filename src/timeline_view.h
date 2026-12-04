@@ -30,6 +30,7 @@ public:
     void setSnapping(bool enabled);
     void setEditRange(qint64 start, qint64 end);
     void setBeatMarkers(QList<qint64> beats);
+    void setGameplayMarkers(QList<qint64> markers);
 
 signals:
     void clipSelected(int index);
@@ -82,7 +83,7 @@ private:
         qint64 out;
     };
 
-    enum class Gesture { None, Seek, Move, TrimIn, TrimOut };
+    enum class Gesture { None, Seek, Move, TrimIn, TrimOut, ResizeTrack };
 
     void rebuildRows();
     void updateScrollRanges();
@@ -114,6 +115,7 @@ private:
     qint64 extendedEnd = 0;
     qint64 playheadMs = 0;
     QList<qint64> beatMarkers;
+    QList<qint64> gameplayMarkers;
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
     double requestedScale = 0.055;
@@ -121,6 +123,10 @@ private:
     int selected = -1;
     QSet<int> selection;
     int frameRate = 30;
+    QHash<int, int> trackLaneSizes;
+    int resizeTrack = 0;
+    int resizeOrigin = 0;
+    int resizeHeight = 43;
     int selectedTrack = 0;
     int videoTrackCount = 2;
     int audioTrackCount = 2;

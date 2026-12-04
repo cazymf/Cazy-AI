@@ -94,6 +94,12 @@ QJsonObject encodeClip(const EditClip& clip)
         result.insert("motionInterpolation", true);
     if (clip.velocityShutter)
         result.insert("velocityShutter", clip.velocityShutter);
+    if (!clip.gameplayMarkers.isEmpty()) {
+        QJsonArray markers;
+        for (const auto& marker : clip.gameplayMarkers)
+            markers.append(QJsonObject{{"sourceMs", marker.sourceMs}, {"evidence", marker.evidence}, {"sourceFps", marker.sourceFps}});
+        result.insert("gameplayMarkers", markers);
+    }
     const auto& titleStyle = clip.titleStyle;
     if (titleStyle != TitleStyle{})
         result.insert("titleStyle", QJsonObject{{"family", titleStyle.family}, {"gradientEnd", titleStyle.gradientEnd},
@@ -159,6 +165,18 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     }
     clip.timelineStartMs = integer("timelineMs", -1);
     clip.audioLink = data.value("audioLink").toString();
+    if (data.contains("gameplayMarkers")) {
+        const auto markers = data.value("gameplayMarkers");
+        if (!markers.isArray() || markers.toArray().size() > 512) {
+            clip.gameplayMarkers.append({-1, {}, 0});
+        } else {
+            for (const auto& value : markers.toArray()) {
+                const auto marker = value.toObject();
+                clip.gameplayMarkers.append({marker.value("sourceMs").toInteger(-1), marker.value("evidence").toString(),
+                    marker.value("sourceFps").toInt()});
+            }
+        }
+    }
     const auto interpolation = data.value("motionInterpolation");
     clip.motionInterpolation = interpolation.toBool();
     if (!interpolation.isUndefined() && !interpolation.isBool())
@@ -273,6 +291,15 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
+    if (c.gameplayMarkers.size() > 512 || (!c.gameplayMarkers.isEmpty() && c.isTitle()))
+        return false;
+    qint64 previousMarker = -1;
+    for (const auto& marker : c.gameplayMarkers) {
+        if (marker.sourceMs <= previousMarker || marker.sourceMs > EditProject::maxMediaMs
+            || marker.evidence.size() > 320 || marker.sourceFps < 1 || marker.sourceFps > 240)
+            return false;
+        previousMarker = marker.sourceMs;
+    }
     const auto& style = c.titleStyle;
     static const QRegularExpression titleColorPattern(QStringLiteral("^#[0-9a-fA-F]{6}$"));
     if (style != TitleStyle{} && (!c.isTitle() || style.family.size() > 128

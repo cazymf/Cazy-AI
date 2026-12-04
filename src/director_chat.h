@@ -28,6 +28,7 @@ public:
     void clearAttachments();
     QString selectedModel() const;
     int selectedPort() const;
+    int visionQuality() const;
 
 signals:
     void instructionSent(const QString& instruction, const QStringList& attachments);
@@ -50,6 +51,7 @@ private:
 
     QNetworkAccessManager network;
     QComboBox* models = nullptr;
+    QComboBox* visionProfile = nullptr;
     QLabel* contextLabel = nullptr;
     QLabel* activityLabel = nullptr;
     QLabel* attachmentsLabel = nullptr;

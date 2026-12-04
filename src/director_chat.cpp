@@ -105,6 +105,17 @@ DirectorChat::DirectorChat(QWidget* parent) : QWidget(parent)
     header->addWidget(models, 1);
     header->addWidget(refreshModels);
     layout->addLayout(header);
+    auto* visionOptions = new QHBoxLayout;
+    visionOptions->addWidget(new QLabel("Vision quality", this));
+    visionProfile = new QComboBox(this);
+    visionProfile->setAccessibleName("Vision analysis quality");
+    visionProfile->addItems({"Fast", "Balanced", "Detailed", "Maximum Accuracy"});
+    visionProfile->setCurrentIndex(qBound(0, QSettings().value("director/visionQuality", 1).toInt(), 3));
+    connect(visionProfile, &QComboBox::currentIndexChanged, this, [](int index) {
+        QSettings().setValue("director/visionQuality", index);
+    });
+    visionOptions->addWidget(visionProfile, 1);
+    layout->addLayout(visionOptions);
 
     contextLabel = new QLabel(this);
     activityLabel = new QLabel(this);
@@ -174,6 +185,11 @@ DirectorChat::DirectorChat(QWidget* parent) : QWidget(parent)
     setActivity("Ready");
     updateControls();
     QTimer::singleShot(0, this, &DirectorChat::discoverModels);
+}
+
+int DirectorChat::visionQuality() const
+{
+    return visionProfile->currentIndex();
 }
 
 bool DirectorChat::eventFilter(QObject* watched, QEvent* event)

@@ -62,3 +62,9 @@ The development preview now has Studio Visual FX, Vector Motion, editable templa
 The private experimental.3 build delivers continuous speed ramps, automatic beat and bass-hit detection for ramps, CPU motion-compensated interpolation and dense vector blur, local word-timed lyrics, kinetic typography, reference-guided character review and sampled gameplay action detection. [Experimental release notes](EXPERIMENTAL_RELEASE.md)
 
 Next, review the user's hands-on results. Remaining priorities include faster motion processing, an interactive velocity graph, independently referenced character validation, continuous subject tracking, timed lyric-file import and text correction, and musical-drop detection beyond bass onsets. The master catalog continues to track the rest of the creative engine.
+
+## Manual editing and gameplay review
+
+The editor has the released Studio shortcut defaults, configurable bindings, grouped clipboard and selection operations, adjustable playback quality and full-resolution paused inspection. Director supports an adaptive source scan, party continuity across transient HUD loss and source-frame confirmation of gameplay markers before beat alignment.
+
+Next, validate more HUD sizes and languages, additional reference portraits and Abyss rotations. Extend action timing beyond the tested footage and evaluate stronger compatible local vision models. The usability audit tracks remaining Studio-specific behaviors and export recipes.
