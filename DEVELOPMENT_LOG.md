@@ -401,3 +401,11 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - All seven Windows Release CTest checks passed for the combined package. No GitHub prerelease was published. A future experimental feed entry must be a prerelease tagged vMAJOR.MINOR.PATCH-experimental.N with the immutable CazyAI-Experimental-Setup.exe asset and GitHub SHA-256 digest. The previous stable release remains on GitHub.
 
 Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the title showing v0.3.1-experimental.4. Installed startup, shortcut, framing and Copilot smoke tests passed. The unified offline setup is under Build/PrimaryChannel/dist, SHA-256 6655a800add7832718d0d2ab4cf2c8663ec2a34176d62f11b88780ff0587d171.
+
+## Playback and workspace overhaul checkpoint
+
+- Preview keeps the decoded frame during a segment handoff, distinguishes buffering from actual playback and cancels queued autoplay on pause. Shortened the initial render window while retaining a longer background prefetch. Added a native rapid Play/Cancel regression.
+- Added a timeline zoom slider and project fit control. The Resource Browser now provides working Project Media, Video FX and Transitions tabs with search and selected-clip double-click application. Director offers opt-in automatic application for beat ramps anchored to confirmed impacts.
+- Modified the preview monitor, preview sequencer, timeline and editor. Continuous decoder/audio handoff, the complete workspace layout and resource tabs, effect drag/drop and automatic visual edit batches remain unfinished. Next, prototype a continuous preview transport that can append synchronized audio/video without reopening the player, then measure a 60-second full-timeline run. FFmpeg's concat demuxer requires matching streams/time bases and can introduce gaps when stream durations differ. See https://ffmpeg.org/ffmpeg-formats.html#concat.
+
+- The first iteration also connects catalog dragging to clip hit testing. Native build and all seven automated checks passed. The supplied real gameplay passed both portrait playback profiles, the full-resolution paused frame check and 1080 × 1920 NVENC preview/export comparison. Sustained playback and drag/drop still need dedicated end-to-end checks.

@@ -8,7 +8,8 @@
 #include <utility>
 
 namespace {
-constexpr qint64 firstPlaybackMs = 4000;
+constexpr qint64 firstPlaybackMs = 1600;
+constexpr qint64 minimumPrefetchMs = 4000;
 constexpr qint64 maximumPrefetchMs = 12'000;
 constexpr qint64 scrubPlaybackMs = 250;
 }
@@ -233,7 +234,7 @@ qint64 SequencePreview::followUpLength() const
     const auto renderTime = qMax<qint64>(1, current->renderMs);
     const double speed = current->range.duration / double(renderTime);
     const auto budget = qMin<double>(maximumPrefetchMs, current->range.duration * speed * .72);
-    return qMax(firstPlaybackMs, qint64(budget / 1000.0) * 1000);
+    return qMax(minimumPrefetchMs, qint64(budget / 1000.0) * 1000);
 }
 
 bool SequencePreview::wantsPrefetch() const

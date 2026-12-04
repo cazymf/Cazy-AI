@@ -72,3 +72,7 @@ Next, validate more HUD sizes and languages, additional reference portraits and 
 ## Primary installer and channels
 
 The supported personal installation is G:/CazyAI/App with one Cazy AI shortcut. Ship experimental and stable updates through the same registered product. Verify the first higher-version prerelease end to end when it becomes available and test rollback restoration. Permanent projects and shared resources remain outside the application directory.
+
+## Playback and workspace stabilization
+
+Prioritize continuous preview playback and a 60-second real-media verification run before expanding the effect catalog. Complete the resource browser, dock layout presets, clip drops and conservative automatic editing workflows. Keep Quality Lab and the registered G:/CazyAI/App installation independent of preview experiments.

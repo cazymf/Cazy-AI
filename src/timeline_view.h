@@ -25,6 +25,7 @@ public:
     void setFrameRate(int fps) { frameRate = qMax(1, fps); }
     void keyboardNavigation(int key, Qt::KeyboardModifiers modifiers);
     void zoomAtPlayhead(int direction);
+    void setZoomPercent(int value);
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
@@ -35,6 +36,7 @@ public:
 signals:
     void clipSelected(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
+    void effectDropped(int index, QString id, bool transition);
     void seekRequested(qint64 sequenceMs);
     void trackSelected(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
@@ -49,6 +51,9 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     struct Block {

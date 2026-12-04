@@ -36,6 +36,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QDragEnterEvent>
+#include <QDrag>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFile>
@@ -79,6 +80,7 @@
 #include <QUuid>
 #include <QTextEdit>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -90,6 +92,30 @@
 #endif
 
 namespace {
+class CreativeCatalogList final : public QListWidget {
+public:
+    CreativeCatalogList(bool transitions, QWidget* parent) : QListWidget(parent), transition(transitions)
+    {
+        setDragEnabled(true);
+    }
+
+protected:
+    void startDrag(Qt::DropActions) override
+    {
+        if (!currentItem())
+            return;
+        auto* mime = new QMimeData;
+        mime->setData("application/x-cazy-creative-id", QByteArray(1, transition ? 'T' : 'F')
+            + currentItem()->data(Qt::UserRole).toString().toUtf8());
+        QDrag drag(this);
+        drag.setMimeData(mime);
+        drag.exec(Qt::CopyAction);
+    }
+
+private:
+    bool transition;
+};
+
 QString timeText(qint64 ms)
 {
     return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
@@ -420,7 +446,14 @@ public:
             if (input->toPlainText() != "s" || project != fixture)
                 return false;
             playbackQuality->setCurrentIndex(playbackQuality->findData(0));
-            return previewSettings.longEdge == 0;
+            if (previewSettings.longEdge != 0)
+                return false;
+            seek(0);
+            togglePlayback();
+            if (!playback || play->text() != "Cancel playback")
+                return false;
+            togglePlayback();
+            return !playback && !monitor->transport()->isPlaying() && play->text() == "Play";
         }
         return false;
     }
@@ -929,7 +962,40 @@ private:
         layout->addWidget(add);
         layout->addWidget(library, 1);
         layout->addWidget(append);
-        dock("MEDIA LIBRARY", Qt::LeftDockWidgetArea, body);
+        auto* resources = new QTabWidget;
+        resources->setTabPosition(QTabWidget::South);
+        resources->addTab(body, "Project Media");
+        const auto addCatalog = [this, resources](const QString& title, bool transitions) {
+            auto* page = new QWidget(resources);
+            auto* column = new QVBoxLayout(page);
+            auto* search = new QLineEdit(page);
+            search->setPlaceholderText("Search " + title.toLower());
+            auto* listings = new CreativeCatalogList(transitions, page);
+            column->addWidget(search);
+            column->addWidget(listings, 1);
+            if (transitions) {
+                for (const auto& style : libraryTransitions()) {
+                    auto* entry = new QListWidgetItem(style, listings);
+                    entry->setData(Qt::UserRole, style);
+                }
+            } else {
+                for (const auto& effect : creativeTools()) {
+                    auto* entry = new QListWidgetItem(QString::fromUtf8(effect.category) + " · " + QString::fromUtf8(effect.description), listings);
+                    entry->setData(Qt::UserRole, QString::fromUtf8(effect.id));
+                }
+            }
+            connect(search, &QLineEdit::textChanged, page, [listings](const QString& query) {
+                for (int i = 0; i < listings->count(); ++i)
+                    listings->item(i)->setHidden(!listings->item(i)->text().contains(query.trimmed(), Qt::CaseInsensitive));
+            });
+            connect(listings, &QListWidget::itemDoubleClicked, this, [this, transitions](QListWidgetItem* entry) {
+                applyCatalogItem(selected, entry->data(Qt::UserRole).toString(), transitions);
+            });
+            resources->addTab(page, title);
+        };
+        addCatalog("Video FX", false);
+        addCatalog("Transitions", true);
+        dock("MEDIA LIBRARY", Qt::LeftDockWidgetArea, resources);
         connect(add, &QPushButton::clicked, this, &Studio::importMedia);
         connect(append, &QPushButton::clicked, this, &Studio::appendClip);
         connect(library, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
@@ -941,6 +1007,17 @@ private:
                 previewSource(item->data(Qt::UserRole).toString());
         });
         connect(library, &QListWidget::itemDoubleClicked, this, [this] { appendClip(); });
+    }
+
+    void applyCatalogItem(int index, const QString& id, bool transition)
+    {
+        auto action = transition
+            ? QJsonObject{{"tool", "transition.library"}, {"parameters", QJsonObject{{"style", id}, {"durationMs", 400}}}}
+            : QJsonObject{{"tool", id}};
+        action.insert("clipIndex", index);
+        QString error;
+        if (!applyCreativeActions({action}, &error))
+            statusBar()->showMessage(error, 7000);
     }
 
     void buildTimeline()
@@ -970,6 +1047,13 @@ private:
         for (auto* button : {tracks, title, transition, cut, duplicate, remove, ripple, snap})
             row->addWidget(button);
         row->addStretch();
+        auto* zoom = new QSlider(Qt::Horizontal);
+        zoom->setRange(0, 100);
+        zoom->setFixedWidth(105);
+        zoom->setAccessibleName("Timeline zoom");
+        auto* fit = new QPushButton("Fit");
+        row->addWidget(zoom);
+        row->addWidget(fit);
         row->addWidget(exportButton);
         layout->addLayout(row);
         timeline = new TimelineView;
@@ -983,6 +1067,14 @@ private:
         connect(snap, &QPushButton::toggled, timeline, &TimelineView::setSnapping);
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
+        timeline->setAcceptDrops(true);
+        timeline->viewport()->setAcceptDrops(true);
+        connect(timeline, &TimelineView::effectDropped, this, &Studio::applyCatalogItem);
+        connect(zoom, &QSlider::valueChanged, timeline, &TimelineView::setZoomPercent);
+        connect(fit, &QPushButton::clicked, timeline, [timeline = timeline, zoom] {
+            zoom->setValue(0);
+            timeline->setZoomPercent(0);
+        });
         connect(timeline, &TimelineView::clipSelectionModified, this, &Studio::modifyClipSelection);
         connect(timeline, &TimelineView::seekRequested, this, &Studio::seek);
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
@@ -1373,6 +1465,15 @@ private:
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
+        auto* automatic = copilot->addAction("Automatically apply confirmed impact ramps");
+        automatic->setCheckable(true);
+        automaticDirectorRamps = persistent && QSettings().value("director/automaticConfirmedRamps", false).toBool();
+        automatic->setChecked(automaticDirectorRamps);
+        connect(automatic, &QAction::toggled, this, [this](bool enabled) {
+            automaticDirectorRamps = enabled;
+            if (persistent)
+                QSettings().setValue("director/automaticConfirmedRamps", enabled);
+        });
         registerShortcut("workspace.directorOpen", copilot->addAction("Edit with local AI…", this, &Studio::planCreativeEdits), {"Ctrl+Shift+K"});
         copilot->addAction("Set range start at playhead", this, [this] {
             copilotContext.rangeStartMs = playhead;
@@ -1811,6 +1912,10 @@ private:
         const auto marker = params.value("bassHit").toBool() ? "bass hit" : "beat";
         const auto& source = available.clips.at(focus);
         const auto assetImpact = qRound64(source.sourceForLocalTime(params.value("impactMs").toInteger() - source.timelineStartMs));
+        const auto automatic = automaticDirectorRamps && std::any_of(source.gameplayMarkers.cbegin(),
+            source.gameplayMarkers.cend(), [assetImpact](const auto& confirmed) {
+                return qAbs(confirmed.sourceMs - assetImpact) <= 2;
+            });
         const auto& ramp = staged.clips.at(focus);
         const auto destination = ramp.timelineStartMs + qRound64(ramp.localTimeForSource(assetImpact));
         auto message = QString("Apply will move the selected clip to %1 and land the impact on a detected %2 at %3.")
@@ -1818,7 +1923,12 @@ private:
         if (!summary.isEmpty())
             message.prepend(summary + "\n");
         addDirectorMessage("assistant", message);
-        director->setActivity("Review the proposed speed ramp.");
+        director->setActivity(automatic ? "Applying confirmed impact ramp…" : "Review the proposed speed ramp.");
+        if (automatic)
+            QTimer::singleShot(0, this, [this, actions] {
+                if (automaticDirectorRamps && directorProposal == actions)
+                    applyDirectorProposal();
+            });
         return true;
     }
 
@@ -2469,7 +2579,7 @@ private:
         });
         connect(&preview, &SequencePreview::rendering, this, [this] {
             if (!sourceMode)
-                previewTitle->setText("Rendering timeline preview…");
+                previewTitle->setText(playback ? "Buffering timeline preview…" : "Preparing timeline preview…");
         });
         connect(&preview, &SequencePreview::unavailable, this, [this](const QString& reason) {
             playback = false;
@@ -2483,7 +2593,7 @@ private:
                     return;
                 proxyStart = start;
                 proxyDuration = duration;
-                previewTitle->setText("Timeline preview");
+                previewTitle->setText(playing ? "Buffering timeline preview…" : "Timeline preview");
                 monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
                 updateControls();
             });
@@ -2493,7 +2603,11 @@ private:
         connect(player, &QMediaPlayer::seekableChanged, this, &Studio::updateControls);
         connect(player, &QMediaPlayer::hasAudioChanged, this, &Studio::updateControls);
         connect(player, &QMediaPlayer::hasVideoChanged, this, &Studio::updateControls);
-        connect(player, &QMediaPlayer::playbackStateChanged, this, &Studio::updateControls);
+        connect(player, &QMediaPlayer::playbackStateChanged, this, [this, player] {
+            if (!sourceMode && player->isPlaying())
+                previewTitle->setText("Timeline preview");
+            updateControls();
+        });
         connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& error) {
             if (!sourceMode)
                 playback = false;
@@ -3378,7 +3492,7 @@ private:
         playback = false;
         scrub.stop();
         preview.cancel();
-        monitor->transport()->pause();
+        monitor->pause();
     }
 
     void togglePlayback()
@@ -3391,12 +3505,14 @@ private:
                 player->play();
         } else if (playback) {
             stopPlayback();
+            previewTitle->setText("Timeline preview paused");
             requestPreview(false);
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
             if (playhead >= project.durationMs())
                 playhead = 0;
             playback = true;
+            previewTitle->setText("Buffering timeline preview…");
             requestPreview(true);
         }
         updateControls();
@@ -3508,7 +3624,7 @@ private:
     {
         const auto* player = monitor->transport();
         const auto* item = library->currentItem();
-        play->setText((sourceMode ? player->isPlaying() : playback) ? "Pause" : "Play");
+        play->setText(player->isPlaying() ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
         play->setEnabled(sourceMode ? player->duration() > 0 && !monitor->isLoading() : !project.clips.isEmpty());
         slider->setEnabled(displayDuration() > 0);
         const auto source = item ? item->data(Qt::UserRole).toString() : QString{};
@@ -4244,6 +4360,7 @@ private:
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     QFutureWatcher<LyricsAnalysisResult>* lyricsJob = nullptr;
     int directorAnalyzedTrack = -1;
+    bool automaticDirectorRamps = false;
     ClipMusic directorAnalyzedMusic;
     CopilotContext copilotContext;
     PreviewSettings previewSettings{-1, 30};

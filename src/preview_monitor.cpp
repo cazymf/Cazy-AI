@@ -190,8 +190,10 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
             cue();
         if (s == QMediaPlayer::InvalidMedia && player.mediaStatus() == QMediaPlayer::InvalidMedia) {
             seekPending = false;
-            empty->setText("Preview unavailable");
-            views->setCurrentWidget(empty);
+            if (!holdingFrame) {
+                empty->setText("Preview unavailable");
+                views->setCurrentWidget(empty);
+            }
             emit cueReady();
         }
     }, Qt::QueuedConnection);
@@ -209,11 +211,17 @@ void PreviewMonitor::load(const QString& path, qint64 position, double speed, do
     player.setPlaybackRate(speed);
     audio.setVolume(float(volume));
     if (changeSource) {
+        const auto previous = video->videoSink()->videoFrame();
+        if (previous.isValid()) {
+            auto still = previous.toImage();
+            if (!still.isNull()) {
+                static_cast<ImagePreview*>(image)->setFrame(std::move(still));
+                holdingFrame = true;
+            }
+        }
+        views->setCurrentWidget(holdingFrame ? image : empty);
         player.stop();
-        video->videoSink()->setVideoFrame({});
-        static_cast<ImagePreview*>(image)->setFrame({});
         empty->setText("Loading preview…");
-        views->setCurrentWidget(empty);
         if (player.source() == source)
             player.setSource({});
         player.setSource(source);
@@ -222,9 +230,17 @@ void PreviewMonitor::load(const QString& path, qint64 position, double speed, do
     cue();
 }
 
+void PreviewMonitor::pause()
+{
+    playPending = false;
+    player.pause();
+}
+
 void PreviewMonitor::clear()
 {
     seekPending = false;
+    playPending = false;
+    holdingFrame = false;
     player.stop();
     player.setSource({});
     static_cast<ImagePreview*>(image)->setFrame({});
@@ -290,6 +306,8 @@ void PreviewMonitor::cue()
     seekPending = false;
     player.pause();
     player.setPosition(position);
+    if (!player.hasVideo())
+        holdingFrame = false;
     setLook(look);
     if (play)
         player.play();
@@ -299,6 +317,10 @@ void PreviewMonitor::cue()
 void PreviewMonitor::setLook(ClipLook effect)
 {
     look = effect;
+    if (holdingFrame) {
+        views->setCurrentWidget(image);
+        return;
+    }
     if (!player.hasVideo()) {
         if (!seekPending && player.mediaStatus() != QMediaPlayer::InvalidMedia && !player.source().isEmpty())
             empty->setText("Audio preview");
@@ -312,7 +334,13 @@ void PreviewMonitor::setLook(ClipLook effect)
 
 void PreviewMonitor::showFrame(const QVideoFrame& frame)
 {
-    if ((look == ClipLook::Normal && !framing) || !frame.isValid())
+    if (!frame.isValid() || seekPending)
+        return;
+    if (holdingFrame) {
+        holdingFrame = false;
+        views->setCurrentWidget(look == ClipLook::Normal && !framing ? static_cast<QWidget*>(video) : image);
+    }
+    if (look == ClipLook::Normal && !framing)
         return;
     const bool portrait = frame.rotation() == QtVideo::Rotation::Clockwise90
         || frame.rotation() == QtVideo::Rotation::Clockwise270;

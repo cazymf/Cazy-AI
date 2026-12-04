@@ -20,6 +20,7 @@ public:
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
     void showStill(QImage frame);
     void clear();
+    void pause();
     void setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
         const QSize& sourceSize = {});
     void clearFraming();
@@ -49,4 +50,5 @@ private:
     bool seekPending = false;
     bool playPending = false;
     bool framing = false;
+    bool holdingFrame = false;
 };

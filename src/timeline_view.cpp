@@ -1,4 +1,7 @@
 #include "timeline_view.h"
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
 #include "audio_waveform.h"
 #include "edit_project.h"
 #include "storage_paths.h"
@@ -178,6 +181,43 @@ void TimelineView::zoomAtPlayhead(int direction)
     requestedScale = std::clamp(scale() * std::pow(1.3, direction), fitScale(), maxScale);
     updateScrollRanges();
     setScrollOffset(playheadMs * scale() - anchor);
+    viewport()->update();
+}
+
+void TimelineView::dragEnterEvent(QDragEnterEvent* event)
+{
+    if (event->mimeData()->hasFormat("application/x-cazy-creative-id"))
+        event->acceptProposedAction();
+}
+
+void TimelineView::dragMoveEvent(QDragMoveEvent* event)
+{
+    const auto* row = rowAt(event->position().y(), false);
+    if (row && row->track >= 0 && clipAt(*row, event->position()) >= 0
+        && event->mimeData()->hasFormat("application/x-cazy-creative-id"))
+        event->acceptProposedAction();
+}
+
+void TimelineView::dropEvent(QDropEvent* event)
+{
+    const auto* row = rowAt(event->position().y(), false);
+    if (!row || row->track < 0)
+        return;
+    const auto index = clipAt(*row, event->position());
+    const auto data = event->mimeData()->data("application/x-cazy-creative-id");
+    if (index < 0 || data.size() < 2 || data.size() > 256 || (data.front() != 'T' && data.front() != 'F'))
+        return;
+    emit effectDropped(index, QString::fromUtf8(data.mid(1)), data.front() == 'T');
+    event->acceptProposedAction();
+}
+
+void TimelineView::setZoomPercent(int value)
+{
+    const auto anchor = std::clamp(playheadMs * scale() - scrollOffset(), 0.0,
+        double(qMax(0, viewport()->width() - gutterWidth)));
+    requestedScale = fitScale() * std::pow(maxScale / fitScale(), qBound(0, value, 100) / 100.0);
+    updateScrollRanges();
+    setScrollOffset(value == 0 ? 0 : playheadMs * scale() - anchor);
     viewport()->update();
 }
 
