@@ -5,6 +5,7 @@
 #include <QAbstractScrollArea>
 #include <QList>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <optional>
@@ -20,6 +21,10 @@ public:
     void setClips(const QList<EditClip>& clips);
     void setPlayhead(qint64 sequenceMs);
     void setSelectedClip(int index);
+    void setSelectedClips(const QSet<int>& indices);
+    void setFrameRate(int fps) { frameRate = qMax(1, fps); }
+    void keyboardNavigation(int key, Qt::KeyboardModifiers modifiers);
+    void zoomAtPlayhead(int direction);
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
@@ -28,6 +33,7 @@ public:
 
 signals:
     void clipSelected(int index);
+    void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void seekRequested(qint64 sequenceMs);
     void trackSelected(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
@@ -113,6 +119,8 @@ private:
     double requestedScale = 0.055;
     double maxOffset = 0;
     int selected = -1;
+    QSet<int> selection;
+    int frameRate = 30;
     int selectedTrack = 0;
     int videoTrackCount = 2;
     int audioTrackCount = 2;

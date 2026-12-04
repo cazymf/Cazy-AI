@@ -158,6 +158,22 @@ void TimelineView::setSelectedClip(int index)
     viewport()->update();
 }
 
+void TimelineView::setSelectedClips(const QSet<int>& indices)
+{
+    selection = indices;
+    viewport()->update();
+}
+
+void TimelineView::zoomAtPlayhead(int direction)
+{
+    const auto anchor = std::clamp(playheadMs * scale() - scrollOffset(), 0.0,
+        double(qMax(0, viewport()->width() - gutterWidth)));
+    requestedScale = std::clamp(scale() * std::pow(1.3, direction), fitScale(), maxScale);
+    updateScrollRanges();
+    setScrollOffset(playheadMs * scale() - anchor);
+    viewport()->update();
+}
+
 void TimelineView::setTrackCounts(int videoTracks, int audioTracks)
 {
     videoTrackCount = std::clamp(videoTracks, 1, EditProject::maxTracks);
@@ -477,7 +493,7 @@ void TimelineView::paintEvent(QPaintEvent*)
             needsWaveform |= rect.width() >= 18 && !block.waveformKey.isEmpty() && !waveforms.contains(block.waveformKey);
             if (change && index == pressedClip)
                 painter.setOpacity(0.38);
-            drawBlock(painter, block, rect, index == selected, false);
+            drawBlock(painter, block, rect, index == selected || selection.contains(index), false);
             painter.setOpacity(1);
         }
     }
@@ -611,6 +627,13 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     pressedClip = row ? clipAt(*row, position) : -1;
     const int track = row ? row->track : selectedTrack;
     if (pressedClip >= 0) {
+        const auto modifiers = event->modifiers();
+        if (modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::ShiftModifier)) {
+            emit clipSelectionModified(pressedClip, modifiers);
+            clearGesture();
+            event->accept();
+            return;
+        }
         pressedPosition = position.toPoint();
         pressedTime = dragTimeAt(position.x());
         const auto rect = bounds(*row, blocks[pressedClip]);
@@ -623,7 +646,10 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
         const int clicked = pressedClip;
         setSelectedClip(clicked);
         selectTrack(track);
-        emit clipSelected(clicked);
+        if (selection.size() > 1 && selection.contains(clicked))
+            emit clipSelectionModified(clicked, Qt::NoModifier);
+        else
+            emit clipSelected(clicked);
     } else if (position.x() >= gutterWidth) {
         gesture = Gesture::Seek;
         if (row)
@@ -831,14 +857,20 @@ void TimelineView::selectAdjacentClip(int direction)
 
 void TimelineView::keyPressEvent(QKeyEvent* event)
 {
-    const int key = event->key();
-    const auto modifiers = event->modifiers();
-    const bool alt = modifiers.testFlag(Qt::AltModifier);
-    const auto step = modifiers.testFlag(Qt::ShiftModifier) ? 1000LL : 33LL;
-    if (key == Qt::Key_Escape && gesture != Gesture::None) {
+    if (event->key() == Qt::Key_Escape && gesture != Gesture::None) {
         clearGesture();
         viewport()->update();
-    } else if (key == Qt::Key_F && modifiers == Qt::NoModifier) {
+        event->accept();
+        return;
+    }
+    QAbstractScrollArea::keyPressEvent(event);
+}
+
+void TimelineView::keyboardNavigation(int key, Qt::KeyboardModifiers modifiers)
+{
+    const bool alt = modifiers.testFlag(Qt::AltModifier);
+    const auto step = modifiers.testFlag(Qt::ShiftModifier) ? 1000LL : qRound64(1000.0 / frameRate);
+    if (key == Qt::Key_F && modifiers == Qt::NoModifier) {
         requestedScale = fitScale();
         updateScrollRanges();
         setScrollOffset(0);
@@ -854,7 +886,9 @@ void TimelineView::keyPressEvent(QKeyEvent* event)
             if (start != block.start)
                 emit clipPlacementRequested(selected, block.track, start);
         } else if (!alt) {
-            seek(std::clamp(playheadMs + direction * step, 0LL, std::max(EditProject::maxTimelineMs, duration)));
+            const auto position = modifiers.testFlag(Qt::ShiftModifier) ? playheadMs + direction * step
+                : qRound64((qRound64(playheadMs * frameRate / 1000.0) + direction) * 1000.0 / frameRate);
+            seek(std::clamp(position, 0LL, duration));
         }
     } else if (key == Qt::Key_Up || key == Qt::Key_Down) {
         const int direction = key == Qt::Key_Up ? 1 : -1;
@@ -866,9 +900,5 @@ void TimelineView::keyPressEvent(QKeyEvent* event)
         } else if (!alt && rowForTrack(selectedTrack + direction)) {
             selectTrack(selectedTrack + direction);
         }
-    } else {
-        QAbstractScrollArea::keyPressEvent(event);
-        return;
     }
-    event->accept();
 }

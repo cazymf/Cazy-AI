@@ -21,6 +21,7 @@
 #include "vision_scan.h"
 
 #include <QApplication>
+#include <QAbstractSpinBox>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QClipboard>
@@ -38,6 +39,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontComboBox>
+#include <QHeaderView>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -45,6 +47,7 @@
 #include <QLineEdit>
 #include <QImageReader>
 #include <QKeySequence>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QListWidget>
 #include <QMainWindow>
@@ -70,6 +73,9 @@
 #include <QSslSocket>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUuid>
+#include <QTextEdit>
+#include <QTableWidget>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -192,6 +198,7 @@ public:
         });
         buildDirector();
         buildMenus();
+        qApp->installEventFilter(this);
         wirePreview();
         wireJobs();
         history.setUndoLimit(100);
@@ -341,6 +348,73 @@ public:
             return false;
         return executeDirectCopilot("Undo", {}) && project == fixture
             && executeDirectCopilot("Redo", {}) && project.clips.size() == 3;
+    }
+
+    bool verifyEditorShortcuts()
+    {
+        EditClip a;
+        a.title = "First";
+        a.endMs = 3000;
+        auto b = a;
+        b.title = "Second";
+        b.track = 1;
+        b.timelineStartMs = 3000;
+        EditProject fixture;
+        fixture.canvas.fps = 60;
+        fixture.clips = {a, b};
+        open(fixture, {});
+        show();
+        activateWindow();
+        timeline->setFocus();
+        QApplication::processEvents();
+        const auto send = [](QWidget* target, int key, Qt::KeyboardModifiers mods = Qt::NoModifier,
+            const QString& text = {}) {
+            QKeyEvent event(QEvent::KeyPress, key, mods, text);
+            QCoreApplication::sendEvent(target, &event);
+        };
+        selectClip(0);
+        seek(1000);
+        send(timeline, Qt::Key_Right);
+        if (playhead != 1017)
+            return false;
+        send(timeline, Qt::Key_S, Qt::NoModifier, "s");
+        if (project.clips.size() != 3)
+            return false;
+        send(timeline, Qt::Key_Z, Qt::ControlModifier);
+        if (project != fixture)
+            return false;
+        send(timeline, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+        if (project.clips.size() != 3)
+            return false;
+        send(timeline, Qt::Key_Z, Qt::ControlModifier);
+        send(timeline, Qt::Key_A, Qt::ControlModifier);
+        if (selectedClipIndices().size() != 2)
+            return false;
+        send(timeline, Qt::Key_C, Qt::ControlModifier);
+        seek(7000);
+        send(timeline, Qt::Key_V, Qt::ControlModifier);
+        if (project.clips.size() != 4 || project.clips.at(2).timelineStartMs != 7000
+            || project.clips.at(3).timelineStartMs != 10000 || project.clips.at(3).track != 1)
+            return false;
+        send(timeline, Qt::Key_Delete);
+        if (project != fixture)
+            return false;
+        send(timeline, Qt::Key_Z, Qt::ControlModifier);
+        send(timeline, Qt::Key_Y, Qt::ControlModifier);
+        if (project != fixture)
+            return false;
+        for (auto* input : director->findChildren<QPlainTextEdit*>()) {
+            if (input->accessibleName() != "AI Director instruction")
+                continue;
+            input->setFocus();
+            input->setPlainText({});
+            send(input, Qt::Key_S, Qt::NoModifier, "s");
+            if (input->toPlainText() != "s" || project != fixture)
+                return false;
+            playbackQuality->setCurrentIndex(playbackQuality->findData(0));
+            return previewSettings.longEdge == 0;
+        }
+        return false;
     }
 
     bool verifyFramingEdits()
@@ -649,6 +723,33 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() != QEvent::KeyPress)
+            return QMainWindow::eventFilter(watched, event);
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget || widget->window() != this)
+            return QMainWindow::eventFilter(watched, event);
+        for (auto* focus = widget; focus && focus != this; focus = focus->parentWidget()) {
+            const auto* combo = qobject_cast<QComboBox*>(focus);
+            if (qobject_cast<QLineEdit*>(focus) || qobject_cast<QPlainTextEdit*>(focus)
+                || qobject_cast<QTextEdit*>(focus) || qobject_cast<QAbstractSpinBox*>(focus)
+                || qobject_cast<QKeySequenceEdit*>(focus) || (combo && combo->isEditable()))
+                return QMainWindow::eventFilter(watched, event);
+        }
+        const auto* key = static_cast<QKeyEvent*>(event);
+        const QKeySequence pressed(key->keyCombination());
+        for (const auto& binding : shortcutBindings) {
+            if (binding.keys.contains(pressed) && binding.action->isEnabled()
+                && (!binding.timelineOnly || timeline->hasFocus())) {
+                if (!key->isAutoRepeat() || binding.timelineOnly)
+                    binding.action->trigger();
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
+
     void closeEvent(QCloseEvent* event) override
     {
         if (exporter.isRunning())
@@ -794,6 +895,7 @@ private:
         connect(snap, &QPushButton::toggled, timeline, &TimelineView::setSnapping);
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
+        connect(timeline, &TimelineView::clipSelectionModified, this, &Studio::modifyClipSelection);
         connect(timeline, &TimelineView::seekRequested, this, &Studio::seek);
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
         connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
@@ -1043,37 +1145,147 @@ private:
         connect(director, &DirectorChat::cancelRequested, this, &Studio::cancelDirector);
     }
 
+    struct ShortcutBinding {
+        QString id;
+        QString label;
+        QAction* action;
+        QList<QKeySequence> defaults;
+        QList<QKeySequence> keys;
+        bool timelineOnly;
+    };
+
+    void registerShortcut(const QString& id, QAction* action, const QStringList& defaults, bool timelineOnly = false)
+    {
+        ShortcutBinding binding{id, action->text(), action, {}, {}, timelineOnly};
+        for (const auto& key : defaults)
+            binding.defaults.append(QKeySequence::fromString(key, QKeySequence::PortableText));
+        binding.keys = binding.defaults;
+        if (persistent) {
+            const QSettings settings;
+            if (settings.contains("shortcuts/" + id)) {
+                binding.keys.clear();
+                for (const auto& text : settings.value("shortcuts/" + id).toStringList()) {
+                    const auto key = QKeySequence::fromString(text, QKeySequence::PortableText);
+                    if (key.count() == 1)
+                        binding.keys.append(key);
+                }
+            }
+        }
+        shortcutBindings.append(binding);
+    }
+
+    void configureShortcuts()
+    {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Keyboard Shortcuts");
+        dialog.resize(760, 570);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* search = new QLineEdit(&dialog);
+        search->setPlaceholderText("Search commands or keybindings");
+        layout->addWidget(search);
+        auto* table = new QTableWidget(shortcutBindings.size(), 4, &dialog);
+        table->setHorizontalHeaderLabels({"Command", "Primary", "Alternate", "Alternate 2"});
+        table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        for (int row = 0; row < shortcutBindings.size(); ++row) {
+            const auto& binding = shortcutBindings.at(row);
+            auto* name = new QTableWidgetItem(binding.label);
+            name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+            table->setItem(row, 0, name);
+            for (int column = 1; column <= 3; ++column) {
+                auto* key = new QKeySequenceEdit(binding.keys.value(column - 1), table);
+                key->setMaximumSequenceLength(1);
+                key->setClearButtonEnabled(true);
+                table->setCellWidget(row, column, key);
+            }
+        }
+        layout->addWidget(table);
+        const auto editor = [table](int row, int column) { return qobject_cast<QKeySequenceEdit*>(table->cellWidget(row, column)); };
+        connect(search, &QLineEdit::textChanged, &dialog, [this, table, editor](const QString& query) {
+            for (int row = 0; row < shortcutBindings.size(); ++row) {
+                QString match = shortcutBindings[row].label;
+                for (int column = 1; column <= 3; ++column)
+                    match += " " + editor(row, column)->keySequence().toString();
+                table->setRowHidden(row, !match.contains(query.trimmed(), Qt::CaseInsensitive));
+            }
+        });
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, &dialog);
+        layout->addWidget(buttons);
+        connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog, [this, editor] {
+            for (int row = 0; row < shortcutBindings.size(); ++row)
+                for (int column = 1; column <= 3; ++column)
+                    editor(row, column)->setKeySequence(shortcutBindings[row].defaults.value(column - 1));
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [this, editor, &dialog] {
+            QHash<QKeySequence, QString> owners;
+            QList<QList<QKeySequence>> changed;
+            for (int row = 0; row < shortcutBindings.size(); ++row) {
+                QList<QKeySequence> keys;
+                for (int column = 1; column <= 3; ++column) {
+                    const auto key = editor(row, column)->keySequence();
+                    if (key.isEmpty())
+                        continue;
+                    if (owners.contains(key)) {
+                        QMessageBox::warning(&dialog, "Shortcut conflict", QString("%1 is already assigned to %2.")
+                            .arg(key.toString(), owners.value(key)));
+                        return;
+                    }
+                    owners.insert(key, shortcutBindings[row].label);
+                    keys.append(key);
+                }
+                changed.append(keys);
+            }
+            QSettings settings;
+            for (int row = 0; row < shortcutBindings.size(); ++row) {
+                auto& binding = shortcutBindings[row];
+                binding.keys = changed[row];
+                if (persistent) {
+                    QStringList serialized;
+                    for (const auto& key : binding.keys)
+                        serialized.append(key.toString(QKeySequence::PortableText));
+                    settings.setValue("shortcuts/" + binding.id, serialized);
+                }
+            }
+            dialog.accept();
+        });
+        dialog.exec();
+    }
+
     void buildMenus()
     {
         auto* file = menuBar()->addMenu("&File");
-        file->addAction("New project", QKeySequence::New, this, [this] { if (confirmDiscard()) open({}, {}); });
-        file->addAction("Open project…", QKeySequence::Open, this, &Studio::openProject);
+        registerShortcut("project.new", file->addAction("New project", this, [this] { if (confirmDiscard()) open({}, {}); }), {"Ctrl+N"});
+        registerShortcut("project.open", file->addAction("Open project…", this, &Studio::openProject), {"Ctrl+O"});
         file->addAction("Import Cazy Studio project…", this, &Studio::openStudioProject);
         auto* templates = file->addMenu("Editing templates");
         templates->addAction("Save current setup…", this, &Studio::saveEditingTemplate);
         templates->addAction("Apply template…", this, [this] { applyEditingTemplate(false); });
         templates->addAction("Apply from Studio template library…", this, [this] { applyEditingTemplate(true); });
-        file->addAction("Save project", QKeySequence::Save, this, [this] { saveProject(); });
-        file->addAction("Save project as…", QKeySequence::SaveAs, this, [this] { saveProject(true); });
+        registerShortcut("project.save", file->addAction("Save project", this, [this] { saveProject(); }), {"Ctrl+S"});
+        registerShortcut("project.saveAs", file->addAction("Save project as…", this, [this] { saveProject(true); }), {"Ctrl+Shift+S"});
         file->addSeparator();
-        file->addAction("Import media…", QKeySequence("Ctrl+I"), this, &Studio::importMedia);
-        file->addAction("Export MP4…", QKeySequence("Ctrl+E"), this, &Studio::exportProject);
+        registerShortcut("project.import", file->addAction("Import media…", this, &Studio::importMedia), {"Ctrl+I"});
+        registerShortcut("project.export", file->addAction("Export MP4…", this, &Studio::exportProject), {"Ctrl+E"});
         auto* edit = menuBar()->addMenu("&Edit");
         auto* undo = history.createUndoAction(this, "Undo");
-        undo->setShortcuts(QKeySequence::Undo);
         edit->addAction(undo);
         auto* redo = history.createRedoAction(this, "Redo");
-        redo->setShortcuts(QKeySequence::Redo);
         edit->addAction(redo);
-        edit->addAction("Split selected clip", QKeySequence("Ctrl+K"), this, &Studio::splitSelection);
-        edit->addAction("Duplicate selected clip", QKeySequence("Ctrl+D"), this, &Studio::duplicateSelection);
+        registerShortcut("edit.undo", undo, {"Ctrl+Z"});
+        registerShortcut("edit.redo", redo, {"Ctrl+Y", "Ctrl+Shift+Z"});
+        registerShortcut("edit.split", edit->addAction("Split selected clips", this, &Studio::splitSelection), {"S", "Shift+S", "Ctrl+K"});
+        registerShortcut("edit.duplicate", edit->addAction("Duplicate selected clips", this, &Studio::duplicateSelection), {"Ctrl+D"});
+        registerShortcut("edit.delete", edit->addAction("Remove selected clips", this, &Studio::deleteSelection), {"Delete"});
+        registerShortcut("edit.copy", edit->addAction("Copy selected clips", this, &Studio::copySelection), {"Ctrl+C"});
+        registerShortcut("edit.paste", edit->addAction("Paste clips at playhead", this, &Studio::pasteSelection), {"Ctrl+V"});
+        registerShortcut("edit.selectAll", edit->addAction("Select all timeline clips", this, &Studio::selectAllClips), {"Ctrl+A"}, true);
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         edit->addAction("Relink gameplay audio", this, &Studio::relinkSelectedAudio);
         edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
-        copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
+        registerShortcut("workspace.directorOpen", copilot->addAction("Edit with local AI…", this, &Studio::planCreativeEdits), {"Ctrl+Shift+K"});
         copilot->addAction("Set range start at playhead", this, [this] {
             copilotContext.rangeStartMs = playhead;
             if (copilotContext.rangeEndMs <= playhead)
@@ -1106,7 +1318,31 @@ private:
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
-        player->addAction("Play / pause", QKeySequence(Qt::Key_Space), this, &Studio::togglePlayback);
+        registerShortcut("playback.toggle", player->addAction("Play / pause", this, &Studio::togglePlayback), {"Space"});
+        registerShortcut("playback.first", player->addAction("Go to timeline start", this, [this] { seek(0); }), {"Home"}, true);
+        registerShortcut("playback.last", player->addAction("Go to timeline end", this, [this] { seek(project.durationMs()); }), {"End"}, true);
+        const auto navigation = [this, player](const char* id, const char* label, const char* shortcut, int key,
+            Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            registerShortcut(id, player->addAction(label, this, [this, key, modifiers] { timeline->keyboardNavigation(key, modifiers); }),
+                {shortcut}, true);
+        };
+        navigation("timeline.fit", "Fit timeline", "F", Qt::Key_F);
+        navigation("timeline.previousFrame", "Previous frame", "Left", Qt::Key_Left);
+        navigation("timeline.nextFrame", "Next frame", "Right", Qt::Key_Right);
+        navigation("timeline.previousSecond", "Back one second", "Shift+Left", Qt::Key_Left, Qt::ShiftModifier);
+        navigation("timeline.nextSecond", "Forward one second", "Shift+Right", Qt::Key_Right, Qt::ShiftModifier);
+        navigation("timeline.previousClip", "Previous clip on track", "[", Qt::Key_BracketLeft);
+        navigation("timeline.nextClip", "Next clip on track", "]", Qt::Key_BracketRight);
+        navigation("timeline.upTrack", "Select track above", "Up", Qt::Key_Up);
+        navigation("timeline.downTrack", "Select track below", "Down", Qt::Key_Down);
+        navigation("timeline.nudgeEarlier", "Nudge clip earlier", "Alt+Left", Qt::Key_Left, Qt::AltModifier);
+        navigation("timeline.nudgeLater", "Nudge clip later", "Alt+Right", Qt::Key_Right, Qt::AltModifier);
+        navigation("timeline.nudgeEarlierSecond", "Nudge clip back one second", "Alt+Shift+Left", Qt::Key_Left, Qt::AltModifier | Qt::ShiftModifier);
+        navigation("timeline.nudgeLaterSecond", "Nudge clip ahead one second", "Alt+Shift+Right", Qt::Key_Right, Qt::AltModifier | Qt::ShiftModifier);
+        navigation("timeline.moveUpTrack", "Move clip to track above", "Alt+Up", Qt::Key_Up, Qt::AltModifier);
+        navigation("timeline.moveDownTrack", "Move clip to track below", "Alt+Down", Qt::Key_Down, Qt::AltModifier);
+        registerShortcut("timeline.zoomIn", player->addAction("Zoom in on timeline", this, [this] { timeline->zoomAtPlayhead(1); }), {"=", "Ctrl+="}, true);
+        registerShortcut("timeline.zoomOut", player->addAction("Zoom out on timeline", this, [this] { timeline->zoomAtPlayhead(-1); }), {"-", "Ctrl+-"}, true);
         player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
         auto* workspaces = menuBar()->addMenu("&Workspace");
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
@@ -1118,7 +1354,7 @@ private:
         });
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
-        workspaces->addAction("Quality Lab…", this, [this] {
+        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab…", this, [this] {
             if (!qualityLab) {
                 qualityLab = new QualityLab(this);
                 qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
@@ -1126,11 +1362,12 @@ private:
             qualityLab->show();
             qualityLab->raise();
             qualityLab->activateWindow();
-        });
-        workspaces->addAction("AI Director", this, &Studio::planCreativeEdits);
+        }), {"Ctrl+L"});
+        registerShortcut("workspace.director", workspaces->addAction("AI Director", this, &Studio::planCreativeEdits), {"Ctrl+B"});
         workspaces->addAction("Effects…", this, &Studio::browseEffects);
         workspaces->addAction("Resources…", this, &Studio::editStorage);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
+        settingsMenu->addAction("Keyboard Shortcuts…", this, &Studio::configureShortcuts);
         settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
         stageAction = settingsMenu->addAction("Stage an asset on primary storage…", this, &Studio::stageAsset);
         cancelStageAction = settingsMenu->addAction("Cancel pending asset transfers", this, [this] {
@@ -2275,6 +2512,25 @@ private:
         if (index < 0 || index >= project.clips.size() || !project.containsTrack(track))
             return;
         auto next = project;
+        if (multiSelection.size() > 1 && multiSelection.contains(index)) {
+            const auto delta = position - next.clips.at(index).timelineStartMs;
+            const auto trackDelta = track - next.clips.at(index).track;
+            for (const int item : selectedClipIndices()) {
+                auto& clip = next.clips[item];
+                const auto destinationTrack = clip.track + trackDelta;
+                const auto destinationTime = clip.timelineStartMs + delta;
+                if (!project.containsTrack(destinationTrack) || destinationTime < 0
+                    || destinationTime > EditProject::maxTimelineMs - clip.durationMs()
+                    || (clip.isTitle() && destinationTrack < 0)
+                    || (!clip.audioLink.isEmpty() && (destinationTrack < 0) != (clip.track < 0)))
+                    return;
+                clip.timelineStartMs = destinationTime;
+                clip.track = destinationTrack;
+            }
+            playhead = position;
+            commit("Move selected clips", std::move(next), index, multiSelection);
+            return;
+        }
         auto& clip = next.clips[index];
         if (!clip.audioLink.isEmpty() && (track < 0) != (clip.track < 0)) {
             statusBar()->showMessage("Relink audio before moving a linked clip to a different track type.", 5000);
@@ -2461,17 +2717,40 @@ private:
     void splitSelection()
     {
         auto next = project;
-        if (!splitClip(next, selected, playhead)) {
+        int focus = -1;
+        for (const auto index : selectedClipIndices())
+            if (splitClip(next, index, playhead))
+                focus = index + 1;
+        if (focus < 0) {
+            for (int i = int(next.clips.size()) - 1; i >= 0; --i) {
+                if (next.clips.at(i).track == targetTrack && splitClip(next, i, playhead)) {
+                    focus = i + 1;
+                    break;
+                }
+            }
+        }
+        if (focus < 0) {
             statusBar()->showMessage("Place the playhead inside a selected clip to split it.", 5000);
             return;
         }
-        commit("Split clip", std::move(next), selected + 1);
+        commit("Split clips", std::move(next), focus);
     }
 
     void duplicateSelection()
     {
         if (!hasSelection())
             return;
+        const auto indices = selectedClipIndices();
+        if (indices.size() > 1) {
+            QList<EditClip> group;
+            qint64 end = 0;
+            for (auto index = indices.crbegin(); index != indices.crend(); ++index) {
+                group.append(project.clips.at(*index));
+                end = qMax(end, group.last().timelineEndMs());
+            }
+            insertCopiedClips(group, end, "Duplicate clips");
+            return;
+        }
         auto next = project;
         if (!duplicateClip(next, selected)) {
             statusBar()->showMessage("The duplicate or a following clip would extend past the timeline limit.", 5000);
@@ -2485,8 +2764,70 @@ private:
         if (!hasSelection())
             return;
         auto next = project;
-        removeClip(next, selected, ripple->isChecked());
+        for (const auto index : selectedClipIndices())
+            removeClip(next, index, ripple->isChecked());
         commit(ripple->isChecked() ? "Ripple delete" : "Remove clip", std::move(next), -1);
+    }
+
+    QList<int> selectedClipIndices() const
+    {
+        auto indices = multiSelection.values();
+        indices.erase(std::remove_if(indices.begin(), indices.end(), [this](int index) {
+            return index < 0 || index >= project.clips.size();
+        }), indices.end());
+        if (indices.isEmpty() && hasSelection())
+            indices.append(selected);
+        std::sort(indices.begin(), indices.end(), std::greater<int>());
+        return indices;
+    }
+
+    void copySelection()
+    {
+        const auto indices = selectedClipIndices();
+        if (indices.isEmpty())
+            return;
+        clipClipboard.clear();
+        for (auto index = indices.crbegin(); index != indices.crend(); ++index)
+            clipClipboard.append(project.clips.at(*index));
+        statusBar()->showMessage(QString("Copied %1 timeline clips.").arg(clipClipboard.size()), 3500);
+    }
+
+    void pasteSelection()
+    {
+        insertCopiedClips(clipClipboard, playhead, "Paste clips");
+    }
+
+    void insertCopiedClips(const QList<EditClip>& copies, qint64 position, const QString& label)
+    {
+        if (copies.isEmpty())
+            return;
+        auto next = project;
+        const auto origin = std::min_element(copies.cbegin(), copies.cend(), [](const auto& a, const auto& b) {
+            return a.timelineStartMs < b.timelineStartMs;
+        })->timelineStartMs;
+        QHash<QString, QString> links;
+        for (const auto& clip : copies)
+            if (!clip.audioLink.isEmpty() && std::any_of(copies.cbegin(), copies.cend(), [&clip](const auto& other) {
+                return other.audioLink == clip.audioLink && (clip.track < 0) != (other.track < 0);
+            }) && !links.contains(clip.audioLink))
+                links.insert(clip.audioLink, QUuid::createUuid().toString(QUuid::WithoutBraces));
+        const int first = int(next.clips.size());
+        QSet<int> inserted;
+        for (auto clip : copies) {
+            clip.timelineStartMs = position + clip.timelineStartMs - origin;
+            if (clip.timelineEndMs() > EditProject::maxTimelineMs) {
+                statusBar()->showMessage("The copied clips would extend beyond the timeline.", 5000);
+                return;
+            }
+            next.videoTracks = qMax(next.videoTracks, clip.track + 1);
+            next.audioTracks = qMax(next.audioTracks, -clip.track);
+            clip.audioLink = links.value(clip.audioLink);
+            if (!clip.path.isEmpty() && !next.media.contains(clip.path))
+                next.media.append(clip.path);
+            inserted.insert(int(next.clips.size()));
+            next.clips.append(std::move(clip));
+        }
+        commit(label, std::move(next), first, inserted);
     }
 
     void detachSelectedAudio()
@@ -2678,16 +3019,67 @@ private:
     {
         if (index < 0 || index >= project.clips.size())
             return;
+        multiSelection.clear();
+        focusClip(index, true);
+    }
+
+    void focusClip(int index, bool followSelection)
+    {
         selected = index;
         const auto& clip = project.clips[index];
         targetTrack = clip.track;
         timeline->setSelectedTrack(targetTrack);
         timeline->setSelectedClip(index);
+        timeline->setSelectedClips(multiSelection);
         inspector->setClip(clip, clip.sourceDurationMs);
-        if (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
+        if (followSelection && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
             seek(clip.timelineStartMs);
         else
             updateControls();
+    }
+
+    void modifyClipSelection(int index, Qt::KeyboardModifiers modifiers)
+    {
+        if (index < 0 || index >= project.clips.size())
+            return;
+        if (modifiers == Qt::NoModifier) {
+            focusClip(index, false);
+            return;
+        }
+        if (multiSelection.isEmpty() && hasSelection())
+            multiSelection.insert(selected);
+        if (modifiers.testFlag(Qt::ShiftModifier) && hasSelection()) {
+            const auto start = qMin(project.clips.at(selected).timelineStartMs, project.clips.at(index).timelineStartMs);
+            const auto end = qMax(project.clips.at(selected).timelineStartMs, project.clips.at(index).timelineStartMs);
+            for (int i = 0; i < project.clips.size(); ++i) {
+                const auto at = project.clips.at(i).timelineStartMs;
+                if (start <= at && at <= end)
+                    multiSelection.insert(i);
+            }
+        } else if (multiSelection.contains(index)) {
+            multiSelection.remove(index);
+        } else {
+            multiSelection.insert(index);
+        }
+        if (multiSelection.isEmpty()) {
+            selected = -1;
+            timeline->setSelectedClip(-1);
+            timeline->setSelectedClips({});
+            inspector->clear();
+            updateControls();
+        } else {
+            focusClip(multiSelection.contains(index) ? index : *multiSelection.cbegin(), false);
+        }
+    }
+
+    void selectAllClips()
+    {
+        if (project.clips.isEmpty())
+            return;
+        multiSelection.clear();
+        for (int i = 0; i < project.clips.size(); ++i)
+            multiSelection.insert(i);
+        focusClip(hasSelection() ? selected : 0, false);
     }
 
     void seek(qint64 position)
@@ -3363,18 +3755,20 @@ private:
         updateControls();
     }
 
-    void commit(const QString& title, EditProject next, int newSelection)
+    void commit(const QString& title, EditProject next, int newSelection, const QSet<int>& group = {})
     {
         if (next == project)
             return;
         const int oldSelection = selected;
-        history.push(new Change(title, [this, before = project, oldSelection] {
+        history.push(new Change(title, [this, before = project, oldSelection, beforeGroup = multiSelection] {
             project = before;
             selected = oldSelection;
+            multiSelection = beforeGroup;
             refresh();
-        }, [this, after = std::move(next), newSelection] {
+        }, [this, after = std::move(next), newSelection, group] {
             project = after;
             selected = newSelection;
+            multiSelection = group;
             refresh();
         }));
     }
@@ -3399,8 +3793,10 @@ private:
             targetTrack = 0;
         timeline->setTrackCounts(project.videoTracks, project.audioTracks);
         timeline->setClips(project.clips);
+        timeline->setFrameRate(project.canvas.fps);
         timeline->setBeatMarkers(timelineBeats(project));
         timeline->setSelectedClip(hasSelection() ? selected : -1);
+        timeline->setSelectedClips(multiSelection);
         if (hasSelection()) {
             const auto& clip = project.clips[selected];
             targetTrack = clip.track;
@@ -3518,6 +3914,7 @@ private:
         project = std::move(next);
         projectPath = path;
         selected = -1;
+        multiSelection.clear();
         targetTrack = 0;
         history.clear();
         copilotContext = {};
@@ -3569,6 +3966,9 @@ private:
     bool sourceMode = false;
     bool playback = false;
     int selected = -1;
+    QSet<int> multiSelection;
+    QList<EditClip> clipClipboard;
+    QList<ShortcutBinding> shortcutBindings;
     int targetTrack = 0;
     int trackedTarget = -1;
     qint64 playhead = 0;
@@ -3645,6 +4045,10 @@ int main(int argc, char** argv)
         studio.show();
         QApplication::processEvents();
         return studio.verifyFramingEdits() ? 0 : 7;
+    }
+    if (app.arguments().contains("--shortcut-smoke-test")) {
+        Studio studio(false);
+        return studio.verifyEditorShortcuts() ? 0 : 12;
     }
     if (app.arguments().value(1) == "--director-live-test") {
         Studio studio(false);

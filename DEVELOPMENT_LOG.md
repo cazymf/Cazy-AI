@@ -366,3 +366,8 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 
 - Added direct quality controls from 360p through project-native and full-quality inspection, separate paused and playback frame-rate settings, and render-speed adaptation for Auto. The shared renderer keeps project geometry and uses its existing asynchronous preparation and NVENC path. Maximum uses full-quality effect preparation without changing export settings.
 - Windows Release compiled and all six CTest checks passed. Modified the monitor controls and sequence preview. Next, exercise both quality modes and native dimensions in the app, then verify the combined usability release.
+
+## Manual keyboard and selection checkpoint
+
+- Audited released Studio editor bindings against the pinned source. Migrated its editor defaults into the searchable Shortcut settings, with conflict checks and reset. Added both redo bindings, clip copy/paste, multi-selection, group moves and frame-accurate navigation. Text entry keeps native editing shortcuts.
+- The Windows build passed the existing test suite and the Qt UI shortcut smoke exercised split, both redo bindings, frame stepping at 60 fps, multi-clip copy/paste/delete, Director typing and the monitor quality selector. Modified the main editor, timeline and test registration. Next, verify native paused rendering and continue adaptive visual analysis.
