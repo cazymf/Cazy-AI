@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.0 — Studio Quality Update
+
+- Simplified clip speed controls with natural slow motion, optical-flow interpolation and vector shutter presets. Ctrl-drag right slows and stretches; left speeds up and compresses, including linked audio.
+- Double-click selects a clip time range for playback; multi-selection supports group ranges. Frame-step buttons repeat while held.
+- Shift+B pre-renders selected ranges at project resolution and FPS, reuses cached composite preview media, marks cached ranges in green, and invalidates the session cache after edits.
+- Project properties include Video/Canvas tabs, custom dimensions, FPS and saved/deletable templates. Normal editing does not require TikTok Auto Fill.
+- Timeline export supports Studio HQ encoding, lossless multi-window assembly, NVIDIA/CPU, Real-ESRGAN Anime/General and RIFE + Anime via the original Quality Lab worker. Neural export uses an intermediate quality-12 timeline master; optional addons are required.
+- Full timeline master can be opened in Quality Lab. Quality inspector, automatic recipe persistence, trim toggle, recipe display, preset deletion, and managed RIFE/Real-ESRGAN setup are available.
+- Export settings can be saved without rendering; file-size estimates for target-bitrate profiles, progress and approximate ETA are shown.
+- Original Studio standalone tools are bundled as separate Python/Tk windows: AutoDirector/Abyss Full Run, Creative Lab (montage, thumbnails, music sync), Highlight Finder and Music Hunter. Local Python/Tk, Pillow and tool-specific dependencies remain required; native Qt replacements are not claimed.
+- Existing projects and releases are retained. Exact timeline pixel parity, GPU performance, and optional AI/OCR/music tools require real-hardware and dependency-specific verification.
+
 ## v0.3.7
 
 - Portrait export offers Fit, Fill/Crop, and Studio-style Auto Fill with a blurred background. Content-only export skips leading empty timeline space by default when present.
