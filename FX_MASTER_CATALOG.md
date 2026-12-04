@@ -315,10 +315,10 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | --- | --- |
 | Advanced text editor | Not started |
 | Arabic and RTL verification | Not started |
-| Animated typography | Not started |
+| Animated typography | Tested (editable fade, pop and rise transitions and character reveal) |
 | Per-character animation | Tested (cluster-aware typewriter reveal using shaped glyphs) |
-| Word-by-word animation | Not started |
-| Kinetic typography | Not started |
+| Word-by-word animation | Tested (timed editable titles with per-word animation) |
+| Kinetic typography | Tested (word and shaped-character animation with editable styling) |
 | Typewriter effects | Not started |
 | Text tracking | Not started |
 | Text masking | Not started |
@@ -343,7 +343,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Speech recognition | Not started |
 | Automatic captioning | Not started |
 | Audio analysis | Not started |
-| Gameplay highlight recognition | Not started |
+| Gameplay highlight recognition | In development (tested sampled attack and impact observations with timeline timestamps) |
 | Video content understanding | In development |
 | Automatic reframing | Not started |
 | Shot selection | Not started |

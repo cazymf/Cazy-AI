@@ -353,3 +353,11 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - The Director now analyzes overlapping music when a speed-ramp request needs markers. It displays the exact proposed clip position and impact time. Applying the proposal stores the markers and adjusts the clip in one undoable edit. Ramps select a marker that keeps the clip within the timeline.
 - Windows Release and all six CTest checks passed. The in-app bass-ramp request on supplied gameplay and local music detected 23 beats and 47 bass hits, applied the editable speed curve, undid and redid the result, and exported successfully. “Bass drop” requests use the detected bass-hit markers. Musical-drop section classification remains open.
 - Modified the beat marker mapper, action schema, Director planning and review and the app verification entry point. Next, finish the release package and verify the installed edition.
+
+## Experimental.3 Copilot release
+
+- Built the private setup and a packaged test app on G: from source checkpoint `dcc2f79`. The versioned desktop shortcut opens this test app alongside the existing installations.
+- Packaged Windows Release passed all six CTest checks and the 450-shader RTX 4080 sweep. Verified the provided 2560 × 1440 gameplay in portrait preview and NVENC export at 1080 × 1920 and 60 fps. Decoded preview-range and export comparison averaged 0.315 levels of RGB difference on a 255-level scale.
+- Repeated the real-media tests for the 60 fps motion-enabled ramp, the bass-hit analysis and edit, and 22 word-synced lyric titles with typography. The packaged Quality Lab matched the verified TikTok Master baseline byte for byte, and the local RealBasicVSR path completed a 1920 × 1080, 30 fps restoration.
+- The packaged Director applied, undid and redid a reference-guided Varesa keep-only edit. A fresh temporal scan reported two sampled combat events. The tested styled lyric frame measured 43.08 dB PSNR between preview and export.
+- Changed release notes, development log, roadmap and catalog statuses. See the release notes for the setup checksum, commands to try and known limits. Next, review the user's hands-on results, then continue motion performance, independently referenced visual validation and manual timed lyric import.

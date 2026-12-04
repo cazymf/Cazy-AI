@@ -1,3 +1,27 @@
+# Cazy AI 0.3.1-experimental.3
+
+Built December 4, 2026 from development checkpoint `dcc2f79`. Open **Cazy AI Experimental 3** on the desktop to use the packaged test app on G:. The private setup is at `G:/CazyAI/Build/ExperimentalRelease3/dist/CazyAI-Experimental-Setup.exe`. It upgrades the separately registered experimental edition if run. The desktop test shortcut can be used alongside the existing registered editions.
+
+| Workflow | How to test |
+| --- | --- |
+| Velocity and beat sync | Select a video clip. Set a speed curve under **Edit → Velocity curve** or place the playhead on the desired impact and ask Director “Slow this down on the beat.” Review the proposed marker and timeline position before applying. |
+| Motion smoothing | Enable motion-compensated interpolation and the optional vector motion shutter in the velocity dialog. Director also understands “Use optical flow interpolation” and “Add cinematic motion blur.” |
+| Word-timed lyrics | Select music, or select footage over its soundtrack, then ask “Add animated lyrics to this section.” Mark a narrower range for a long track. Apply to create individual editable title clips. |
+| Typography | Select a lyric title and use **Edit → Title typography** or ask “Give the lyrics a cinematic style,” “Change the font to Segoe UI and animate each word,” or “Animate each character.” |
+| Video understanding | Attach a clear reference image for character matching and ask “Keep only sections showing the pink-haired character Varesa.” Ask “Find visible combat hits in this footage” to review sampled event timestamps. |
+
+The packaged build passed all six automated checks. All 450 transition shaders compiled and rendered on the RTX 4080. Real 2560 × 1440 gameplay played in the source viewer and portrait preview, and exported as 1080 × 1920 at 60 fps through NVENC. A second real-media test verified a beat ramp with motion-compensated interpolation and vector blur in 60 fps preview and export. The lyric workflow placed, styled and exported 22 editable word clips from local music with apply, undo, redo and project reopen.
+
+The packaged Quality Lab TikTok Master render matched the verified baseline byte for byte. The existing local RealBasicVSR model also completed a 1920 × 1080, 30 fps gameplay restoration through the packaged app.
+
+The packaged Director also passed the reference-guided Varesa keep-only workflow through apply, undo and redo. A fresh action scan flagged two likely combat events. The sampled styled lyric frame measured 43.08 dB PSNR between decoded preview and export.
+
+Motion interpolation and dense vector blur run on the CPU and can delay preview preparation. Gameplay events and character intervals are estimates from sampled frames. “Bass drop” requests use nearby detected bass hits. Transcription accuracy varies with sung vocals. Word timings can be corrected by moving or trimming title clips. Timed lyric-file import remains open.
+
+The setup uses the existing G: workspace and F: archive. Rubber Band, Whisper, Demucs and the Quality Lab tools and weights remain in their managed folders. Setup SHA-256 `8aa8e7a728bf8a4f429095dee711abfb0127446d887ee60e6119aae30d6fe991`.
+
+---
+
 # Cazy AI 0.3.1-experimental.2
 
 Built December 4, 2026 from development checkpoint 17fcd5d with the private release revision set to 2. The offline setup upgrades the separate edition at G:/CazyAI/Experimental. Use **Cazy AI Experimental** on the desktop. G: is active storage and F: holds the archive. The registered stable v0.3.1 binary matched its pre-install hash.
