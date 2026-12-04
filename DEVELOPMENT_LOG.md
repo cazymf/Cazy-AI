@@ -282,3 +282,9 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Windows Release and all six CTest checks passed. The full OpenGL sweep compiled and rendered all 450 catalog shaders on the RTX 4080. The Studio FX sweep rendered all 22 effects and 12 profiles, verified the sampled preview/export frame, and rendered the Cinematic Soft Glow stack together with a native CrossWarp transition.
 - The isolated G-drive development shortcut points at the verified build. The source Studio checkout is clean. GitHub main and the registered Cazy AI editions stay on their existing checkpoints.
 - Next, migrate the exact Studio editor render recipes and verify them against the pinned original source. The parity inventory identifies additional older Studio workflows, track controls, mixed-language verification and EGVSR. The experimental installer and Copilot/multimodal resumption remain gated on verified parity.
+
+## Experimental.2 preliminary testing checkpoint
+
+- Installed the private, registered v0.3.1-experimental.2 edition on the active drive. Its desktop shortcut and dual-drive configuration were verified. The stable binary hash stayed the same.
+- All six automated Release checks passed. Installed smoke tests and real Quality Lab renders passed, including a byte-identical TikTok Master baseline and a local RealBasicVSR export. See [EXPERIMENTAL_RELEASE.md](EXPERIMENTAL_RELEASE.md) for the setup checksum and model details.
+- Unfinished Studio parity remains documented independently. Continue immediately with local footage analysis in Director, natural-language editing and real music tests.

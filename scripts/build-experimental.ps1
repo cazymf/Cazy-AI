@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$QtRoot,
     [Parameter(Mandatory)][string]$FFmpegArchive,
     [Parameter(Mandatory)][string]$InnoCompiler,
-    [string]$LicenseSource
+    [string]$LicenseSource,
+    [ValidateRange(1, 2147483647)][int]$Revision = 2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,9 +15,9 @@ $stage = (New-Item -ItemType Directory -Path (Join-Path $root 'stage') -Force).F
 $packaging = (New-Item -ItemType Directory -Path (Join-Path $root 'installer') -Force).FullName
 $version = Select-String -LiteralPath (Join-Path $repo 'CMakeLists.txt') -Pattern '^project\(CazyAI VERSION (\d+\.\d+\.\d+)'
 if (!$version) { throw 'Could not determine the Cazy AI base version.' }
-$versionName = $version.Matches[0].Groups[1].Value + '-experimental.1'
+$versionName = $version.Matches[0].Groups[1].Value + "-experimental.$Revision"
 
-cmake -S $repo -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCAZY_EXPERIMENTAL=ON "-DCMAKE_PREFIX_PATH=$QtRoot"
+cmake -S $repo -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCAZY_EXPERIMENTAL=ON "-DCAZY_EXPERIMENTAL_REVISION=$Revision" "-DCMAKE_PREFIX_PATH=$QtRoot"
 if ($LASTEXITCODE) { throw 'Experimental configuration failed.' }
 cmake --build $build
 if ($LASTEXITCODE) { throw 'Experimental compilation failed.' }

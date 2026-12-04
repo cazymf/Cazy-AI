@@ -1,3 +1,16 @@
+# Cazy AI 0.3.1-experimental.2
+
+Built December 4, 2026 from development checkpoint 17fcd5d with the private release revision set to 2. The offline setup upgrades the separate edition at G:/CazyAI/Experimental. Use **Cazy AI Experimental** on the desktop. G: is active storage and F: holds the archive. The registered stable v0.3.1 binary matched its pre-install hash.
+
+- Includes the Studio Visual FX library, Vector Motion, templates, direct framing, waveforms, gameplay audio relinking, and Quality Lab workflow improvements from the migration.
+- Uses the verified local RIFE, Real-ESRGAN and RealBasicVSR packages in the managed drives. Models and optional runtimes are shared local dependencies and remain outside the setup archive and Git.
+- The packaged build passed six CTest checks. Installed startup, Director and framing smoke checks passed. Installed Quality Lab rendered 1080 × 1920 at 60 fps with NVENC and matched the earlier TikTok Master file byte for byte. Managed RealBasicVSR rendered a gameplay excerpt at 1920 × 1080, 30 fps with AAC.
+- [Studio parity inventory](CAZY_STUDIO_PARITY.md) records remaining editor workflows and optional models. The experimental milestone supports preliminary personal testing while Director development continues separately.
+
+Setup SHA-256 B919411ADB303FFBA447D41F6834BB5AADB14C51B052927DA1A029D22FC48642.
+
+---
+
 # Cazy AI 0.3.1-experimental.1
 
 This is the private Windows x64 testing build cut from the verified development checkpoint. Use the **Cazy AI Experimental** desktop shortcut. Windows registers this edition independently under `G:\CazyAI\Experimental`; its settings and update path are separate from the stable v0.3.1 installation at `F:\CazyAI\App`.
