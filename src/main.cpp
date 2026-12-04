@@ -517,10 +517,18 @@ public:
             qWarning() << "Migration cache not reused" << monitor->transport()->source() << path;
             return false;
         }
+        // Playback of a cached range must work even when a selected range ends
+        // before the end of the cached file.
+        copilotContext.rangeEndMs = 1300;
+        if (!useManualPreview(true, previewPlaybackEnd()) || proxyDuration != 800) {
+            qWarning() << "Pre-render cache rejected by shorter playback range";
+            return false;
+        }
         auto next = project;
         next.clips[0].title = "Edited";
+        next.clips[0].endMs = 2000;
         commit("Edit title", std::move(next), 0);
-        return manualPreviews.isEmpty() && !manualPendingValid;
+        return manualPreviews.isEmpty() && !manualPendingValid && previewPlaybackEnd() == 2500;
     }
 
     bool verifyTimelineGestures()
@@ -3435,12 +3443,12 @@ private:
     {
         if (sourceMode) return false;
         for (auto it = manualPreviews.crbegin(); it != manualPreviews.crend(); ++it) {
-            if (playhead < it->start || playhead >= it->end || (playing && it->end > limit) || !QFile::exists(it->path))
+            if (playhead < it->start || playhead >= qMin(it->end, limit) || !QFile::exists(it->path))
                 continue;
             if (live) live->release();
             preview.cancel();
             proxyStart = it->start;
-            proxyDuration = it->end - it->start;
+            proxyDuration = qMin(it->end, limit) - it->start;
             timelineTransport = true;
             monitor->load(it->path, playhead - proxyStart, 1, 1, ClipLook::Normal, playing);
             previewTitle->setText("Pre-rendered timeline preview");
@@ -3490,7 +3498,13 @@ private:
             }
             if (!success || !valid) {
                 QFile::remove(manualPending.path);
-                if (valid) statusBar()->showMessage(detail, 8000);
+                if (valid) {
+                    statusBar()->showMessage(detail, 8000);
+                    if (playback && !sourceMode && playhead >= manualPending.start && playhead < manualPending.end) {
+                        stopPlayback();
+                        updateControls();
+                    }
+                }
                 return;
             }
             manualPreviews.append(manualPending);
@@ -3501,8 +3515,8 @@ private:
             }
             updateManualPreviewMarkers();
             statusBar()->showMessage("Pre-render ready · green range on timeline", 8000);
-            if (!sourceMode && !playback && playhead >= manualPending.start && playhead < manualPending.end)
-                requestPreview(false);
+            if (!sourceMode && playhead >= manualPending.start && playhead < manualPending.end)
+                requestPreview(playback);
         });
         scrub.setSingleShot(true);
         scrub.setInterval(170);
@@ -3562,8 +3576,27 @@ private:
         connect(player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
             if (!sourceMode && playback && timelineTransport && !monitor->showingLive()
                 && !monitor->isLoading() && monitor->transport()->isPlaying()) {
-                playhead = qMin(project.durationMs(), proxyStart + qMin(position, proxyDuration));
+                const auto limit = previewPlaybackEnd();
+                playhead = qMin(limit, proxyStart + qMin(position, proxyDuration));
                 timeline->setPlayhead(playhead);
+                // A cached movie may extend beyond the selected playback range.
+                // Stop (or wrap) at the actual selected end rather than EOF.
+                if (playhead >= limit) {
+                    timelineTransport = false;
+                    QTimer::singleShot(0, this, [this] {
+                        if (sourceMode || !playback || timelineTransport || playhead < previewPlaybackEnd()) return;
+                        monitor->pause();
+                        if (loopingRange()) {
+                            playhead = copilotContext.rangeStartMs;
+                            timeline->setPlayhead(playhead);
+                            requestPreview(true);
+                        } else {
+                            stopPlayback();
+                            previewTitle->setText("Timeline preview paused");
+                        }
+                        updateControls();
+                    });
+                }
             }
             updateTime();
         });
@@ -5018,6 +5051,16 @@ private:
         if (!sourceMode && playhead < end) {
             if (useManualPreview(playing, end))
                 return;
+            // Do not launch a competing effects render while the same range
+            // is being pre-rendered. The completion handler honors Play.
+            if (manualPendingValid && manualRenderer.isRunning()
+                && playhead >= manualPending.start && playhead < manualPending.end) {
+                preview.cancel();
+                if (live) live->release();
+                monitor->pause();
+                previewTitle->setText(playing ? "Pre-rendering — playback will start when ready…" : "Pre-rendering selected range…");
+                return;
+            }
             if (playing)
                 for (const auto& cache : manualPreviews)
                     if (cache.start > playhead && QFile::exists(cache.path))
@@ -6102,6 +6145,19 @@ private:
             inspector->clear();
         }
         timeline->setSelectedTrack(targetTrack);
+        // Clip retiming/trimming can change the bounds of a double-clicked range.
+        // Keep the selected playback range in sync with the current project.
+        if (playSelectedRange) {
+            qint64 start = project.durationMs(), end = 0;
+            for (int index : selectedClipIndices()) {
+                const auto& clip = project.clips.at(index);
+                start = qMin(start, clip.timelineStartMs);
+                end = qMax(end, clip.timelineEndMs());
+            }
+            copilotContext.rangeStartMs = end > start ? start : -1;
+            copilotContext.rangeEndMs = end > start ? end : -1;
+            showCopilotRange();
+        }
         seek(reset ? 0 : playhead);
         updateTitle();
     }

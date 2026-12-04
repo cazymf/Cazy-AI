@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -144,7 +145,13 @@ void SequencePreview::drive()
     qint64 requestedLength = !waiting->play ? (waiting->previewSettings.singleFrame
         ? qMax(1, 1000 / qMax(1, waiting->canvas.fps)) : scrubPlaybackMs)
         : following ? followUpLength() : firstPlaybackMs;
-    if (waiting->play && waiting->previewSettings.continuous)
+    // Temporal processing can be much slower than real time. Start with
+    // a short playable segment instead of rendering an entire long sequence
+    // before the first frame. Full-quality Shift+B remains available.
+    const bool expensiveMotion = std::any_of(waiting->clips.cbegin(), waiting->clips.cend(), [](const EditClip& clip) {
+        return clip.motionInterpolation || clip.velocityShutter > 0 || !clip.velocity.isEmpty();
+    }) || !waiting->studioMotion.isEmpty();
+    if (waiting->play && waiting->previewSettings.continuous && !expensiveMotion)
         requestedLength = waiting->duration - waiting->position;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
                       waiting->play, waiting->revision};
