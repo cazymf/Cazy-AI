@@ -506,7 +506,17 @@ public:
         dispatch(QEvent::MouseButtonPress, {160, 10}, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
         dispatch(QEvent::MouseMove, {300, 10}, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
         dispatch(QEvent::MouseButtonRelease, {300, 10}, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
-        return copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs
+        bool rangeChoices = false;
+        QTimer::singleShot(0, this, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* region = dialog->findChild<QComboBox*>("exportRange");
+            rangeChoices = region && region->count() == 3 && region->currentIndex() == 0
+                && region->findData("marked") > 0 && region->findData("selection") > 0;
+            dialog->reject();
+        });
+        exportProject();
+        return rangeChoices && copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs
             && playhead == clickedTime && project == fixture;
     }
 
@@ -4803,9 +4813,20 @@ private:
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
-        QComboBox* region = nullptr;
+        auto* region = options("Range", {"Entire timeline"}, 0);
+        region->setObjectName("exportRange");
         if (end > start)
-            region = options("Range", {"Entire timeline", "Marked range · " + timeText(start) + " to " + timeText(end)}, 0);
+            region->addItem("Marked range - " + timeText(start) + " to " + timeText(end), "marked");
+        qint64 selectionStart = project.durationMs(), selectionEnd = 0;
+        auto selection = multiSelection;
+        if (hasSelection()) selection.insert(selected);
+        for (int index : selection) {
+            const auto& clip = project.clips.at(index);
+            selectionStart = qMin(selectionStart, clip.timelineStartMs);
+            selectionEnd = qMax(selectionEnd, clip.timelineEndMs());
+        }
+        if (selectionEnd > selectionStart)
+            region->addItem("Selected clip time range - " + timeText(selectionStart) + " to " + timeText(selectionEnd), "selection");
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -4828,7 +4849,10 @@ private:
         settings.fps = rate->currentText().toInt();
         settings.quality = quality->currentIndex() < 3 ? qualities[quality->currentIndex()] : studioCrf;
         settings.preferHardware = encoder->currentIndex() == 0;
-        if (region && region->currentIndex() == 1) {
+        if (region->currentData() == "selection") {
+            settings.rangeStartMs = selectionStart;
+            settings.rangeDurationMs = selectionEnd - selectionStart;
+        } else if (region->currentData() == "marked") {
             settings.rangeStartMs = start;
             settings.rangeDurationMs = end - start;
         }
