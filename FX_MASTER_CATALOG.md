@@ -335,8 +335,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 | Capability | Status |
 | --- | --- |
-| Scene detection | Not started |
-| Object recognition | Not started |
+| Scene detection | In development |
+| Object recognition | In development |
 | Subject segmentation | Not started |
 | Depth estimation | Not started |
 | Face and subject tracking | Not started |
@@ -344,7 +344,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Automatic captioning | Not started |
 | Audio analysis | Not started |
 | Gameplay highlight recognition | Not started |
-| Video content understanding | Not started |
+| Video content understanding | In development |
 | Automatic reframing | Not started |
 | Shot selection | Not started |
 | Automatic beat synchronization | In development |

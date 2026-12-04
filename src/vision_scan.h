@@ -7,11 +7,17 @@
 #include <QProcess>
 #include <QQueue>
 
+enum class VisualIntent { None, Inspect, KeepMatches };
+VisualIntent visualIntent(const QString& instruction);
+QJsonArray confirmedVisualKeepRanges(const EditClip& clip, const QJsonArray& observations);
+
 class VisionScan final : public QObject {
     Q_OBJECT
 public:
     explicit VisionScan(QObject* parent = nullptr);
-    void start(const EditClip& clip, const QString& prompt, const QStringList& references);
+    ~VisionScan() override;
+    void start(const EditClip& clip, const QString& prompt, const QStringList& references,
+        const QString& preferredModel = {}, int preferredPort = 0, bool describesScene = false);
 
 signals:
     void activity(const QString& message);
@@ -33,6 +39,8 @@ private:
     QString model;
     QString digest;
     QString cache;
+    QString requestedModel;
+    bool sceneDescription = false;
     QJsonArray referenceImages;
     QQueue<qint64> queue;
     QMap<qint64, Sample> observations;

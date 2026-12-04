@@ -17,6 +17,7 @@
 #include "studio_template.h"
 #include "timeline_view.h"
 #include "updater.h"
+#include "vision_scan.h"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -283,6 +284,20 @@ public:
 
     bool verifyCopilotEdits()
     {
+        EditClip scanned;
+        scanned.startMs = 100;
+        scanned.endMs = 1100;
+        scanned.timelineStartMs = 2000;
+        scanned.speed = 2;
+        const QJsonArray labels{
+            QJsonObject{{"state", "present"}, {"startMs", 100}, {"endMs", 400}},
+            QJsonObject{{"state", "uncertain"}, {"startMs", 400}, {"endMs", 600}},
+            QJsonObject{{"state", "absent"}, {"startMs", 600}, {"endMs", 1100}}};
+        if (visualIntent("Remove every section except those containing the pink-haired character Varesa.") != VisualIntent::KeepMatches
+            || visualIntent("Describe the scene") != VisualIntent::Inspect || visualIntent("Cut this section") != VisualIntent::None
+            || confirmedVisualKeepRanges(scanned, labels) != QJsonArray{QJsonObject{{"startMs", 2000}, {"endMs", 2250}}}
+            || !confirmedVisualKeepRanges(scanned, {labels.at(0), labels.at(2)}).isEmpty())
+            return false;
         EditProject fixture;
         EditClip foreground;
         foreground.title = "Copilot test";
@@ -378,6 +393,53 @@ public:
         send(QEvent::MouseButtonRelease, outward, Qt::LeftButton, Qt::NoButton);
         const auto resized = project.clips.first().keyframes;
         return resized.size() == 3 && resized[1].transform.scale > 1 && resized[1].transform.x == 0;
+    }
+
+    bool verifyVision(const QString& asset, qint64 start, qint64 end, const QString& instruction, const QString& report)
+    {
+        EditProject fixture;
+        EditClip clip;
+        clip.path = asset;
+        clip.startMs = start;
+        clip.endMs = end;
+        auto unrelated = clip;
+        unrelated.title = "Keep this title";
+        unrelated.path.clear();
+        unrelated.startMs = 0;
+        unrelated.endMs = end - start;
+        unrelated.track = 1;
+        fixture.media = {asset};
+        fixture.clips = {clip, unrelated};
+        open(fixture, {});
+        selectClip(0);
+        requestDirector(instruction, {}, false);
+        if (!directorVision)
+            return false;
+        QEventLoop loop;
+        connect(directorVision, &VisionScan::evaluated, &loop, &QEventLoop::quit);
+        connect(directorVision, &VisionScan::failed, &loop, &QEventLoop::quit);
+        QTimer::singleShot(150000, &loop, &QEventLoop::quit);
+        loop.exec();
+        QJsonArray messages;
+        for (const auto& message : directorMessages)
+            messages.append(QJsonObject{{"role", message.role}, {"text", message.text}});
+        const auto actions = directorProposal;
+        bool editVerified = false;
+        if (!actions.isEmpty()) {
+            applyDirectorProposal();
+            const auto edited = project;
+            const bool changed = edited != fixture && edited.clips.last() == unrelated;
+            history.undo();
+            editVerified = changed && project == fixture;
+            history.redo();
+            editVerified = editVerified && project == edited;
+        }
+        QSaveFile output(report);
+        const auto bytes = QJsonDocument(QJsonObject{{"history", messages}, {"proposed", actions}, {"editVerified", editVerified}}).toJson();
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
+            return false;
+        return !directorVision && directorMessages.size() >= 2
+            && directorMessages.at(1).text.startsWith("Visual review") && (actions.isEmpty() || editVerified);
     }
 
 protected:
@@ -994,7 +1056,7 @@ private:
 
     void runDirectorHistory(const QString& instruction)
     {
-        if (directorPlanner)
+        if (directorPlanner || directorVision)
             return;
         addDirectorMessage("user", instruction);
         QString error;
@@ -1010,7 +1072,7 @@ private:
 
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
-        if (directorPlanner)
+        if (directorPlanner || directorVision)
             return;
         if (!directorProposal.isEmpty())
             addDirectorMessage("assistant", "Previous proposal set aside while preparing another edit.");
@@ -1049,6 +1111,11 @@ private:
             return;
         }
 
+        if (const auto intent = visualIntent(prompt); intent != VisualIntent::None) {
+            startDirectorVision(prompt, editor.attachments, intent);
+            return;
+        }
+
         auto* planner = new LocalEditPlanner(this);
         directorPlanner = planner;
         directorSnapshot = project;
@@ -1076,9 +1143,73 @@ private:
         planner->request(project, selected, regenerate ? prompt + "\nMake a fresh proposal against the current timeline." : prompt, editor);
     }
 
+    void startDirectorVision(const QString& prompt, const QStringList& files, VisualIntent intent)
+    {
+        if (!hasSelection() || project.clips.at(selected).track < 0 || project.clips.at(selected).isTitle()
+            || isStillImage(project.clips.at(selected).path)) {
+            addDirectorMessage("assistant", "Select a video clip on the timeline so I can inspect its footage.");
+            return;
+        }
+        const auto clip = project.clips.at(selected);
+        auto* scan = new VisionScan(this);
+        directorVision = scan;
+        directorSnapshot = project;
+        directorSelection = selected;
+        director->setBusy(true);
+        connect(scan, &VisionScan::activity, director, &DirectorChat::setActivity);
+        connect(scan, &VisionScan::failed, this, [this, scan](const QString& error) {
+            directorVision = nullptr;
+            scan->deleteLater();
+            director->setBusy(false);
+            director->setActivity(error);
+            addDirectorMessage("assistant", error);
+        });
+        connect(scan, &VisionScan::evaluated, this, [this, scan, intent, clip](const QJsonArray& spans, int frames,
+            qint64 strideMs, const QString& evidence) {
+            directorVision = nullptr;
+            scan->deleteLater();
+            director->setBusy(false);
+            const bool keep = intent == VisualIntent::KeepMatches;
+            QString review = QString("Visual review of %1 sampled frames, initially every %2 seconds.")
+                .arg(frames).arg(strideMs / 1000.0, 0, 'f', 2);
+            const auto timeline = [&clip](qint64 time) {
+                return timeText(clip.timelineStartMs + qRound64((time - clip.startMs) / clip.speed));
+            };
+            for (const auto& value : spans) {
+                const auto span = value.toObject();
+                const auto state = span.value("state").toString();
+                review += QString("\n%1–%2  %3").arg(timeline(span.value("startMs").toInteger()),
+                    timeline(span.value("endMs").toInteger()), keep ? state : state == "uncertain" ? "uncertain" : "readable");
+            }
+            if (!evidence.isEmpty())
+                review += "\n\n" + evidence;
+            const auto retained = keep ? confirmedVisualKeepRanges(clip, spans) : QJsonArray{};
+            if (project != directorSnapshot) {
+                review += "\nThe timeline changed during analysis. Regenerate to use these findings for edits.";
+            } else if (!retained.isEmpty()) {
+                QJsonArray actions{QJsonObject{{"tool", "clip.keepRanges"}, {"clipIndex", directorSelection},
+                    {"parameters", QJsonObject{{"ranges", retained}}}}};
+                QString error;
+                if (validateCopilotPlan(project, directorSelection, actions, error)) {
+                    directorProposal = actions;
+                    director->setProposal(actions);
+                    review += "\nApply will remove the sampled absent sections and compact this clip. Uncertain sections are retained.";
+                } else {
+                    review += "\n" + error;
+                }
+            } else if (keep) {
+                review += "\nThe scan did not identify both matching and clearly absent sections. The timeline is unchanged.";
+            }
+            director->setActivity(directorProposal.isEmpty() ? "Visual review ready." : "Review the proposed visual cuts.");
+            addDirectorMessage("assistant", review);
+        });
+        const auto describe = intent == VisualIntent::Inspect && prompt.contains("describe", Qt::CaseInsensitive);
+        scan->start(clip, prompt, files, director->selectedModel(), director->selectedPort(), describe);
+    }
+
     void applyDirectorProposal()
     {
-        if (directorProposal.isEmpty() || directorPlanner)
+        if (directorProposal.isEmpty() || directorPlanner || directorVision)
             return;
         if (project != directorSnapshot) {
             director->setActivity("The timeline changed after planning. Regenerate this proposal.");
@@ -2628,6 +2759,8 @@ private:
             musicJob->cancel();
         delete directorPlanner;
         directorPlanner = nullptr;
+        delete directorVision;
+        directorVision = nullptr;
         directorLastInstruction.clear();
         directorLastAttachments.clear();
         clearDirectorProposal();
@@ -2667,6 +2800,7 @@ private:
     DirectorChat* director = nullptr;
     QDockWidget* directorDock = nullptr;
     LocalEditPlanner* directorPlanner = nullptr;
+    VisionScan* directorVision = nullptr;
     QList<DirectorMessage> directorMessages;
     QList<DirectorMessage> savedDirectorMessages;
     QJsonArray directorProposal;
@@ -2766,6 +2900,11 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--director-live-test") {
         Studio studio(false);
         return !app.arguments().value(2).isEmpty() && studio.verifyDirectorChat(app.arguments().at(2)) ? 0 : 5;
+    }
+    if (app.arguments().value(1) == "--director-vision-test" && app.arguments().size() == 7) {
+        Studio studio(false);
+        return studio.verifyVision(app.arguments().at(2), app.arguments().at(3).toLongLong(),
+            app.arguments().at(4).toLongLong(), app.arguments().at(5), app.arguments().at(6)) ? 0 : 8;
     }
     Studio studio(!smoke);
     studio.show();

@@ -288,3 +288,10 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Installed the private, registered v0.3.1-experimental.2 edition on the active drive. Its desktop shortcut and dual-drive configuration were verified. The stable binary hash stayed the same.
 - All six automated Release checks passed. Installed smoke tests and real Quality Lab renders passed, including a byte-identical TikTok Master baseline and a local RealBasicVSR export. See [EXPERIMENTAL_RELEASE.md](EXPERIMENTAL_RELEASE.md) for the setup checksum and model details.
 - Unfinished Studio parity remains documented independently. Continue immediately with local footage analysis in Director, natural-language editing and real music tests.
+
+## Director visual review checkpoint
+
+- Director routes selected-footage commands to the existing local Qwen2.5-VL provider. FFmpeg supplies real frames, up to two attached images supply visual references, and cached source timestamps are refined at classification boundaries. The transcript identifies matching, absent and uncertain ranges.
+- Keep-only requests produce a validated editable proposal with explicit review. Uncertain ranges survive. A stale project prevents applying a proposal. Source files and unrelated timeline layers stay independent of the edit.
+- Windows Release and all six CTest checks passed. On the supplied gameplay, Qwen distinguished the white Spiral Abyss loading screen from the dark arena, proposed two retained ranges from 14 frames, and the real editor applied, undid and redid the edit. Character identity accuracy and continuous tracking still need validation.
+- Next, make a beat-cut command automatically analyze the overlapping music and test it on the local music library and supplied gameplay. Then continue scene boundary and reference-guided character verification, continuous velocity and word timing.

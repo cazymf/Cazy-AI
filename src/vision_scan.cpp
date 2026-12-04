@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTimer>
 #include <iterator>
@@ -30,6 +31,64 @@ QByteArray jpegBytes(const QImage& image)
         image.save(&buffer, "JPEG", 86);
     return bytes;
 }
+
+QString visibleCondition(const QString& prompt)
+{
+    static const QRegularExpression editPrefix(
+        R"(^.*?\b(?:showing|containing|featuring)\s+(.+)$)", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression contrast(
+        R"(\s+(?:rather than|instead of|as opposed to)\s+.+$)", QRegularExpression::CaseInsensitiveOption);
+    const auto match = editPrefix.match(prompt.simplified());
+    return match.hasMatch() ? match.captured(1).remove(contrast).trimmed() : prompt;
+}
+}
+
+VisualIntent visualIntent(const QString& instruction)
+{
+    const auto command = instruction.simplified().toLower();
+    static const QRegularExpression visual(
+        R"(\b(varesa|character|scene|footage|video|frames?|visual|visible|appears?|on screen|on-screen|pink hair|pink-haired|plunges?|costume|outfit|environment|reference image)\b)");
+    static const QRegularExpression keep(
+        R"(\b(?:(?:keep|retain|leave)\s+only|(?:remove|delete|discard|cut|drop)\b.{0,100}\b(?:except|without|where.{0,45}(?:isn't|doesn't|is not|does not)))\b)");
+    static const QRegularExpression inspect(R"(\b(analy[sz]e|inspect|watch|describe|identify|recognize|find|where|when|show|look)\b)");
+    if (!visual.match(command).hasMatch())
+        return VisualIntent::None;
+    if (keep.match(command).hasMatch())
+        return VisualIntent::KeepMatches;
+    return inspect.match(command).hasMatch() ? VisualIntent::Inspect : VisualIntent::None;
+}
+
+QJsonArray confirmedVisualKeepRanges(const EditClip& clip, const QJsonArray& observations)
+{
+    QJsonArray retained;
+    bool present = false;
+    bool absent = false;
+    qint64 cursor = clip.startMs;
+    for (const auto& value : observations) {
+        const auto span = value.toObject();
+        const auto start = span.value("startMs").toInteger(-1);
+        const auto end = span.value("endMs").toInteger(-1);
+        const auto state = span.value("state").toString();
+        if (start != cursor || end <= start || end > clip.endMs
+            || (state != "present" && state != "absent" && state != "uncertain"))
+            return {};
+        cursor = end;
+        present |= state == "present";
+        if (state == "absent" && end - start >= 150) {
+            absent = true;
+            continue;
+        }
+        const auto in = clip.timelineStartMs + qRound64((start - clip.startMs) / clip.speed);
+        const auto out = clip.timelineStartMs + qRound64((end - clip.startMs) / clip.speed);
+        if (!retained.isEmpty() && retained.last().toObject().value("endMs").toInteger() == in) {
+            auto previous = retained.last().toObject();
+            previous.insert("endMs", out);
+            retained.replace(retained.size() - 1, previous);
+        } else {
+            retained.append(QJsonObject{{"startMs", in}, {"endMs", out}});
+        }
+    }
+    return present && absent && cursor == clip.endMs ? retained : QJsonArray{};
 }
 
 VisionScan::VisionScan(QObject* parent) : QObject(parent)
@@ -55,10 +114,23 @@ VisionScan::VisionScan(QObject* parent) : QObject(parent)
     });
 }
 
-void VisionScan::start(const EditClip& clip, const QString& prompt, const QStringList& references)
+VisionScan::~VisionScan()
+{
+    extractor.disconnect(this);
+    if (extractor.state() != QProcess::NotRunning) {
+        extractor.kill();
+        extractor.waitForFinished(500);
+    }
+}
+
+void VisionScan::start(const EditClip& clip, const QString& prompt, const QStringList& references,
+    const QString& preferredModel, int preferredPort, bool describesScene)
 {
     source = clip;
-    instruction = prompt;
+    instruction = visualIntent(prompt) == VisualIntent::KeepMatches ? visibleCondition(prompt) : prompt;
+    sceneDescription = describesScene;
+    if (preferredModel == "qwen2.5vl:7b" || preferredModel == "qwen2.5vl:3b")
+        requestedModel = preferredModel;
     media = resolveCazyAsset(clip.path, cazyStorageConfig());
     if (VideoExport::ffmpegExecutable().isEmpty() || !QFileInfo(media).isFile() || source.endMs - source.startMs < 300) {
         emit failed("Select a readable video clip with at least 300 ms of source material.");
@@ -86,7 +158,10 @@ void VisionScan::start(const EditClip& clip, const QString& prompt, const QStrin
         queue.enqueue(time);
     if (queue.isEmpty() || queue.last() != source.endMs - 100)
         queue.enqueue(source.endMs - 100);
-    discover(cazyOllamaPorts());
+    auto ports = cazyOllamaPorts();
+    if (!requestedModel.isEmpty() && ports.removeOne(preferredPort))
+        ports.prepend(preferredPort);
+    discover(ports);
 }
 
 void VisionScan::discover(const QList<int>& ports)
@@ -96,7 +171,7 @@ void VisionScan::discover(const QList<int>& ports)
         return;
     }
     const int candidate = ports.first();
-    emit activity("Locating the local vision modelâ€¦");
+    emit activity("Locating the local vision model…");
     auto* reply = network.get(cazyOllamaRequest(candidate, "tags", 2500));
     connect(reply, &QNetworkReply::finished, this, [this, reply, ports, candidate] {
         const auto entries = QJsonDocument::fromJson(reply->readAll()).object().value("models").toArray();
@@ -110,7 +185,7 @@ void VisionScan::discover(const QList<int>& ports)
                 if ((name != "qwen2.5vl:7b" && name != "qwen2.5vl:3b")
                     || checksum.isEmpty() || !item.value("remote_host").toString().isEmpty())
                     continue;
-                if (model.isEmpty() || name.endsWith(":7b")) {
+                if (model.isEmpty() || name == requestedModel || (model != requestedModel && name.endsWith(":7b"))) {
                     model = name;
                     digest = checksum;
                 }
@@ -121,8 +196,8 @@ void VisionScan::discover(const QList<int>& ports)
         }
         port = candidate;
         const QFileInfo file(media);
-        const QJsonArray fingerprint{"vision-scan-v1", file.canonicalFilePath(), file.size(),
-            file.lastModified().toMSecsSinceEpoch(), model, digest, instruction, referenceImages};
+        const QJsonArray fingerprint{"vision-scan-v3", file.canonicalFilePath(), file.size(),
+            file.lastModified().toMSecsSinceEpoch(), model, digest, instruction, sceneDescription, referenceImages};
         const auto key = QCryptographicHash::hash(QJsonDocument(fingerprint).toJson(QJsonDocument::Compact),
             QCryptographicHash::Sha256).toHex();
         const auto directory = QDir(cazyCacheDirectory()).filePath("Vision/" + QString::fromLatin1(key));
@@ -159,10 +234,10 @@ void VisionScan::next()
         QTimer::singleShot(0, this, &VisionScan::next);
         return;
     }
-    emit activity(QString("Inspecting frame %1 at %2 seconds with %3â€¦")
+    emit activity(QString("Inspecting frame %1 at %2 seconds with %3…")
         .arg(observations.size() + 1).arg(current / 1000.0, 0, 'f', 2).arg(model));
     extractor.start(VideoExport::ffmpegExecutable(),
-        {"-nostdin", "-v", "error", "-ss", QString::number(current / 1000.0, 'f', 3), "-i", media,
+        {"-nostdin", "-v", "error", "-ss", QString::number(current / 1000.0, 'f', 3), "-protocol_whitelist", "file", "-i", media,
          "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=w=512:h=512:force_original_aspect_ratio=decrease",
          "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"});
 }
@@ -182,9 +257,11 @@ void VisionScan::classify(const QByteArray& jpeg)
     images.append(QString::fromLatin1(jpeg.toBase64()));
     const auto carrier = referenceImages.isEmpty() ? QString("The image is the current video frame.")
         : QString("The first %1 images are reference examples. Classify only the LAST image, the video frame.").arg(referenceImages.size());
-    const auto prompt = carrier + " Identify whether the requested subject, action, or visual condition is visible "
-        "in that frame. If you cannot identify it reliably, use uncertain. Describe visible evidence briefly; "
-        "do not invent character identities, motion between frames, or timestamps. User instruction: " + instruction;
+    const auto describe = sceneDescription ? QString(" Describe the visible scene and action requested by the user. Return present for a readable scene and uncertain otherwise. ")
+        : QString(" Check the criterion in the single still image. Return present if it visibly matches, absent if it clearly "
+        "does not match, and uncertain only if it is genuinely ambiguous or unreadable. A static screen or a game interface "
+        "can count as a match. Describe the evidence briefly without inventing identities or timestamps. ");
+    const auto prompt = carrier + describe + "Criterion: " + instruction;
     static const QJsonObject schema{{"type", "object"}, {"required", QJsonArray{"state", "description"}},
         {"additionalProperties", false}, {"properties", QJsonObject{
             {"state", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"present", "absent", "uncertain"}}}},
@@ -223,6 +300,7 @@ void VisionScan::finish()
 {
     QJsonArray intervals;
     QStringList examples;
+    QString firstUncertain;
     auto sourceStart = source.startMs;
     QString state;
     for (auto sample = observations.cbegin(); sample != observations.cend(); ++sample) {
@@ -238,7 +316,10 @@ void VisionScan::finish()
         }
         if (sample->state == "present" && !sample->description.isEmpty() && examples.size() < 4)
             examples.append(sample->description);
+        if (sample->state == "uncertain" && firstUncertain.isEmpty())
+            firstUncertain = sample->description;
         sourceStart = boundary;
     }
-    emit evaluated(intervals, int(observations.size()), stride, examples.join(" "));
+    emit evaluated(intervals, int(observations.size()), stride,
+        examples.isEmpty() ? firstUncertain : examples.join(" "));
 }
