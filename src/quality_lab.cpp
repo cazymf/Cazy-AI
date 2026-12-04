@@ -160,6 +160,19 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* loadPreset = new QPushButton("Load preset…", controls);
     auto* importPreset = new QPushButton("Import Studio presets…", controls);
     auto* preflight = new QPushButton("Check AI setup", controls);
+    auto* setupAddons = new QPushButton("AI addons setup / repair…", controls);
+    auto* recipeLabel = new QLabel(controls);
+    recipeLabel->setWordWrap(true);
+    recipeLabel->setTextFormat(Qt::PlainText);
+    options->addWidget(recipeLabel);
+    const auto updateRecipe = [this, recipeLabel] {
+        const auto values = settings();
+        recipeLabel->setText(QString("%1 · %2 FPS · %3 · %4\nAI sampling: %5 · Encoder: %6")
+            .arg(values.value("resolution").toString())
+            .arg(values.value("fps").toInt() ? QString::number(values.value("fps").toInt()) : QString("Source"))
+            .arg(values.value("upscale").toString(), values.value("frame_method").toString(),
+                values.value("ai_speed").toString(), values.value("encoder").toString()));
+    };
     auto* inspect = new QPushButton("Quality inspector", controls);
     auto* deletePreset = new QPushButton("Delete preset…", controls);
     openOutput = new QPushButton("Open last export", controls);
@@ -168,7 +181,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* exportVideo = new QPushButton("Render video…", controls);
     exportVideo->setProperty("primary", true);
     auto* saved = new QHBoxLayout;
-    for (auto* button : {savePreset, loadPreset, deletePreset, importPreset, preflight, inspect})
+    for (auto* button : {savePreset, loadPreset, deletePreset, importPreset, preflight, inspect, setupAddons})
         saved->addWidget(button);
     for (auto* button : {compare, sample, exportVideo, openOutput})
         actions->addWidget(button);
@@ -209,6 +222,16 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
     connect(preflight, &QPushButton::clicked, this, [this] { start("preflight"); });
+    connect(setupAddons, &QPushButton::clicked, this, [this] {
+        bool accepted = false;
+        const auto name = QInputDialog::getItem(this, "AI addons setup / repair", "Download official upstream package",
+            {"RIFE", "RealESRGAN", "Both"}, 0, false, &accepted);
+        if (!accepted) return;
+        if (QMessageBox::question(this, "AI addons setup", "Download and install/repair " + name +
+                " in the managed primary storage? RIFE is approximately 432 MB; Real-ESRGAN is 45 MB.") != QMessageBox::Yes)
+            return;
+        start("setup", name);
+    });
     connect(inspect, &QPushButton::clicked, this, [this] { start("inspect"); });
     connect(deletePreset, &QPushButton::clicked, this, [this] {
         QSettings store;
@@ -341,16 +364,18 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         QSettings store;
         store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
     });
+    const auto changed = [this, updateRecipe] { recipeAutosave.start(); updateRecipe(); };
     for (auto* field : fields) {
         if (auto* choice = qobject_cast<QComboBox*>(field))
-            connect(choice, &QComboBox::currentIndexChanged, this, [this] { recipeAutosave.start(); });
+            connect(choice, &QComboBox::currentIndexChanged, this, changed);
         else if (auto* spin = qobject_cast<QSpinBox*>(field))
-            connect(spin, &QSpinBox::valueChanged, this, [this] { recipeAutosave.start(); });
+            connect(spin, &QSpinBox::valueChanged, this, changed);
         else if (auto* spin = qobject_cast<QDoubleSpinBox*>(field))
-            connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { recipeAutosave.start(); });
+            connect(spin, &QDoubleSpinBox::valueChanged, this, changed);
         else if (auto* edit = qobject_cast<QLineEdit*>(field))
-            connect(edit, &QLineEdit::textChanged, this, [this] { recipeAutosave.start(); });
+            connect(edit, &QLineEdit::textChanged, this, changed);
     }
+    updateRecipe();
 }
 
 QualityLab::~QualityLab()
@@ -507,7 +532,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
-    if ((source.isEmpty() && mode != "preflight") || !workspace.isValid() || !VideoExport::isAvailable()) {
+    if ((source.isEmpty() && mode != "preflight" && mode != "setup") || !workspace.isValid() || !VideoExport::isAvailable()) {
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;
     }
@@ -570,7 +595,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     }
     buffer.clear();
     controls->setEnabled(false);
-    cancel->setEnabled(mode == "render");
+    cancel->setEnabled(mode == "render" || mode == "setup");
     progress->setValue(0);
     timing->hide();
     status->setText("Starting Quality Lab…");

@@ -27,6 +27,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Validate bundled Studio Python tools
+        shell: pwsh
+        run: |
+          python -m compileall -q tools/quality-lab third_party/cazy-studio-quality
+          if ($LASTEXITCODE) { throw 'Studio Python syntax verification failed' }
       - name: Configure and compile
         id: compile
         shell: pwsh

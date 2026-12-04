@@ -73,6 +73,16 @@ def main():
         return
     cancelled = threading.Event()
     threading.Thread(target=cancellation, args=(cancelled,), daemon=True).start()
+    if mode == "setup":
+        import install_ai_addons
+        selection = request.get("output")
+        tools = ("RIFE", "RealESRGAN") if selection == "Both" else (selection,)
+        for index, tool in enumerate(tools):
+            install_ai_addons.install_addon(root, tool, cancelled,
+                status=lambda text: emit("status", text=text),
+                progress=lambda pct: emit("progress", percent=(index * 100 + pct) / len(tools), text="Installing " + tool))
+        emit("preflight", text="AI addon installation completed. Use Check AI setup to verify availability.")
+        return
     source = Path(request["source"]).resolve(strict=True)
     info = engine.probe(str(source))
     if info.kind != "video" or info.width <= 0 or info.height <= 0:

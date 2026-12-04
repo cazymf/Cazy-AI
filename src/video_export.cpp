@@ -98,9 +98,9 @@ QString label(const QString& prefix, qsizetype index)
     return QStringLiteral("[%1%2]").arg(prefix).arg(index);
 }
 
-QString renderPartName(qsizetype index)
+QString renderPartName(qsizetype index, bool lossless = false)
 {
-    return QStringLiteral("part-%1.mov").arg(index);
+    return (lossless ? QStringLiteral("part-%1.nut") : QStringLiteral("part-%1.mov")).arg(index);
 }
 
 template<typename Getter>
@@ -1336,6 +1336,13 @@ void VideoExport::render()
 void VideoExport::encodeWindow(QStringList args)
 {
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
+    // Studio HQ segmented renders retain lossless video/PCM until the final encode.
+    if (windows.size() > 1 && !settings.preview && !settings.studioEncodeProfile.isEmpty()) {
+        args += {"-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+            renderPartName(renderIndex, true)};
+        launch(Step::Render, studioFxGraph.isEmpty() ? ffmpeg : studioFxFFmpeg, args);
+        return;
+    }
     args += encoderSettings(encoderIndex, settings);
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
     args += {"-pix_fmt", "yuv420p"};
@@ -1353,8 +1360,9 @@ void VideoExport::assemble()
 {
     QFile list(temporary->filePath("composition.ffconcat"));
     QByteArray bytes("ffconcat version 1.0\n");
+    const bool lossless = !settings.preview && !settings.studioEncodeProfile.isEmpty();
     for (qsizetype i = 0; i < windows.size(); ++i) {
-        bytes += "file " + renderPartName(i).toLatin1() + '\n';
+        bytes += "file " + renderPartName(i, lossless).toLatin1() + '\n';
         bytes += "duration " + QByteArray::number(windows[i].frames / double(settings.fps), 'f', 9) + '\n';
     }
     const bool saved = list.open(QIODevice::WriteOnly | QIODevice::Truncate) && list.write(bytes) == bytes.size()
@@ -1365,11 +1373,17 @@ void VideoExport::assemble()
         return;
     }
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
-    launch(Step::Assemble, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+    QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         "-progress", "pipe:1", "-abort_on", "empty_output_stream", "-protocol_whitelist", "file",
-        "-f", "concat", "-i", "composition.ffconcat", "-map", "0:v:0", "-map", "0:a:0",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-        "-video_track_timescale", timescale, "-movie_timescale", timescale, "output.mp4"});
+        "-f", "concat", "-i", "composition.ffconcat", "-map", "0:v:0", "-map", "0:a:0"};
+    if (lossless) {
+        args += {"-vf", QString("fps=%1").arg(settings.fps), "-frames:v", QString::number(totalFrames)};
+        args += encoderSettings(encoderIndex, settings);
+    } else
+        args += {"-c:v", "copy"};
+    args += {"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-video_track_timescale", timescale, "-movie_timescale", timescale, "output.mp4"};
+    launch(Step::Assemble, ffmpeg, args);
 }
 
 void VideoExport::launch(Step nextStep, const QString& program, const QStringList& arguments)
@@ -1395,11 +1409,13 @@ void VideoExport::readOutput()
         if (ok) {
             const auto frames = timestamp * (settings.fps / 1000000.0);
             if (step == Step::Assemble) {
-                emit progressChanged(95 + int(4 * std::clamp(frames / totalFrames, 0.0, 1.0)));
+                const bool lossless = !settings.preview && !settings.studioEncodeProfile.isEmpty();
+                emit progressChanged((lossless ? 70 : 95) + int((lossless ? 29 : 4) * std::clamp(frames / totalFrames, 0.0, 1.0)));
             } else if (step == Step::Render) {
                 const auto window = windows[renderIndex];
                 const auto completed = window.firstFrame + std::clamp(frames, 0.0, double(window.frames));
-                emit progressChanged(int((windows.size() == 1 ? 99 : 95) * completed / totalFrames));
+                const bool lossless = windows.size() > 1 && !settings.preview && !settings.studioEncodeProfile.isEmpty();
+                emit progressChanged(int((windows.size() == 1 ? 99 : lossless ? 70 : 95) * completed / totalFrames));
             }
         }
     }
@@ -1428,7 +1444,12 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             return;
         }
         const int lastEncoder = !settings.studioEncodeProfile.isEmpty() && !settings.preview ? 1 : 3;
-        if (step == Step::Render && encoderIndex < lastEncoder) {
+        if (step == Step::Assemble && !settings.preview && !settings.studioEncodeProfile.isEmpty() && encoderIndex < lastEncoder) {
+            ++encoderIndex;
+            assemble();
+            return;
+        }
+        if (step == Step::Render && encoderIndex < lastEncoder && !(windows.size() > 1 && !settings.preview && !settings.studioEncodeProfile.isEmpty())) {
             ++encoderIndex;
             // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
             renderIndex = 0;

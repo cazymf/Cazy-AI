@@ -75,6 +75,7 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QPushButton>
 #include <QScrollArea>
@@ -3292,7 +3293,7 @@ private:
 
     void prerenderSelection()
     {
-        if (manualRenderer.isRunning() || exporter.isRunning()) {
+        if (manualRenderer.isRunning() || exporter.isRunning() || neuralExportActive) {
             statusBar()->showMessage("Finish or cancel the active render first.", 5000);
             return;
         }
@@ -3546,7 +3547,7 @@ private:
                 QMessageBox::warning(this, "Update", message);
         });
         connect(&updater, &Updater::ready, this, [this] {
-            if (exporter.isRunning()) {
+            if (exporter.isRunning() || neuralExportActive || manualRenderer.isRunning()) {
                 statusBar()->showMessage("Finish the export before installing an update.");
                 return;
             }
