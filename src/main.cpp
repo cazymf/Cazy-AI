@@ -1,3 +1,6 @@
+#include <functional>
+#include <initializer_list>
+#include <memory>
 #include "build_config.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
@@ -215,8 +218,9 @@ public:
             QListWidget::item { padding:7px 5px; }
             QListWidget::item:selected { background:#483886; color:#fff; }
         )");
-        buildMonitor();
+        setDockNestingEnabled(true);
         buildLibrary();
+        buildMonitor();
         buildTimeline();
         inspector = new ClipInspector;
         inspector->setMinimumWidth(275);
@@ -237,20 +241,20 @@ public:
         wireJobs();
         history.setUndoLimit(100);
         connect(&history, &QUndoStack::cleanChanged, this, &Studio::updateTitle);
-        defaultWorkspaceState = saveState();
+        directorDock->raise();
+        defaultWorkspaceState = saveState(2);
         defaultWorkspaceSize = size();
         if (persistent) {
             QSettings settings;
             restoreGeometry(settings.value("window/geometry").toByteArray());
-            restoreState(settings.value("window/state").toByteArray());
+            restoreState(settings.value("window/state").toByteArray(), 2);
             previewSettings.longEdge = settings.value("preview/longEdge", previewSettings.longEdge).toInt();
             previewSettings.maxFps = settings.value("preview/maxFps", previewSettings.maxFps).toInt();
+            previewSettings.continuous = settings.value("preview/continuous", false).toBool();
             pausedQuality = settings.value("preview/pausedQuality", pausedQuality).toInt();
             pausedFps = settings.value("preview/pausedFps", pausedFps).toInt();
         }
         refreshPreviewQualityControls();
-        directorDock->show();
-        directorDock->raise();
         refresh(true);
         statusBar()->showMessage("Ready");
     }
@@ -267,7 +271,7 @@ public:
         if (persistent) {
             QSettings settings;
             settings.setValue("window/geometry", saveGeometry());
-            settings.setValue("window/state", saveState());
+            settings.setValue("window/state", saveState(2));
         }
     }
 
@@ -906,7 +910,8 @@ private:
         layout->addLayout(heading);
         layout->addWidget(monitor, 1);
         layout->addLayout(controls);
-        setCentralWidget(body);
+        auto* previewPanel = dock("VIDEO PREVIEW", Qt::TopDockWidgetArea, body);
+        splitDockWidget(findChild<QDockWidget*>("MEDIA LIBRARY"), previewPanel, Qt::Horizontal);
         connect(previewOptions, &QPushButton::clicked, this, &Studio::configurePreview);
         connect(playbackQuality, &QComboBox::currentIndexChanged, this, [this] {
             previewSettings.longEdge = playbackQuality->currentData().toInt();
@@ -964,6 +969,7 @@ private:
         layout->addWidget(append);
         auto* resources = new QTabWidget;
         resources->setTabPosition(QTabWidget::South);
+        resources->setUsesScrollButtons(true);
         resources->addTab(body, "Project Media");
         const auto addCatalog = [this, resources](const QString& title, bool transitions) {
             auto* page = new QWidget(resources);
@@ -971,7 +977,13 @@ private:
             auto* search = new QLineEdit(page);
             search->setPlaceholderText("Search " + title.toLower());
             auto* listings = new CreativeCatalogList(transitions, page);
+            auto* favoritesOnly = new QCheckBox("Favorites only", page);
+            const QString settingsKey = transitions ? "browser/favoriteTransitions" : "browser/favoriteEffects";
+            auto* favorite = new QPushButton("Add to favorites", page);
+            favorite->setEnabled(false);
+            auto favorites = std::make_shared<QStringList>(persistent ? QSettings().value(settingsKey).toStringList() : QStringList{});
             column->addWidget(search);
+            column->addWidget(favoritesOnly);
             column->addWidget(listings, 1);
             if (transitions) {
                 for (const auto& style : libraryTransitions()) {
@@ -984,9 +996,34 @@ private:
                     entry->setData(Qt::UserRole, QString::fromUtf8(effect.id));
                 }
             }
-            connect(search, &QLineEdit::textChanged, page, [listings](const QString& query) {
-                for (int i = 0; i < listings->count(); ++i)
-                    listings->item(i)->setHidden(!listings->item(i)->text().contains(query.trimmed(), Qt::CaseInsensitive));
+            column->addWidget(favorite);
+            const auto filter = [listings, search, favoritesOnly, favorites] {
+                for (int i = 0; i < listings->count(); ++i) {
+                    auto* item = listings->item(i);
+                    item->setHidden(!item->text().contains(search->text().trimmed(), Qt::CaseInsensitive)
+                        || (favoritesOnly->isChecked() && !favorites->contains(item->data(Qt::UserRole).toString())));
+                }
+            };
+            const auto updateFavoriteButton = [listings, favorite, favorites] {
+                const auto* item = listings->currentItem();
+                favorite->setEnabled(item && !item->isHidden());
+                favorite->setText(item && favorites->contains(item->data(Qt::UserRole).toString())
+                    ? "Remove from favorites" : "Add to favorites");
+            };
+            connect(search, &QLineEdit::textChanged, page, [filter, updateFavoriteButton] { filter(); updateFavoriteButton(); });
+            connect(favoritesOnly, &QCheckBox::toggled, page, [filter, updateFavoriteButton] { filter(); updateFavoriteButton(); });
+            connect(listings, &QListWidget::currentItemChanged, page, updateFavoriteButton);
+            connect(favorite, &QPushButton::clicked, page, [this, listings, favorites, settingsKey, filter, updateFavoriteButton] {
+                const auto* item = listings->currentItem();
+                if (!item || item->isHidden())
+                    return;
+                const auto id = item->data(Qt::UserRole).toString();
+                if (!favorites->removeAll(id))
+                    favorites->append(id);
+                if (persistent)
+                    QSettings().setValue(settingsKey, *favorites);
+                filter();
+                updateFavoriteButton();
             });
             connect(listings, &QListWidget::itemDoubleClicked, this, [this, transitions](QListWidgetItem* entry) {
                 applyCatalogItem(selected, entry->data(Qt::UserRole).toString(), transitions);
@@ -995,6 +1032,24 @@ private:
         };
         addCatalog("Video FX", false);
         addCatalog("Transitions", true);
+        const auto addCommands = [this, resources](const QString& title,
+                std::initializer_list<std::pair<QString, std::function<void()>>> commands) {
+            auto* page = new QWidget(resources);
+            auto* column = new QVBoxLayout(page);
+            for (const auto& [label, command] : commands) {
+                auto* button = new QPushButton(label, page);
+                connect(button, &QPushButton::clicked, this, command);
+                column->addWidget(button);
+            }
+            column->addStretch();
+            resources->addTab(page, title);
+        };
+        addCommands("Text", {{"Add title…", [this] { addTitle(); }},
+                             {"Edit selected title typography…", [this] { editTitleTypography(); }}});
+        addCommands("Audio FX", {{"Track mix and audio effects…", [this] { adjustMix(); }}});
+        addCommands("Templates", {{"Apply template…", [this] { applyEditingTemplate(false); }},
+                                  {"Save project as template…", [this] { saveEditingTemplate(); }},
+                                  {"Apply from Studio library…", [this] { applyEditingTemplate(true); }}});
         dock("MEDIA LIBRARY", Qt::LeftDockWidgetArea, resources);
         connect(add, &QPushButton::clicked, this, &Studio::importMedia);
         connect(append, &QPushButton::clicked, this, &Studio::appendClip);
@@ -1537,11 +1592,14 @@ private:
         auto* workspaces = menuBar()->addMenu("&Workspace");
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
         workspaces->addAction("Reset workspace layout", this, [this] {
-            restoreState(defaultWorkspaceState);
+            restoreState(defaultWorkspaceState, 2);
             resize(defaultWorkspaceSize);
             directorDock->show();
             directorDock->raise();
         });
+        auto* panels = workspaces->addMenu("Panels");
+        for (auto* panel : findChildren<QDockWidget*>(QString{}, Qt::FindDirectChildrenOnly))
+            panels->addAction(panel->toggleViewAction());
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
         registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab…", this, [this] {
@@ -3512,7 +3570,7 @@ private:
             if (playhead >= project.durationMs())
                 playhead = 0;
             playback = true;
-            previewTitle->setText("Buffering timeline preview…");
+            previewTitle->setText(previewSettings.continuous ? "Preparing continuous preview…" : "Buffering timeline preview…");
             requestPreview(true);
         }
         updateControls();
@@ -3707,6 +3765,7 @@ private:
             QSettings settings;
             settings.setValue("preview/longEdge", previewSettings.longEdge);
             settings.setValue("preview/maxFps", previewSettings.maxFps);
+            settings.setValue("preview/continuous", previewSettings.continuous);
             settings.setValue("preview/pausedQuality", pausedQuality);
             settings.setValue("preview/pausedFps", pausedFps);
         }
@@ -3742,13 +3801,19 @@ private:
         form->addRow("Playback frame rate", rate);
         form->addRow("Paused quality", still);
         form->addRow("Paused frame rate", stillRate);
+        auto* continuous = new QCheckBox("Render ahead for uninterrupted playback", &dialog);
+        continuous->setChecked(previewSettings.continuous);
+        continuous->setToolTip("Pre-render from the playhead to the end as one preview. This takes longer to start.");
+        form->addRow(continuous);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
             return;
-        previewSettings = {quality->currentData().toInt(), rate->currentData().toInt()};
+        previewSettings.longEdge = quality->currentData().toInt();
+        previewSettings.maxFps = rate->currentData().toInt();
+        previewSettings.continuous = continuous->isChecked();
         pausedQuality = still->currentData().toInt();
         pausedFps = stillRate->currentData().toInt();
         refreshPreviewQualityControls();

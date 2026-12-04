@@ -141,9 +141,11 @@ void SequencePreview::drive()
 
     const bool following = current && current->range.playable && current->range.revision == waiting->revision
         && current->range.end() == waiting->position;
-    const qint64 requestedLength = !waiting->play ? (waiting->previewSettings.singleFrame
+    qint64 requestedLength = !waiting->play ? (waiting->previewSettings.singleFrame
         ? qMax(1, 1000 / qMax(1, waiting->canvas.fps)) : scrubPlaybackMs)
         : following ? followUpLength() : firstPlaybackMs;
+    if (waiting->play && waiting->previewSettings.continuous)
+        requestedLength = waiting->duration - waiting->position;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
                       waiting->play, waiting->revision};
     start(*waiting, range, false);

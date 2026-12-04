@@ -16,6 +16,8 @@
 #include "video_export.h"
 
 #include <QApplication>
+#include <QAudioBuffer>
+#include <QAudioBufferOutput>
 #include <QEventLoop>
 #include <QImage>
 #include <QJsonArray>
@@ -104,6 +106,88 @@ bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::functi
     const bool played = decoded && player->position() >= 250;
     monitor.clear();
     return played;
+}
+
+int verifyContinuousPlayback(const QString& video, const QString& music)
+{
+    auto gameplay = EditClip{};
+    gameplay.path = video;
+    gameplay.endMs = gameplay.sourceDurationMs = 31'000;
+    gameplay.volume = 0;
+    auto repeat = gameplay;
+    repeat.timelineStartMs = 31'000;
+    auto sound = EditClip{};
+    sound.path = music;
+    sound.track = -1;
+    sound.endMs = sound.sourceDurationMs = 62'000;
+
+    PreviewMonitor monitor;
+    monitor.show();
+    auto* player = monitor.transport();
+    QAudioBufferOutput audio;
+    player->setAudioBufferOutput(&audio);
+    SequencePreview preview(cazyCacheDirectory());
+    QEventLoop wait;
+    QElapsedTimer clock;
+    qint64 firstFrame = -1, lastFrame = -1, maxFrameGap = 0, maxAudioGap = 0;
+    qint64 firstAudioWall = -1, lastAudioWall = -1, videoTime = -1, audioTime = -1;
+    qint64 maxReportedSkew = 0;
+    int loads = 0;
+    bool ended = false;
+    QObject::connect(&preview, &SequencePreview::ready, &wait,
+        [&](const QString& path, qint64 start, qint64 length, qint64 position, bool play) {
+            ++loads;
+            if (start != 0 || length != 62'000 || !play) {
+                wait.quit();
+                return;
+            }
+            monitor.load(path, position, 1, 0.25, ClipLook::Normal, play);
+        });
+    QObject::connect(&preview, &SequencePreview::unavailable, &wait, &QEventLoop::quit);
+    QObject::connect(player, &QMediaPlayer::mediaStatusChanged, &wait,
+        [&](QMediaPlayer::MediaStatus status) {
+            if (status == QMediaPlayer::EndOfMedia || status == QMediaPlayer::InvalidMedia) {
+                ended = status == QMediaPlayer::EndOfMedia;
+                wait.quit();
+            }
+        });
+    QObject::connect(player->videoSink(), &QVideoSink::videoFrameChanged, &wait, [&](const QVideoFrame& frame) {
+        if (!frame.isValid())
+            return;
+        const auto now = clock.elapsed();
+        if (firstFrame < 0)
+            firstFrame = now;
+        if (lastFrame >= 0)
+            maxFrameGap = qMax(maxFrameGap, now - lastFrame);
+        lastFrame = now;
+        videoTime = frame.startTime() / 1000;
+        if (audioTime >= 0 && videoTime > 1000 && videoTime < 61'000)
+            maxReportedSkew = qMax(maxReportedSkew, qAbs(videoTime - audioTime));
+    });
+    QObject::connect(&audio, &QAudioBufferOutput::audioBufferReceived, &wait, [&](const QAudioBuffer& buffer) {
+        if (!buffer.isValid())
+            return;
+        const auto now = clock.elapsed();
+        if (firstAudioWall < 0)
+            firstAudioWall = now;
+        if (lastAudioWall >= 0)
+            maxAudioGap = qMax(maxAudioGap, now - lastAudioWall);
+        lastAudioWall = now;
+        audioTime = buffer.startTime() / 1000;
+    });
+    PreviewSettings settings;
+    settings.continuous = true;
+    clock.start();
+    preview.request({gameplay, repeat, sound}, 62'000, 1, 0, true, 1, {}, {2560, 1440, 120}, {}, settings);
+    QTimer::singleShot(180'000, &wait, &QEventLoop::quit);
+    wait.exec();
+    player->setAudioBufferOutput(nullptr);
+    const auto videoSpan = lastFrame - firstFrame;
+    const auto audioSpan = lastAudioWall - firstAudioWall;
+    std::printf("Continuous preview: loads=%d startup=%lld ms video=%lld ms audio=%lld ms max frame gap=%lld ms "
+                "max audio callback gap=%lld ms max reported A/V timestamp difference=%lld ms\n",
+        loads, firstFrame, videoSpan, audioSpan, maxFrameGap, maxAudioGap, maxReportedSkew);
+    return ended && loads == 1 && videoSpan >= 60'000 && audioSpan >= 60'000 && maxFrameGap < 250 && maxAudioGap < 250 ? 0 : 79;
 }
 
 int verifyGameplay(const QString& source, const QTemporaryDir& output)
@@ -304,6 +388,9 @@ int main(int argc, char** argv)
             analysis.music.bpm, static_cast<long long>(reopened.clips.size() - 2), delta);
         return delta < 6 ? 0 : 38;
     }
+    const auto continuousMode = app.arguments().indexOf("--continuous-playback");
+    if (continuousMode >= 0)
+        return verifyContinuousPlayback(app.arguments().value(continuousMode + 1), app.arguments().value(continuousMode + 2));
     const auto gameplayMode = app.arguments().indexOf("--gameplay-release");
     if (gameplayMode >= 0)
         return verifyGameplay(app.arguments().value(gameplayMode + 1), output);

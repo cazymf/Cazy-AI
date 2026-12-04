@@ -14,6 +14,7 @@ struct PreviewSettings {
     bool adaptive = false;
     bool maximum = false;
     bool singleFrame = false;
+    bool continuous = false;
     bool operator==(const PreviewSettings&) const = default;
 };
 

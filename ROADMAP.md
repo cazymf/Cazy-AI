@@ -76,3 +76,7 @@ The supported personal installation is G:/CazyAI/App with one Cazy AI shortcut. 
 ## Playback and workspace stabilization
 
 Prioritize continuous preview playback and a 60-second real-media verification run before expanding the effect catalog. Complete the resource browser, dock layout presets, clip drops and conservative automatic editing workflows. Keep Quality Lab and the registered G:/CazyAI/App installation independent of preview experiments.
+
+## Manual editing priority
+
+AI Director development is paused. Preserve the existing Director features and Quality Lab. The current render-ahead option avoids decoder switches after preparation. Next, measure startup and video and audio delivery on real gameplay, then develop a persistent transport with bounded preroll and cancellation for obsolete scrubs. Keep the full manual workspace, effect and timeline usability work in scope while leaving the effect catalog unchanged.
