@@ -1,6 +1,10 @@
 <RCC>
   <qresource prefix="/quality-lab">
     <file>quality_worker.py</file>
+    <file>studio_tools.py</file>
+    <file>studio_tools_launcher.py</file>
+    <file>quality_ui.py</file>
+    <file>version.py</file>
     <file>install_ai_addons.py</file>
     <file>studio_fx_catalog.json</file>
     <file>studio_fx_worker.py</file>

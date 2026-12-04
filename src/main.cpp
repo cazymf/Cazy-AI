@@ -73,6 +73,7 @@
 #include <QProgressDialog>
 #include <QRegularExpression>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QEventLoop>
 #include <QKeyEvent>
 #include <QPushButton>
@@ -2246,6 +2247,11 @@ private:
         }), {"Ctrl+L"});
         registerShortcut("workspace.director", workspaces->addAction("AI Director", this, &Studio::planCreativeEdits), {"Ctrl+B"});
         workspaces->addAction("Render full timeline into Quality Lab…", this, [this] { exportTimeline(true); });
+        auto* studioTools = workspaces->addMenu("Original Studio tools");
+        studioTools->addAction("AutoDirector / Abyss full-run scanner", this, [this] { launchStudioTools("director"); });
+        studioTools->addAction("Creative Lab / Montage / Thumbnail / Music sync", this, [this] { launchStudioTools("creative"); });
+        studioTools->addAction("Highlight Finder", this, [this] { launchStudioTools("highlights"); });
+        studioTools->addAction("Music Hunter", this, [this] { launchStudioTools("music"); });
         workspaces->addAction("Effects…", this, &Studio::browseEffects);
         workspaces->addAction("Resources…", this, &Studio::editStorage);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
@@ -4003,6 +4009,44 @@ private:
             dialog.accept();
         });
         dialog.exec();
+    }
+
+    void launchStudioTools(const QString& mode)
+    {
+        auto python = QStandardPaths::findExecutable("pythonw");
+        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
+        const auto root = QDir(cazyCacheDirectory()).filePath("StudioTools-0.4.29");
+        if (python.isEmpty() || !QDir().mkpath(root) || !VideoExport::isAvailable()) {
+            QMessageBox::warning(this, "Studio tools", "A local Python runtime and writable cache are required.");
+            return;
+        }
+        for (const auto* name : {"engine.py", "quality_engine.py", "install_ai_addons.py", "studio_tools.py",
+                "studio_tools_launcher.py", "quality_ui.py", "version.py"}) {
+            QFile input(QString(":/quality-lab/") + name);
+            if (!input.open(QIODevice::ReadOnly)) {
+                QMessageBox::warning(this, "Studio tools", "Bundled Studio tools are incomplete.");
+                return;
+            }
+            const auto bytes = input.readAll();
+            const auto path = QDir(root).filePath(name);
+            QFile previous(path);
+            if (previous.open(QIODevice::ReadOnly) && previous.readAll() == bytes) continue;
+            previous.close();
+            QSaveFile output(path);
+            if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+                QMessageBox::warning(this, "Studio tools", "Could not prepare the Studio tools runtime.");
+                return;
+            }
+        }
+        QString source;
+        if (hasSelection() && project.clips.at(selected).track >= 0 && !project.clips.at(selected).isTitle())
+            source = resolveCazyAsset(project.clips.at(selected).path, cazyStorageConfig());
+        const auto state = QDir(cazyCacheDirectory()).filePath("StudioToolsState");
+        if (!QProcess::startDetached(python, {"-B", QDir(root).filePath("studio_tools_launcher.py"), "--mode", mode,
+                "--ffmpeg", VideoExport::ffmpegExecutable(), "--ffprobe", VideoExport::ffprobeExecutable(),
+                "--primary", cazyStorageConfig().primary, "--state", state, "--source", source}, root)) {
+            QMessageBox::warning(this, "Studio tools", "Could not launch the original Studio utilities.");
+        }
     }
 
     void naturalSlowMotion()

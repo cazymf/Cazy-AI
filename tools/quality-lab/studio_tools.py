@@ -1,0 +1,2625 @@
+"""Cazy Studio v0.4.29 standalone tools, extracted verbatim from app.py.
+The CAI launcher supplies the UI shell and separate application state.
+"""
+from __future__ import annotations
+import copy, ctypes, shutil, wave, json, hashlib, math, random, tempfile
+import os, queue, traceback, subprocess, threading, time, sys
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk, simpledialog
+from PIL import Image, ImageDraw, ImageFont, ImageTk
+import engine
+import quality_engine
+import quality_engine as autodirector_fullrun
+from version import APP_VERSION
+
+BG='#0b101c'; CARD='#141d2d'; CARD2='#1c273a'; BORDER='#2a3952'
+TEXT='#edf3ff'; MUTED='#92a4bd'; ACCENT='#9b7cff'; ACCENT2='#5abacb'
+GREEN='#50d2a3'; RED='#f0788f'; YELLOW='#eac16f'
+
+# ---- Cazy AutoDirector explicit video library (v0.3.7) ----
+# This lives in app.py to keep the existing v0.3.5 Update Center's safe-file
+# whitelist compatible: no new install-time Python module is required.
+_AUTODIRECTOR_MODES = ('Best Successful Attempts', 'Full Run')
+_AUTODIRECTOR_VIDEO_EXTS = {'.mp4', '.mkv', '.mov', '.avi', '.webm', '.m4v'}
+_AUTODIRECTOR_MUSIC_EXTS = {'.mp3', '.wav', '.m4a', '.flac', '.ogg', '.aac'}
+_AUTODIRECTOR_MAX_JOBS = 500
+
+
+def _autodirector_path():
+    local = os.environ.get('LOCALAPPDATA')
+    return (Path(local) / 'CazyStudio' if local else Path.home() / '.cazy_studio') / 'autodirector_queue.json'
+
+
+def _autodirector_scan_cache_path(paths):
+    """One cached review per ordered set of selected OBS recordings."""
+    if not paths:
+        raise ValueError('Select recordings before opening saved cuts')
+    canonical=[os.path.normcase(os.path.abspath(str(p))) for p in paths]
+    digest=hashlib.sha256(json.dumps(canonical,ensure_ascii=False).encode('utf-8')).hexdigest()[:24]
+    return _autodirector_path().parent/'scan_cache'/('fullrun_'+digest+'.json')
+
+
+def _autodirector_source_fingerprint(paths):
+    """Reject stale timestamps when any source recording has been replaced."""
+    result=[]
+    for name in paths:
+        p=Path(name)
+        st=p.stat()
+        result.append({'path':os.path.normcase(os.path.abspath(str(p))),
+                       'size':st.st_size,'mtime_ns':st.st_mtime_ns})
+    return result
+
+
+def _autodirector_save_scan_cache(result, paths):
+    """Persist OCR events and reviewer edits without touching source videos."""
+    paths=list(paths)
+    fingerprint=_autodirector_source_fingerprint(paths)
+    if not isinstance(result,dict) or not isinstance(result.get('segments'),list):
+        raise ValueError('Full Run data is incomplete')
+    if len(result['segments'])>autodirector_fullrun.SEGMENT_MAX:
+        raise ValueError('Too many saved cut segments')
+    allowed={item['path'] for item in fingerprint}
+    for segment in result['segments']:
+        if (not isinstance(segment,dict) or
+                os.path.normcase(os.path.abspath(str(segment.get('path','')))) not in allowed):
+            raise ValueError('Saved cuts include an unselected recording')
+    location=_autodirector_scan_cache_path(paths)
+    location.parent.mkdir(parents=True,exist_ok=True)
+    document={'schema':1,'source_fingerprint':fingerprint,
+              'result':result}
+    fd,tempname=tempfile.mkstemp(prefix='fullrun_',suffix='.tmp',dir=location.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as output:
+            json.dump(document,output,indent=2,ensure_ascii=False,allow_nan=False)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(tempname,location)
+    finally:
+        if os.path.exists(tempname):
+            os.unlink(tempname)
+    return location
+
+
+def _autodirector_load_scan_cache(paths):
+    """Load the cached review only for the same, unmodified source files."""
+    paths=list(paths)
+    location=_autodirector_scan_cache_path(paths)
+    if not location.is_file():
+        raise FileNotFoundError('No saved Full Run scan for these recordings. Scan once first.')
+    if location.stat().st_size>8_000_000:
+        raise ValueError('Saved scan exceeds the allowed size. Scan again.')
+    try:
+        document=json.loads(location.read_text(encoding='utf-8'))
+    except (OSError,ValueError) as exc:
+        raise ValueError('Saved scan could not be opened: '+str(exc)) from exc
+    if not isinstance(document,dict) or document.get('schema')!=1:
+        raise ValueError('Saved scan has an unsupported format. Scan again.')
+    try:
+        fresh=_autodirector_source_fingerprint(paths)
+    except OSError as exc:
+        raise ValueError('Source recording is missing. Restore it to reuse saved cuts.') from exc
+    if document.get('source_fingerprint')!=fresh:
+        raise ValueError('Source recording changed since the scan. Scan again to refresh the cuts.')
+    result=document.get('result')
+    if not isinstance(result,dict) or not isinstance(result.get('segments'),list):
+        raise ValueError('Saved cut data is incomplete. Scan again.')
+    if len(result['segments'])>autodirector_fullrun.SEGMENT_MAX:
+        raise ValueError('Saved cut data is oversized. Scan again.')
+    allowed={item['path'] for item in fresh}
+    for segment in result['segments']:
+        if (not isinstance(segment,dict) or
+                os.path.normcase(os.path.abspath(str(segment.get('path','')))) not in allowed):
+            raise ValueError('Saved cuts reference a recording outside the selected queue.')
+    if not isinstance(result.get('reports'),list):
+        raise ValueError('Saved scan report is incomplete. Scan again.')
+    return result
+
+
+def _autodirector_defaults():
+    return {
+        'schema': 1, 'queue': [], 'music_folder': '', 'random_music': True,
+        'avoid_repeats': True, 'mode': _AUTODIRECTOR_MODES[0],
+        'visibility': 'Private', 'render_preset': '', 'recent_music': '', 'success_reference': '',
+        'references': {}, 'ocr_path': '',
+    }
+
+
+def _autodirector_validate(state):
+    if not isinstance(state, dict) or state.get('schema') != 1:
+        raise ValueError('Unrecognized AutoDirector queue file format')
+    jobs = state.get('queue')
+    if not isinstance(jobs, list) or len(jobs) > _AUTODIRECTOR_MAX_JOBS:
+        raise ValueError('AutoDirector queue is invalid or too large')
+    if state.get('mode') not in _AUTODIRECTOR_MODES:
+        raise ValueError('Unknown AutoDirector editing mode')
+    if state.get('visibility') not in ('Private','Unlisted','Public'):
+        raise ValueError('Unknown YouTube visibility setting')
+    if not isinstance(state.get('music_folder'), str) or len(state['music_folder']) > 4096:
+        raise ValueError('Invalid music folder')
+    if not isinstance(state.get('render_preset'), str) or len(state['render_preset']) > 100:
+        raise ValueError('Invalid render preset')
+    if not isinstance(state.get('success_reference', ''), str) or len(state.get('success_reference', '')) > 4096:
+        raise ValueError('Invalid completion screenshot path')
+    if not isinstance(state.get('ocr_path',''),str) or len(state.get('ocr_path',''))>4096:
+        raise ValueError('Invalid OCR executable path')
+    autodirector_fullrun.normalize_references(state.get('references',{}),
+                                                 state.get('success_reference',''))
+    if not isinstance(state.get('recent_music'), str) or len(state['recent_music']) > 4096:
+        raise ValueError('Invalid previously selected song')
+    if not isinstance(state.get('random_music'), bool) or not isinstance(state.get('avoid_repeats'), bool):
+        raise ValueError('Invalid music playback options')
+    seen=set()
+    for job in jobs:
+        if not isinstance(job, dict) or not isinstance(job.get('path'), str) or len(job['path']) > 4096:
+            raise ValueError('Invalid AutoDirector video entry')
+        if not isinstance(job.get('music',''), str) or len(job['music']) > 4096:
+            raise ValueError('Invalid AutoDirector music entry')
+        if job.get('status') not in ('Queued','Prepared'):
+            raise ValueError('Unknown AutoDirector queue status')
+        key=os.path.normcase(os.path.abspath(job['path']))
+        if key in seen:raise ValueError('Duplicate AutoDirector video in queue')
+        seen.add(key)
+    return state
+
+
+def _autodirector_load(path=None):
+    path=Path(path) if path is not None else _autodirector_path()
+    if not path.is_file():return _autodirector_defaults()
+    try:
+        data=json.loads(path.read_text(encoding='utf-8'))
+    except (OSError,ValueError) as exc:
+        raise ValueError(f'Cannot read AutoDirector queue: {exc}') from exc
+    return _autodirector_validate(data)
+
+
+def _autodirector_save(state,path=None):
+    state=_autodirector_validate(state)
+    path=Path(path) if path is not None else _autodirector_path()
+    path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix='autodirector_',suffix='.tmp',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as out:
+            json.dump(state,out,indent=2,ensure_ascii=False)
+            out.flush();os.fsync(out.fileno())
+        os.replace(name,path)
+    finally:
+        if os.path.exists(name):os.unlink(name)
+    return path
+
+
+def _autodirector_add(state,files):
+    seen={os.path.normcase(os.path.abspath(job['path'])) for job in state['queue']}
+    new=0
+    for item in files:
+        p=Path(item)
+        key=os.path.normcase(os.path.abspath(p))
+        if p.suffix.lower() not in _AUTODIRECTOR_VIDEO_EXTS or not p.is_file() or key in seen:
+            continue
+        if len(state['queue']) >= _AUTODIRECTOR_MAX_JOBS:break
+        state['queue'].append({'path':str(p.resolve()),'status':'Queued','music':''})
+        seen.add(key);new+=1
+    return new
+
+
+def _autodirector_tracks(folder):
+    if not folder or not Path(folder).is_dir():return []
+    try:
+        return sorted((str(p) for p in Path(folder).iterdir()
+                       if p.is_file() and p.suffix.lower() in _AUTODIRECTOR_MUSIC_EXTS),key=str.casefold)
+    except OSError:
+        return []
+
+
+def _editor_choose_random_track(folder,current='',recent='',avoid_repeats=True,chooser=None):
+    """Use AutoDirector's exact library; exclude current/recent if alternatives exist."""
+    tracks=_autodirector_tracks(folder)
+    if not tracks:
+        raise ValueError('No compatible music files found in:\n'+str(folder))
+    def key(path):
+        return os.path.normcase(os.path.abspath(path)) if path else ''
+    candidates=tracks
+    if avoid_repeats and len(tracks)>1:
+        without_current=[p for p in tracks if key(p)!=key(current)]
+        candidates=without_current or tracks
+        without_recent=[p for p in candidates if key(p)!=key(recent)]
+        candidates=without_recent or candidates
+    return (chooser or random.choice)(candidates)
+
+
+def _autodirector_prepare(state,chooser=None):
+    """Assign songs to queued jobs; never edits/render/uploads footage."""
+    chooser=chooser or random.choice
+    tracks=_autodirector_tracks(state['music_folder']) if state['random_music'] else []
+    last=state.get('recent_music','')
+    count=0
+    for job in state['queue']:
+        if state['random_music'] and tracks:
+            picks=[song for song in tracks if song!=last] if state['avoid_repeats'] and len(tracks)>1 else tracks
+            job['music']=chooser(picks)
+            last=job['music']
+        else:job['music']=''
+        job['status']='Prepared'
+        count+=1
+    state['recent_music']=last
+    return count
+
+
+def _autodirector_choose_export_music(state, source='', chooser=None):
+    """Select one track at export time, not just during Assign Music.
+
+    The Full Run receives exactly one track, looped across the assembled MP4.
+    Existing no-music projects still render without music when no music folder
+    has ever been selected.
+    """
+    if state.get('random_music',False):
+        folder=state.get('music_folder','')
+        if not folder:
+            return ''
+        tracks=_autodirector_tracks(folder)
+        if not tracks:
+            raise ValueError(
+                'Random background music is enabled, but no supported audio '
+                'tracks were found in the selected folder:\n'+str(folder)+
+                '\nChoose a folder containing MP3/WAV/M4A/FLAC tracks '
+                'or disable Random song for each video.')
+        last=state.get('recent_music','')
+        candidates=([track for track in tracks if track!=last]
+                    if state.get('avoid_repeats',False) and len(tracks)>1
+                    else tracks)
+        return (chooser or random.choice)(candidates)
+    # Preserve older explicit/prepared assignments when random mode is disabled.
+    if source:
+        return next((job.get('music','') for job in state.get('queue',())
+                     if job.get('path')==source and job.get('music','')), '')
+    return next((job.get('music','') for job in state.get('queue',())
+                 if job.get('music','')), '')
+
+
+class AutoDirectorView(tk.Frame):
+    """Simple, explicit local video selection for the AutoDirector pipeline.
+
+    Only user-selected files enter this library. The original files are never
+    copied, moved, edited or deleted by library operations. This stage plans
+    the queue and music; it does not cut footage, render or publish videos.
+    """
+    def __init__(self, parent):
+        super().__init__(parent, bg=BG)
+        try:
+            self.state = _autodirector_load()
+        except ValueError as exc:
+            self.state = _autodirector_defaults()
+            messagebox.showwarning('AutoDirector library', str(exc), parent=self.winfo_toplevel())
+        self.mode_var = tk.StringVar(value=self.state['mode'])
+        self.music_var = tk.StringVar(value=self.state['music_folder'])
+        self.random_var = tk.BooleanVar(value=self.state['random_music'])
+        self.avoid_var = tk.BooleanVar(value=self.state['avoid_repeats'])
+        self.preset_var = tk.StringVar(value=self.state.get('render_preset', ''))
+        self.ocr_var = tk.StringVar(value=self.state.get('ocr_path',''))
+        self._full_run_result = None
+        self._active_review_signature = None
+        self._auto_busy = False
+        self._auto_messages = queue.Queue()
+        self._auto_cancel = threading.Event()
+        self._review_window = None
+        self.status_var = tk.StringVar(value='Ready. Choose the exact recordings you want AutoDirector to use.')
+        self.scan_progress_var = tk.DoubleVar(value=0.0)
+        self.scan_state_var = tk.StringVar(value='SCAN STATUS: Ready')
+        self.scan_detail_var = tk.StringVar(value='When scanning, live progress, current video time and triggers appear here.')
+        self._scan_started = None
+        self._scan_last_update = None
+        self._scan_last_fraction = 0.0
+        self._render_started = None
+        self.detail_var = tk.StringVar(value='Select a recording to see its location and preview it.')
+        self._make_view()
+        self.refresh()
+        self._show_saved_scan_status()
+        self.after(120, self._poll_auto_messages)
+
+    def _label(self, parent, text, size=10, color=TEXT, bold=False):
+        return tk.Label(parent, text=text, bg=parent.cget('bg'), fg=color, anchor='w',
+                        font=('Segoe UI', size, 'bold' if bold else 'normal'))
+
+    def _button(self, parent, text, callback, primary=False):
+        return tk.Button(parent, text=text, command=callback,
+                         bg=ACCENT if primary else CARD2,
+                         fg='#0d0f18' if primary else TEXT,
+                         activebackground='#b99fff' if primary else BORDER,
+                         activeforeground='#0d0f18' if primary else TEXT,
+                         relief='flat', borderwidth=0, padx=11, pady=8,
+                         cursor='hand2', font=('Segoe UI', 9, 'bold'))
+
+    def _check(self, parent, text, variable):
+        return tk.Checkbutton(parent, text=text, variable=variable, command=self.save,
+                              bg=CARD, fg=TEXT, activebackground=CARD,
+                              activeforeground=TEXT, selectcolor=CARD2,
+                              highlightthickness=0, anchor='w', font=('Segoe UI', 9))
+
+    def _make_view(self):
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill='x', padx=18, pady=(15, 8))
+        self._label(top, 'CAZY AUTODIRECTOR', 19, ACCENT, True).pack(side='left')
+        self._label(top, 'Select videos  →  Scan gameplay  →  Review cuts', 10, MUTED).pack(side='left', padx=18)
+        self._button(top, 'Save Library', self.save).pack(side='right')
+        self._button(top, '✦ CREATIVE LAB — ALL FEATURES',
+                     self.open_creative_lab, True).pack(side='right',padx=(0,7))
+        self._button(top, '✦ HIGHLIGHT FINDER (BETA)',
+                     self.open_highlight_finder, True).pack(side='right',padx=(0,8))
+
+        note = tk.Frame(self, bg='#172337', highlightbackground=BORDER, highlightthickness=1)
+        note.pack(fill='x', padx=18, pady=(0, 10))
+        tk.Label(note, bg='#172337', fg=ACCENT2, anchor='w',
+                 text='LOCAL WORKSPACE  •  ONLY videos YOU add are included. Only selected videos are scanned. '
+                      'Original recordings stay untouched. Music Hunter is an optional online tool; no publishing.',
+                 font=('Segoe UI', 9, 'bold'), wraplength=1250, justify='left').pack(fill='x', padx=12, pady=9)
+
+        pane = tk.PanedWindow(self, orient='horizontal', bg=BG,
+                             sashwidth=8, sashrelief='flat', bd=0)
+        pane.pack(fill='both', expand=True, padx=18, pady=(0, 10))
+        library = tk.Frame(pane, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        options = tk.Frame(pane, bg=CARD, highlightbackground=BORDER,
+                           highlightthickness=1, width=365)
+        pane.add(library, minsize=475, stretch='always')
+        pane.add(options, minsize=340, stretch='never')
+
+        self._label(library, '1  YOUR SELECTED VIDEOS', 13, ACCENT2, True).pack(
+            anchor='w', padx=15, pady=(15, 4))
+        self._label(library, 'Add the exact OBS recordings you want. No folder scanning.',
+                    9, MUTED).pack(anchor='w', padx=15, pady=(0, 9))
+        actions = tk.Frame(library, bg=CARD)
+        actions.pack(fill='x', padx=13, pady=(0, 9))
+        self._button(actions, '+ ADD VIDEOS', self.add_files, True).pack(side='left', padx=(0, 6))
+        self._button(actions, 'Preview', self.preview_selected).pack(side='left', padx=(0, 6))
+        self._button(actions, 'Remove', self.remove).pack(side='left', padx=(0, 6))
+        self._button(actions, '↑', lambda: self.move(-1)).pack(side='left', padx=(0, 4))
+        self._button(actions, '↓', lambda: self.move(1)).pack(side='left')
+        self._button(actions, 'Clear List', self.clear_all).pack(side='right')
+
+        self.empty_hint = tk.Label(library,
+            text='No recordings selected yet.  Click + ADD VIDEOS to choose your clips.',
+            bg=CARD2, fg=MUTED, font=('Segoe UI', 10), pady=14)
+        self.empty_hint.pack(fill='x', padx=12, pady=(0, 8))
+        tree_shell = tk.Frame(library, bg=CARD)
+        tree_shell.pack(fill='both', expand=True, padx=12, pady=(0, 8))
+        self.tree = ttk.Treeview(tree_shell,
+                                 columns=('number', 'file', 'state', 'music'),
+                                 show='headings', selectmode='browse')
+        self.tree.heading('number', text='#')
+        self.tree.heading('file', text='SELECTED RECORDING')
+        self.tree.heading('state', text='READY?')
+        self.tree.heading('music', text='MUSIC')
+        self.tree.column('number', width=35, anchor='center', stretch=False)
+        self.tree.column('file', width=275, anchor='w')
+        self.tree.column('state', width=105, anchor='w', stretch=False)
+        self.tree.column('music', width=155, anchor='w')
+        self.tree.tag_configure('missing', foreground=RED)
+        self.tree.pack(side='left', fill='both', expand=True)
+        scrollbar = ttk.Scrollbar(tree_shell, orient='vertical', command=self.tree.yview)
+        scrollbar.pack(side='right', fill='y')
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self.tree.bind('<Delete>', lambda event: self.remove())
+        self.tree.bind('<Double-1>', lambda event: self.preview_selected())
+        self.tree.bind('<<TreeviewSelect>>', lambda event: self._update_details())
+
+        info = tk.Frame(library, bg=CARD)
+        info.pack(fill='x', padx=14, pady=(0, 7))
+        self.count_label = self._label(info, '0 videos selected', 10, ACCENT2, True)
+        self.count_label.pack(side='left')
+        self._label(info, 'Double-click to preview', 9, MUTED).pack(side='right')
+        tk.Label(library, textvariable=self.detail_var, bg=CARD,
+                 fg=MUTED, anchor='w', font=('Segoe UI', 9),
+                 wraplength=650, justify='left').pack(fill='x', padx=14, pady=(0, 9))
+
+        # Keep the actual scan progress directly ABOVE the scan button,
+        # not inside the app-level footer which is often off-screen.
+        progress_panel = tk.Frame(library, bg=CARD2, highlightbackground=BORDER,
+                                  highlightthickness=1)
+        progress_panel.pack(fill='x', padx=14, pady=(0, 8))
+        tk.Label(progress_panel, textvariable=self.scan_state_var, bg=CARD2,
+                 fg=ACCENT2, font=('Segoe UI', 10, 'bold'),
+                 anchor='w').pack(fill='x', padx=10, pady=(7, 3))
+        self.scan_bar = ttk.Progressbar(progress_panel, orient='horizontal',
+                                        mode='determinate', maximum=100,
+                                        variable=self.scan_progress_var)
+        self.scan_bar.pack(fill='x', padx=10, pady=(0, 4), ipady=2)
+        tk.Label(progress_panel, textvariable=self.scan_detail_var, bg=CARD2,
+                 fg=TEXT, font=('Segoe UI', 9), anchor='w',
+                 justify='left', wraplength=850).pack(fill='x', padx=10,
+                                                      pady=(0, 8))
+
+        bottom = tk.Frame(library, bg=CARD)
+        bottom.pack(fill='x', padx=14, pady=(0, 14))
+        self._label(bottom, 'OCR triggers + 2-second pre-roll for each half',
+                    9, MUTED).pack(side='left', pady=8)
+        self._button(bottom, 'SCAN AGAIN (OCR)', self.scan_selected).pack(side='right')
+        self._button(bottom, 'REVIEW SAVED CUTS', self.reopen_saved_full_run, True).pack(side='right',padx=(0,7))
+        self._button(bottom, 'Assign Music', self.prepare).pack(side='right', padx=(0, 7))
+        self._button(bottom, 'Cancel Job', self.cancel_full_run_job).pack(side='right', padx=(0, 7))
+        self._button(bottom, 'Error Log', self.open_last_render_error).pack(side='right', padx=(0, 7))
+
+        self._label(options, '2  EDITING PLAN', 13, ACCENT2, True).pack(
+            anchor='w', padx=15, pady=(16, 5))
+        self._label(options, 'What should AutoDirector keep?', 9, MUTED).pack(
+            anchor='w', padx=15, pady=(0, 4))
+        self._combo(options, self.mode_var, _AUTODIRECTOR_MODES).pack(
+            fill='x', padx=15, pady=(0, 7))
+        self._label(options, 'Full Run joins ALL successful halves into ONE MP4.', 9, ACCENT2).pack(anchor='w', padx=15, pady=(0, 7))
+        self._label(options, 'Text OCR detection — review your cuts before rendering.',
+                    9, YELLOW).pack(anchor='w', padx=15, pady=(0, 12))
+
+        self._label(options, 'MUSIC', 11, ACCENT2, True).pack(
+            anchor='w', padx=15, pady=(0, 5))
+        folder = tk.Frame(options, bg=CARD)
+        folder.pack(fill='x', padx=15)
+        tk.Entry(folder, textvariable=self.music_var, bg=CARD2, fg=TEXT,
+                 relief='flat', insertbackground=TEXT, state='readonly',
+                 readonlybackground=CARD2).pack(side='left', fill='x',
+                                                expand=True, padx=(0, 6), ipady=6)
+        self._button(folder, 'Choose Folder', self.choose_music).pack(side='right')
+        self._check(options, 'Random song for each video', self.random_var).pack(
+            anchor='w', padx=15, pady=(8, 0))
+        self._check(options, 'No back-to-back repeats', self.avoid_var).pack(
+            anchor='w', padx=15)
+        self._button(options, '♫ MUSIC HUNTER (BETA)', self.open_music_hunter, True).pack(
+            fill='x', padx=15, pady=(7, 3))
+        self.music_count = self._label(options, 'No music selected', 9, MUTED)
+        self.music_count.pack(anchor='w', padx=15, pady=(3, 11))
+
+        self._label(options, 'RENDER PRESET', 11, ACCENT2, True).pack(
+            anchor='w', padx=15, pady=(0, 4))
+        self._label(options, 'Use your existing Quality Lab preset', 9, MUTED).pack(
+            anchor='w', padx=15)
+        self.preset_combo = self._combo(options, self.preset_var,
+                                       ('Use last-used settings',))
+        self.preset_combo.pack(fill='x', padx=15, pady=(4, 4))
+        self.preset_combo.bind('<<ComboboxSelected>>', self.on_saved_preset_change)
+        self._button(options, 'Reload Saved Presets', self.reload_presets).pack(anchor='w', padx=15, pady=(0, 4))
+        self._button(options, 'View / Edit Saved Recipe in Quality Lab',
+                     self.open_selected_preset_in_quality_lab).pack(anchor='w', padx=15, pady=(0, 4))
+        self.preset_hint = self._label(options, 'Loading named presets...', 9, MUTED)
+        self.preset_hint.pack(anchor='w', padx=15, pady=(0, 4))
+        self.recipe_details_var = tk.StringVar(value='Choose a saved recipe to preview its settings.')
+        tk.Label(options, textvariable=self.recipe_details_var, bg=CARD2, fg=TEXT,
+                 font=('Segoe UI', 9), anchor='w', justify='left',
+                 wraplength=310, padx=10, pady=8).pack(fill='x', padx=15, pady=(0, 10))
+        self._label(options, 'ABYSS TEXT DETECTION', 11, ACCENT2, True).pack(anchor='w', padx=15, pady=(0, 5))
+        self._label(options, 'Reads game text locally; screenshots are no longer needed.',
+                    9, MUTED).pack(anchor='w', padx=15, pady=(0, 5))
+        controls=tk.Frame(options,bg=CARD)
+        controls.pack(fill='x',padx=15)
+        self._button(controls, 'Locate Tesseract OCR', self.choose_ocr_engine).pack(side='left')
+        self._button(controls, 'Install Help', self.ocr_install_help).pack(side='left',padx=6)
+        self.ocr_hint = self._label(options, 'Checking local text recognition...', 9, MUTED)
+        self.ocr_hint.pack(anchor='w', padx=15, pady=(4, 8))
+
+        review = tk.Frame(options, bg=CARD2)
+        review.pack(fill='x', padx=14, pady=(1, 12))
+        tk.Label(review, text='3  REVIEW CUT + EXPORT LOCALLY', bg=CARD2,
+                 fg=ACCENT2, anchor='w', font=('Segoe UI', 10, 'bold')).pack(
+                     fill='x', padx=10, pady=(10, 5))
+        tk.Label(review, text='Final video  •  Thumbnail  •  Title',
+                 bg=CARD2, fg=TEXT, anchor='w',
+                 font=('Segoe UI', 9)).pack(fill='x', padx=10, pady=(0, 5))
+        tk.Label(review, text='Edit start/end timestamps first. YouTube is disabled.',
+                 bg=CARD2, fg=MUTED, anchor='w', justify='left', wraplength=290,
+                 font=('Segoe UI', 9)).pack(fill='x', padx=10, pady=(0, 10))
+
+        footer = tk.Frame(self, bg=BG)
+        footer.pack(fill='x', padx=18, pady=(0, 12))
+        self._label(footer, 'FULL RUN: scan selected recordings → review chamber halves → ONE finished MP4. No uploads.',
+                    9, ACCENT2, True).pack(anchor='w')
+        tk.Label(footer, textvariable=self.status_var, bg=BG, fg=MUTED,
+                 anchor='w', font=('Segoe UI', 9), wraplength=1150,
+                 justify='left').pack(fill='x', pady=(4, 0))
+
+    def _combo(self, parent, var, values):
+        widget = ttk.Combobox(parent, textvariable=var, state='readonly',
+                              values=list(values), style='Field.TCombobox')
+        widget.bind('<<ComboboxSelected>>', lambda event: self.save())
+        return widget
+
+    def refresh(self):
+        selected = self.tree.selection()
+        index = int(selected[0]) if selected else -1
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+        missing = 0
+        for i, job in enumerate(self.state['queue']):
+            exists = Path(job['path']).is_file()
+            if not exists:
+                missing += 1
+            label = job['status'] if exists else 'MISSING FILE'
+            self.tree.insert('', tk.END, iid=str(i),
+                             values=(i + 1, Path(job['path']).name, label,
+                                     Path(job['music']).name if job['music'] else '—'),
+                             tags=() if exists else ('missing',))
+        if 0 <= index < len(self.state['queue']):
+            self.tree.selection_set(str(index))
+        n = len(self.state['queue'])
+        info = f'{n} video' + ('s' if n != 1 else '') + ' selected'
+        if missing:
+            info += f'  •  {missing} missing'
+        self.count_label.configure(text=info, fg=RED if missing else ACCENT2)
+        if n:
+            self.empty_hint.pack_forget()
+        elif not self.empty_hint.winfo_manager():
+            self.empty_hint.pack(fill='x', padx=12, pady=(0, 8),
+                                 before=self.tree.master)
+        self.music_count.configure(
+            text=f'{len(_autodirector_tracks(self.music_var.get()))} available songs')
+        try:
+            presets = quality_engine.load_preferences().get('presets', {})
+            names = ['Use last-used settings'] + sorted(presets)
+        except (OSError, ValueError):
+            names = ['Use last-used settings']
+        self.preset_combo.configure(values=names)
+        if self.preset_var.get() not in names:
+            self.preset_var.set(names[0])
+        self.preset_hint.configure(text=f'{len(names)-1} saved Quality Lab presets')
+        self.update_saved_recipe_details()
+        executable=quality_engine._cazy_tesseract(self.ocr_var.get())
+        self.ocr_hint.configure(
+            text='OCR ready: '+Path(executable).name if executable
+            else 'OCR not installed: locate tesseract.exe')
+        self._update_details()
+
+    def _selected(self):
+        selected = self.tree.selection()
+        return int(selected[0]) if selected else -1
+
+    def _update_details(self):
+        i = self._selected()
+        if i < 0:
+            self.detail_var.set('Select a recording to see its location and preview it.')
+            return
+        path = Path(self.state['queue'][i]['path'])
+        if path.is_file():
+            try:
+                size = f'{path.stat().st_size / (1024 ** 2):,.1f} MB'
+            except OSError:
+                size = 'Size unavailable'
+            self.detail_var.set(f'{size}   •   {path}')
+        else:
+            self.detail_var.set(f'Missing file: {path}. Remove it and add its new location.')
+
+    def save(self):
+        self.state['music_folder'] = self.music_var.get()
+        self.state['random_music'] = self.random_var.get()
+        self.state['avoid_repeats'] = self.avoid_var.get()
+        self.state['mode'] = self.mode_var.get()
+        self.state['render_preset'] = self.preset_var.get()
+        self.state['ocr_path'] = self.ocr_var.get()
+        # Legacy visibility setting remains in existing saved queues for
+        # compatibility, but there is no publishing UI or publishing action.
+        try:
+            _autodirector_save(self.state)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Save video library', str(exc), parent=self)
+            return False
+        return True
+
+    def add_files(self):
+        files = filedialog.askopenfilenames(
+            parent=self, title='Choose ONLY the recordings to process',
+            filetypes=[('Video recordings', '*.mp4 *.mkv *.mov *.avi *.webm *.m4v'),
+                       ('All files', '*.*')])
+        if not files:
+            return
+        added = _autodirector_add(self.state, files)
+        if added:
+            self.save()
+            self.refresh()
+            self.tree.selection_set(str(len(self.state['queue']) - 1))
+            self.tree.see(str(len(self.state['queue']) - 1))
+            self._update_details()
+            self.status_var.set(f'Added {added} recording(s). Only these selected files are in your library.')
+        else:
+            self.status_var.set('No new videos added. Files may already be selected or unsupported.')
+
+    def preview_selected(self):
+        i = self._selected()
+        if i < 0:
+            messagebox.showinfo('Preview video', 'Select a recording from the list first.', parent=self)
+            return
+        path = self.state['queue'][i]['path']
+        if not Path(path).is_file():
+            messagebox.showerror('Video not found', 'The selected video was moved or deleted. '
+                                 'Remove it and add its new location.', parent=self)
+            return
+        try:
+            if os.name == 'nt':
+                os.startfile(path)
+            else:
+                import sys
+                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', path])
+        except (OSError, AttributeError) as exc:
+            messagebox.showerror('Could not preview video', str(exc), parent=self)
+
+    def clear_all(self):
+        if not self.state['queue']:
+            return
+        if not messagebox.askyesno('Clear selected videos',
+                                   'Remove every recording from the AutoDirector list?\n\n'
+                                   'Your original video files will NOT be deleted.',
+                                   parent=self):
+            return
+        n = len(self.state['queue'])
+        self.state['queue'].clear()
+        self.save()
+        self.refresh()
+        self.status_var.set(f'Removed {n} recordings from the list. Original videos are untouched.')
+
+    def remove(self):
+        i = self._selected()
+        if i < 0:
+            return
+        name = Path(self.state['queue'][i]['path']).name
+        self.state['queue'].pop(i)
+        self.save()
+        self.refresh()
+        if self.state['queue']:
+            self.tree.selection_set(str(min(i, len(self.state['queue']) - 1)))
+        self._update_details()
+        self.status_var.set(f'Removed {name} from AutoDirector only. Original file untouched.')
+
+    def move(self, delta):
+        i = self._selected()
+        j = i + delta
+        if i < 0 or j < 0 or j >= len(self.state['queue']):
+            return
+        q = self.state['queue']
+        q[i], q[j] = q[j], q[i]
+        self.save()
+        self.refresh()
+        self.tree.selection_set(str(j))
+        self.tree.see(str(j))
+        self._update_details()
+
+    def open_creative_lab(self):
+        existing=getattr(self,'_creative_lab_window',None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        self._creative_lab_window=CreativeLabWindow(self)
+
+    def open_highlight_finder(self):
+        existing=getattr(self,'_highlight_finder_window',None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        self._highlight_finder_window=HighlightFinderWindow(self)
+
+    def open_music_hunter(self):
+        existing=getattr(self,'_music_hunter_window',None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        self._music_hunter_window=MusicHunterWindow(self)
+
+    def choose_music(self):
+        folder = filedialog.askdirectory(parent=self, title='Choose your music collection')
+        if not folder:
+            return
+        self.music_var.set(folder)
+        self.save()
+        self.refresh()
+        self.status_var.set(
+            f'Music collection selected: {len(_autodirector_tracks(folder))} compatible songs.')
+
+    def prepare(self):
+        if not self.state['queue']:
+            messagebox.showinfo('No selected videos',
+                                'Click + ADD VIDEOS and choose at least one recording.',
+                                parent=self)
+            return
+        missing = [Path(job['path']).name for job in self.state['queue']
+                   if not Path(job['path']).is_file()]
+        if missing:
+            messagebox.showerror('Missing recordings',
+                                 f'{len(missing)} selected video(s) could not be found.\n\n'
+                                 'Remove missing entries and re-add them at their current location.',
+                                 parent=self)
+            return
+        if self.random_var.get() and not _autodirector_tracks(self.music_var.get()):
+            if not messagebox.askyesno('No music tracks',
+                                       'No compatible music files were found. '
+                                       'Prepare the selected videos without music?', parent=self):
+                return
+        if not self.save():
+            return
+        count = _autodirector_prepare(self.state)
+        self.save()
+        self.refresh()
+        self.status_var.set(
+            f'{count} selected video(s) prepared with local music assignments. '
+            'Choose a selected video and click SCAN SELECTED VIDEO to test detection.')
+
+
+    def on_saved_preset_change(self, event=None):
+        self.save()
+        self.update_saved_recipe_details()
+
+    def update_saved_recipe_details(self):
+        try:
+            selected = self.preset_var.get()
+            recipe = quality_engine.resolve_saved_render_preset(selected)
+            self.recipe_details_var.set(
+                f'{selected or "Use last-used settings"}\n'
+                f'{recipe.resolution}  |  '
+                f'{recipe.fps if recipe.fps else "Source"} FPS\n'
+                f'{recipe.upscale}  |  {recipe.frame_method}\n'
+                f'{recipe.encoder}  |  {recipe.quality}')
+        except (OSError, ValueError) as exc:
+            self.recipe_details_var.set('Cannot read saved preset: ' + str(exc))
+
+    def open_selected_preset_in_quality_lab(self):
+        name = self.preset_var.get()
+        i = self._selected()
+        source_path = self.state['queue'][i]['path'] if i >= 0 else None
+        self.winfo_toplevel().open_quality_lab(selected_preset=name,source_path=source_path)
+
+    def reload_presets(self):
+        previous = self.preset_var.get()
+        self.refresh()
+        if previous != self.preset_var.get():
+            self.save()
+        self.status_var.set(f'Quality Lab presets loaded: {len(self.preset_combo["values"])-1}. '
+                            'Choose your saved recipe in the Render Preset dropdown.')
+
+    def choose_success_reference(self):
+        sample = filedialog.askopenfilename(
+            parent=self, title='Select a screenshot showing the Genshin completion screen',
+            filetypes=[('Images', '*.png *.jpg *.jpeg *.bmp')])
+        if sample:
+            self.state['success_reference'] = str(Path(sample).resolve())
+            self.save()
+            self.refresh()
+            self.status_var.set('Example success screenshot selected for future scans.')
+
+    def scan_selected(self):
+        if self.mode_var.get() == 'Full Run':
+            self.scan_entire_full_run()
+            return
+        messagebox.showinfo(
+            'Text detection',
+            'Text-based Abyss detection currently runs in Full Run mode.\n'
+            'Select Full Run to cut both halves and join every completed chamber.',
+            parent=self)
+
+    def _begin_auto_render(self, description):
+        """Make render status visible in the scan/render panel before the first frame."""
+        self._render_started = time.monotonic()
+        self.scan_progress_var.set(0.)
+        self.scan_state_var.set('RENDERING — 0.0%')
+        self.scan_detail_var.set(description)
+        self.status_var.set('Local rendering: 0% — ' + description)
+
+    def _auto_error_text(self, exc):
+        """Always retain a useful error message even if a program exits silently."""
+        description=str(exc).strip() or f'{type(exc).__name__} (no error message)'
+        if 'Error log:' not in description:
+            saved=quality_engine._save_cazy_render_error(
+                f'AutoDirector {type(exc).__name__}: {description}',
+                traceback_text=traceback.format_exc())
+            if saved:
+                description+='\n\nError log: '+saved
+        return description
+
+    def open_last_render_error(self):
+        """The log survives after a Windows error popup is dismissed."""
+        path=quality_engine._cazy_render_error_log_path()
+        if not path.is_file():
+            messagebox.showinfo('AutoDirector error log',
+                                'No local render error has been recorded yet.',
+                                parent=self)
+            return
+        try:
+            if os.name=='nt':
+                os.startfile(str(path))
+            else:
+                subprocess.Popen(['xdg-open',str(path)])
+        except OSError as exc:
+            messagebox.showerror('AutoDirector error log',
+                                 f'Could not open the log: {exc}\n{path}',
+                                 parent=self)
+
+    def _poll_auto_messages(self):
+        try:
+            while True:
+                event, data = self._auto_messages.get_nowait()
+                if event == 'progress':
+                    fraction=max(0.,min(1.,float(data)))
+                    self.scan_progress_var.set(fraction*100.)
+                    if self._auto_busy:
+                        self.scan_state_var.set(f'SCANNING: {fraction*100.:.1f}%')
+                    self.status_var.set(f'Local fight scan: {fraction*100:.1f}%')
+                elif event == 'scan_detail':
+                    fraction=max(0.,min(1.,float(data.get('fraction',0.))))
+                    elapsed=max(.001,time.monotonic()-(self._scan_started or time.monotonic()))
+                    eta=elapsed*(1.-fraction)/fraction if fraction>.015 else None
+                    remaining=(f'{int(eta//60)}m {int(eta%60):02d}s remaining'
+                               if eta is not None else 'Calculating ETA…')
+                    self.scan_progress_var.set(fraction*100.)
+                    self.scan_state_var.set(f'SCANNING — {fraction*100.:.1f}%  |  {remaining}')
+                    self.scan_detail_var.set(
+                        f'Video {data["video_index"]}/{data["total_videos"]}: '
+                        f'{data["filename"]}   •   '
+                        f'{data["at"]:.1f}s / {data["duration"]:.1f}s   •   '
+                        f'Events found: {data["found"]}')
+                    self.status_var.set(self.scan_state_var.get())
+                elif event == 'scan_done':
+                    self._auto_busy = False
+                    self.status_var.set(f'Found {len(data["candidates"])} possible result screens. Review suggested times.')
+                    self.review_results(data)
+                elif event == 'fullrun_done':
+                    self._auto_busy = False
+                    self.scan_progress_var.set(100.)
+                    self.scan_state_var.set('SCAN COMPLETE — 100%')
+                    counts=data.get('event_counts',{})
+                    self.scan_detail_var.set(
+                        f'Actual OCR events: Start {counts.get("start",0)}  •  '
+                        f'Other Side {counts.get("switch",0)}  •  '
+                        f'Completed {counts.get("complete",0)}  •  '
+                        f'Failed {counts.get("failure",0)}')
+                    self._full_run_result = data
+                    try:
+                        _autodirector_save_scan_cache(data,self._current_scan_paths())
+                        saved=' Auto-saved; reopen with REVIEW SAVED CUTS.'
+                    except (ValueError,OSError,TypeError) as exc:
+                        saved=' Could not save scan: '+str(exc)
+                    self.status_var.set(
+                        f'Found {data["completed_chambers"]} completed chambers / '
+                        f'{len(data["segments"])} halves.'+saved)
+                    self.review_full_run(data)
+                elif event == 'render_progress':
+                    pct, step = data
+                    pct = max(0., min(100., float(pct)))
+                    self.scan_progress_var.set(max(pct, self.scan_progress_var.get()))
+                    elapsed = max(0., time.monotonic() - (self._render_started or time.monotonic()))
+                    clock = f'{int(elapsed // 60):02d}:{int(elapsed % 60):02d}'
+                    self.scan_state_var.set(f'RENDERING — {pct:.1f}%  |  Elapsed {clock}')
+                    self.scan_detail_var.set(f'Current stage: {step}')
+                    self.status_var.set(f'Local rendering: {pct:.0f}% — {step}')
+                elif event == 'render_done':
+                    self._auto_busy = False
+                    self.scan_progress_var.set(100.)
+                    self.scan_state_var.set('RENDER COMPLETE — 100%')
+                    self.scan_detail_var.set('Finished video: ' + data['video'])
+                    self.status_var.set('Finished: ' + data['video'])
+                    messagebox.showinfo('AutoDirector finished',
+                        'Your local package is ready:\n\n' + '\n'.join(data.values()) +
+                        '\n\nNothing was uploaded.', parent=self)
+                elif event == 'error':
+                    self._auto_busy = False
+                    self.scan_state_var.set('SCAN / RENDER STOPPED')
+                    self.scan_detail_var.set(str(data))
+                    self.status_var.set('AutoDirector: ' + str(data))
+                    messagebox.showerror('AutoDirector', str(data), parent=self)
+        except queue.Empty:
+            pass
+        if self.winfo_exists():
+            self.after(150, self._poll_auto_messages)
+
+    def review_results(self, result):
+        if self._review_window is not None and self._review_window.winfo_exists():
+            self._review_window.destroy()
+        win = tk.Toplevel(self)
+        self._review_window = win
+        win.title('Cazy AutoDirector — Review Detected Cuts')
+        win.geometry('880x590')
+        win.minsize(660, 460)
+        win.configure(bg=BG)
+        win.transient(self.winfo_toplevel())
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill='both', expand=True, padx=18, pady=15)
+        self._label(body, 'REVIEW DETECTED RESULTS', 17, ACCENT2, True).pack(anchor='w')
+        self._label(body, Path(result['path']).name, 10, TEXT, True).pack(anchor='w', pady=(6, 1))
+        self._label(body, f'Duration {result["duration"]:.1f}s  •  OCR '
+                    + ('available' if result['ocr_available'] else 'not installed')
+                    + '  •  Results may include failed attempts: verify manually.',
+                    9, YELLOW).pack(anchor='w', pady=(1, 10))
+        table = ttk.Treeview(body, show='headings',
+                             columns=('when','start','end','match','why'), height=8)
+        for key,label,width in [('when','SCREEN AT',90),('start','START',80),
+                                 ('end','END',80),('match','CONFIDENCE',100),
+                                 ('why','DETECTION EVIDENCE',390)]:
+            table.heading(key, text=label)
+            table.column(key, width=width, anchor='w')
+        table.pack(fill='both', expand=True)
+        for n, item in enumerate(result['candidates']):
+            table.insert('', tk.END, iid=str(n),
+                         values=(item['at'],item['start'],item['end'],
+                                 f'{item["confidence"]:.0%}',item['reason']))
+        if not result['candidates']:
+            self._label(body, 'No candidate found. Enter the desired cut times manually '
+                              'or choose a success screenshot and scan again.',
+                        9, YELLOW).pack(anchor='w', pady=5)
+        fields = tk.Frame(body, bg=BG)
+        fields.pack(fill='x', pady=(14, 8))
+        start_var = tk.StringVar(value=str(max(0, result['duration'] - 180)))
+        end_var = tk.StringVar(value=str(result['duration']))
+        self._label(fields,'START (seconds)',9,TEXT,True).pack(side='left')
+        tk.Entry(fields, width=12, textvariable=start_var, bg=CARD2, fg=TEXT,
+                 insertbackground=TEXT).pack(side='left', padx=(8,18), ipady=6)
+        self._label(fields,'END (seconds)',9,TEXT,True).pack(side='left')
+        tk.Entry(fields, width=12, textvariable=end_var, bg=CARD2, fg=TEXT,
+                 insertbackground=TEXT).pack(side='left', padx=8, ipady=6)
+
+        def pick(_event=None):
+            selection = table.selection()
+            if selection:
+                item = result['candidates'][int(selection[0])]
+                start_var.set(str(item['start']))
+                end_var.set(str(item['end']))
+        table.bind('<<TreeviewSelect>>', pick)
+        if result['candidates']:
+            table.selection_set('0')
+            pick()
+        self._label(body, 'Select a candidate, correct START/END, then render. '
+                          'Preset comes from your Quality Lab saved presets.',
+                    9, MUTED).pack(anchor='w', pady=(4, 11))
+        actions = tk.Frame(body, bg=BG)
+        actions.pack(fill='x')
+        self._button(actions, 'Preview Original', lambda: self._open_auto_source(result['path'])).pack(side='left')
+        self._button(actions, 'RENDER THIS CUT LOCALLY',
+                     lambda: self.render_reviewed(result,start_var.get(),end_var.get(),table),
+                     True).pack(side='right')
+        self._button(actions,'Close',win.destroy).pack(side='right',padx=8)
+
+    def _open_auto_source(self, path):
+        try:
+            if os.name == 'nt':
+                os.startfile(path)
+            else:
+                import sys
+                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open',path])
+        except (OSError,AttributeError) as exc:
+            messagebox.showerror('Preview error',str(exc),parent=self)
+
+    def render_reviewed(self, result, begin, finish, table):
+        if self._auto_busy:
+            messagebox.showinfo('Busy','Another AutoDirector job is running.',parent=self)
+            return
+        try:
+            start, end = float(begin),float(finish)
+            if not (0 <= start < end <= result['duration']+.15):
+                raise ValueError('Times must be between zero and the recording duration.')
+        except ValueError as exc:
+            messagebox.showerror('Invalid cut',str(exc),parent=self)
+            return
+        preset = self.preset_var.get()
+        try:
+            prefs = quality_engine.load_preferences()
+            if preset and preset != 'Use last-used settings' and preset not in prefs['presets']:
+                raise ValueError('Saved preset not found. Click Reload Saved Presets first.')
+        except (ValueError,OSError) as exc:
+            messagebox.showerror('Render preset error',str(exc),parent=self)
+            return
+        folder = filedialog.askdirectory(parent=self,title='Choose a local folder for finished video + thumbnail + title')
+        if not folder:
+            return
+        if not self.save():
+            return
+        source = result['path']
+        try:
+            assigned = _autodirector_choose_export_music(self.state, source)
+        except ValueError as exc:
+            messagebox.showerror('AutoDirector music',str(exc),parent=self)
+            return
+        if not messagebox.askyesno('Confirm local render',
+            f'Cut: {start:.1f}s → {end:.1f}s\n'
+            f'Preset: {preset or "Use last-used settings"}\n'
+            f'Music: {Path(assigned).name if assigned else "None"}\n'
+            f'Destination: {folder}\n\n'
+            'Render locally? Your original video is unchanged; nothing is uploaded.',
+            parent=self):
+            return
+        if self.state.get('random_music') and assigned:
+            self.state['recent_music']=assigned
+            if not self.save():
+                return
+        selection = table.selection()
+        matched_time = (result['candidates'][int(selection[0])]['at']
+                        if selection else None)
+        self._auto_busy = True
+        self._auto_cancel.clear()
+        self._begin_auto_render('Preparing reviewed segment with Quality Lab preset…')
+        def background():
+            try:
+                output = quality_engine.cazy_render_local_package(
+                    source, start, end, folder, preset,
+                    music=assigned, success_at=matched_time,
+                    cancel=self._auto_cancel,
+                    progress=lambda pct,label: self._auto_messages.put(('render_progress',(pct,label))))
+                self._auto_messages.put(('render_done',output))
+            except Exception as exc:
+                self._auto_messages.put(('error',self._auto_error_text(exc)))
+        threading.Thread(target=background,daemon=True).start()
+        if self._review_window is not None and self._review_window.winfo_exists():
+            self._review_window.destroy()
+
+    def cancel_full_run_job(self):
+        if self._auto_busy:
+            self._auto_cancel.set()
+            self.scan_state_var.set('CANCELLING SCAN / RENDER…')
+            self.scan_detail_var.set('Stopping the current operation.')
+            self.status_var.set('Cancelling AutoDirector operation…')
+
+
+    def manage_references(self):
+        """Manage multiple screenshots independently for each Abyss event."""
+        from tkinter import simpledialog
+        refs=autodirector_fullrun.normalize_references(
+            self.state.get('references',{}),self.state.get('success_reference',''))
+        window=tk.Toplevel(self)
+        window.title('Abyss Detection — Reference Screenshots')
+        window.geometry('780x550')
+        window.minsize(620,430)
+        window.configure(bg=BG)
+        body=tk.Frame(window,bg=BG)
+        body.pack(fill='both',expand=True,padx=18,pady=16)
+        self._label(body,'REFERENCE SCREENSHOT LIBRARY',15,ACCENT2,True).pack(anchor='w')
+        self._label(body,'Add multiple examples of each game event. None are uploaded.',
+                    9,MUTED).pack(anchor='w',pady=(4,10))
+        kind_var=tk.StringVar(value='start')
+        choices={v:k for k,v in autodirector_fullrun.REFERENCE_KINDS.items()}
+        dropdown=ttk.Combobox(body,textvariable=kind_var,
+                               values=list(choices),state='readonly',
+                               style='Field.TCombobox')
+        dropdown.pack(fill='x',pady=(0,8))
+        kind_var.set(autodirector_fullrun.REFERENCE_KINDS['start'])
+        listbox=tk.Listbox(body,bg=CARD2,fg=TEXT,selectbackground=ACCENT,
+                           selectforeground=BG,relief='flat',font=('Segoe UI',10))
+        listbox.pack(fill='both',expand=True)
+        status=self._label(body,'',9,MUTED)
+        status.pack(anchor='w',pady=7)
+        def current_kind():
+            return choices[kind_var.get()]
+        def refresh():
+            listbox.delete(0,tk.END)
+            for item in refs[current_kind()]:
+                listbox.insert(tk.END,Path(item).name)
+            status.configure(text=f'{len(refs[current_kind()])} image(s) for {kind_var.get()}')
+        dropdown.bind('<<ComboboxSelected>>',lambda event:refresh())
+        def add():
+            images=filedialog.askopenfilenames(
+                parent=window,title='Add examples for '+kind_var.get(),
+                filetypes=[('Screenshots','*.png *.jpg *.jpeg *.bmp'),
+                           ('All files','*.*')])
+            selected=refs[current_kind()]
+            seen={os.path.normcase(os.path.abspath(x)) for x in selected}
+            for name in images:
+                full=str(Path(name).resolve())
+                if os.path.normcase(os.path.abspath(full)) not in seen:
+                    if len(selected)>=autodirector_fullrun.REFERENCE_LIMIT:
+                        break
+                    selected.append(full)
+                    seen.add(os.path.normcase(os.path.abspath(full)))
+            refresh()
+        def remove():
+            for index in reversed(listbox.curselection()):
+                refs[current_kind()].pop(index)
+            refresh()
+        def commit():
+            self.state['references']=refs
+            # Legacy single-image path must not re-add removed screenshots.
+            self.state['success_reference']=''
+            if self.save():
+                self.refresh()
+                window.destroy()
+        buttons=tk.Frame(body,bg=BG)
+        buttons.pack(fill='x',pady=(8,0))
+        self._button(buttons,'+ Add Screenshots',add,True).pack(side='left',padx=(0,7))
+        self._button(buttons,'Remove Selected',remove).pack(side='left')
+        self._button(buttons,'SAVE ALL REFERENCES',commit,True).pack(side='right')
+        refresh()
+
+    def ocr_install_help(self):
+        import webbrowser
+        messagebox.showinfo('Set up local text detection',
+            'AutoDirector reads Genshin text with the free local Tesseract OCR engine.\n\n'
+            '1. Install Tesseract for Windows with English language support.\n'
+            '2. Return here and click Locate Tesseract OCR.\n'
+            '3. Select tesseract.exe (often inside Program Files\\Tesseract-OCR).\n\n'
+            'The game footage stays on your computer.',parent=self)
+        webbrowser.open('https://github.com/UB-Mannheim/tesseract/wiki')
+
+    def choose_ocr_engine(self):
+        """Select locally installed tesseract.exe; no screenshots or cloud API."""
+        path=filedialog.askopenfilename(
+            parent=self,title='Select local Tesseract OCR executable',
+            filetypes=[('Tesseract OCR','tesseract.exe'),('Programs','*.exe'),('All files','*.*')])
+        if not path:
+            return
+        if not Path(path).is_file():
+            messagebox.showerror('OCR setup','OCR executable was not found.',parent=self)
+            return
+        self.ocr_var.set(str(Path(path).resolve()))
+        self.save()
+        self.refresh()
+        self.status_var.set('Local text recognition selected: '+self.ocr_var.get())
+
+    def _current_scan_paths(self):
+        return [job['path'] for job in self.state['queue']]
+
+    def _show_saved_scan_status(self):
+        """Show the reusable scan immediately on startup, without launching OCR."""
+        if self.mode_var.get()!='Full Run' or not self.state['queue']:
+            return
+        try:
+            result=_autodirector_load_scan_cache(self._current_scan_paths())
+        except (FileNotFoundError,ValueError,OSError):
+            return
+        self._full_run_result=result
+        self.scan_progress_var.set(100.)
+        self.scan_state_var.set('SAVED SCAN READY — no OCR needed')
+        self.scan_detail_var.set(
+            f'{result.get("completed_chambers",0)} completed chambers • '
+            f'{len(result["segments"])} saved half-clips. '
+            'Click REVIEW SAVED CUTS to edit or render.')
+
+    def reopen_saved_full_run(self):
+        """Review existing timestamps after render failure or app restart."""
+        if self._auto_busy:
+            messagebox.showinfo('AutoDirector busy',
+                                'Finish or cancel the current job before reviewing saved cuts.',
+                                parent=self)
+            return
+        if self.mode_var.get()!='Full Run':
+            messagebox.showinfo('Saved cuts','Switch the Editing Plan to Full Run.',
+                                parent=self)
+            return
+        try:
+            result=_autodirector_load_scan_cache(self._current_scan_paths())
+        except (FileNotFoundError,ValueError,OSError) as exc:
+            messagebox.showinfo('Saved Full Run',str(exc),parent=self)
+            return
+        self._full_run_result=result
+        self.scan_state_var.set('SAVED SCAN READY — no OCR needed')
+        self.scan_detail_var.set(
+            f'{result.get("completed_chambers",0)} chambers, '
+            f'{len(result["segments"])} saved half-clips. '
+            'Review, adjust or render without scanning.')
+        self.scan_progress_var.set(100.)
+        self.review_full_run(result)
+
+
+    def scan_entire_full_run(self):
+        if self._auto_busy:
+            messagebox.showinfo('AutoDirector busy','Another scan/render is running.',parent=self)
+            return
+        jobs=list(self.state['queue'])
+        if not jobs:
+            messagebox.showinfo('Full Run','Click + ADD VIDEOS first.',parent=self)
+            return
+        paths=[job['path'] for job in jobs]
+        missing=[Path(p).name for p in paths if not Path(p).is_file()]
+        if missing:
+            messagebox.showerror('Missing videos','Re-add these recordings:\n' +
+                                 '\n'.join(missing),parent=self)
+            return
+        if not self.save():
+            return
+        executable=quality_engine._cazy_tesseract(self.ocr_var.get())
+        if not executable:
+            self.status_var.set('Local text detection requires Tesseract OCR.')
+            if messagebox.askyesno('Set up text detection',
+                'AutoDirector now reads Start Challenge / On the other side / '
+                'Challenge Completed with local OCR.\n\n'
+                'It needs Tesseract OCR installed on your PC.\n'
+                'Would you like to locate tesseract.exe?',parent=self):
+                self.choose_ocr_engine()
+            return
+        self._auto_busy=True
+        self._auto_cancel.clear()
+        self._scan_started=time.monotonic()
+        self._scan_last_fraction=0.
+        self.scan_progress_var.set(0.)
+        self.scan_state_var.set('SCANNING — 0.0%  |  Preparing video…')
+        self.scan_detail_var.set(f'Starting OCR scan of {len(paths)} selected recording(s).')
+        self.status_var.set(f'Scanning ALL {len(paths)} selected recording(s) in queue order…')
+        def work():
+            try:
+                result=autodirector_fullrun.scan_full_run(
+                    paths,{},ocr_path=executable,cancel=self._auto_cancel,
+                    progress=lambda n:self._auto_messages.put(('progress',n)),
+                    detail=lambda info:self._auto_messages.put(('scan_detail',info)))
+                self._auto_messages.put(('fullrun_done',result))
+            except Exception as exc:
+                self._auto_messages.put(('error',self._auto_error_text(exc)))
+        threading.Thread(target=work,daemon=True).start()
+
+    def show_detection_report(self,result):
+        """Explain zero clips using *actual detected events*, not saved images."""
+        win=tk.Toplevel(self)
+        win.title('AutoDirector — Detection Report')
+        win.geometry('850x570')
+        win.minsize(670,450)
+        win.configure(bg=BG)
+        body=tk.Frame(win,bg=BG)
+        body.pack(fill='both',expand=True,padx=18,pady=14)
+        self._label(body,'FULL RUN SCAN REPORT',17,ACCENT2,True).pack(anchor='w')
+        self._label(body,f'{len(result.get("reports",[]))} recording(s) scanned  '
+                         f'•  {result.get("completed_chambers",0)} completed chamber(s)',
+                    10,TEXT,True).pack(anchor='w',pady=(8,7))
+        counts=result.get('event_counts',{})
+        if not counts:
+            counts={k:sum(e.get('kind')==k for report in result.get('reports',[])
+                          for e in report.get('events',[]))
+                    for k in ('start','switch','complete','failure')}
+        stats=('ACTUALLY DETECTED IN VIDEO:  '
+               f'Start {counts.get("start",0)}  •  '
+               f'Other Side {counts.get("switch",0)}  •  '
+               f'Completed {counts.get("complete",0)}  •  '
+               f'Failed {counts.get("failure",0)}')
+        self._label(body,stats,10,ACCENT2,True).pack(anchor='w',pady=(0,8))
+        hints=[]
+        if not result.get('segments'):
+            hints.append('No complete chamber sequence was found. Nothing will be rendered.')
+        if not counts.get('switch',0):
+            hints.append('No "On the other side..." transition was detected.')
+        if not counts.get('start',0):
+            hints.append('No "Start Challenge" prompt was detected.')
+        if not counts.get('complete',0):
+            hints.append('No "Challenge Completed" screen was detected.')
+        for report in result.get('reports',[]):
+            for note in report.get('notes',[]):
+                hints.append(Path(report.get('path','video')).name+': '+note)
+        if not hints:
+            hints.append('Review the proposed half clips and their cut boundaries.')
+        tk.Label(body,text='\n'.join(hints[:9]),bg=CARD2,fg=YELLOW,
+                 font=('Segoe UI',9),justify='left',anchor='w',
+                 wraplength=790,padx=12,pady=10).pack(fill='x',pady=(0,10))
+        self._label(body,'Detected game events (video timestamps)',10,TEXT,True).pack(anchor='w')
+        tree=ttk.Treeview(body,columns=('video','time','event','how'),show='headings')
+        for col,label,width in [('video','RECORDING',230),('time','TIME (s)',86),
+                                ('event','EVENT',135),('how','DETECTION METHOD',270)]:
+            tree.heading(col,text=label)
+            tree.column(col,width=width,anchor='w')
+        tree.pack(fill='both',expand=True,pady=(6,10))
+        for report in result.get('reports',[]):
+            for event in report.get('events',[]):
+                tree.insert('',tk.END,values=(
+                    Path(report.get('path','')).name,event.get('at',''),
+                    event.get('kind','').upper(),event.get('evidence','')))
+        bottom=tk.Frame(body,bg=BG)
+        bottom.pack(fill='x')
+        self._button(bottom,'Locate OCR Program',
+                     lambda:(win.destroy(),self.choose_ocr_engine())).pack(side='left')
+        self._button(bottom,'Scan Again',
+                     lambda:(win.destroy(),self.scan_entire_full_run())).pack(side='left',padx=7)
+        self._button(bottom,'Close',win.destroy).pack(side='right')
+
+    def review_full_run(self,result):
+        if not result.get('segments'):
+            self.show_detection_report(result)
+            return
+        if self._review_window is not None and self._review_window.winfo_exists():
+            self._review_window.destroy()
+        win=tk.Toplevel(self)
+        self._review_window=win
+        win.title('AutoDirector — Full Run: All Chambers, One Video')
+        win.geometry('1150x700')
+        win.minsize(850,530)
+        win.configure(bg=BG)
+        body=tk.Frame(win,bg=BG)
+        body.pack(fill='both',expand=True,padx=18,pady=16)
+        self._label(body,'FULL RUN  •  ONE FINISHED VIDEO',16,ACCENT2,True).pack(anchor='w')
+        summary=f'{result["completed_chambers"]} completed chamber(s) | {len(result["segments"])} half-clips | {len(result["reports"])} recording(s)'
+        self._label(body,summary,10,TEXT,True).pack(anchor='w',pady=(7,3))
+        self._label(body,'Review the cut boundaries. Disable anything incorrect. '
+                         'All enabled halves will be JOINED in order into ONE MP4.',
+                    9,YELLOW).pack(anchor='w',pady=(0,10))
+        table=ttk.Treeview(body,columns=('use','chamber','side','video','start','end','evidence'),
+                           show='headings',selectmode='browse',height=13)
+        for field,label,width in (
+            ('use','USE',55),('chamber','CHAMBER',83),('side','SIDE',125),
+            ('video','RECORDING',175),('start','START',85),('end','END',85),
+            ('evidence','DETECTION',330)):
+            table.heading(field,text=label)
+            table.column(field,width=width,anchor='w')
+        table.pack(fill='both',expand=True)
+        segments=[dict(seg) for seg in result['segments']]
+        # Preserve the exact reviewed source versions; do not write stale
+        # timestamps as though they belonged to a replaced OBS recording.
+        review_paths=[job['path'] for job in self.state['queue']]
+        try:
+            review_fingerprint=_autodirector_source_fingerprint(review_paths)
+        except OSError:
+            review_fingerprint=None
+        def persist_review():
+            result['segments']=[dict(seg) for seg in segments]
+            self._full_run_result=result
+            try:
+                if (review_fingerprint is None or
+                        _autodirector_source_fingerprint(review_paths)!=review_fingerprint):
+                    raise ValueError('Original recording changed. Rescan before saving these cuts.')
+                _autodirector_save_scan_cache(result,review_paths)
+            except (OSError,ValueError,TypeError) as exc:
+                self.status_var.set('Could not save reviewed cuts: '+str(exc))
+                return False
+            return True
+        for i,seg in enumerate(segments):
+            table.insert('',tk.END,iid=str(i),values=(
+                'YES' if seg.get('enabled',True) else 'NO',
+                seg['chamber'],seg['side'],Path(seg['path']).name,
+                f'{seg["start"]:.2f}',f'{seg["end"]:.2f}',seg.get('evidence','manual')))
+        fields=tk.Frame(body,bg=BG)
+        fields.pack(fill='x',pady=(11,8))
+        start=tk.StringVar()
+        end=tk.StringVar()
+        self._label(fields,'START (sec)',9,TEXT,True).pack(side='left')
+        tk.Entry(fields,width=12,bg=CARD2,fg=TEXT,insertbackground=TEXT,
+                 textvariable=start).pack(side='left',padx=(6,14),ipady=7)
+        self._label(fields,'END (sec)',9,TEXT,True).pack(side='left')
+        tk.Entry(fields,width=12,bg=CARD2,fg=TEXT,insertbackground=TEXT,
+                 textvariable=end).pack(side='left',padx=(6,14),ipady=7)
+        detail=tk.StringVar(value='Select a half to edit the start/end times')
+        tk.Label(body,textvariable=detail,fg=MUTED,bg=BG,anchor='w',
+                 font=('Segoe UI',9)).pack(fill='x',pady=(0,9))
+        def selected_index():
+            rows=table.selection()
+            return int(rows[0]) if rows else None
+        def choose(_event=None):
+            i=selected_index()
+            if i is None:return
+            item=segments[i]
+            start.set(str(item['start']))
+            end.set(str(item['end']))
+            detail.set(f'Chamber {item["chamber"]} {item["side"]}  •  {item["path"]}')
+        table.bind('<<TreeviewSelect>>',choose)
+        def update_row(i):
+            seg=segments[i]
+            table.item(str(i),values=(
+                'YES' if seg.get('enabled',True) else 'NO',seg['chamber'],
+                seg['side'],Path(seg['path']).name,
+                f'{seg["start"]:.2f}',f'{seg["end"]:.2f}',
+                seg.get('evidence','manual')))
+        def apply_times():
+            i=selected_index()
+            if i is None:return False
+            try:
+                a,b=float(start.get()),float(end.get())
+                if not (0<=a<b):raise ValueError('Start must be before end')
+                segments[i]['start']=a
+                segments[i]['end']=b
+                update_row(i)
+                return persist_review()
+            except ValueError as exc:
+                messagebox.showerror('Invalid cut',str(exc),parent=win)
+                return False
+        def toggle():
+            i=selected_index()
+            if i is None:return
+            segments[i]['enabled']=not segments[i].get('enabled',True)
+            update_row(i)
+            persist_review()
+        def preview():
+            i=selected_index()
+            if i is not None:self._open_auto_source(segments[i]['path'])
+        def add_manual():
+            if len(segments)>=autodirector_fullrun.SEGMENT_MAX:
+                messagebox.showerror('Full Run','Too many segments',parent=win)
+                return
+            dialog=tk.Toplevel(win)
+            dialog.configure(bg=BG)
+            dialog.title('Add Half Manually')
+            dialog.geometry('520x290')
+            panel=tk.Frame(dialog,bg=BG)
+            panel.pack(fill='both',expand=True,padx=14,pady=14)
+            files=[job['path'] for job in self.state['queue'] if Path(job['path']).is_file()]
+            names=[Path(x).name for x in files]
+            selection=tk.StringVar(value=names[0] if names else '')
+            self._label(panel,'Recording',9,TEXT,True).pack(anchor='w')
+            cb=ttk.Combobox(panel,state='readonly',values=names,textvariable=selection)
+            cb.pack(fill='x',pady=5)
+            a=tk.StringVar(value='0')
+            b=tk.StringVar(value='10')
+            side=tk.StringVar(value='First Half')
+            self._label(panel,'Side',9,TEXT,True).pack(anchor='w')
+            ttk.Combobox(panel,state='readonly',values=['First Half','Second Half'],
+                         textvariable=side).pack(fill='x',pady=5)
+            row=tk.Frame(panel,bg=BG)
+            row.pack(fill='x',pady=8)
+            tk.Entry(row,textvariable=a,width=10).pack(side='left')
+            tk.Entry(row,textvariable=b,width=10).pack(side='left',padx=7)
+            def commit_manual():
+                try:
+                    index=names.index(selection.get())
+                    x,y=float(a.get()),float(b.get())
+                    if not(0<=x<y):raise ValueError('Bad timestamps')
+                    seg={'path':files[index],'chamber':result['completed_chambers']+1,
+                         'side':side.get(),'start':x,'end':y,'enabled':True,
+                         'evidence':'Manual (reviewed)'}
+                    segments.append(seg)
+                    i=len(segments)-1
+                    table.insert('',tk.END,iid=str(i))
+                    update_row(i)
+                    table.selection_set(str(i))
+                    choose()
+                    persist_review()
+                    dialog.destroy()
+                except (ValueError,IndexError) as exc:
+                    messagebox.showerror('Manual half',str(exc),parent=dialog)
+            self._button(panel,'ADD HALF',commit_manual,True).pack(anchor='e',pady=5)
+        def export():
+            i=selected_index()
+            if i is not None and start.get() and end.get():
+                if not apply_times():
+                    return
+            if not persist_review():
+                messagebox.showerror('Saved cuts','Could not save the reviewed cuts. Check the status and recording paths.',parent=win)
+                return
+            try:
+                accepted=autodirector_fullrun.validate_full_run_segments(segments)
+                prefs=quality_engine.load_preferences()
+                preset=self.preset_var.get()
+                if preset and preset!='Use last-used settings' and preset not in prefs['presets']:
+                    raise ValueError('Saved preset not found. Reload saved presets.')
+            except (ValueError,OSError) as exc:
+                messagebox.showerror('Full Run',str(exc),parent=win)
+                return
+            if not self.save():
+                return
+            try:
+                music=_autodirector_choose_export_music(self.state)
+            except ValueError as exc:
+                messagebox.showerror('AutoDirector music',str(exc),parent=win)
+                return
+            folder=filedialog.askdirectory(parent=win,title='Where should the ONE finished Full Run video go?')
+            if not folder:return
+            if not messagebox.askyesno('Export ONE Full Run',
+                f'Join {len(accepted)} halves from {len(set(x["path"] for x in accepted))} recordings.\n'
+                f'Preset: {preset or "Use last-used settings"}\n'
+                f'Music: {Path(music).name if music else "None"}\n'
+                f'ONE finished MP4 + thumbnail + title.\n\n'
+                'Render now? Your original files will remain untouched.',
+                parent=win):
+                return
+            if self.state.get('random_music') and music:
+                self.state['recent_music']=music
+                if not self.save():
+                    return
+            self._auto_busy=True
+            self._auto_cancel.clear()
+            self._begin_auto_render(
+                f'Preparing {len(accepted)} reviewed halves with preset: '
+                f'{preset or "Use last-used settings"}')
+            def work():
+                try:
+                    output=autodirector_fullrun.render_full_run(
+                        accepted,folder,preset,music=music,cancel=self._auto_cancel,
+                        progress=lambda pct,label:
+                        self._auto_messages.put(('render_progress',(pct,label))))
+                    self._auto_messages.put(('render_done',output))
+                except Exception as exc:
+                    self._auto_messages.put(('error',self._auto_error_text(exc)))
+            threading.Thread(target=work,daemon=True).start()
+            win.destroy()
+        buttons=tk.Frame(body,bg=BG)
+        buttons.pack(fill='x',pady=8)
+        self._button(buttons,'Apply Times',apply_times).pack(side='left',padx=(0,6))
+        self._button(buttons,'Enable / Disable',toggle).pack(side='left',padx=(0,6))
+        self._button(buttons,'Preview Source',preview).pack(side='left',padx=(0,6))
+        self._button(buttons,'+ Manual Half',add_manual).pack(side='left')
+        self._button(buttons,'Scan Report',lambda:self.show_detection_report(result)).pack(
+            side='left',padx=6)
+        self._button(buttons,'RENDER ONE FULL RUN',export,True).pack(side='right')
+        if segments:
+            table.selection_set('0')
+            choose()
+
+
+
+
+
+
+
+
+class CreativeLabWindow(tk.Toplevel):
+    """Unified Cazy Studio feature testbench, independent of clean Full Run."""
+
+    def __init__(self,owner):
+        super().__init__(owner)
+        self.owner=owner
+        self.title('Cazy Studio Creative Lab — All-in-One Test Build')
+        self.geometry('1150x840')
+        self.minsize(860,660)
+        self.configure(bg=BG)
+        self.transient(owner.winfo_toplevel())
+        index=owner._selected()
+        initial=(owner.state['queue'][index]['path'] if 0<=index<len(
+            owner.state['queue']) else owner.state['queue'][0]['path']
+            if owner.state['queue'] else '')
+        try:
+            music=_autodirector_choose_export_music(owner.state)
+        except (ValueError,OSError):
+            music=''
+        self.source_var=tk.StringVar(value=initial)
+        self.music_var=tk.StringVar(value=music)
+        self.destination_var=tk.StringVar(
+            value=str(Path.home()/'Videos'/'CazyStudioExports'))
+        self.status_var=tk.StringVar(value=
+            'All creative features are optional. Select a video, analyze highlights, then test a tool.')
+        self.progress_var=tk.DoubleVar(value=0.)
+        self._events=queue.Queue()
+        self._cancel=threading.Event()
+        self._busy=False
+        self._highlights=[]
+        self._result=None
+        self._beats=[]
+        self.shorts_seconds=tk.StringVar(value='45')
+        self.cinematic_seconds=tk.StringVar(value='45')
+        self.cinematic_strength=tk.StringVar(value='Medium')
+        self.music_sync_var=tk.BooleanVar(value=True)
+        self.thumb_title=tk.StringVar(value='THE ULTIMATE ABYSS RUN')
+        self.thumb_subtitle=tk.StringVar(value='GENSHIN IMPACT • CAZY STUDIO')
+        self.vsr_model=tk.StringVar(value='RealBasicVSR')
+        self.vsr_repo=tk.StringVar(value='')
+        self.vsr_weights=tk.StringVar(value='')
+        self.vsr_python=tk.StringVar(value='')
+        self.vsr_status=tk.StringVar(value='Model runtimes are external and not bundled.')
+        self._build()
+        self.after(150,self._poll)
+
+    def _label(self,parent,text,size=10,color=TEXT,bold=False):
+        return tk.Label(parent,text=text,bg=parent.cget('bg'),fg=color,
+            font=('Segoe UI',size,'bold' if bold else 'normal'),anchor='w',
+            justify='left')
+
+    def _button(self,parent,title,callback,primary=False):
+        return tk.Button(parent,text=title,command=callback,
+            bg=ACCENT if primary else CARD2,fg='#101019' if primary else TEXT,
+            relief='flat',font=('Segoe UI',9,'bold'),padx=12,pady=9)
+
+    def _entry(self,parent,var):
+        return tk.Entry(parent,textvariable=var,bg=CARD2,fg=TEXT,
+            insertbackground=TEXT,relief='flat',font=('Segoe UI',10))
+
+    def _build(self):
+        header=tk.Frame(self,bg=BG)
+        header.pack(fill='x',padx=16,pady=(12,4))
+        self._label(header,'✦ CREATIVE LAB • ONE TEST BUILD',17,ACCENT,True).pack(
+            side='left')
+        self._label(header,'Full Run / OCR remain unchanged',9,GREEN).pack(
+            side='right')
+        inputs=tk.Frame(self,bg=CARD,padx=12,pady=8)
+        inputs.pack(fill='x',padx=16,pady=(4,6))
+        for name,var,callback in (
+            ('VIDEO SOURCE',self.source_var,self.choose_source),
+            ('MUSIC TRACK (optional)',self.music_var,self.choose_music),
+            ('OUTPUT / BUG NOTES',self.destination_var,self.choose_destination)):
+            line=tk.Frame(inputs,bg=CARD)
+            line.pack(fill='x',pady=3)
+            self._label(line,name,9,ACCENT2,True).pack(side='left',padx=(0,8))
+            entry=self._entry(line,var)
+            entry.configure(state='readonly',readonlybackground=CARD2)
+            entry.pack(side='left',fill='x',expand=True,ipady=5)
+            self._button(line,'Browse',callback).pack(side='left',padx=(6,0))
+        # Reserve the pinned progress / cancel footer BEFORE the expanding tabs,
+        # otherwise smaller Windows displays can clip the only Cancel control.
+        footer=tk.Frame(self,bg=BG)
+        footer.pack(side='bottom',fill='x',padx=16,pady=(0,12))
+        self.tabs=ttk.Notebook(self)
+        self.tabs.pack(fill='both',expand=True,padx=16,pady=(4,7))
+        self.pages={}
+        for title in ('Highlights','Shorts','Cinematic','Thumbnail',
+                      'Music Sync','RealBasicVSR + EGVSR','Bug Notes'):
+            page=tk.Frame(self.tabs,bg=BG,padx=14,pady=12)
+            self.tabs.add(page,text=title)
+            self.pages[title]=page
+        self._make_highlights()
+        self._make_shorts()
+        self._make_cinematic()
+        self._make_thumbnail()
+        self._make_music_sync()
+        self._make_vsr()
+        self._make_bugs()
+        self.progress=ttk.Progressbar(footer,orient='horizontal',
+            variable=self.progress_var,maximum=100,mode='determinate')
+        self.progress.pack(fill='x',ipady=3,pady=(0,5))
+        bottom=tk.Frame(footer,bg=BG)
+        bottom.pack(fill='x')
+        tk.Label(bottom,textvariable=self.status_var,bg=BG,fg=ACCENT2,
+            wraplength=930,justify='left',anchor='w',font=('Segoe UI',9)).pack(
+            side='left',fill='x',expand=True)
+        self.cancel_button=self._button(bottom,'CANCEL JOB',self.cancel)
+        self.cancel_button.configure(state='disabled')
+        self.cancel_button.pack(side='right',padx=(10,0))
+
+    def _make_highlights(self):
+        page=self.pages['Highlights']
+        self._label(page,'01 • VISUAL HIGHLIGHT INTELLIGENCE — BETA',14,ACCENT,True).pack(
+            anchor='w',pady=(0,3))
+        self._label(page,'Uses actual motion/detail activity. It cannot yet identify named game attacks or damage values.',
+                    9,YELLOW).pack(anchor='w',pady=(0,9))
+        row=tk.Frame(page,bg=BG)
+        row.pack(fill='x',pady=(0,8))
+        self.analyze_button=self._button(row,'ANALYZE VISUAL HIGHLIGHTS',self.analyze,True)
+        self.analyze_button.pack(side='left')
+        self._button(row,'Select All',self.select_all).pack(side='left',padx=8)
+        self._button(row,'Use Highlight Finder Results',self.reuse_highlights).pack(
+            side='left')
+        self._label(page,'Selected moments power Shorts, Cinematic and Thumbnail tabs.',
+                    9,MUTED).pack(anchor='w',pady=(0,7))
+        shell=tk.Frame(page,bg=BG)
+        shell.pack(fill='both',expand=True)
+        self.table=ttk.Treeview(shell,columns=('time','start','end','score'),
+            show='headings',selectmode='extended')
+        for col,label in (('time','PEAK TIME'),('start','CLIP START'),
+                          ('end','CLIP END'),('score','ACTIVITY SCORE')):
+            self.table.heading(col,text=label)
+            self.table.column(col,width=110,stretch=True)
+        self.table.pack(fill='both',expand=True,side='left')
+        ttk.Scrollbar(shell,command=self.table.yview).pack(side='right',fill='y')
+        self.table.bind('<<TreeviewSelect>>',lambda event:self._set_selected_status())
+
+    def _make_shorts(self):
+        page=self.pages['Shorts']
+        self._label(page,'02 • SHORTS GENERATOR',15,ACCENT,True).pack(anchor='w')
+        self._label(page,'One vertical 9:16 MP4 from the strongest selected highlights. '
+            'Keeps full gameplay visible over a blurred background.',
+            10,TEXT).pack(anchor='w',pady=(12,18))
+        line=tk.Frame(page,bg=BG)
+        line.pack(fill='x',pady=8)
+        self._label(line,'Target duration:',10,ACCENT2,True).pack(side='left')
+        ttk.Combobox(line,textvariable=self.shorts_seconds,
+            values=('30','45','60','90'),state='readonly',width=9).pack(
+            side='left',padx=9)
+        self._label(line,'seconds',9,MUTED).pack(side='left')
+        tk.Checkbutton(page,text='Sync soundtrack energy peak with montage opening',
+            variable=self.music_sync_var,bg=BG,fg=TEXT,
+            selectcolor=CARD2,activebackground=BG).pack(anchor='w',pady=10)
+        self._button(page,'EXPORT VERTICAL SHORT (MP4)',self.export_short,True).pack(
+            fill='x',pady=(20,10))
+        self._label(page,'One clip montage + JSON cut manifest. Your Full Run remains untouched.',
+            9,MUTED).pack(anchor='w')
+
+    def _make_cinematic(self):
+        page=self.pages['Cinematic']
+        self._label(page,'03 • CINEMATIC DIRECTOR — EFFECTS BETA',
+            15,ACCENT,True).pack(anchor='w')
+        self._label(page,'Optional standalone montage with slow-motion emphasis, zoom, '
+            'subtle impact shake and stronger contrast.',
+            10,TEXT).pack(anchor='w',pady=(14,15))
+        row=tk.Frame(page,bg=BG)
+        row.pack(fill='x',pady=7)
+        self._label(row,'Montage duration:',10,ACCENT2,True).pack(side='left')
+        ttk.Combobox(row,textvariable=self.cinematic_seconds,
+            values=('30','45','60','90'),state='readonly',width=9).pack(side='left',padx=10)
+        self._label(row,'Effect strength:',10,ACCENT2,True).pack(side='left',padx=(20,0))
+        ttk.Combobox(row,textvariable=self.cinematic_strength,
+            values=('Low','Medium','High'),state='readonly',width=12).pack(side='left',padx=10)
+        self._button(page,'EXPORT CINEMATIC MONTAGE (MP4)',
+            self.export_cinematic,True).pack(fill='x',pady=(22,10))
+        self._label(page,'This beta uses FFmpeg effects rather than generative AI. '
+            'Speed ramps and learned dodge/burst classification are later steps.',
+            9,YELLOW).pack(anchor='w')
+
+    def _make_thumbnail(self):
+        page=self.pages['Thumbnail']
+        self._label(page,'04 • THUMBNAIL STUDIO',15,ACCENT,True).pack(anchor='w')
+        self._label(page,'Extract a dramatic frame at a selected highlight and create '
+            'a separate 1280×720 PNG with editable text.',
+            10,TEXT).pack(anchor='w',pady=(14,14))
+        for label,var in (('MAIN TITLE',self.thumb_title),
+                          ('SUBTITLE',self.thumb_subtitle)):
+            self._label(page,label,9,ACCENT2,True).pack(anchor='w',pady=(7,3))
+            self._entry(page,var).pack(fill='x',ipady=10)
+        self._button(page,'EXPORT THUMBNAIL (PNG)',
+            self.export_thumbnail,True).pack(fill='x',pady=(25,6))
+        self._label(page,'Uses the selected highlight time, or 5 seconds if no highlights are selected.',
+            9,MUTED).pack(anchor='w')
+
+    def _make_music_sync(self):
+        page=self.pages['Music Sync']
+        self._label(page,'05 • MUSIC ENERGY / BEAT SYNCHRONIZATION',
+            15,ACCENT,True).pack(anchor='w')
+        self._label(page,'Analyze the selected MP3 and make a new, beat-aligned video copy. '
+            'Current Full Run audio is never overwritten.',
+            10,TEXT).pack(anchor='w',pady=(14,12))
+        self._button(page,'ANALYZE MUSIC PEAKS',self.analyze_beats).pack(
+            anchor='w',pady=(0,8))
+        self.beats_label=self._label(page,'No music analyzed yet',10,MUTED)
+        self.beats_label.pack(anchor='w',pady=(2,15))
+        self._button(page,'EXPORT BEAT-ALIGNED COPY (MP4)',
+            self.export_music_sync,True).pack(fill='x',pady=(12,10))
+        self._label(page,'Energy peaks are estimated from audio loudness; precise musical beat '
+            'transcription and cut-to-beat are still future upgrades.',
+            9,YELLOW).pack(anchor='w')
+
+    def _make_vsr(self):
+        page=self.pages['RealBasicVSR + EGVSR']
+        self._label(page,'06 • NEURAL VIDEO RESTORATION / A-B LAB',
+            14,ACCENT,True).pack(anchor='w')
+        self._label(page,'Real neural inference only: official RealBasicVSR script or '
+            'a configured EGVSR video adapter. No Lanczos masquerading as AI.',
+            9,YELLOW).pack(anchor='w',pady=(9,14))
+        model_row=tk.Frame(page,bg=BG)
+        model_row.pack(fill='x',pady=4)
+        self._label(model_row,'Select model:',10,ACCENT2,True).pack(side='left')
+        ttk.Combobox(model_row,textvariable=self.vsr_model,
+            values=('RealBasicVSR','EGVSR'),state='readonly',width=20).pack(
+            side='left',padx=12)
+        for title,var,action in (
+            ('MODEL REPOSITORY FOLDER',self.vsr_repo,self.choose_vsr_repo),
+            ('MODEL WEIGHTS (.pth)',self.vsr_weights,self.choose_vsr_weights),
+            ('MODEL PYTHON / CUDA ENVIRONMENT',self.vsr_python,self.choose_vsr_python)):
+            line=tk.Frame(page,bg=BG)
+            line.pack(fill='x',pady=4)
+            self._label(line,title,9,ACCENT2).pack(anchor='w')
+            controls=tk.Frame(line,bg=BG)
+            controls.pack(fill='x')
+            self._entry(controls,var).pack(side='left',fill='x',expand=True,ipady=6)
+            self._button(controls,'Browse',action).pack(side='right',padx=(7,0))
+        tk.Label(page,textvariable=self.vsr_status,bg=BG,fg=YELLOW,
+            font=('Segoe UI',9),wraplength=960,justify='left',anchor='w').pack(
+            fill='x',pady=(12,8))
+        row=tk.Frame(page,bg=BG)
+        row.pack(fill='x',pady=(8,5))
+        self._button(row,'CHECK MODEL SETUP',self.check_vsr).pack(side='left')
+        self._button(row,'RENDER REAL MODEL A/B • FIRST 8 SECONDS',
+            self.preview_vsr,True).pack(side='right')
+        self._label(page,'EGVSR requires a compatible cazy_egvsr_video.py wrapper '
+            'in its model folder; the original research code does not take video files directly.',
+            9,MUTED).pack(anchor='w',pady=(15,0))
+
+    def _make_bugs(self):
+        page=self.pages['Bug Notes']
+        self._label(page,'07 • TEST EVERYTHING / WRITE BUG NOTES',
+            15,ACCENT,True).pack(anchor='w')
+        self._label(page,'Edit this checklist freely, then save one Markdown report.',
+            9,TEXT).pack(anchor='w',pady=(6,10))
+        self.bug_editor=tk.Text(page,bg=CARD2,fg=TEXT,insertbackground=TEXT,
+            relief='flat',wrap='word',font=('Consolas',10),undo=True)
+        self.bug_editor.pack(fill='both',expand=True)
+        self.bug_editor.insert('1.0',"""# Cazy Studio — All-in-One Creative Lab Test Notes
+
+## Your PC / version
+- Installed Studio version:
+- Test recording:
+- Date:
+
+## [ ] Existing Full Run + random MP3 music
+- Result:
+- Bug / steps to reproduce:
+
+## [ ] Music Hunter search + batch conversion
+- Result:
+- Bug / steps to reproduce:
+
+## [ ] Highlight Finder
+- Do candidate moments match the real fights?
+- Result / bug:
+
+## [ ] Shorts Generator (9:16)
+- Export success? Video/audio? Cropping?
+- Bug / steps:
+
+## [ ] Cinematic Director
+- Slow motion, zoom, camera movement smooth?
+- Bug / steps:
+
+## [ ] Thumbnail Studio
+- Frame choice / text / output:
+- Bug / steps:
+
+## [ ] Music Sync
+- Correct soundtrack? Beat timing? Original audio?
+- Bug / steps:
+
+## [ ] RealBasicVSR + EGVSR readiness / A-B
+- Models installed? CUDA? Inference speed? Visual quality?
+- Bug / steps:
+
+## Other issues / expected vs actual
+
+""")
+        self.bug_editor.insert('end',f'\nStudio version: {APP_VERSION}\n')
+        self._button(page,'SAVE ALL BUG NOTES (.MD)',
+            self.save_bug_notes,True).pack(fill='x',pady=(10,0))
+
+    def choose_source(self):
+        filename=filedialog.askopenfilename(parent=self,title='Choose gameplay or Full Run',
+                filetypes=[('Video recordings','*.mp4 *.mkv *.mov *.avi *.webm'),
+                           ('All files','*.*')])
+        if filename:
+            self.source_var.set(filename)
+            self._highlights=[]
+            self._result=None
+            self.table.delete(*self.table.get_children())
+            self.status_var.set('New video selected. Analyze its highlights first.')
+
+    def choose_music(self):
+        filename=filedialog.askopenfilename(parent=self,title='Select soundtrack',
+                filetypes=[('Audio','*.mp3 *.wav *.m4a *.flac *.ogg'),
+                           ('All files','*.*')])
+        if filename:self.music_var.set(filename)
+
+    def choose_destination(self):
+        folder=filedialog.askdirectory(parent=self,title='Choose creative exports and bug notes folder')
+        if folder:self.destination_var.set(folder)
+
+    def choose_vsr_repo(self):
+        folder=filedialog.askdirectory(parent=self,title='Locate installed model repository')
+        if folder:self.vsr_repo.set(folder)
+
+    def choose_vsr_weights(self):
+        filename=filedialog.askopenfilename(parent=self,title='Choose pretrained .pth checkpoint',
+                filetypes=[('PyTorch checkpoints','*.pth *.pt'),('All files','*.*')])
+        if filename:self.vsr_weights.set(filename)
+
+    def choose_vsr_python(self):
+        filename=filedialog.askopenfilename(parent=self,title='Choose model CUDA Python executable',
+            filetypes=[('Python executable','python.exe python3.exe'),('All files','*.*')])
+        if filename:self.vsr_python.set(filename)
+
+    def _busy_state(self,flag):
+        self._busy=bool(flag)
+        self.cancel_button.configure(state='normal' if flag else 'disabled')
+        self.analyze_button.configure(state='disabled' if flag else 'normal')
+
+    def _work(self,kind,action):
+        if self._busy:return
+        self._busy_state(True)
+        self.progress_var.set(0.)
+        def run():
+            try:
+                result=action()
+                self._events.put((kind,result))
+            except Exception as exc:
+                self._events.put(('error',str(exc)))
+        threading.Thread(target=run,daemon=True).start()
+
+    def _progress(self,pct,msg):
+        self._events.put(('progress',(pct,msg)))
+
+    def _selected_highlights(self):
+        selection=self.table.selection()
+        return [self._highlights[int(i)] for i in sorted(selection,key=int)
+                if 0<=int(i)<len(self._highlights)]
+
+    def _highlight_anchor(self):
+        selected=self._selected_highlights()
+        return float(selected[0]['at']) if selected else 0.
+
+    def _set_selected_status(self):
+        if not self._busy and self._highlights:
+            self.status_var.set(f'{len(self._selected_highlights())} of '
+                f'{len(self._highlights)} visual highlights selected. '
+                'Shorts and Cinematic tools will use this selection.')
+
+    def select_all(self):
+        rows=self.table.get_children()
+        if rows:self.table.selection_set(*rows)
+        self._set_selected_status()
+
+    def reuse_highlights(self):
+        other=getattr(self.owner,'_highlight_finder_window',None)
+        report=getattr(other,'_report',None)
+        if (not isinstance(report,dict) or
+                report.get('source')!=self.source_var.get()):
+            messagebox.showinfo('Creative Lab',
+                'Open Highlight Finder and analyze this same video first, or click '
+                'ANALYZE VISUAL HIGHLIGHTS here.',parent=self)
+            return
+        self._show_highlights(report)
+
+    def _show_highlights(self,report):
+        self._result=report
+        self._highlights=list(report.get('highlights') or [])
+        self.table.delete(*self.table.get_children())
+        for i,item in enumerate(self._highlights):
+            self.table.insert('',tk.END,iid=str(i),values=(
+                f'{item["at"]:.2f}s',f'{item["start"]:.2f}s',
+                f'{item["end"]:.2f}s',f'{item["score"]:.1f}'))
+        self.select_all()
+        self.status_var.set(f'{len(self._highlights)} visual candidates ready. '
+                            'Choose Shorts, Cinematic or Thumbnail to export.')
+
+    def analyze(self):
+        filename=self.source_var.get().strip()
+        if not Path(filename).is_file():
+            messagebox.showerror('Creative Lab','Choose an existing video file.',parent=self)
+            return
+        self._cancel.clear()
+        self._work('highlights',lambda:quality_engine.highlight_finder_scan(
+            filename,limit=20,clip_seconds=8.,cancel=self._cancel,
+            progress=self._progress))
+
+    def _check_source(self,need_highlights=False):
+        if not Path(self.source_var.get()).is_file():
+            messagebox.showerror('Creative Lab','Select an existing video first.',parent=self)
+            return False
+        if need_highlights and not self._selected_highlights():
+            messagebox.showinfo('Creative Lab',
+                'Analyze visual highlights in the Highlights tab first.',parent=self)
+            self.tabs.select(self.pages['Highlights'])
+            return False
+        return True
+
+    def _render_montage(self,mode):
+        if not self._check_source(True):return
+        length=self.shorts_seconds.get() if mode=='shorts' else self.cinematic_seconds.get()
+        try:seconds=float(length)
+        except ValueError:
+            messagebox.showerror('Creative Lab','Choose a valid montage length.',parent=self)
+            return
+        self._cancel.clear()
+        music=self.music_var.get()
+        self.status_var.set('Exporting separate '+mode+' video; Full Run will not change.')
+        self._work(mode,lambda:quality_engine.creative_export_montage(
+            self.source_var.get(),self._selected_highlights(),self.destination_var.get(),
+            mode=mode,target_seconds=seconds,music=music,
+            beat_sync=self.music_sync_var.get(),
+            strength=self.cinematic_strength.get(),progress=self._progress,
+            cancel=self._cancel))
+
+    def export_short(self):
+        self._render_montage('shorts')
+
+    def export_cinematic(self):
+        self._render_montage('cinematic')
+
+    def export_thumbnail(self):
+        if not self._check_source():return
+        anchor=self._highlight_anchor() or 5.
+        self._work('thumbnail',lambda:quality_engine.creative_export_thumbnail(
+            self.source_var.get(),anchor,self.destination_var.get(),
+            self.thumb_title.get(),self.thumb_subtitle.get()))
+
+    def analyze_beats(self):
+        music=self.music_var.get()
+        if not Path(music).is_file():
+            messagebox.showinfo('Music Sync','Choose a music track first.',parent=self)
+            return
+        self._work('beats',lambda:quality_engine._creative_audio_peaks(
+            music,progress=self._progress))
+
+    def export_music_sync(self):
+        if not self._check_source():return
+        if not Path(self.music_var.get()).is_file():
+            messagebox.showinfo('Music Sync','Choose a music track first.',parent=self)
+            return
+        self._cancel.clear()
+        self._work('sync',lambda:quality_engine.creative_music_sync_copy(
+            self.source_var.get(),self.music_var.get(),
+            self.destination_var.get(),anchor=self._highlight_anchor(),
+            progress=self._progress,cancel=self._cancel))
+
+    def check_vsr(self):
+        result=quality_engine.creative_vsr_preflight(
+            self.vsr_model.get(),self.vsr_repo.get(),self.vsr_weights.get(),
+            self.vsr_python.get())
+        self.vsr_status.set(result['message'])
+        self.status_var.set(result['status'])
+        return result
+
+    def preview_vsr(self):
+        if not self._check_source():return
+        readiness=self.check_vsr()
+        if not readiness['ready']:
+            messagebox.showinfo('VSR Model Setup',readiness['message'],parent=self)
+            return
+        self._cancel.clear()
+        self._work('vsr',lambda:quality_engine.creative_vsr_ab_preview(
+            self.source_var.get(),self.destination_var.get(),
+            self.vsr_model.get(),self.vsr_repo.get(),self.vsr_weights.get(),
+            self.vsr_python.get(),seconds=8,
+            progress=self._progress,cancel=self._cancel))
+
+    def save_bug_notes(self):
+        report=self.bug_editor.get('1.0','end-1c').strip()
+        if not report:
+            messagebox.showinfo('Bug Notes','Write a bug or test note first.',parent=self)
+            return
+        try:
+            target=quality_engine.creative_bug_report_path(self.destination_var.get(),
+                title='Cazy_Studio_Creative_Test_Report')
+            target.write_text(report+'\n',encoding='utf-8')
+        except (OSError,ValueError) as exc:
+            messagebox.showerror('Bug Notes',str(exc),parent=self)
+            return
+        self.status_var.set('Bug notes saved: '+str(target))
+        messagebox.showinfo('Bug Notes','Saved your notes to:\n'+str(target),parent=self)
+
+    def cancel(self):
+        self._cancel.set()
+        self.status_var.set('Cancellation requested. Current media stage is stopping.')
+
+    def _poll(self):
+        if not self.winfo_exists():return
+        try:
+            while True:
+                kind,data=self._events.get_nowait()
+                if kind=='progress':
+                    pct,msg=data
+                    self.progress_var.set(max(0.,min(100.,float(pct)*100)))
+                    self.status_var.set(str(msg))
+                    continue
+                self._busy_state(False)
+                if kind=='highlights':
+                    self._show_highlights(data)
+                elif kind=='beats':
+                    self._beats=list(data)
+                    offset=quality_engine.creative_music_offset(
+                        self._beats,self._highlight_anchor())
+                    self.beats_label.configure(text=
+                        f'{len(self._beats)} musical peaks detected. '
+                        f'Estimated soundtrack offset: {offset:.2f}s')
+                    self.status_var.set('Music energy analysis completed.')
+                elif kind in ('shorts','cinematic','sync'):
+                    self.progress_var.set(100)
+                    output=data['video']
+                    self.status_var.set('Created: '+str(output))
+                    messagebox.showinfo('Creative Lab','Export complete:\n'+str(output),parent=self)
+                elif kind=='thumbnail':
+                    self.status_var.set('Thumbnail saved: '+data['image'])
+                    messagebox.showinfo('Creative Lab','Thumbnail saved:\n'+data['image'],parent=self)
+                elif kind=='vsr':
+                    self.progress_var.set(100)
+                    self.vsr_status.set('Model inference completed; comparison video: '+data['comparison'])
+                    self.status_var.set(self.vsr_status.get())
+                    messagebox.showinfo('VSR A/B','Open this comparison video:\n'+
+                        data['comparison'],parent=self)
+                elif kind=='error':
+                    self.status_var.set('Creative Lab error: '+str(data)[:750])
+                    messagebox.showerror('Creative Lab',str(data)[-1600:],parent=self)
+        except queue.Empty:
+            pass
+        self.after(150,self._poll)
+
+
+class HighlightFinderWindow(tk.Toplevel):
+    """Separate optional visual highlight suggestions; no Abyss cut changes."""
+
+    def __init__(self,owner):
+        super().__init__(owner)
+        self.owner=owner
+        self.title('Cazy Highlight Finder — Visual Activity Beta')
+        self.geometry('1040x760')
+        self.minsize(760,600)
+        self.configure(bg=BG)
+        self.transient(owner.winfo_toplevel())
+        chosen=owner._selected()
+        source=(owner.state['queue'][chosen]['path']
+                if 0<=chosen<len(owner.state['queue']) else
+                (owner.state['queue'][0]['path'] if owner.state['queue'] else ''))
+        self.source_var=tk.StringVar(value=source)
+        self.length_var=tk.StringVar(value='8')
+        self.max_var=tk.StringVar(value='10')
+        self.status_var=tk.StringVar(value='Choose a recording, scan visual motion, review, then export clips.')
+        self.progress_var=tk.DoubleVar(value=0.)
+        self._events=queue.Queue()
+        self._cancel=threading.Event()
+        self._busy=False
+        self._report=None
+        self._preview_photo=None
+
+        # Layout reserves the bottom toolbar BEFORE allocating expanding space.
+        footer=tk.Frame(self,bg=BG)
+        footer.pack(side='bottom',fill='x',padx=18,pady=(5,12))
+        top=tk.Frame(self,bg=BG)
+        top.pack(fill='x',padx=20,pady=(17,7))
+        tk.Label(top,text='✦ HIGHLIGHT FINDER',bg=BG,fg=ACCENT,
+                 font=('Segoe UI',18,'bold')).pack(anchor='w')
+        tk.Label(top,text='Motion/detail scoring, not a trained neural model. Independent of Abyss OCR and Full Run.',
+                 bg=BG,fg=MUTED,font=('Segoe UI',9)).pack(anchor='w')
+        source_row=tk.Frame(self,bg=CARD,padx=12,pady=10)
+        source_row.pack(fill='x',padx=18,pady=(3,6))
+        tk.Label(source_row,text='VIDEO',bg=CARD,fg=ACCENT2,
+                 font=('Segoe UI',9,'bold')).pack(anchor='w')
+        select_row=tk.Frame(source_row,bg=CARD)
+        select_row.pack(fill='x',pady=(4,3))
+        tk.Entry(select_row,textvariable=self.source_var,bg=CARD2,fg=TEXT,
+                 state='readonly',readonlybackground=CARD2,
+                 relief='flat').pack(side='left',fill='x',expand=True,ipady=7)
+        tk.Button(select_row,text='Browse Video',command=self.browse_video,
+                  bg=CARD2,fg=TEXT,relief='flat',padx=11,pady=8).pack(side='left',padx=(8,0))
+        tk.Label(source_row,text='Clip length (seconds)',bg=CARD,fg=MUTED).pack(
+            side='left',padx=(0,5))
+        ttk.Combobox(source_row,textvariable=self.length_var,
+                     values=('6','8','10','15'),width=7,state='readonly').pack(
+                         side='left',padx=(0,20))
+        tk.Label(source_row,text='Max highlights',bg=CARD,fg=MUTED).pack(
+            side='left',padx=(0,5))
+        ttk.Combobox(source_row,textvariable=self.max_var,
+                     values=('5','10','15','20'),width=7,state='readonly').pack(side='left')
+
+        label=tk.Label(self,text='RANKED MOMENTS — review suggestions before export',
+                 bg=BG,fg=ACCENT2,font=('Segoe UI',10,'bold'),anchor='w')
+        label.pack(fill='x',padx=20,pady=(7,4))
+        tree_frame=tk.Frame(self,bg=BG)
+        tree_frame.pack(fill='both',expand=True,padx=18)
+        self.table=ttk.Treeview(tree_frame,show='headings',selectmode='extended',
+                 columns=('moment','from','to','score','activity'))
+        for column,name,width in (
+            ('moment','PEAK',110),('from','START',95),('to','END',95),
+            ('score','ACTIVITY',90),('activity','WHAT WAS DETECTED',370)):
+            self.table.heading(column,text=name)
+            self.table.column(column,width=width,stretch=(column=='activity'))
+        self.table.pack(side='left',fill='both',expand=True)
+        scrollbar=ttk.Scrollbar(tree_frame,orient='vertical',command=self.table.yview)
+        scrollbar.pack(side='right',fill='y')
+        self.table.configure(yscrollcommand=scrollbar.set)
+        self.table.bind('<<TreeviewSelect>>',lambda event:self._select_status())
+        self.table.bind('<Double-1>',lambda event:self.preview_frame())
+        tk.Label(self,text='Double-click a highlight or use Preview Frame to inspect it in a separate window.',
+                 bg=BG,fg=MUTED,font=('Segoe UI',9),anchor='w').pack(
+                 fill='x',padx=20,pady=(6,4))
+        actions=tk.Frame(footer,bg=BG)
+        actions.pack(fill='x')
+        self.scan_button=tk.Button(actions,text='ANALYZE VIDEO',command=self.analyze,
+                 bg=ACCENT,fg='#101019',font=('Segoe UI',10,'bold'),
+                 relief='flat',padx=14,pady=10)
+        self.scan_button.pack(side='left',padx=(0,8))
+        self.preview_button=tk.Button(actions,text='Preview Frame',command=self.preview_frame,
+                 bg=CARD2,fg=TEXT,relief='flat',padx=13,pady=10)
+        self.preview_button.pack(side='left',padx=(0,8))
+        self.select_button=tk.Button(actions,text='Select All',command=self.select_all,
+                 bg=CARD2,fg=TEXT,relief='flat',padx=13,pady=10)
+        self.select_button.pack(side='left')
+        self.export_button=tk.Button(actions,text='EXPORT SELECTED CLIPS',command=self.export,
+                 bg=GREEN,fg='#101019',font=('Segoe UI',10,'bold'),
+                 relief='flat',padx=17,pady=10)
+        self.export_button.pack(side='right')
+        self.cancel_button=tk.Button(footer,text='Cancel Scan / Export',command=self.cancel,
+                 bg=CARD2,fg=TEXT,relief='flat',state='disabled',pady=5)
+        self.cancel_button.pack(fill='x',pady=(6,4))
+        ttk.Progressbar(footer,variable=self.progress_var,
+                 maximum=100,mode='determinate').pack(fill='x',ipady=3,pady=(0,5))
+        tk.Label(footer,textvariable=self.status_var,bg=BG,fg=ACCENT2,
+                 justify='left',anchor='w',font=('Segoe UI',9),
+                 wraplength=980).pack(fill='x')
+        self.after(120,self._poll)
+
+    @staticmethod
+    def _clock(seconds):
+        seconds=max(0.,float(seconds))
+        minutes=int(seconds//60)
+        return f'{minutes:02d}:{seconds%60:05.2f}'
+
+    def _busy_state(self,busy):
+        self._busy=bool(busy)
+        state='disabled' if busy else 'normal'
+        for button in (self.scan_button,self.export_button,self.preview_button,
+                       self.select_button):
+            button.configure(state=state)
+        self.cancel_button.configure(state='normal' if busy else 'disabled')
+
+    def _work(self,kind,action):
+        if self._busy:return
+        self._busy_state(True)
+        def run():
+            try:
+                data=action()
+                self._events.put((kind,data))
+            except Exception as exc:
+                self._events.put(('error',str(exc)))
+        threading.Thread(target=run,daemon=True).start()
+
+    def browse_video(self):
+        path=filedialog.askopenfilename(parent=self,title='Choose a gameplay video',
+                  filetypes=[('Video','*.mp4 *.mkv *.mov *.avi *.webm *.m4v'),
+                             ('All files','*.*')])
+        if path:
+            self.source_var.set(path)
+            self._report=None
+            self.progress_var.set(0)
+            self.status_var.set('Video selected. Click ANALYZE VIDEO.')
+            self.table.delete(*self.table.get_children())
+            self._preview_photo=None
+
+    def analyze(self):
+        path=self.source_var.get().strip()
+        if not Path(path).is_file():
+            messagebox.showinfo('Highlight Finder','Choose an existing video first.',parent=self)
+            return
+        try:
+            limit=int(self.max_var.get())
+            length=float(self.length_var.get())
+        except ValueError:
+            messagebox.showerror('Highlight Finder','Choose valid clip settings.',parent=self)
+            return
+        self._cancel.clear()
+        self.progress_var.set(0)
+        self._report=None
+        self.table.delete(*self.table.get_children())
+        self.status_var.set('Analyzing motion and visual detail. No OCR is involved.')
+        self._work('scan',lambda:quality_engine.highlight_finder_scan(
+            path,limit=limit,clip_seconds=length,cancel=self._cancel,
+            progress=lambda pct,msg:self._events.put(('progress',(pct,msg)))))
+
+    def _chosen(self):
+        if not self._report:return []
+        highlights=self._report['highlights']
+        return [highlights[int(i)] for i in sorted(self.table.selection(),key=int)
+                if int(i)<len(highlights)]
+
+    def _select_status(self):
+        if not self._busy and self._report:
+            self.status_var.set(f'{len(self._chosen())} of {len(self._report["highlights"])} '
+                                'highlight suggestions selected for clip export.')
+
+    def select_all(self):
+        rows=self.table.get_children()
+        if rows:self.table.selection_set(*rows)
+        self._select_status()
+
+    def preview_frame(self):
+        selected=self._chosen()
+        if not selected:
+            messagebox.showinfo('Highlight Finder','Select a highlight first.',parent=self)
+            return
+        if self._busy:return
+        at=float(selected[0]['at'])
+        source=self._report['source']
+        self.status_var.set('Generating a preview frame at '+self._clock(at))
+        def render():
+            import io
+            ffmpeg=quality_engine.engine.get_ffmpeg()
+            cmd=[str(ffmpeg),'-hide_banner','-loglevel','error',
+                 '-nostdin','-ss',f'{at:.3f}','-i',source,
+                 '-frames:v','1','-f','image2pipe','-vcodec','png','pipe:1']
+            proc=subprocess.run(cmd,stdin=subprocess.DEVNULL,
+                 capture_output=True,timeout=40,
+                 creationflags=quality_engine._cazy_subprocess_flags())
+            if proc.returncode or not proc.stdout:
+                raise RuntimeError('FFmpeg could not preview the selected moment: '+
+                    proc.stderr.decode('utf-8','replace')[-750:])
+            with Image.open(io.BytesIO(proc.stdout)) as picture:
+                picture.thumbnail((900,490))
+                return picture.convert('RGB').copy()
+        self._work('preview',render)
+
+    def cancel(self):
+        self._cancel.set()
+        self.status_var.set('Stopping at the next safe checkpoint…')
+
+    def export(self):
+        chosen=self._chosen()
+        if not chosen:
+            messagebox.showinfo('Highlight Finder','Select some highlights first.',parent=self)
+            return
+        folder=filedialog.askdirectory(parent=self,title='Export separate highlight MP4 clips')
+        if not folder:return
+        self._cancel.clear()
+        self.progress_var.set(0)
+        self.status_var.set(f'Exporting {len(chosen)} reviewed highlight MP4s…')
+        source=self._report['source']
+        self._work('export',lambda:quality_engine.export_highlight_clips(
+            source,chosen,folder,cancel=self._cancel,
+            progress=lambda pct,msg:self._events.put(('progress',(pct,msg)))))
+
+    def _poll(self):
+        if not self.winfo_exists():return
+        try:
+            while True:
+                kind,data=self._events.get_nowait()
+                if kind=='progress':
+                    pct,msg=data
+                    self.progress_var.set(max(0.,min(100.,float(pct)*100)))
+                    self.status_var.set(str(msg))
+                    continue
+                self._busy_state(False)
+                if kind=='scan':
+                    self._report=data
+                    for i,item in enumerate(data['highlights']):
+                        self.table.insert('',tk.END,iid=str(i),values=(
+                            self._clock(item['at']),self._clock(item['start']),
+                            self._clock(item['end']),f'{item["score"]:.1f}',
+                            item['description']))
+                    self.select_all()
+                    self.status_var.set(
+                        f'{data["found"]} candidates from {data["frames_analyzed"]} '
+                        'sampled frames. These are visual-motion suggestions, '
+                        'not confirmed bursts or dodges. Review before export.')
+                elif kind=='preview':
+                    window=tk.Toplevel(self)
+                    window.title('Cazy Highlight Finder — Frame Preview')
+                    window.configure(bg=BG)
+                    self._preview_window=window
+                    self._preview_photo=ImageTk.PhotoImage(data,master=window)
+                    tk.Label(window,image=self._preview_photo,bg=BG).pack(padx=14,pady=14)
+                    tk.Button(window,text='Close Preview',command=window.destroy,
+                              bg=CARD2,fg=TEXT,relief='flat',padx=16,pady=8).pack(
+                                  pady=(0,12))
+                    self.status_var.set('Preview ready in separate window. Review clip timestamps before export.')
+                elif kind=='export':
+                    self.progress_var.set(100)
+                    self.status_var.set(f'Exported {data["count"]} highlights to {data["folder"]}')
+                    messagebox.showinfo('Highlight Finder',
+                        f'Exported {data["count"]} separate MP4 clips.\n\n'+
+                        data['folder'],parent=self)
+                elif kind=='error':
+                    self.status_var.set('Highlight Finder: '+str(data)[:700])
+                    messagebox.showerror('Highlight Finder',str(data)[-1500:],parent=self)
+        except queue.Empty:
+            pass
+        self.after(120,self._poll)
+
+
+class MusicHunterWindow(tk.Toplevel):
+    """Online music discovery beta. Search/download work on a background thread."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.owner=owner
+        self.title('Cazy Music Hunter — Fresh Battle Music (Beta)')
+        self.geometry('1080x780')
+        self.minsize(830,650)
+        self.configure(bg=BG)
+        self.transient(owner.winfo_toplevel())
+        self.query_var=tk.StringVar(value='epic orchestral boss battle instrumental copyright free')
+        self.months_var=tk.StringVar(value='6')
+        default=quality_engine.music_hunter_library_path()
+        self.folder_var=tk.StringVar(value=owner.music_var.get() or str(default))
+        self.status_var=tk.StringVar(value='Ready. Results are recent uploads; music rights must be verified.')
+        self.permission_var=tk.BooleanVar(value=False)
+        self.pasted_url_var=tk.StringVar(value='')
+        self._busy=False
+        self._results=[]
+        self._messages=queue.Queue()
+        self._batch_cancel=threading.Event()
+        self.progress_var=tk.DoubleVar(value=0.0)
+        self.selected_count_var=tk.StringVar(value='0 tracks selected')
+        # Reserve the entire download/action panel BEFORE the expanding song table.
+        # This keeps the big MP3 button visible even on shorter displays.
+        self.footer=tk.Frame(self,bg=BG)
+        self.footer.pack(side='bottom',fill='x',padx=18,pady=(4,8))
+        top=tk.Frame(self,bg=BG)
+        top.pack(fill='x',padx=20,pady=(18,8))
+        tk.Label(top,text='♫ MUSIC HUNTER',font=('Segoe UI',18,'bold'),
+                 fg=ACCENT,bg=BG).pack(anchor='w')
+        tk.Label(top,text='Freshness-first discovery • Search recent uploads • Import authorized audio',
+                 font=('Segoe UI',10),fg=MUTED,bg=BG).pack(anchor='w')
+        controls=tk.Frame(self,bg=CARD,padx=13,pady=12)
+        controls.pack(fill='x',padx=20,pady=5)
+        tk.Label(controls,text='Describe the track or genre',font=('Segoe UI',9),
+                 fg=MUTED,bg=CARD).grid(row=0,column=0,sticky='w')
+        tk.Entry(controls,textvariable=self.query_var,fg=TEXT,bg=CARD2,
+                 insertbackground=TEXT,relief='flat',font=('Segoe UI',10)).grid(
+                     row=1,column=0,sticky='ew',ipady=8,padx=(0,8))
+        tk.Label(controls,text='Last N months',font=('Segoe UI',9),
+                 fg=MUTED,bg=CARD).grid(row=0,column=1,sticky='w')
+        combo=ttk.Combobox(controls,textvariable=self.months_var,
+                           values=('1','3','6','12'),state='readonly',width=7)
+        combo.grid(row=1,column=1,sticky='ew',padx=5)
+        self.search_button=tk.Button(controls,text='SEARCH NEWEST',command=self.search,
+            bg=ACCENT,fg='#101019',font=('Segoe UI',9,'bold'),relief='flat',padx=8,pady=6)
+        self.search_button.grid(row=1,column=2,padx=8)
+        controls.columnconfigure(0,weight=1)
+        tk.Label(self,text='Songs are sorted by verified upload date; a recent upload may be an older composition.',
+                 font=('Segoe UI',9),fg=YELLOW,bg=BG).pack(anchor='w',padx=21,pady=(4,8))
+        tk.Label(self,textvariable=self.status_var,bg=BG,fg=ACCENT2,
+                 font=('Segoe UI',9),anchor='w',wraplength=890,
+                 justify='left').pack(fill='x',padx=20,pady=(0,6))
+        table_frame=tk.Frame(self,bg=BG)
+        table_frame.pack(fill='both',expand=True,padx=20)
+        self.table=ttk.Treeview(table_frame,
+              columns=('date','song','creator','rights'),show='headings',selectmode='extended')
+        for col,label,width in (
+            ('date','UPLOADED',105),('song','SONG',360),
+            ('creator','CHANNEL',150),('rights','LICENSE INFO',200)):
+            self.table.heading(col,text=label)
+            self.table.column(col,width=width,stretch=(col=='song'))
+        self.table.pack(side='left',fill='both',expand=True)
+        sb=ttk.Scrollbar(table_frame,orient='vertical',command=self.table.yview)
+        sb.pack(side='right',fill='y')
+        self.table.configure(yscrollcommand=sb.set)
+        self.table.bind('<Double-1>',lambda event:self.preview())
+        self.table.bind('<<TreeviewSelect>>',lambda event:self._update_selection())
+        actions=tk.Frame(self.footer,bg=BG)
+        actions.pack(fill='x',padx=20,pady=(10,5))
+        self.select_all_button=tk.Button(actions,text='SELECT ALL SONGS',command=self.select_all,
+                 bg=ACCENT,fg='#101019',font=('Segoe UI',9,'bold'),relief='flat',padx=13,pady=9)
+        self.select_all_button.pack(side='left',padx=(0,8))
+        tk.Button(actions,text='Clear Selection',command=self.clear_selection,
+                 bg=CARD2,fg=TEXT,relief='flat',padx=10,pady=9).pack(side='left',padx=(0,8))
+        tk.Label(actions,textvariable=self.selected_count_var,bg=BG,fg=ACCENT2,
+                 font=('Segoe UI',9,'bold')).pack(side='right',padx=5)
+        for label,callback in (
+            ('Open Selected Preview',self.preview),
+            ('Install / Update Music Tools',self.install_tools)):
+            tk.Button(actions,text=label,command=callback,bg=CARD2,fg=TEXT,
+                      relief='flat',padx=12,pady=7).pack(side='left',padx=(0,8))
+        link_row=tk.Frame(self.footer,bg=BG)
+        link_row.pack(fill='x',padx=20,pady=(3,3))
+        tk.Label(link_row,text='Or paste video URL:',bg=BG,fg=MUTED).pack(side='left')
+        tk.Entry(link_row,textvariable=self.pasted_url_var,bg=CARD2,fg=TEXT,
+                 insertbackground=TEXT,relief='flat').pack(side='left',fill='x',expand=True,padx=8,ipady=6)
+        self.permission_check=tk.Checkbutton(self.footer,
+            text='I own this track or have permission to download and reuse the selected audio.',
+            variable=self.permission_var,bg=BG,fg=TEXT,activebackground=BG,
+            activeforeground=TEXT,selectcolor=CARD2,anchor='w',
+            font=('Segoe UI',9))
+        self.permission_check.pack(anchor='w',padx=20,pady=(5,4))
+        folder_row=tk.Frame(self.footer,bg=BG)
+        folder_row.pack(fill='x',padx=20)
+        tk.Label(folder_row,text='MP3 library:',bg=BG,fg=MUTED).pack(side='left')
+        tk.Entry(folder_row,textvariable=self.folder_var,
+                 state='readonly',readonlybackground=CARD2,
+                 bg=CARD2,fg=TEXT,relief='flat').pack(side='left',fill='x',
+                                                   expand=True,padx=8,ipady=5)
+        tk.Button(folder_row,text='Choose Folder',command=self.choose_folder,
+                  bg=CARD2,fg=TEXT,relief='flat',padx=9,pady=6).pack(side='left')
+        self.download_button=tk.Button(self.footer,text='⬇ DOWNLOAD ALL SELECTED → MP3 → CAZY MUSIC FOLDER',
+                 command=self.download,bg=ACCENT,fg='#101019',relief='flat',
+                 font=('Segoe UI',12,'bold'),padx=14,pady=14)
+        self.download_button.pack(fill='x',padx=6,pady=(9,4),ipady=4)
+        self.progress_bar=ttk.Progressbar(self.footer,orient='horizontal',
+                 maximum=100,mode='determinate',variable=self.progress_var)
+        self.progress_bar.pack(fill='x',padx=6,pady=(1,4),ipady=3)
+        self.cancel_batch_button=tk.Button(self.footer,text='STOP AFTER CURRENT SONG',
+                 command=self.cancel_import,bg=CARD2,fg=TEXT,relief='flat',pady=7,
+                 state='disabled')
+        self.cancel_batch_button.pack(fill='x',padx=6,pady=(1,0))
+
+        self.after(150,self._poll)
+
+    def _set_busy(self,busy):
+        self._busy=bool(busy)
+        state='disabled' if busy else 'normal'
+        self.search_button.configure(state=state)
+        self.download_button.configure(state=state)
+        self.select_all_button.configure(state=state)
+        self.cancel_batch_button.configure(state='normal' if busy else 'disabled')
+
+    def _selected(self):
+        selection=self.table.selection()
+        if not selection:return None
+        index=int(selection[0])
+        return self._results[index] if 0<=index<len(self._results) else None
+
+    def _selected_items(self):
+        indices=sorted(int(i) for i in self.table.selection())
+        return [self._results[i] for i in indices if 0<=i<len(self._results)]
+
+    def _update_selection(self):
+        count=len(self._selected_items())
+        self.selected_count_var.set(f'{count} song'+('s' if count!=1 else '')+' selected')
+
+    def select_all(self):
+        items=self.table.get_children()
+        if items:self.table.selection_set(*items)
+        self._update_selection()
+
+    def clear_selection(self):
+        self.table.selection_remove(*self.table.selection())
+        self._update_selection()
+
+    def cancel_import(self):
+        self._batch_cancel.set()
+        self.status_var.set('Stopping after the current MP3 conversion finishes…')
+
+    def _work(self,kind,action):
+        if self._busy:return
+        self._set_busy(True)
+        def run():
+            try:
+                result=action()
+                self._messages.put((kind,result))
+            except Exception as exc:
+                self._messages.put(('error',str(exc)))
+        threading.Thread(target=run,daemon=True).start()
+
+    def search(self):
+        query=self.query_var.get().strip()
+        try:months=int(self.months_var.get())
+        except ValueError:
+            messagebox.showerror('Music Hunter','Choose a valid time window.',parent=self)
+            return
+        self._results=[]
+        for child in self.table.get_children():
+            self.table.delete(child)
+        self.status_var.set('Searching and verifying dates…')
+        self._work('search',lambda:quality_engine.music_hunter_search(
+            query,months=months,limit=10,return_report=True,
+            progress=lambda message:self._messages.put(('progress',message))))
+
+    def preview(self):
+        import webbrowser
+        item=self._selected()
+        if item:
+            webbrowser.open(item['url'])
+        else:
+            messagebox.showinfo('Music Hunter','Select a song first.',parent=self)
+
+    def choose_folder(self):
+        folder=filedialog.askdirectory(parent=self,title='Choose MP3 music library')
+        if folder:self.folder_var.set(folder)
+
+    def install_tools(self):
+        if self._busy:return
+        import sys
+        self.status_var.set('Installing yt-dlp for local music discovery…')
+        def install():
+            completed=subprocess.run(
+                [sys.executable,'-m','pip','install','--disable-pip-version-check','-U','yt-dlp'],
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                timeout=240,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if completed.returncode:
+                raise RuntimeError('yt-dlp installation failed: '+
+                    completed.stdout.decode('utf-8','replace')[-1300:])
+            return 'yt-dlp installed. Click SEARCH NEWEST to discover recent music.'
+        self._work('installed',install)
+
+    def download(self):
+        pasted=self.pasted_url_var.get().strip()
+        urls=[pasted] if pasted else [item['url'] for item in self._selected_items()]
+        if not urls:
+            messagebox.showinfo('Music Hunter',
+                'Click SELECT ALL SONGS, choose specific rows, or paste a YouTube video URL.',
+                parent=self)
+            return
+        if not self.permission_var.get():
+            messagebox.showinfo('Music Hunter',
+                'Confirm that you own these songs or have permission to download and reuse them.',
+                parent=self)
+            return
+        folder=self.folder_var.get()
+        if not folder:
+            messagebox.showinfo('Music Hunter','Choose a music library folder.',parent=self)
+            return
+        self._batch_cancel.clear()
+        self.progress_var.set(0)
+        self.status_var.set(f'Preparing {len(urls)} selected MP3 import(s)…')
+        self._work('batch',lambda:quality_engine.music_hunter_import_batch(
+            urls,folder,cancel=self._batch_cancel,
+            progress=lambda i,n,message:self._messages.put(
+                ('batch_progress',(i,n,message)))))
+
+    def _poll(self):
+        if not self.winfo_exists():return
+        try:
+            while True:
+                kind,data=self._messages.get_nowait()
+                if kind=='progress':
+                    self.status_var.set(str(data))
+                    continue
+                if kind=='batch_progress':
+                    number,total,message=data
+                    self.progress_var.set(100*number/max(total,1))
+                    self.status_var.set(f'{number}/{total} · {message}')
+                    continue
+                self._set_busy(False)
+                if kind=='search':
+                    report=data if isinstance(data,dict) else {'results':data}
+                    self._results=list(report.get('results') or [])
+                    for i,item in enumerate(self._results):
+                        self.table.insert('',tk.END,iid=str(i),values=(
+                            item['upload_date'],item['title'],
+                            item['channel'],item['license']))
+                    self.select_all()
+                    self.status_var.set(str(report.get('message') or
+                        f'{len(self._results)} recent tracks discovered.'))
+                elif kind=='batch':
+                    folder=data['library']
+                    self.owner.music_var.set(folder)
+                    self.owner.save()
+                    self.owner.refresh()
+                    downloaded=len(data['downloaded'])
+                    skipped=len(data['skipped'])
+                    failed=len(data['failed'])
+                    self.progress_var.set(100 if not data['cancelled'] else self.progress_var.get())
+                    summary=(f'{downloaded} MP3(s) added • {skipped} already present/duplicate'
+                             f' • {failed} failed.'+
+                             (' Stopped early.' if data['cancelled'] else ''))
+                    self.status_var.set(summary+'\nFolder: '+folder)
+                    if failed:
+                        details='\n'.join(x['error'][:120] for x in data['failed'][:3])
+                        messagebox.showwarning('Music Hunter Import',
+                            summary+'\n\n'+details,parent=self)
+                    else:
+                        messagebox.showinfo('Music Hunter Import',
+                            summary+'\n\nSaved to: '+folder,parent=self)
+                elif kind=='installed':
+                    self.status_var.set(str(data))
+                elif kind=='error':
+                    self.status_var.set('Music Hunter error: '+str(data)[:800])
+                    messagebox.showerror('Music Hunter',str(data)[-1500:],parent=self)
+        except queue.Empty:
+            pass
+        self.after(150,self._poll)
+
+
