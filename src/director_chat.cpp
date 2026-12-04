@@ -41,6 +41,11 @@ QString describeDirectorActions(const QJsonArray& actions)
             line = QString("Keep %1 reviewed footage ranges and close the gaps").arg(options.value("ranges").toArray().size());
         if (id == "transition.library")
             line = "Apply " + options.value("style").toString() + " transition";
+        if (id == "clip.velocity") {
+            const auto points = options.value("points").toArray().size();
+            line = points ? QString("Apply a continuous velocity curve with %1 points").arg(points)
+                : QString("Reset to constant playback speed");
+        }
         if (action.contains("clipIndex"))
             line += QString(" · Clip %1").arg(action.value("clipIndex").toInt() + 1);
         if (action.contains("targetTimelineMs"))

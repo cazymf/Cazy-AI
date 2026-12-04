@@ -58,6 +58,7 @@ private:
         QList<qint64> keyframeTimes;
         QString waveformSource;
         QString waveformKey;
+        QList<VelocityKey> velocity;
     };
 
     struct Row {

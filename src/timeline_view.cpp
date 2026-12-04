@@ -102,7 +102,7 @@ void TimelineView::setClips(const QList<EditClip>& clips)
         const auto end = clip.timelineEndMs();
         Block block{clip.isTitle() ? clip.title.simplified() : QFileInfo(clip.path).fileName(),
                     clip.timelineStartMs, end, clip.startMs, clip.endMs, clip.sourceDurationMs,
-                    clip.speed, clip.track, 0, clip.isTitle(), {}, {}, {}};
+                    clip.speed, clip.track, 0, clip.isTitle(), {}, {}, {}, clip.velocity};
         if (!clip.isTitle() && clip.builtInAudioEnabled() && clip.volume > 0) {
             block.waveformSource = clip.path;
             block.waveformKey = clip.path + QChar(0) + QString::number(clip.startMs) + ':' + QString::number(clip.endMs);
@@ -696,9 +696,12 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
         if (snap)
             start = std::max(0LL, start + snapDelta(start, std::nullopt, pressedClip));
         const auto shortest = qMin(minimumSourceLength, block.out - block.in);
-        const auto earliestIn = std::max(0LL, block.in - qRound64(block.start * block.speed));
-        proposed.in = std::clamp(block.in + qRound64((start - block.start) * block.speed), earliestIn, block.out - shortest);
-        proposed.start = std::max(0LL, block.end - qRound64((block.out - proposed.in) / block.speed));
+        const auto origin = velocityPosition(block.velocity, block.speed, block.in);
+        const auto earliestIn = qMax(0LL, qRound64(velocitySource(block.velocity, block.speed, origin - block.start)));
+        proposed.in = std::clamp(qRound64(velocitySource(block.velocity, block.speed, origin + start - block.start)),
+            earliestIn, block.out - shortest);
+        proposed.start = qMax(0LL, block.end - qRound64(velocityPosition(block.velocity, block.speed, block.out)
+            - velocityPosition(block.velocity, block.speed, proposed.in)));
         viewport()->setCursor(Qt::SizeHorCursor);
     } else if (gesture == Gesture::TrimOut) {
         qint64 end = std::clamp(block.end + shift, block.start, maxTime);
@@ -708,8 +711,9 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
         const auto latest = block.title ? std::min(EditProject::maxMediaMs,
             block.in + qRound64((maxTime - block.start) * block.speed))
             : std::max(block.out, block.sourceDuration);
-        proposed.out = std::clamp(block.in + qRound64((end - block.start) * block.speed), block.in + shortest, latest);
-        proposed.end = block.start + qRound64((proposed.out - block.in) / block.speed);
+        const auto origin = velocityPosition(block.velocity, block.speed, block.in);
+        proposed.out = std::clamp(qRound64(velocitySource(block.velocity, block.speed, origin + end - block.start)), block.in + shortest, latest);
+        proposed.end = block.start + qRound64(velocityPosition(block.velocity, block.speed, proposed.out) - origin);
         viewport()->setCursor(Qt::SizeHorCursor);
     }
     change = proposed;

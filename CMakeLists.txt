@@ -12,7 +12,7 @@ if(CAZY_EXPERIMENTAL AND NOT CAZY_EXPERIMENTAL_REVISION MATCHES "^[1-9][0-9]*$")
 endif()
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
-set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp tools/copilot/copilot.qrc)
+set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp tools/copilot/copilot.qrc)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32

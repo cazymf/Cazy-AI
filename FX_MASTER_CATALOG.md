@@ -25,8 +25,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | 3D camera movement | Not started |
 | Parallax | Not started |
 | Ghosting and motion echoes | Not started |
-| Velocity-based effects | Not started |
-| Smooth acceleration and deceleration | Not started |
+| Velocity-based effects | Tested (editable continuous ramps and nearest-beat alignment) |
+| Smooth acceleration and deceleration | Tested (piecewise-linear speed with continuous rate at knots) |
 
 ## Glow and lighting
 
@@ -240,12 +240,12 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Compound clips | Not started |
 | Graph editor | Not started |
 | Custom BÃ©zier curves | Not started |
-| Speed ramps | Not started |
+| Speed ramps | Tested (direct editing and a Director beat-ramp proposal) |
 | Optical flow interpolation | Not started |
 | Freeze frames | Not started |
 | Reverse playback | Not started |
 | Looping | Not started |
-| Time remapping | Not started |
+| Time remapping | In development (forward variable-rate curves tested) |
 | Motion paths | Not started |
 | Parenting and grouping | Not started |
 | Reusable presets | Not started |

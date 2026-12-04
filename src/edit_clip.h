@@ -1,4 +1,5 @@
 #pragma once
+#include "clip_timing.h"
 
 #include <QString>
 #include <QList>
@@ -77,6 +78,7 @@ struct EditClip {
     qint64 startMs = 0;
     qint64 endMs = 0;
     double speed = 1.0;
+    QList<VelocityKey> velocity;
     double volume = 1.0;
     ClipLook look = ClipLook::Normal;
     // Track zero and up are video. Negative tracks are audio-only.
@@ -118,7 +120,15 @@ struct EditClip {
     ClipFade audioInFade;
     ClipFade audioOutFade;
 
-    qint64 durationMs() const { return qRound64((endMs - startMs) / speed); }
+    double localTimeForSource(double sourceMs) const {
+        return velocity.isEmpty() ? (sourceMs - startMs) / speed
+            : velocityPosition(velocity, speed, sourceMs) - velocityPosition(velocity, speed, startMs);
+    }
+    double sourceForLocalTime(double localMs) const {
+        return velocity.isEmpty() ? startMs + localMs * speed
+            : velocitySource(velocity, speed, velocityPosition(velocity, speed, startMs) + localMs);
+    }
+    qint64 durationMs() const { return qRound64(localTimeForSource(endMs)); }
     qint64 timelineEndMs() const { return timelineStartMs + durationMs(); }
     bool isTitle() const { return path.isEmpty() && !title.isEmpty(); }
     bool builtInAudioEnabled() const { return track < 0 || audioLink.isEmpty(); }

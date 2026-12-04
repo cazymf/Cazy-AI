@@ -46,7 +46,8 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, PrepareStudioFx, Probe, PrepareStudioMotion, GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
+    enum class Step { Idle, PrepareStudioFx, Probe, VelocityDecode, VelocityStretch, PrepareStudioMotion,
+        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
     struct Streams { int video = -1; int audio = -1; bool still = false; int width = 0; int height = 0; };
     struct Layer {
         EditClip clip;
@@ -56,6 +57,7 @@ private:
         qint64 prerollFrames = 0;
         QString motionPath;
         qint64 motionStartFrame = 0;
+        QString velocityAudio;
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
@@ -63,6 +65,7 @@ private:
     void planRenderWindows();
     void boundGpuWindows();
     void probeNext();
+    void prepareVelocityAudio();
     void prepareStudioMotion();
     void render();
     void encodeWindow(QStringList arguments);
@@ -86,6 +89,8 @@ private:
     QByteArray standardOutput;
     QByteArray standardError;
     qsizetype probeIndex = 0;
+    qsizetype velocityIndex = 0;
+    QString rubberBand;
     qsizetype renderIndex = 0;
     qint64 totalFrames = 0;
     qsizetype encoderIndex = 0;

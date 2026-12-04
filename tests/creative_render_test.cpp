@@ -25,6 +25,7 @@
 #include <QtEndian>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -287,6 +288,74 @@ int main(int argc, char** argv)
     const auto gameplayMode = app.arguments().indexOf("--gameplay-release");
     if (gameplayMode >= 0)
         return verifyGameplay(app.arguments().value(gameplayMode + 1), output);
+    const auto velocityMode = app.arguments().indexOf("--velocity-release");
+    if (velocityMode >= 0) {
+        EditClip gameplay;
+        gameplay.path = app.arguments().value(velocityMode + 1);
+        gameplay.startMs = 15000;
+        gameplay.endMs = gameplay.sourceDurationMs = 19500;
+        gameplay.timelineStartMs = 1000;
+        EditClip music;
+        music.path = app.arguments().value(velocityMode + 2);
+        music.endMs = music.sourceDurationMs = 10000;
+        music.track = -1;
+        QPromise<MusicAnalysisResult> job;
+        job.start();
+        const auto analysis = analyzeMusic(music, job);
+        job.finish();
+        music.music = analysis.music;
+        if (!analysis.error.isEmpty() || music.music.beats.size() < 3)
+            return 61;
+        EditProject project;
+        project.media = {gameplay.path, music.path};
+        project.canvas = {640, 360, 60};
+        project.clips = {gameplay, music};
+        auto focus = 0;
+        QString detail;
+        auto actions = directCopilotCommand("Slow this down on the beat", {3250});
+        if (!validateCopilotPlan(project, focus, actions, detail)
+            || !applyCreativeBatch(project, focus, actions, detail)) {
+            std::fprintf(stderr, "%s\n", qPrintable(detail));
+            return 62;
+        }
+        const auto& ramp = project.clips.first();
+        const auto impact = ramp.timelineStartMs + qRound64(ramp.localTimeForSource(17250));
+        if (!timelineBeats(project).contains(impact) || project.clips.last() != music)
+            return 63;
+        EditProject restored;
+        if (!project.save(path("velocity.cazyai"), detail)
+            || !EditProject::load(path("velocity.cazyai"), restored, detail) || restored != project)
+            return 64;
+        PreviewMonitor monitor;
+        monitor.show();
+        SequencePreview preview(cazyCacheDirectory());
+        QObject::connect(&preview, &SequencePreview::ready, &monitor,
+            [&](const QString& p, qint64 start, qint64, qint64 position, bool play) {
+                monitor.load(p, position - start, 1, 0, ClipLook::Normal, play);
+            });
+        QObject::connect(&preview, &SequencePreview::unavailable, &monitor,
+            [](const QString& reason) { std::fprintf(stderr, "%s\n", qPrintable(reason)); });
+        if (!plays(monitor, {640, 360}, [&] {
+                preview.request(restored.clips, restored.durationMs(), 1, 2800, true, 1, {}, restored.canvas, {}, {640, 60});
+            }))
+            return 65;
+        preview.cancel();
+        ExportSettings settings{640, 360, 60, 20, true};
+        if (!render(restored.clips, path("velocity-export.mp4"), settings))
+            return 66;
+        settings.rangeStartMs = impact;
+        settings.rangeDurationMs = 700;
+        if (!render(restored.clips, path("velocity-range.mp4"), settings))
+            return 67;
+        const auto difference = error(frame(path("velocity-export.mp4"), path("export.png"),
+            QString::number(impact / 1000.0, 'f', 3)),
+            frame(path("velocity-range.mp4"), path("range.png")));
+        if (probeStreams(path("velocity-export.mp4")).size() < 2)
+            return 68;
+        std::printf("Detected %.2f BPM; impact aligned at %lld ms; 60 fps preview played; range/export pixel difference %.3f\n",
+            analysis.music.bpm, static_cast<long long>(impact), difference);
+        return difference < 8 ? 0 : 69;
+    }
     if (QProcess::execute(VideoExport::ffmpegExecutable(),
         {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-c:v", "libopenh264", path("source.mp4")}) != 0)
         return 1;
@@ -294,6 +363,19 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    {
+        EditProject project;
+        auto curve = base;
+        curve.velocity = {{0, 1.5}, {300, .3}, {700, .8}, {1000, 1.5}};
+        const auto splitAt = qRound64(curve.localTimeForSource(500));
+        for (const auto source : {0, 80, 300, 310, 499, 700, 999, 1000})
+            if (std::abs(curve.sourceForLocalTime(curve.localTimeForSource(source)) - source) > 0.01)
+                return 60;
+        project.clips = {curve};
+        if (!splitClip(project, 0, splitAt) || project.clips.at(1).startMs != 500
+            || qAbs(project.clips.last().timelineEndMs() - curve.durationMs()) > 1)
+            return 60;
+    }
     {
         EditProject editable;
         editable.clips = {base};
@@ -655,9 +737,16 @@ int main(int argc, char** argv)
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;
+    QSet<QString> toolIds;
+    for (const auto& entry : creativeManifest().value("tools").toArray()) {
+        const auto id = entry.toObject().value("id").toString();
+        if (id.isEmpty() || toolIds.contains(id))
+            return 3;
+        toolIds.insert(id);
+    }
     if (executeCreativeAction(edited, QJsonObject{{"tool", "style.mosaic"},
         {"parameters", QJsonObject{{"pixels", 2.5}}}}, detail)
-        || creativeManifest().value("tools").toArray().size() != edited.creativeEffects.size() + 16)
+        || !toolIds.contains("clip.velocity") || !toolIds.contains("clip.beatRamp"))
         return 3;
     EditProject project;
     project.media = {base.path};

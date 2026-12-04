@@ -361,6 +361,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     }
     studioFxGraph.clear();
     studioFxFFmpeg.clear();
+    rubberBand.clear();
 
     const QFileInfo output(target);
     const auto canonicalTarget = output.canonicalFilePath();
@@ -370,7 +371,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     for (const auto& clip : input) {
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
             && std::isfinite(clip.speed) && clip.speed >= 0.10 && clip.speed <= 4.0;
-        if (!validTiming || clip.durationMs() <= 0 || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
+        if (!validTiming || !validVelocityKeys(clip.velocity) || clip.durationMs() <= 0
+            || (clip.isTitle() && !clip.velocity.isEmpty()) || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
             || clip.endMs > std::numeric_limits<qint64>::max() / 100000) {
             emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
             return;
@@ -433,6 +435,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     }
     destination = output.absoluteFilePath();
     probeIndex = 0;
+    velocityIndex = 0;
     renderIndex = 0;
     encoderIndex = settings.preferHardware ? 0 : 1;
     gpuEnabled = settings.preferHardware;
@@ -547,6 +550,70 @@ void VideoExport::probeNext()
             return;
         }
         ++probeIndex;
+    }
+    prepareVelocityAudio();
+}
+
+void VideoExport::prepareVelocityAudio()
+{
+    while (velocityIndex < layers.size()) {
+        auto& layer = layers[velocityIndex];
+        const auto& clip = layer.clip;
+        const auto streams = streamCache.value(clip.path);
+        if (!clip.velocity.isEmpty() && clip.track >= 0 && streams.video >= 0
+            && !streams.still && activeStudioMotion(settings.studioMotion)) {
+            finish(false, tr("Turn off the project-wide Studio Vector Motion to render a velocity curve."));
+            return;
+        }
+        if (!clip.velocity.isEmpty() && streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
+            && settings.trackVolumes.value(clip.track, 1) > 0) {
+            if (rubberBand.isEmpty()) {
+                const auto managed = QDir(cazyStorageConfig().primary).filePath("Dependencies/RubberBand/rubberband.exe");
+                rubberBand = QDir::isAbsolutePath(managed) && QFileInfo(managed).isFile()
+                    ? managed : QStandardPaths::findExecutable("rubberband");
+            }
+            if (rubberBand.isEmpty()) {
+                finish(false, tr("Clip audio on a speed ramp needs the local Rubber Band utility. Separate the music or mute the source audio to render visual-only ramps."));
+                return;
+            }
+            const auto sourceSamples = (clip.endMs - clip.startMs) * (sampleRate / 1000);
+            const auto outputSamples = qRound64(clip.localTimeForSource(clip.endMs) * (sampleRate / 1000));
+            QList<qint64> anchors{0, sourceSamples};
+            for (qint64 sample = sampleRate / 8; sample < sourceSamples; sample += sampleRate / 8)
+                anchors.append(sample);
+            for (const auto& key : clip.velocity)
+                if (key.sourceMs > clip.startMs && key.sourceMs < clip.endMs)
+                    anchors.append((key.sourceMs - clip.startMs) * (sampleRate / 1000));
+            std::sort(anchors.begin(), anchors.end());
+            QByteArray map;
+            qint64 lastInput = -1;
+            qint64 lastOutput = -1;
+            for (const auto sample : anchors) {
+                const auto position = qRound64(clip.localTimeForSource(clip.startMs + sample * (1000.0 / sampleRate))
+                    * (sampleRate / 1000));
+                if (sample == sourceSamples || sample == lastInput || position <= lastOutput || position >= outputSamples)
+                    continue;
+                map += QByteArray::number(sample) + ' ' + QByteArray::number(position) + '\n';
+                lastInput = sample;
+                lastOutput = position;
+            }
+            map += QByteArray::number(sourceSamples) + ' ' + QByteArray::number(outputSamples) + '\n';
+            QFile file(temporary->filePath("velocity-map.txt"));
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                || file.write(map) != map.size() || !file.flush()) {
+                finish(false, tr("Could not write the velocity audio sample map."));
+                return;
+            }
+            file.close();
+            layer.velocityAudio = QString("velocity-audio-%1.wav").arg(velocityIndex);
+            launch(Step::VelocityDecode, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-ss", number(clip.startMs / 1000.0), "-protocol_whitelist", "file", "-i", clip.path,
+                "-map", QString("0:%1").arg(streams.audio), "-af",
+                QString("aresample=48000:async=1000:first_pts=0,apad,atrim=end_sample=%1").arg(sourceSamples),
+                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", "velocity-input.wav"});
+            return;
+        }
+        ++velocityIndex;
     }
     if (activeStudioMotion(settings.studioMotion)) {
         prepareStudioMotion();
@@ -669,7 +736,7 @@ void VideoExport::render()
         const auto source = layer.sourceFrame + start - layer.firstFrame;
         const auto preroll = qMin(source, qint64(qMax(0, layer.clip.motionBlurFrames - 1)));
         renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll,
-            layer.motionPath, layer.motionStartFrame});
+            layer.motionPath, layer.motionStartFrame, layer.velocityAudio});
     }
     gpuComposite = gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
         && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
@@ -723,17 +790,16 @@ void VideoExport::render()
         }
         args += {"-protocol_whitelist", "file", "-threads", "2"};
         double sourceLength = 0.0;
+        double startMs = clip.startMs;
         if (streams.still) {
             args += {"-loop", "1", "-framerate", fps, "-t",
                      number((layer.frames + layer.prerollFrames + 1) / double(settings.fps))};
         } else {
-            const double sourceEnd = clip.endMs / 1000.0;
-            const auto sourceStart = qMin(sourceEnd - .001, clip.startMs / 1000.0
-                + (layer.sourceFrame - layer.prerollFrames) * clip.speed / settings.fps);
-            sourceLength = qMin(sourceEnd - sourceStart,
-                (layer.frames + layer.prerollFrames + 1) * clip.speed / settings.fps);
+            startMs = qMin(clip.endMs - 1.0, clip.sourceForLocalTime((layer.sourceFrame - layer.prerollFrames) * 1000.0 / settings.fps));
+            const auto stopMs = qMin(double(clip.endMs), clip.sourceForLocalTime((layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps));
+            sourceLength = (stopMs - startMs) / 1000.0;
             // A demuxer-side duration can cut off preroll before the requested seek time.
-            args += {"-ss", number(sourceStart), "-noaccurate_seek"};
+            args += {"-ss", number(startMs / 1000.0), "-noaccurate_seek"};
         }
         args += {"-i", path};
 
@@ -743,6 +809,9 @@ void VideoExport::render()
         const auto hasMotion = hasVideo && !layer.motionPath.isEmpty();
         if (hasMotion)
             args += {"-threads", "2", "-i", layer.motionPath};
+        const bool hasVelocityAudio = hasAudio && !layer.velocityAudio.isEmpty();
+        if (hasVelocityAudio)
+            args += {"-i", layer.velocityAudio};
         if (hasVideo) {
             if (!glShader.isEmpty()) {
                 finish(false, tr("Place the native GPU transition on the topmost video layer during its overlap."));
@@ -752,8 +821,13 @@ void VideoExport::render()
             const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
             if (!streams.still) {
-                filters << QStringLiteral("trim=end=%1").arg(number(sourceLength))
-                        << QStringLiteral("setpts=PTS/%1").arg(number(clip.speed));
+                if (clip.velocity.isEmpty()) {
+                    filters << QStringLiteral("trim=end=%1").arg(number(sourceLength))
+                            << QStringLiteral("setpts=PTS/%1").arg(number(clip.speed));
+                } else {
+                    filters << QStringLiteral("trim=start=0:end=%1").arg(number(sourceLength))
+                            << "settb=AVTB" << velocityFilter(clip.velocity, startMs);
+                }
             }
             filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
@@ -950,14 +1024,21 @@ void VideoExport::render()
             const auto visible = samplesFor(layer.frames, settings.fps);
             const auto local = samplesFor(layer.sourceFrame, settings.fps);
             const auto delay = samplesFor(layer.firstFrame, settings.fps);
-            const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
-            QStringList filters{QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
-                                "aresample=48000:async=1000:first_pts=0",
-                                "asetpts=PTS-STARTPTS"};
-            for (int j = 0; j < tempoSteps; ++j)
-                filters << QStringLiteral("atempo=%1").arg(number(std::pow(clip.speed, 1.0 / tempoSteps)));
+            QStringList filters;
+            auto audioInput = inputStream(streams.audio);
+            auto audioOffset = preroll;
+            if (hasVelocityAudio) {
+                audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
+                audioOffset = local;
+            } else {
+                const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
+                filters = {QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
+                    "aresample=48000:async=1000:first_pts=0", "asetpts=PTS-STARTPTS"};
+                for (int j = 0; j < tempoSteps; ++j)
+                    filters << QStringLiteral("atempo=%1").arg(number(std::pow(clip.speed, 1.0 / tempoSteps)));
+            }
             filters += {"aformat=sample_rates=48000:channel_layouts=stereo", "apad"};
-            filters << QStringLiteral("atrim=start_sample=%1:end_sample=%2").arg(preroll).arg(preroll + visible);
+            filters << QStringLiteral("atrim=start_sample=%1:end_sample=%2").arg(audioOffset).arg(audioOffset + visible);
             const auto fadeIn = clip.audioInFade.withDefault(clip.audioFadeInMs);
             const auto fadeOut = clip.audioOutFade.withDefault(clip.audioFadeOutMs);
             constexpr int samplesPerMs = sampleRate / 1000;
@@ -980,7 +1061,7 @@ void VideoExport::render()
             }
             if (delay > 0)
                 filters << QStringLiteral("adelay=%1S:all=1").arg(delay);
-            graph << (inputStream(streams.audio) + filters.join(',') + audio);
+            graph << (audioInput + filters.join(',') + audio);
             if (settings.trackAudioEffects.contains(clip.track)) {
                 effectedAudio[clip.track].append(audio);
             } else {
@@ -988,7 +1069,7 @@ void VideoExport::render()
                 ++audioCount;
             }
         }
-        inputIndex += hasMotion ? 2 : 1;
+        inputIndex += 1 + int(hasMotion) + int(hasVelocityAudio);
     }
 
     if (!glShader.isEmpty())
@@ -1187,6 +1268,25 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    if (step == Step::VelocityDecode) {
+        const auto& layer = layers[velocityIndex];
+        const auto& clip = layer.clip;
+        launch(Step::VelocityStretch, rubberBand, {"-3", "--duration",
+            number(clip.localTimeForSource(clip.endMs) / 1000.0), "--timemap", "velocity-map.txt",
+            "velocity-input.wav", layer.velocityAudio});
+        return;
+    }
+    if (step == Step::VelocityStretch) {
+        if (QFileInfo(temporary->filePath(layers[velocityIndex].velocityAudio)).size() <= 44) {
+            finish(false, tr("Rubber Band did not produce speed-ramped audio."));
+            return;
+        }
+        QFile::remove(temporary->filePath("velocity-input.wav"));
+        QFile::remove(temporary->filePath("velocity-map.txt"));
+        ++velocityIndex;
+        prepareVelocityAudio();
+        return;
+    }
     if (step == Step::PrepareStudioMotion) {
         render();
         return;

@@ -45,8 +45,8 @@ ClipTransform transformAt(const EditClip& clip, qint64 timeMs)
 
 void preserveClipFades(const EditClip& previous, EditClip& edited)
 {
-    const auto inAdvance = qRound64((edited.startMs - previous.startMs) / previous.speed);
-    const auto outAdvance = qRound64((previous.endMs - edited.endMs) / previous.speed);
+    const auto inAdvance = qRound64(previous.localTimeForSource(edited.startMs));
+    const auto outAdvance = qRound64(previous.localTimeForSource(previous.endMs) - previous.localTimeForSource(edited.endMs));
     const auto duration = edited.durationMs();
     trimFade(previous.fadeInMs, previous.videoInFade, edited.fadeInMs, edited.videoInFade, inAdvance, duration);
     trimFade(previous.fadeOutMs, previous.videoOutFade, edited.fadeOutMs, edited.videoOutFade, outAdvance, duration);
@@ -56,8 +56,8 @@ void preserveClipFades(const EditClip& previous, EditClip& edited)
 
 void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 startMs)
 {
-    const auto offset = qRound64((sourceInMs - clip.startMs) / clip.speed);
-    const auto duration = qRound64((sourceOutMs - sourceInMs) / clip.speed);
+    const auto offset = qRound64(clip.localTimeForSource(sourceInMs));
+    const auto duration = qRound64(clip.localTimeForSource(sourceOutMs) - clip.localTimeForSource(sourceInMs));
     if (!clip.keyframes.isEmpty()) {
         QList<TransformKeyframe> keys{{0, transformAt(clip, offset)}};
         for (const auto& key : clip.keyframes) {
@@ -95,7 +95,7 @@ bool splitClip(EditProject& project, int index, qint64 positionMs)
     const auto local = positionMs - left.timelineStartMs;
     if (local <= 0 || local >= left.durationMs())
         return false;
-    const auto source = left.startMs + qRound64(local * left.speed);
+    const auto source = qRound64(left.sourceForLocalTime(local));
     if (source - left.startMs < 40 || left.endMs - source < 40)
         return false;
     auto right = left;
@@ -165,6 +165,7 @@ int detachGameplayAudio(EditProject& project, int index)
     audio.sourceDurationMs = video.sourceDurationMs;
     audio.timelineStartMs = video.timelineStartMs;
     audio.speed = video.speed;
+    audio.velocity = video.velocity;
     audio.volume = video.volume;
     audio.pan = video.pan;
     audio.audioFadeInMs = video.audioFadeInMs;

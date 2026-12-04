@@ -84,6 +84,12 @@ QJsonObject encodeClip(const EditClip& clip)
     };
     if (!clip.audioLink.isEmpty())
         result.insert("audioLink", clip.audioLink);
+    if (!clip.velocity.isEmpty()) {
+        QJsonArray keys;
+        for (const auto& key : clip.velocity)
+            keys.append(QJsonObject{{"sourceMs", key.sourceMs}, {"rate", key.rate}});
+        result.insert("velocity", keys);
+    }
     QJsonObject fadeAnchors;
     const auto recordFade = [&fadeAnchors](const QString& key, const ClipFade& fade) {
         if (fade.spanMs > 0)
@@ -144,6 +150,17 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     }
     clip.timelineStartMs = integer("timelineMs", -1);
     clip.audioLink = data.value("audioLink").toString();
+    if (data.contains("velocity")) {
+        const auto velocity = data.value("velocity");
+        if (!velocity.isArray() || velocity.toArray().size() > 24) {
+            clip.velocity.append({-1, 0});
+        } else {
+            for (const auto& value : velocity.toArray()) {
+                const auto key = value.toObject();
+                clip.velocity.append({key.value("sourceMs").toInteger(-1), key.value("rate").toDouble(0)});
+            }
+        }
+    }
     clip.sourceDurationMs = integer("sourceMs");
     clip.track = data.value("track").toInt(std::numeric_limits<int>::min());
     clip.pan = number("pan");
@@ -235,7 +252,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
-    if (!validLibraryTransition(c) || !validAudioLink(c.audioLink) || (c.isTitle() && !c.audioLink.isEmpty()))
+    if (!validVelocityKeys(c.velocity) || (c.isTitle() && !c.velocity.isEmpty())
+        || !validLibraryTransition(c) || !validAudioLink(c.audioLink) || (c.isTitle() && !c.audioLink.isEmpty()))
         return false;
     if (c.creativeEffects.size() > 32 || (!c.creativeEffects.isEmpty() && c.path.isEmpty()))
         return false;
@@ -502,7 +520,7 @@ QList<qint64> timelineBeats(const EditProject& project)
     for (const auto& clip : project.clips)
         for (const auto source : clip.music.beats)
             if (source >= clip.startMs && source < clip.endMs)
-                times.append(clip.timelineStartMs + qRound64((source - clip.startMs) / clip.speed));
+                times.append(clip.timelineStartMs + qRound64(clip.localTimeForSource(source)));
     std::sort(times.begin(), times.end());
     times.erase(std::unique(times.begin(), times.end()), times.end());
     return times;

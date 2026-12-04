@@ -27,6 +27,11 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
     if (command == "duplicate this clip" || command == "duplicate the selected clip" || command == "duplicate clip")
         return {QJsonObject{{"tool", "clip.duplicate"}}};
+    if (command == "slow this down on the beat"
+        || command == "add a speed ramp on the beat" || command == "ramp speed on the beat")
+        return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}}}}};
+    if (command == "remove the speed ramp" || command == "reset velocity")
+        return {QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", QJsonArray{}}}}}};
     static const QRegularExpression beatCut(
         R"(^cut (?:(?:this|the) (?:section|clip|footage) |selected footage )?(?:on|to) (?:the )?(?:beats?|music)$)");
     if (beatCut.match(command).hasMatch() && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
@@ -76,11 +81,15 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         QJsonArray effects;
         for (const auto& effect : clip.creativeEffects)
             effects.append(effect.id);
+        QJsonArray velocity;
+        for (const auto& point : clip.velocity)
+            velocity.append(QJsonObject{{"sourceMs", point.sourceMs}, {"rate", point.rate}});
         timeline.append(QJsonObject{{"clipIndex", index}, {"track", clip.track},
             {"asset", clip.isTitle() ? clip.title.left(120) : QFileInfo(clip.path).fileName().left(120)},
             {"effects", effects}, {"transition", clip.transitionStyle},
             {"timelineMs", clip.timelineStartMs}, {"durationMs", clip.durationMs()},
-            {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()}});
+            {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()},
+            {"constantSpeed", clip.speed}, {"velocity", velocity}});
     }
     QJsonObject context{{"selected", selection}, {"timeline", timeline}, {"playheadMs", editor.playheadMs},
         {"videoTracks", project.videoTracks}, {"audioTracks", project.audioTracks},

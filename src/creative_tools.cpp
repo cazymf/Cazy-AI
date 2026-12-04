@@ -159,7 +159,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact };
+    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp };
 
 struct EditParameter {
     const char* name;
@@ -196,6 +196,9 @@ const QList<EditTool>& editingTools()
              {"endMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.alignImpact", "Move the clip so a user-specified impact time lines up with the nearest detected beat",
             EditOperation::AlignImpact, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
+        {"clip.beatRamp", "Slow down at an impact timeline position, then speed back up. Move the clip so that frame lands on the nearest detected beat.",
+            EditOperation::BeatRamp, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+                {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450}}},
         {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
         {"transition.duration", "Change the duration of the clip's existing library transition",
@@ -231,9 +234,9 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
             error = "Detected ranges must be ordered, nonoverlapping, and inside the target clip.";
             return false;
         }
-        const auto in = original.startMs + qRound64((start - origin) * original.speed);
+        const auto in = qRound64(original.sourceForLocalTime(start - origin));
         const auto out = end == original.timelineEndMs() ? original.endMs
-            : original.startMs + qRound64((end - origin) * original.speed);
+            : qRound64(original.sourceForLocalTime(end - origin));
         if (out - in < 40) {
             error = "A detected range is shorter than 40 source milliseconds.";
             return false;
@@ -250,6 +253,59 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
     if (selection > target)
         selection += int(retained.size()) - 1;
     return true;
+}
+
+bool setVelocity(EditProject& project, int target, const QList<VelocityKey>& keys, qint64 position, QString& error)
+{
+    auto& original = project.clips[target];
+    if (original.isTitle() || !original.audioLink.isEmpty() || !original.transitionStyle.isEmpty()
+        || !validVelocityKeys(keys)) {
+        error = "Use ordered velocity points on a media clip without a library transition or linked detached audio.";
+        return false;
+    }
+    auto updated = original;
+    updated.velocity = keys;
+    updated.timelineStartMs = position;
+    if (position < 0 || updated.durationMs() < 1 || updated.timelineEndMs() > EditProject::maxTimelineMs) {
+        error = "The ramp would place the clip outside the usable timeline.";
+        return false;
+    }
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& other = project.clips.at(i);
+        if (i == target || other.track != updated.track || other.timelineStartMs >= updated.timelineEndMs()
+            || other.timelineEndMs() <= updated.timelineStartMs)
+            continue;
+        if (qMax(other.timelineStartMs, updated.timelineStartMs) < qMax(other.timelineStartMs, original.timelineStartMs)
+            || qMin(other.timelineEndMs(), updated.timelineEndMs()) > qMin(other.timelineEndMs(), original.timelineEndMs())
+            || !other.transitionStyle.isEmpty()) {
+            error = "The ramp would overlap another clip or affect a library transition. Make room on the track first.";
+            return false;
+        }
+    }
+    preserveClipFades(original, updated);
+    original = std::move(updated);
+    return true;
+}
+
+bool setVelocityAction(EditProject& project, int target, const QJsonObject& settings, QString& error)
+{
+    const auto values = settings.value("points");
+    QList<VelocityKey> keys;
+    if (settings.size() != 1 || !values.isArray() || values.toArray().size() > 24 || values.toArray().size() == 1) {
+        error = "Provide 2 to 24 velocity points, or an empty list to clear the curve.";
+        return false;
+    }
+    const auto& clip = project.clips.at(target);
+    for (const auto& value : values.toArray()) {
+        const auto point = value.toObject();
+        const auto source = point.value("sourceMs").toInteger(-1);
+        if (point.size() != 2 || source < 0 || source > qMax(clip.endMs, clip.sourceDurationMs)) {
+            error = "Velocity points must reference valid source timestamps.";
+            return false;
+        }
+        keys.append({source, point.value("rate").toDouble(0)});
+    }
+    return setVelocity(project, target, keys, clip.timelineStartMs, error);
 }
 
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
@@ -291,7 +347,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto out = settings.value("outMs").toInteger();
         const auto bound = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.endMs;
         if (out - in < 40 || out > bound
-            || clip.timelineStartMs + qRound64((out - in) / clip.speed) > EditProject::maxTimelineMs) {
+            || clip.timelineStartMs + qRound64(clip.localTimeForSource(out) - clip.localTimeForSource(in)) > EditProject::maxTimelineMs) {
             error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
             return false;
         }
@@ -307,9 +363,9 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The timeline range must be inside the target clip.";
             return false;
         }
-        const auto in = clip.startMs + qRound64((start - origin) * clip.speed);
+        const auto in = qRound64(clip.sourceForLocalTime(start - origin));
         const auto out = end == clip.timelineEndMs() ? clip.endMs
-            : clip.startMs + qRound64((end - origin) * clip.speed);
+            : qRound64(clip.sourceForLocalTime(end - origin));
         if (out - in < 40) {
             error = "The range must cover at least 40 source milliseconds.";
             return false;
@@ -384,6 +440,30 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         clip.timelineStartMs = start;
         break;
+    }
+    case EditOperation::BeatRamp: {
+        const auto impact = settings.value("impactMs").toInteger();
+        const auto beats = timelineBeats(project);
+        if (clip.track < 0 || clip.isTitle() || beats.isEmpty()
+            || impact <= clip.timelineStartMs || impact >= clip.timelineEndMs()) {
+            error = "Place the playhead on an impact inside the selected video clip and analyze the music first.";
+            return false;
+        }
+        const auto nearest = *std::min_element(beats.cbegin(), beats.cend(), [impact](auto first, auto second) {
+            return qAbs(first - impact) < qAbs(second - impact);
+        });
+        const auto source = qRound64(clip.sourceForLocalTime(impact - clip.timelineStartMs));
+        if (source <= clip.startMs || source >= clip.endMs) {
+            error = "Choose an impact farther from the edge of the selected video clip.";
+            return false;
+        }
+        const QList<VelocityKey> keys{
+            {qMax(clip.startMs, source - settings.value("leadSourceMs").toInteger(450)), clip.speed},
+            {source, qMin(clip.speed, settings.value("slowPercent").toInt(45) / 100.0)},
+            {qMin(clip.endMs, source + settings.value("exitSourceMs").toInteger(450)), clip.speed}};
+        auto ramp = clip;
+        ramp.velocity = keys;
+        return setVelocity(project, target, keys, nearest - qRound64(ramp.localTimeForSource(source)), error);
     }
     case EditOperation::MotionBlur:
         if (clip.track < 0 || clip.isTitle()) {
@@ -469,6 +549,10 @@ QJsonObject creativeManifest()
         {"description", "Keep detected absolute timeline intervals, packing them inside the selected clip's own span"},
         {"category", "Timeline"}, {"parameters", QJsonArray{QJsonObject{{"name", "ranges"}, {"type", "array"},
             {"required", true}}}}, {"undo", true}, {"keyframes", false}});
+    tools.append(QJsonObject{{"id", "clip.velocity"},
+        {"description", "Set a continuous velocity curve using 2 to 24 ordered absolute source timestamps and speed multipliers. An empty array resets the curve."},
+        {"category", "Timeline"}, {"parameters", QJsonArray{QJsonObject{{"name", "points"}, {"type", "array"},
+            {"required", true}}}}, {"undo", true}, {"keyframes", false}});
     for (const auto& mode : {QString("undo"), QString("redo")})
         tools.append(QJsonObject{{"id", "history." + mode}, {"description", mode + " the last eligible editor change as a single action"},
             {"category", "History"}, {"parameters", QJsonArray{}}, {"undo", true}, {"keyframes", false}});
@@ -512,6 +596,14 @@ QJsonObject creativeActionSchema()
                     definition.insert("items", range);
                     definition.insert("minItems", 1);
                     definition.insert("maxItems", 64);
+                }
+                if (name == "points") {
+                    const QJsonObject point{{"type", "object"}, {"required", QJsonArray{"sourceMs", "rate"}},
+                        {"properties", QJsonObject{{"sourceMs", QJsonObject{{"type", "integer"}, {"minimum", 0},
+                            {"maximum", EditProject::maxMediaMs}}}, {"rate", QJsonObject{{"type", "number"},
+                            {"minimum", 0.1}, {"maximum", 4.0}}}}}, {"additionalProperties", false}};
+                    definition.insert("items", point);
+                    definition.insert("maxItems", 24);
                 }
                 if (!name.isEmpty())
                     fields.insert(name, definition);
@@ -771,6 +863,7 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
         const auto tool = std::find_if(tools.cbegin(), tools.cend(), [&id](const auto& entry) { return entry.id == id; });
         const auto success = id == "transition.library" ? applyTransition(next, active, index, parameters.toObject(), error)
             : id == "clip.keepRanges" ? keepTimelineRanges(next, active, index, parameters.toObject(), error)
+            : id == "clip.velocity" ? setVelocityAction(next, index, parameters.toObject(), error)
             : tool == tools.cend()
             ? executeCreativeAction(next.clips[index], action, error)
             : editTimeline(next, active, index, *tool, parameters.toObject(), error);

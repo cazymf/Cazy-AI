@@ -78,8 +78,8 @@ QJsonArray confirmedVisualKeepRanges(const EditClip& clip, const QJsonArray& obs
             absent = true;
             continue;
         }
-        const auto in = clip.timelineStartMs + qRound64((start - clip.startMs) / clip.speed);
-        const auto out = clip.timelineStartMs + qRound64((end - clip.startMs) / clip.speed);
+        const auto in = clip.timelineStartMs + qRound64(clip.localTimeForSource(start));
+        const auto out = clip.timelineStartMs + qRound64(clip.localTimeForSource(end));
         if (!retained.isEmpty() && retained.last().toObject().value("endMs").toInteger() == in) {
             auto previous = retained.last().toObject();
             previous.insert("endMs", out);

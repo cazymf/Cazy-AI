@@ -71,6 +71,7 @@
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 namespace {
@@ -921,6 +922,7 @@ private:
         edit->addAction("Duplicate selected clip", QKeySequence("Ctrl+D"), this, &Studio::duplicateSelection);
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         edit->addAction("Relink gameplay audio", this, &Studio::relinkSelectedAudio);
+        edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         copilot->addAction("Edit with local AI…", QKeySequence("Ctrl+Shift+K"), this, &Studio::planCreativeEdits);
@@ -1231,6 +1233,25 @@ private:
                 startDirectorBeatCut(direct.first().toObject());
                 return;
             }
+            const auto tool = direct.first().toObject().value("tool").toString();
+            if (tool == "clip.beatRamp" || tool == "clip.velocity") {
+                QString error;
+                if (!validateCopilotPlan(project, selected, direct, error)) {
+                    addDirectorMessage("assistant", error);
+                    director->setActivity(error);
+                    return;
+                }
+                directorSelection = selected;
+                directorSnapshot = project;
+                directorProposal = direct;
+                director->setProposal(direct);
+                const auto message = tool == "clip.beatRamp"
+                    ? "Review the speed ramp. Applying it moves the selected clip so the current impact lands on the nearest detected beat."
+                    : "Review the proposed velocity reset.";
+                addDirectorMessage("assistant", message);
+                director->setActivity("Review proposed velocity edit.");
+                return;
+            }
             QString error;
             const bool applied = applyCreativeActions(direct, &error);
             addDirectorMessage("assistant", applied ? describeDirectorActions(direct) : error);
@@ -1339,7 +1360,7 @@ private:
             QString review = QString("Visual review of %1 sampled frames, initially every %2 seconds.")
                 .arg(frames).arg(strideMs / 1000.0, 0, 'f', 2);
             const auto timeline = [&clip](qint64 time) {
-                return timeText(clip.timelineStartMs + qRound64((time - clip.startMs) / clip.speed));
+                return timeText(clip.timelineStartMs + qRound64(clip.localTimeForSource(time)));
             };
             for (const auto& value : spans) {
                 const auto span = value.toObject();
@@ -1921,11 +1942,70 @@ private:
         auto next = project;
         auto& clip = next.clips[index];
         if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
-            || position > EditProject::maxTimelineMs - qRound64((sourceOut - sourceIn) / clip.speed))
+            || position > EditProject::maxTimelineMs - qRound64(clip.localTimeForSource(sourceOut) - clip.localTimeForSource(sourceIn)))
             return;
         trimClip(clip, sourceIn, sourceOut, position);
         playhead = position;
         commit("Trim clip", std::move(next), index);
+    }
+
+    void editVelocityCurve()
+    {
+        if (!hasSelection() || project.clips[selected].isTitle()) {
+            statusBar()->showMessage("Select a media clip to edit its velocity.", 5000);
+            return;
+        }
+        const auto& clip = project.clips.at(selected);
+        QDialog dialog(this);
+        dialog.setWindowTitle("Velocity curve");
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* instructions = new QLabel(
+            QString("Enter one source timestamp in seconds and speed multiplier per line. "
+                "The selected source range is %1–%2 seconds. Use 2–24 ordered points at 0.1×–4×, or clear the field to reset.")
+                .arg(clip.startMs / 1000.0).arg(clip.endMs / 1000.0), &dialog);
+        instructions->setWordWrap(true);
+        layout->addWidget(instructions);
+        auto* input = new QPlainTextEdit(&dialog);
+        input->setPlaceholderText(QString("%1 1.0\n%2 0.5\n%3 1.0")
+            .arg(clip.startMs / 1000.0).arg((clip.startMs + clip.endMs) / 2000.0).arg(clip.endMs / 1000.0));
+        QStringList lines;
+        for (const auto& point : clip.velocity)
+            lines.append(QString("%1 %2").arg(point.sourceMs / 1000.0, 0, 'f', 3).arg(point.rate, 0, 'g', 12));
+        input->setPlainText(lines.join('\n'));
+        layout->addWidget(input);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            QJsonArray points;
+            for (const auto& line : input->toPlainText().split('\n', Qt::SkipEmptyParts)) {
+                const auto fields = line.simplified().split(' ', Qt::SkipEmptyParts);
+                if (fields.isEmpty())
+                    continue;
+                bool validTime = false;
+                bool validRate = false;
+                const auto seconds = fields.value(0).toDouble(&validTime);
+                const auto rate = fields.value(1).toDouble(&validRate);
+                if (fields.size() != 2 || !validTime || !validRate || !std::isfinite(seconds) || !std::isfinite(rate)
+                    || seconds < 0 || seconds > EditProject::maxMediaMs / 1000.0) {
+                    QMessageBox::warning(&dialog, "Velocity curve", "Enter a source time in seconds followed by a speed multiplier.");
+                    return;
+                }
+                points.append(QJsonObject{{"sourceMs", qRound64(seconds * 1000.0)}, {"rate", rate}});
+            }
+            auto next = project;
+            auto focus = selected;
+            QString error;
+            const QJsonArray actions{QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", points}}}}};
+            if (!applyCreativeBatch(next, focus, actions, error)) {
+                QMessageBox::warning(&dialog, "Velocity curve", error);
+                return;
+            }
+            commit("Change velocity curve", std::move(next), focus);
+            dialog.accept();
+        });
+        dialog.resize(450, 300);
+        dialog.exec();
     }
 
     void splitSelection()

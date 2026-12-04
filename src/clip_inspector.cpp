@@ -392,6 +392,8 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     setMilliseconds(sourceIn, clip.startMs);
     setMilliseconds(sourceOut, clip.endMs);
     speed->setValue(clip.speed);
+    speed->setEnabled(clip.velocity.isEmpty());
+    speed->setToolTip(clip.velocity.isEmpty() ? QString{} : tr("This clip uses Edit → Velocity curve."));
     title->setText(clip.title);
     titleColor->setText(clip.titleColor);
     titleSize->setValue(clip.titleSize);
