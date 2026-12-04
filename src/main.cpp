@@ -474,6 +474,43 @@ public:
         return grid && drop(grid) && project.clips.size() == 2 && project.clips.last().titleStyle.glowRadius > 0;
     }
 
+    bool verifyMigrationPreview()
+    {
+        EditProject fixture;
+        fixture.canvas = {320, 180, 30};
+        EditClip a;
+        a.title = QString::fromUtf8("لقطة 12");
+        a.endMs = 1000;
+        a.timelineStartMs = 500;
+        fixture.clips = {a};
+        open(fixture, {});
+        selectClipPlaybackRange(0);
+        if (!playSelectedRange || playhead != 500 || previewPlaybackEnd() != 1500)
+            return false;
+        bool done = false, success = false;
+        QEventLoop wait;
+        connect(&manualRenderer, &VideoExport::finished, &wait, [&](bool ok, const QString&) {
+            done = true;
+            success = ok;
+            wait.quit();
+        });
+        prerenderSelection();
+        if (!done && manualRenderer.isRunning()) {
+            QTimer::singleShot(45000, &wait, &QEventLoop::quit);
+            wait.exec();
+        }
+        if (!success || manualPreviews.size() != 1 || !QFileInfo(manualPreviews.first().path).isFile())
+            return false;
+        const auto path = manualPreviews.first().path;
+        seek(800);
+        if (monitor->transport()->source() != QUrl::fromLocalFile(path))
+            return false;
+        auto next = project;
+        next.clips[0].title = "Edited";
+        commit("Edit title", std::move(next), 0);
+        return manualPreviews.isEmpty() && !manualPendingValid;
+    }
+
     bool verifyTimelineGestures()
     {
         EditClip clip;
@@ -3487,11 +3524,21 @@ private:
             if (!exportElapsed.isValid()) return;
             const auto elapsed = exportElapsed.elapsed();
             const auto eta = percent >= 3 && percent < 100 ? timeText(elapsed * (100 - percent) / percent) : QString("estimating…");
-            statusBar()->showMessage(QString("Rendering · %1% · elapsed %2 · remaining %3").arg(percent).arg(timeText(elapsed), eta));
+            const auto label = QString("Rendering · %1% · elapsed %2 · remaining %3").arg(percent).arg(timeText(elapsed), eta);
+            statusBar()->showMessage(label);
+            if (exportDialog) {
+                exportDialog->setLabelText(label);
+                exportDialog->setValue(percent);
+            }
         });
         connect(&exporter, &VideoExport::finished, this, [this](bool success, const QString& detail) {
             progress->hide();
             cancelExport->hide();
+            if (exportDialog) {
+                exportDialog->hide();
+                exportDialog->deleteLater();
+                exportDialog = nullptr;
+            }
             updateControls();
             if (!timelineMasterPath.isEmpty()) {
                 const auto master = std::exchange(timelineMasterPath, QString{});
@@ -5490,6 +5537,22 @@ private:
             chosen = size->count() - 1;
         }
         size->setCurrentIndex(chosen);
+        auto* width = new QSpinBox(&dialog);
+        auto* height = new QSpinBox(&dialog);
+        width->setRange(16, 7680);
+        height->setRange(16, 4320);
+        width->setSingleStep(2);
+        height->setSingleStep(2);
+        width->setValue(project.canvas.width);
+        height->setValue(project.canvas.height);
+        const auto applySizePreset = [=](int) {
+            const auto dimensions = size->currentData().toSize();
+            if (dimensions.isValid()) {
+                width->setValue(dimensions.width());
+                height->setValue(dimensions.height());
+            }
+        };
+        connect(size, &QComboBox::currentIndexChanged, &dialog, applySizePreset);
         auto* fit = new QComboBox(&dialog);
         fit->addItems({"Normal / Black (fit)", "Fill / Crop", "Auto Fill / Blurred video"});
         fit->setCurrentIndex(int(project.canvas.mode));
@@ -5518,6 +5581,8 @@ private:
         auto* quick = new QPushButton("TikTok • 1080 × 1920 / 60 FPS • Auto Fill", &dialog);
         connect(quick, &QPushButton::clicked, &dialog, [=] {
             size->setCurrentIndex(size->findData(QSize(1080, 1920)));
+            width->setValue(1080);
+            height->setValue(1920);
             rate->setValue(60);
             fit->setCurrentIndex(int(CanvasMode::Blurred));
             blur->setValue(50);
@@ -5534,8 +5599,20 @@ private:
         auto* templateRow = new QHBoxLayout;
         templateRow->addWidget(templates, 1);
         templateRow->addWidget(saveTemplate);
+        auto* deleteTemplate = new QPushButton("Delete", &dialog);
+        templateRow->addWidget(deleteTemplate);
+        connect(deleteTemplate, &QPushButton::clicked, &dialog, [=, &dialog] {
+            if (templates->currentIndex() <= 0) return;
+            if (QMessageBox::question(&dialog, "Delete template", "Delete " + templates->currentText() + "?") != QMessageBox::Yes) return;
+            QSettings store;
+            store.remove("projectPropertiesTemplates/" + templates->currentData().toString());
+            templates->removeItem(templates->currentIndex());
+            templates->setCurrentIndex(0);
+        });
         form->addRow("Template", templateRow);
-        form->addRow("Resolution", size);
+        form->addRow("Resolution preset", size);
+        form->addRow("Width", width);
+        form->addRow("Height", height);
         form->addRow("Frame rate (FPS)", rate);
         canvasForm->addRow(quick);
         canvasForm->addRow("Canvas mode", fit);
@@ -5552,6 +5629,8 @@ private:
             if (size->findData(dimensions) < 0)
                 size->addItem(QString("%1 × %2").arg(dimensions.width()).arg(dimensions.height()), dimensions);
             size->setCurrentIndex(size->findData(dimensions));
+            width->setValue(dimensions.width());
+            height->setValue(dimensions.height());
             rate->setValue(data[1].toInt());
             fit->setCurrentIndex(qBound(0, data[2].toInt(), 2));
             blur->setValue(data[3].toInt());
@@ -5568,7 +5647,11 @@ private:
             const auto path = "projectPropertiesTemplates/" + key;
             if (store.contains(path) && QMessageBox::question(&dialog, "Replace template", "Replace " + name + "?") != QMessageBox::Yes)
                 return;
-            store.setValue(path, QVariantList{size->currentData(), rate->value(), fit->currentIndex(),
+            if (width->value() % 2 || height->value() % 2) {
+                QMessageBox::warning(&dialog, "Project properties", "Use even dimensions.");
+                return;
+            }
+            store.setValue(path, QVariantList{QSize(width->value(), height->value()), rate->value(), fit->currentIndex(),
                 blur->value(), brightness->value(), foreground->value()});
             if (templates->findData(key) < 0) templates->addItem(name, key);
             templates->setCurrentIndex(templates->findData(key));
@@ -5578,12 +5661,19 @@ private:
         canvasForm->addRow(note);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         outer->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            if (width->value() % 2 || height->value() % 2) {
+                QMessageBox::warning(&dialog, "Project properties", "Use even dimensions.");
+                tabs->setCurrentIndex(0);
+                return;
+            }
+            dialog.accept();
+        });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
             return;
         auto next = project;
-        const auto dimensions = size->currentData().toSize();
+        const auto dimensions = QSize(width->value(), height->value());
         next.canvas = {dimensions.width(), dimensions.height(), rate->value(), CanvasMode(fit->currentIndex()),
             blur->value(), brightness->value()};
         if (foregroundIndex >= 0) {
@@ -5802,6 +5892,19 @@ private:
             return;
         if (!qualityTimeline && !path.endsWith(".mp4", Qt::CaseInsensitive))
             path += ".mp4";
+        if (!qualityTimeline) {
+            const auto destination = QFileInfo(path);
+            for (const auto& clip : project.clips) {
+                if (clip.path.isEmpty()) continue;
+                const auto original = QFileInfo(resolveCazyAsset(clip.path, cazyStorageConfig()));
+                const bool same = destination.absoluteFilePath().compare(original.absoluteFilePath(), Qt::CaseInsensitive) == 0
+                    || (!destination.canonicalFilePath().isEmpty() && destination.canonicalFilePath().compare(original.canonicalFilePath(), Qt::CaseInsensitive) == 0);
+                if (same) {
+                    QMessageBox::warning(this, "Export", "Choose an output different from the original footage.");
+                    return;
+                }
+            }
+        }
         if (qualityTimeline || neural) {
             if (!timelineQualityDirectory.isValid()) {
                 QMessageBox::warning(this, "Quality Lab", "Could not create timeline master cache.");
@@ -5841,6 +5944,16 @@ private:
         }
         stopPlayback();
         exportElapsed.restart();
+        exportDialog = new QProgressDialog("Preparing render…", "Cancel", 0, 100, this);
+        exportDialog->setWindowTitle("Cazy AI render progress");
+        exportDialog->setWindowModality(Qt::NonModal);
+        exportDialog->setAutoClose(false);
+        exportDialog->setAutoReset(false);
+        exportDialog->setMinimumDuration(0);
+        exportDialog->resize(520, 150);
+        connect(exportDialog, &QProgressDialog::canceled, &exporter, &VideoExport::cancel);
+        exportDialog->setValue(0);
+        exportDialog->show();
         progress->setValue(0);
         progress->show();
         cancelExport->show();
@@ -6118,6 +6231,7 @@ private:
     Updater updater;
     VideoExport exporter;
     QElapsedTimer exportElapsed;
+    QProgressDialog* exportDialog = nullptr;
     QTemporaryDir timelineQualityDirectory{QDir(cazyTempDirectory()).filePath("cazy-timeline-quality-XXXXXX")};
     QString timelineMasterPath;
     QString timelineNeuralDestination;
@@ -6297,6 +6411,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--timeline-loop-test")) {
         Studio studio(false);
         return studio.verifyTimelineLoop() ? 0 : 15;
+    }
+    if (app.arguments().contains("--migration-preview-test")) {
+        Studio studio(false);
+        return studio.verifyMigrationPreview() ? 0 : 18;
     }
     if (app.arguments().contains("--timeline-gestures-test")) {
         Studio studio(false);

@@ -505,6 +505,9 @@ void QualityLab::renderTimelineMaster(const QString& path, const QString& destin
     source = path;
     useEditorEffects->setChecked(false);
     forcedRecipe = recipe;
+    setSettings(recipe);
+    hasRecipe = true;
+    media->setText("Composited timeline master · " + QFileInfo(path).fileName());
     timelineSucceeded = false;
     timelineResult.clear();
     timelineCompletion = std::move(completion);
