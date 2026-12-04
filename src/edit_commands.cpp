@@ -124,7 +124,10 @@ bool duplicateClip(EditProject& project, int index)
         if (clip.track == track && clip.timelineStartMs >= insertion)
             clip.timelineStartMs += duration;
     copy.timelineStartMs = insertion;
-    copy.audioLink.clear();
+    if (!copy.audioLink.isEmpty()) {
+        copy.audioLink = QUuid::createUuid().toString(QUuid::Id128);
+        copy.audioUnlinked = true;
+    }
     project.clips.insert(index + 1, std::move(copy));
     return true;
 }
@@ -210,6 +213,7 @@ int relinkGameplayAudio(EditProject& project, int index)
             if (first < 0)
                 first = int(i);
             clip.audioLink.clear();
+            clip.audioUnlinked = false;
             if (clip.music == ClipMusic{})
                 clip.music = music;
         }

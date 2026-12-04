@@ -82,6 +82,8 @@ QJsonObject encodeClip(const EditClip& clip)
         {"effect", int(clip.effect)}, {"title", clip.title}, {"titleColor", clip.titleColor},
         {"titleSize", clip.titleSize}
     };
+    if (clip.audioUnlinked)
+        result.insert("audioUnlinked", true);
     if (!clip.audioLink.isEmpty())
         result.insert("audioLink", clip.audioLink);
     if (!clip.velocity.isEmpty()) {
@@ -165,6 +167,7 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     }
     clip.timelineStartMs = integer("timelineMs", -1);
     clip.audioLink = data.value("audioLink").toString();
+    clip.audioUnlinked = data.value("audioUnlinked").toBool();
     if (data.contains("gameplayMarkers")) {
         const auto markers = data.value("gameplayMarkers");
         if (!markers.isArray() || markers.toArray().size() > 512) {

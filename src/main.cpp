@@ -1987,7 +1987,8 @@ private:
         registerShortcut("edit.paste", edit->addAction("Paste clips at playhead", this, &Studio::pasteSelection), {"Ctrl+V"});
         registerShortcut("edit.selectAll", edit->addAction("Select all timeline clips", this, &Studio::selectAllClips), {"Ctrl+A"}, true);
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
-        edit->addAction("Relink gameplay audio", this, &Studio::relinkSelectedAudio);
+        edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio);
+        edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
         edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
@@ -3138,6 +3139,7 @@ private:
                 proxyStart = start;
                 proxyDuration = duration;
                 previewTitle->setText(playing ? "Buffering timeline preview…" : "Timeline preview");
+                timelineTransport = true;
                 monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
                 updateControls();
             });
@@ -3153,14 +3155,15 @@ private:
             updateControls();
         });
         connect(player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& error) {
-            if (monitor->showingLive()) return;
+            if (!sourceMode && !timelineTransport) return;
             if (!sourceMode)
                 playback = false;
             statusBar()->showMessage(error, 8000);
             updateControls();
         });
         connect(player, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
-            if (!sourceMode && playback && !(live && live->running()) && !monitor->isLoading()) {
+            if (!sourceMode && playback && timelineTransport && !monitor->showingLive()
+                && !monitor->isLoading() && monitor->transport()->isPlaying()) {
                 playhead = qMin(project.durationMs(), proxyStart + qMin(position, proxyDuration));
                 timeline->setPlayhead(playhead);
             }
@@ -3168,10 +3171,10 @@ private:
         });
         connect(player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus state) {
             updateControls();
-            if (state != QMediaPlayer::EndOfMedia || sourceMode || !playback || monitor->isLoading())
+            if (state != QMediaPlayer::EndOfMedia || sourceMode || !playback || !timelineTransport || monitor->isLoading())
                 return;
             QTimer::singleShot(0, this, [this] {
-                if (sourceMode || !playback || monitor->transport()->mediaStatus() != QMediaPlayer::EndOfMedia)
+                if (sourceMode || !playback || !timelineTransport || monitor->transport()->mediaStatus() != QMediaPlayer::EndOfMedia)
                     return;
                 const auto limit = previewPlaybackEnd();
                 playhead = qMin(limit, proxyStart + proxyDuration);
@@ -3306,6 +3309,9 @@ private:
             applyTemplateFraming(clip, project.templateStyle);
         auto next = project;
         next.clips.append(clip);
+        if (!still && clip.track >= 0 && player->hasAudio()
+            && detachGameplayAudio(next, int(project.clips.size())) < 0)
+            statusBar()->showMessage("No audio track is available. Gameplay audio remains in the video event.", 6000);
         if (const auto title = templateTitleFor(next, clip))
             next.clips.append(*title);
         commit("Add clip", std::move(next), int(project.clips.size()));
@@ -3444,6 +3450,23 @@ private:
         commit(adjustment > 0 ? "Add track" : "Remove track", std::move(next), selected);
     }
 
+    QList<int> linkedEvents(int index) const
+    {
+        QList<int> events{index};
+        const auto& clip = project.clips.at(index);
+        if (clip.audioLink.isEmpty() || clip.audioUnlinked)
+            return events;
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& other = project.clips.at(i);
+            if ((other.track < 0) != (clip.track < 0) && !other.audioUnlinked
+                && other.audioLink == clip.audioLink && other.path == clip.path
+                && other.timelineStartMs == clip.timelineStartMs
+                && other.startMs == clip.startMs && other.endMs == clip.endMs)
+                events.append(i);
+        }
+        return events;
+    }
+
     void placeClip(int index, int track, qint64 position)
     {
         if (index < 0 || index >= project.clips.size() || !project.containsTrack(track))
@@ -3452,9 +3475,11 @@ private:
         if (multiSelection.size() > 1 && multiSelection.contains(index)) {
             const auto delta = position - next.clips.at(index).timelineStartMs;
             const auto trackDelta = track - next.clips.at(index).track;
+            const bool movingVideo = next.clips.at(index).track >= 0;
             for (const int item : selectedClipIndices()) {
                 auto& clip = next.clips[item];
-                const auto destinationTrack = clip.track + trackDelta;
+                const auto destinationTrack = (clip.track >= 0) == movingVideo
+                    ? clip.track + trackDelta : clip.track;
                 const auto destinationTime = clip.timelineStartMs + delta;
                 if (!project.containsTrack(destinationTrack) || destinationTime < 0
                     || destinationTime > EditProject::maxTimelineMs - clip.durationMs()
@@ -3475,8 +3500,15 @@ private:
         }
         if ((clip.isTitle() && track < 0) || position < 0 || position > EditProject::maxTimelineMs - clip.durationMs())
             return;
+        const auto delta = position - clip.timelineStartMs;
+        for (int item : linkedEvents(index)) {
+            auto& event = next.clips[item];
+            const auto destination = event.timelineStartMs + delta;
+            if (destination < 0 || destination > EditProject::maxTimelineMs - event.durationMs())
+                return;
+            event.timelineStartMs = destination;
+        }
         clip.track = track;
-        clip.timelineStartMs = position;
         playhead = position;
         commit("Move clip", std::move(next), index);
     }
@@ -3491,7 +3523,8 @@ private:
         if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
             || position > EditProject::maxTimelineMs - qRound64(clip.localTimeForSource(sourceOut) - clip.localTimeForSource(sourceIn)))
             return;
-        trimClip(clip, sourceIn, sourceOut, position);
+        for (const auto item : linkedEvents(index))
+            trimClip(next.clips[item], sourceIn, sourceOut, position);
         playhead = position;
         commit("Trim clip", std::move(next), index);
     }
@@ -3655,9 +3688,18 @@ private:
     {
         auto next = project;
         int focus = -1;
-        for (const auto index : selectedClipIndices())
-            if (splitClip(next, index, playhead))
-                focus = index + 1;
+        QMap<QString, QString> splitLinks;
+        for (const auto index : selectedClipIndices()) {
+            if (!splitClip(next, index, playhead))
+                continue;
+            focus = index + 1;
+            auto& right = next.clips[focus];
+            if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
+                if (!splitLinks.contains(right.audioLink))
+                    splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
+                right.audioLink = splitLinks.value(right.audioLink);
+            }
+        }
         if (focus < 0) {
             for (int i = int(next.clips.size()) - 1; i >= 0; --i) {
                 if (next.clips.at(i).track == targetTrack && splitClip(next, i, playhead)) {
@@ -3714,6 +3756,11 @@ private:
         }), indices.end());
         if (indices.isEmpty() && hasSelection())
             indices.append(selected);
+        const auto explicitSelection = indices;
+        for (int index : explicitSelection)
+            for (int item : linkedEvents(index))
+                if (!indices.contains(item))
+                    indices.append(item);
         std::sort(indices.begin(), indices.end(), std::greater<int>());
         return indices;
     }
@@ -3758,7 +3805,12 @@ private:
             }
             next.videoTracks = qMax(next.videoTracks, clip.track + 1);
             next.audioTracks = qMax(next.audioTracks, -clip.track);
-            clip.audioLink = links.value(clip.audioLink);
+            if (links.contains(clip.audioLink))
+                clip.audioLink = links.value(clip.audioLink);
+            else if (!clip.audioLink.isEmpty()) {
+                clip.audioLink = QUuid::createUuid().toString(QUuid::Id128);
+                clip.audioUnlinked = true;
+            }
             if (!clip.path.isEmpty() && !next.media.contains(clip.path))
                 next.media.append(clip.path);
             inserted.insert(int(next.clips.size()));
@@ -3803,6 +3855,16 @@ private:
             commit("Detach gameplay audio", std::move(next), result);
         });
         probe->setFuture(QtConcurrent::run(hasGameplayAudio, path));
+    }
+
+    void unlinkSelectedAudio()
+    {
+        if (!hasSelection() || project.clips.at(selected).audioLink.isEmpty())
+            return;
+        auto next = project;
+        for (const int item : linkedEvents(selected))
+            next.clips[item].audioUnlinked = true;
+        commit("Unlink gameplay events", std::move(next), selected);
     }
 
     void relinkSelectedAudio()
@@ -4044,6 +4106,7 @@ private:
         wantedDirectProbe.clear();
         if (live) live->pause();
         playback = false;
+        timelineTransport = false;
         scrub.stop();
         preview.cancel();
         monitor->pause();
@@ -4153,7 +4216,7 @@ private:
 
     bool directPreview(bool playing)
     {
-        if (project.clips.isEmpty() || loopingRange() || !project.studioFx.isEmpty()
+        if (project.clips.isEmpty() || loopingRange() || project.canvas.mode != CanvasMode::Fit || !project.studioFx.isEmpty()
             || !project.studioMotion.isEmpty() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
             return false;
         const auto& clip = project.clips.first();
@@ -4204,6 +4267,7 @@ private:
         preview.cancel();
         proxyStart = 0;
         proxyDuration = previousEnd;
+        timelineTransport = true;
         monitor->load(path, playhead, 1, gain, ClipLook::Normal, playing);
         previewTitle->setText(playing ? "Timeline playback" : "Timeline preview paused");
         return true;
@@ -4212,6 +4276,7 @@ private:
     void requestPreview(bool playing)
     {
         wantedDirectProbe.clear();
+        timelineTransport = false;
         auto end = playing ? previewPlaybackEnd() : project.durationMs();
         if (!sourceMode && playhead < end) {
             if (directPreview(playing))
@@ -5146,6 +5211,7 @@ private:
     QHash<QString, QSize> directSizes;
     QSet<QString> pendingDirectProbes;
     QString wantedDirectProbe;
+    bool timelineTransport = false;
     LiveTimeline* live = nullptr;
 };
 

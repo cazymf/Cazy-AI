@@ -14,3 +14,8 @@ Stable promotion of experimental.11. The existing v0.3.1 release remains availab
 Windows 10 or 11 x64 with current graphics drivers. NVIDIA acceleration is optional where supported. Local AI and optional Quality Lab models require their own compatible runtimes and weights.
 
 Run `CazyAI-Setup.exe`. The per-user setup bundles the required editing runtime and media tools. It reuses the registered install folder on upgrades. Keep projects, source media and reusable resources in their existing storage locations. Existing users can also use **Help → Check for updates**. Compare the installer hash with `CazyAI-Setup.exe.sha256` using Windows `Get-FileHash`.
+
+## v0.3.3
+
+- Fixed Play after clicking inside a timeline event.
+- Video placement separates embedded audio into a linked waveform event. Use **Edit → Unlink gameplay events** for independent editing or **Edit → Detach gameplay audio** for an existing event.

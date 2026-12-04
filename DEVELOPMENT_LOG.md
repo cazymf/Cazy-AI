@@ -478,3 +478,9 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 - Playback limitations remain tracked in VEGAS_MANUAL_PARITY.md. Release publishing is manual so the uploaded artifact is the locally verified package.
 - Published v0.3.2 from commit 33e2b7a with the verified installer and checksum. The latest-release API returned the expected stable tag, asset filename, URL, byte count and SHA-256 used by the updater. The installed editor exported the existing project to 1920x1080 H.264/AAC successfully. A separate legacy portrait-preview diagnostic stalled and was stopped, so this release check does not certify that diagnostic.
 - Set the supplied artwork as the Cazy AI Windows executable and Qt window icon. The existing desktop shortcut now uses the same multi-resolution icon. The Windows build and startup smoke test passed.
+## v0.3.3 editing hotfix
+
+- Separated source and timeline transport callbacks so stale monitor events cannot update the active timeline position or stop playback during handoff. Pending seeks also cue during Qt buffering states.
+- Video placement creates linked audio events for sources with audio. Timeline move, trim, split and removal act on the pair. Unlink gameplay events allows independent editing while keeping the video side silent. Existing projects keep their current audio layout. Use Edit > Detach gameplay audio for older events.
+- Verified installed mouse seek and immediate Play on landscape and portrait gameplay projects, including a separate music track and a visible gameplay waveform. Verified linked move, trim, split, removal and undo from the actual timeline. Startup, framing, keyboard shortcuts and storage checks passed. Quality Lab matched the reference SHA-256.
+- Installed v0.3.3 in place using the bundled installer. v0.3.2 rollback copy: F:/CazyAI_Storage/Backups/Stable032-before-hotfix-20261204-143045.

@@ -95,6 +95,7 @@ struct ProjectCanvas {
 struct EditClip {
     QString path;
     QString audioLink;
+    bool audioUnlinked = false;
     qint64 startMs = 0;
     qint64 endMs = 0;
     double speed = 1.0;

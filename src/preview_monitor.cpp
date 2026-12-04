@@ -187,7 +187,8 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     connect(&player, &QMediaPlayer::mediaStatusChanged, this, [this] {
         if (external) return;
         const auto s = player.mediaStatus();
-        if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia)
+        if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia
+            || s == QMediaPlayer::BufferingMedia || s == QMediaPlayer::StalledMedia)
             cue();
         if (s == QMediaPlayer::InvalidMedia && player.mediaStatus() == QMediaPlayer::InvalidMedia) {
             seekPending = false;
@@ -310,7 +311,8 @@ void PreviewMonitor::cue()
 {
     const auto status = player.mediaStatus();
     if (!seekPending || (status != QMediaPlayer::LoadedMedia && status != QMediaPlayer::BufferedMedia
-        && status != QMediaPlayer::EndOfMedia))
+        && status != QMediaPlayer::EndOfMedia && status != QMediaPlayer::BufferingMedia
+        && status != QMediaPlayer::StalledMedia))
         return;
     const auto position = qBound<qint64>(0, pendingPosition, player.duration());
     const bool play = playPending;

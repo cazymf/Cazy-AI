@@ -54,6 +54,8 @@ bool LiveTimeline::supports(const EditProject& project)
         supported.track = c.track;
         supported.transform = c.transform;
         supported.volume = c.volume;
+        supported.audioLink = c.audioLink;
+        supported.audioUnlinked = c.audioUnlinked;
         supported.keyframes = c.keyframes;
         supported.music = c.music;
         supported.gameplayMarkers = c.gameplayMarkers;
@@ -119,7 +121,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     auto* d = slot.get();
     const auto& c = sequence.clips[i];
     d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
-    d->audio.setVolume(c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.));
+    d->audio.setVolume(c.builtInAudioEnabled() ? c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.) : 0.);
     d->player.setAudioOutput(&d->audio);
     if (c.track < 0) {
         d->probe = std::make_unique<QAudioBufferOutput>();
@@ -154,7 +156,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
             });
     }
     connect(&d->player, &QMediaPlayer::mediaStatusChanged, this, [d](QMediaPlayer::MediaStatus status) {
-        if (status == QMediaPlayer::LoadedMedia && !d->ready) {
+        if ((status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) && !d->ready) {
             d->ready = true;
             d->player.pause();
             d->player.setPosition(d->target);
