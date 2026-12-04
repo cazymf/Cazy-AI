@@ -877,12 +877,12 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
     const qint64 maxTime = std::max(EditProject::maxTimelineMs, duration);
 
     if (gesture == Gesture::Speed) {
-        // 20 screen pixels = 10 percentage points. Independent of timeline zoom.
+        // Right stretches/slows; left compresses/speeds up. 20 pixels = 10 percentage points.
         const auto sourceLength = block.out - block.in;
         const auto remaining = qMax<qint64>(1, EditProject::maxTimelineMs - block.start);
         const double minimum = qMax(.10, sourceLength / double(remaining));
         proposed.speed = qBound(qMin(4., minimum),
-            qRound((block.speed + (position.x() - pressedPosition.x()) / 200.0) * 100) / 100.0, 4.);
+            qRound((block.speed - (position.x() - pressedPosition.x()) / 200.0) * 100) / 100.0, 4.);
         proposed.end = block.start + qRound64(sourceLength / proposed.speed);
         viewport()->setCursor(Qt::SizeHorCursor);
     } else if (gesture == Gesture::Move) {
