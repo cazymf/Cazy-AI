@@ -80,3 +80,7 @@ Prioritize continuous preview playback and a 60-second real-media verification r
 ## Manual editing priority
 
 AI Director development is paused. Preserve the existing Director features and Quality Lab. The current render-ahead option avoids decoder switches after preparation. Next, measure startup and video and audio delivery on real gameplay, then develop a persistent transport with bounded preroll and cancellation for obsolete scrubs. Keep the full manual workspace, effect and timeline usability work in scope while leaving the effect catalog unchanged.
+
+## Visual preset browsing
+
+Video FX, transitions, title styles, generators and profiles now have searchable cached preview grids. Additional preset authoring controls, hover animation and cut-point-specific transition drop targeting remain separate work.

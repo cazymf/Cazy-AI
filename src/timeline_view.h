@@ -37,6 +37,7 @@ signals:
     void clipSelected(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void effectDropped(int index, QString id, bool transition);
+    void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
     void trackSelected(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);

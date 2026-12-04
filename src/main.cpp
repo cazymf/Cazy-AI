@@ -2,6 +2,7 @@
 #include <initializer_list>
 #include <memory>
 #include "build_config.h"
+#include "catalog_grid.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "director_chat.h"
@@ -77,6 +78,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QSslSocket>
 #include <QStatusBar>
 #include <QTimer>
@@ -97,30 +99,6 @@
 #endif
 
 namespace {
-class CreativeCatalogList final : public QListWidget {
-public:
-    CreativeCatalogList(bool transitions, QWidget* parent) : QListWidget(parent), transition(transitions)
-    {
-        setDragEnabled(true);
-    }
-
-protected:
-    void startDrag(Qt::DropActions) override
-    {
-        if (!currentItem())
-            return;
-        auto* mime = new QMimeData;
-        mime->setData("application/x-cazy-creative-id", QByteArray(1, transition ? 'T' : 'F')
-            + currentItem()->data(Qt::UserRole).toString().toUtf8());
-        QDrag drag(this);
-        drag.setMimeData(mime);
-        drag.exec(Qt::CopyAction);
-    }
-
-private:
-    bool transition;
-};
-
 QString timeText(qint64 ms)
 {
     return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
@@ -377,6 +355,112 @@ public:
             return false;
         return executeDirectCopilot("Undo", {}) && project == fixture
             && executeDirectCopilot("Redo", {}) && project.clips.size() == 3;
+    }
+
+    bool verifyVisualCatalog()
+    {
+        auto* resources = findChild<QTabWidget*>("resourceBrowser");
+        if (!resources)
+            return false;
+        auto* mediaDock = findChild<QDockWidget*>("MEDIA LIBRARY");
+        resizeDocks({mediaDock}, {450}, Qt::Horizontal);
+        show();
+        QApplication::processEvents();
+        struct Request { QString tab; QString query; QString id; };
+        const auto selectSample = [resources](const Request& request) -> CatalogGrid* {
+            for (int i = 0; i < resources->count(); ++i) {
+                if (resources->tabText(i) != request.tab)
+                    continue;
+                resources->setCurrentIndex(i);
+                auto* page = resources->widget(i);
+                page->findChild<QLineEdit*>("catalogSearch")->setText(request.query);
+                auto* grid = page->findChild<CatalogGrid*>();
+                for (int row = 0; row < grid->count(); ++row) {
+                    if (grid->tile(grid->item(row)).id == request.id) {
+                        grid->setCurrentRow(row);
+                        grid->scrollToItem(grid->currentItem());
+                        return grid;
+                    }
+                }
+            }
+            return nullptr;
+        };
+        const auto thumbnail = [](CatalogGrid* grid) {
+            if (!grid)
+                return QImage{};
+            const auto* row = grid->currentItem();
+            QEventLoop loop;
+            QTimer poll;
+            QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+                if (row->data(Qt::UserRole + 1).toBool())
+                    loop.quit();
+            });
+            if (!row->data(Qt::UserRole + 1).toBool()) {
+                poll.start(25);
+                QTimer::singleShot(15'000, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+            if (!row->data(Qt::UserRole + 1).toBool() || row->toolTip().contains("Preview unavailable"))
+                return QImage{};
+            return row->icon().pixmap(grid->iconSize()).toImage();
+        };
+        const Request fx{"Video FX", "Horizontal mirror", "style.mirror"};
+        auto* grid = selectSample(fx);
+        const auto mirror = thumbnail(grid);
+        const auto blur = thumbnail(selectSample({"Video FX", "Gaussian blur", "blur.gaussian"}));
+        const auto neon = thumbnail(selectSample({"Text", "Neon glow", "neon"}));
+        const auto type = thumbnail(selectSample({"Text", "Editorial", "editorial"}));
+        const auto fade = thumbnail(selectSample({"Transitions", "fade", "fade"}));
+        const auto warp = thumbnail(selectSample({"Transitions", "gpu.CrossWarp", "gpu.CrossWarp"}));
+        const auto generator = thumbnail(selectSample({"Media Generators", "purple", "purple"}));
+        const auto profile = thumbnail(selectSample({"Presets", "Soft Glow", "Cinematic / Soft Glow"}));
+        if (profile.isNull() || mirror.isNull() || blur.isNull() || neon.isNull() || type.isNull()
+            || fade.isNull() || warp.isNull() || generator.isNull() || mirror == blur || neon == type || fade == warp) {
+            qWarning() << "Visual catalog thumbnails (mirror, blur, neon, type, fade, warp, generator):"
+                       << mirror.size() << blur.size() << neon.size() << type.size() << fade.size() << warp.size()
+                       << generator.size() << "profile:" << profile.size() << (mirror == blur) << (neon == type) << (fade == warp);
+            return false;
+        }
+
+        QTemporaryDir fixtureDir;
+        const auto path = fixtureDir.filePath("fixture.png");
+        if (!fixtureDir.isValid() || !generator.save(path))
+            return false;
+        EditClip clip;
+        clip.path = path;
+        clip.endMs = clip.sourceDurationMs = 3000;
+        EditProject fixture;
+        fixture.videoTracks = 1;
+        fixture.clips = {clip};
+        open(fixture, {});
+        focusClip(0, false);
+        grid = selectSample(fx);
+        if (!grid || thumbnail(grid) != mirror)
+            return false;
+        emit grid->itemDoubleClicked(grid->currentItem());
+        if (project.clips.first().creativeEffects.size() != 1
+            || project.clips.first().creativeEffects.first().id != fx.id)
+            return false;
+        const auto point = QPoint(93, 48);
+        grid = selectSample({"Video FX", "Gaussian blur", "blur.gaussian"});
+        if (!grid)
+            return false;
+        const auto drop = [this, point](CatalogGrid* source) {
+            const std::unique_ptr<QMimeData> mime(source->dragPayload(source->currentItem()));
+            if (!mime)
+                return false;
+            QDragEnterEvent enter(point, Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(timeline->viewport(), &enter);
+            QDropEvent event(point, Qt::CopyAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(timeline->viewport(), &event);
+            return enter.isAccepted() && event.isAccepted();
+        };
+        if (!drop(grid) || project.clips.first().creativeEffects.size() != 2) {
+            qWarning() << "Catalog drop failed" << project.clips.first().creativeEffects.size();
+            return false;
+        }
+        grid = selectSample({"Text", "Neon glow", "neon"});
+        return grid && drop(grid) && project.clips.size() == 2 && project.clips.last().titleStyle.glowRadius > 0;
     }
 
     bool verifyEditorShortcuts()
@@ -959,72 +1043,78 @@ private:
         layout->addWidget(library, 1);
         layout->addWidget(append);
         auto* resources = new QTabWidget;
+        resources->setObjectName("resourceBrowser");
         resources->setTabPosition(QTabWidget::South);
         resources->setUsesScrollButtons(true);
         resources->setElideMode(Qt::ElideNone);
         resources->tabBar()->setExpanding(false);
         resources->addTab(body, "Project Media");
-        const auto addCatalog = [this, resources](const QString& title, bool transitions) {
-            auto* page = new QWidget(resources);
-            auto* column = new QVBoxLayout(page);
-            auto* search = new QLineEdit(page);
-            search->setPlaceholderText("Search " + title.toLower());
-            auto* listings = new CreativeCatalogList(transitions, page);
-            auto* favoritesOnly = new QCheckBox("Favorites only", page);
-            const QString settingsKey = transitions ? "browser/favoriteTransitions" : "browser/favoriteEffects";
-            auto* favorite = new QPushButton("Add to favorites", page);
-            favorite->setEnabled(false);
-            auto favorites = std::make_shared<QStringList>(persistent ? QSettings().value(settingsKey).toStringList() : QStringList{});
-            column->addWidget(search);
-            column->addWidget(favoritesOnly);
-            column->addWidget(listings, 1);
-            if (transitions) {
-                for (const auto& style : libraryTransitions()) {
-                    auto* entry = new QListWidgetItem(style, listings);
-                    entry->setData(Qt::UserRole, style);
-                }
-            } else {
-                for (const auto& effect : creativeTools()) {
-                    auto* entry = new QListWidgetItem(QString::fromUtf8(effect.category) + " · " + QString::fromUtf8(effect.description), listings);
-                    entry->setData(Qt::UserRole, QString::fromUtf8(effect.id));
-                }
+        QList<CatalogTile> effects;
+        for (const auto& effect : creativeTools())
+            effects.append({CatalogKind::Effect, QString::fromUtf8(effect.id), QString::fromUtf8(effect.description),
+                QString::fromUtf8(effect.category)});
+        QList<CatalogTile> transitions;
+        for (const auto& style : libraryTransitions())
+            transitions.append({CatalogKind::Transition, style, style.section('.', -1),
+                style.startsWith("gpu.") ? "GPU shaders" : style.startsWith("gl.") ? "GL ports" : "CPU transitions"});
+        resources->addTab(buildCatalogPage(effects, "favoriteEffects"), "Video FX");
+        resources->addTab(buildCatalogPage(transitions, "favoriteTransitions"), "Transitions");
+
+        auto* typography = buildCatalogPage({
+            {CatalogKind::Text, "clean", "Clean title", "Titles"},
+            {CatalogKind::Text, "editorial", "Editorial", "Titles"},
+            {CatalogKind::Text, "neon", "Neon glow", "Titles"},
+            {CatalogKind::Text, "outline", "Bold outline", "Titles"}});
+        auto* titleActions = new QHBoxLayout;
+        auto* addTitleButton = new QPushButton("Add title…");
+        auto* editTypographyButton = new QPushButton("Edit typography…");
+        titleActions->addWidget(addTitleButton);
+        titleActions->addWidget(editTypographyButton);
+        static_cast<QVBoxLayout*>(typography->layout())->addLayout(titleActions);
+        connect(addTitleButton, &QPushButton::clicked, this, &Studio::addTitle);
+        connect(editTypographyButton, &QPushButton::clicked, this, &Studio::editTitleTypography);
+        resources->addTab(typography, "Text");
+        resources->addTab(buildCatalogPage({
+            {CatalogKind::Generator, "black", "Black", "Solid colors"},
+            {CatalogKind::Generator, "white", "White", "Solid colors"},
+            {CatalogKind::Generator, "purple", "Purple gradient", "Gradients"}}), "Media Generators");
+
+        auto presetFolder = std::make_shared<QString>(cazyProjectsDirectory());
+        auto refreshProfiles = std::make_shared<std::function<void()>>();
+        auto* profiles = buildCatalogPage({}, {}, [presetFolder] {
+            QList<CatalogTile> tiles;
+            const auto builtIn = studioFxProfiles();
+            for (auto preset = builtIn.begin(); preset != builtIn.end(); ++preset) {
+                if (!preset.value().toArray().isEmpty())
+                    tiles.append({CatalogKind::Profile, preset.key(), preset.key(), "Studio visual profiles",
+                        QJsonObject{{"effects", preset.value()}}});
             }
-            column->addWidget(favorite);
-            const auto filter = [listings, search, favoritesOnly, favorites] {
-                for (int i = 0; i < listings->count(); ++i) {
-                    auto* item = listings->item(i);
-                    item->setHidden(!item->text().contains(search->text().trimmed(), Qt::CaseInsensitive)
-                        || (favoritesOnly->isChecked() && !favorites->contains(item->data(Qt::UserRole).toString())));
-                }
-            };
-            const auto updateFavoriteButton = [listings, favorite, favorites] {
-                const auto* item = listings->currentItem();
-                favorite->setEnabled(item && !item->isHidden());
-                favorite->setText(item && favorites->contains(item->data(Qt::UserRole).toString())
-                    ? "Remove from favorites" : "Add to favorites");
-            };
-            connect(search, &QLineEdit::textChanged, page, [filter, updateFavoriteButton] { filter(); updateFavoriteButton(); });
-            connect(favoritesOnly, &QCheckBox::toggled, page, [filter, updateFavoriteButton] { filter(); updateFavoriteButton(); });
-            connect(listings, &QListWidget::currentItemChanged, page, updateFavoriteButton);
-            connect(favorite, &QPushButton::clicked, page, [this, listings, favorites, settingsKey, filter, updateFavoriteButton] {
-                const auto* item = listings->currentItem();
-                if (!item || item->isHidden())
-                    return;
-                const auto id = item->data(Qt::UserRole).toString();
-                if (!favorites->removeAll(id))
-                    favorites->append(id);
-                if (persistent)
-                    QSettings().setValue(settingsKey, *favorites);
-                filter();
-                updateFavoriteButton();
-            });
-            connect(listings, &QListWidget::itemDoubleClicked, this, [this, transitions](QListWidgetItem* entry) {
-                applyCatalogItem(selected, entry->data(Qt::UserRole).toString(), transitions);
-            });
-            resources->addTab(page, title);
-        };
-        addCatalog("Video FX", false);
-        addCatalog("Transitions", true);
+            for (const auto& file : QDir(*presetFolder).entryInfoList({"*.cazyfx.json"}, QDir::Files | QDir::Readable)) {
+                QFile source(file.absoluteFilePath());
+                if (!source.open(QIODevice::ReadOnly) || source.size() > 64 * 1024)
+                    continue;
+                const auto preset = QJsonDocument::fromJson(source.read(64 * 1024 + 1)).object();
+                auto name = file.fileName();
+                name.chop(QString(".cazyfx.json").size());
+                if (!preset.isEmpty())
+                    tiles.append({CatalogKind::Preset, name, name, "Saved clip presets", preset});
+            }
+            return tiles;
+        }, refreshProfiles.get());
+        auto* choosePresetFolder = new QPushButton("Preset folder…");
+        static_cast<QVBoxLayout*>(profiles->layout())->addWidget(choosePresetFolder);
+        connect(choosePresetFolder, &QPushButton::clicked, this, [this, refreshProfiles, presetFolder] {
+            const auto folder = QFileDialog::getExistingDirectory(this, "Browse effect presets", *presetFolder);
+            if (!folder.isEmpty()) {
+                *presetFolder = folder;
+                (*refreshProfiles)();
+            }
+        });
+        resources->addTab(profiles, "Presets");
+        connect(resources, &QTabWidget::currentChanged, profiles, [resources, profiles, refreshProfiles](int index) {
+            if (resources->widget(index) == profiles)
+                (*refreshProfiles)();
+        });
         const auto addCommands = [this, resources](const QString& title,
                 std::initializer_list<std::pair<QString, std::function<void()>>> commands) {
             auto* page = new QWidget(resources);
@@ -1037,8 +1127,6 @@ private:
             column->addStretch();
             resources->addTab(page, title);
         };
-        addCommands("Text", {{"Add title…", [this] { addTitle(); }},
-                             {"Edit selected title typography…", [this] { editTitleTypography(); }}});
         addCommands("Audio FX", {{"Track mix and audio effects…", [this] { adjustMix(); }}});
         addCommands("Templates", {{"Apply template…", [this] { applyEditingTemplate(false); }},
                                   {"Save project as template…", [this] { saveEditingTemplate(); }},
@@ -1055,6 +1143,160 @@ private:
                 previewSource(item->data(Qt::UserRole).toString());
         });
         connect(library, &QListWidget::itemDoubleClicked, this, [this] { appendClip(); });
+    }
+
+    QWidget* buildCatalogPage(const QList<CatalogTile>& fixed, const QString& favoriteKey = {},
+        std::function<QList<CatalogTile>()> dynamic = {}, std::function<void()>* refresh = nullptr)
+    {
+        auto* page = new QWidget;
+        auto* layout = new QVBoxLayout(page);
+        auto* search = new QLineEdit(page);
+        search->setObjectName("catalogSearch");
+        search->setPlaceholderText("Search names and categories");
+        layout->addWidget(search);
+        auto* split = new QSplitter(Qt::Horizontal, page);
+        auto* categories = new QListWidget(split);
+        categories->setAccessibleName("Preset categories");
+        categories->setMinimumWidth(76);
+        categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* grid = new CatalogGrid(split);
+        grid->setAccessibleName("Visual presets");
+        split->setChildrenCollapsible(false);
+        split->setStretchFactor(1, 1);
+        split->setSizes({95, 210});
+        layout->addWidget(split, 1);
+        auto* favorite = new QPushButton("Add to favorites", page);
+        favorite->setVisible(!favoriteKey.isEmpty());
+        favorite->setEnabled(false);
+        layout->addWidget(favorite);
+        const auto settingsKey = "browser/" + favoriteKey;
+        auto favorites = std::make_shared<QStringList>(
+            persistent && !favoriteKey.isEmpty() ? QSettings().value(settingsKey).toStringList() : QStringList{});
+        const auto updateFavorite = [grid, favorite, favorites] {
+            const auto* item = grid->currentItem();
+            favorite->setEnabled(item);
+            favorite->setText(item && favorites->contains(grid->tile(item).id) ? "Remove from favorites" : "Add to favorites");
+        };
+        const auto entries = std::make_shared<QList<CatalogTile>>(fixed);
+        const auto filter = [entries, categories, grid, search, favorites] {
+            if (!categories->currentItem())
+                return;
+            const auto category = categories->currentItem()->text();
+            const auto query = search->text().trimmed();
+            QList<CatalogTile> visible;
+            for (const auto& entry : *entries) {
+                if (category != "All" && (category == "Favorites" ? !favorites->contains(entry.id) : entry.category != category))
+                    continue;
+                if (query.isEmpty() || entry.name.contains(query, Qt::CaseInsensitive)
+                    || entry.category.contains(query, Qt::CaseInsensitive) || entry.id.contains(query, Qt::CaseInsensitive))
+                    visible.append(entry);
+            }
+            grid->setTiles(visible);
+        };
+        const auto reload = [entries, categories, favoriteKey, filter, dynamic] {
+            const auto previous = categories->currentItem() ? categories->currentItem()->text() : QString{};
+            if (dynamic)
+                *entries = dynamic();
+            QStringList groups;
+            for (const auto& entry : *entries)
+                if (!groups.contains(entry.category))
+                    groups.append(entry.category);
+            groups.sort(Qt::CaseInsensitive);
+            {
+                const QSignalBlocker block(categories);
+                categories->clear();
+                categories->addItem("All");
+                if (!favoriteKey.isEmpty())
+                    categories->addItem("Favorites");
+                for (const auto& group : groups) {
+                    auto* category = new QListWidgetItem(group, categories);
+                    category->setToolTip(group);
+                }
+                const auto selectedCategory = categories->findItems(previous, Qt::MatchExactly);
+                categories->setCurrentItem(selectedCategory.isEmpty() ? categories->item(0) : selectedCategory.first());
+            }
+            filter();
+        };
+        connect(search, &QLineEdit::textChanged, page, filter);
+        connect(categories, &QListWidget::currentItemChanged, page, filter);
+        connect(grid, &QListWidget::currentItemChanged, page, updateFavorite);
+        connect(favorite, &QPushButton::clicked, page, [this, grid, favorites, settingsKey, filter, updateFavorite, categories] {
+            if (!grid->currentItem())
+                return;
+            const auto id = grid->tile(grid->currentItem()).id;
+            if (!favorites->removeAll(id))
+                favorites->append(id);
+            if (persistent)
+                QSettings().setValue(settingsKey, *favorites);
+            if (categories->currentItem()->text() == "Favorites")
+                filter();
+            updateFavorite();
+        });
+        connect(grid, &QListWidget::itemDoubleClicked, this, [this, grid](QListWidgetItem* row) {
+            applyVisualPreset(grid->tile(row));
+        });
+        if (refresh)
+            *refresh = reload;
+        else
+            reload();
+        return page;
+    }
+
+    void applyVisualPreset(const CatalogTile& tile, qint64 dropTime = -1, int dropTrack = 0)
+    {
+        if (tile.kind == CatalogKind::Effect || tile.kind == CatalogKind::Transition) {
+            applyCatalogItem(selected, tile.id, tile.kind == CatalogKind::Transition);
+            return;
+        }
+        auto next = project;
+        if (tile.kind == CatalogKind::Profile) {
+            next.studioFx = tile.data.value("effects").toArray();
+            commit("Apply Studio visual profile", std::move(next), selected);
+            return;
+        }
+        if (tile.kind == CatalogKind::Preset) {
+            QString error;
+            if (!hasSelection() || !applyCreativePreset(next.clips[selected], tile.data, error)) {
+                statusBar()->showMessage(error.isEmpty() ? "Select a timeline clip first." : error, 6000);
+                return;
+            }
+            commit("Apply effect preset", std::move(next), selected);
+            return;
+        }
+        if (tile.kind == CatalogKind::Text && dropTime < 0 && hasSelection() && !next.clips[selected].title.isEmpty()) {
+            applyCatalogTypography(next.clips[selected], tile.id);
+            commit("Apply typography preset", std::move(next), selected);
+            return;
+        }
+        const auto position = dropTime < 0 ? playhead : dropTime;
+        if (position > EditProject::maxTimelineMs - 3000)
+            return;
+        EditClip clip;
+        clip.endMs = clip.sourceDurationMs = 3000;
+        clip.timelineStartMs = position;
+        clip.track = dropTime < 0 ? qMax(0, targetTrack) : dropTrack;
+        if (tile.kind == CatalogKind::Text) {
+            clip.title = "Sample Title";
+            if (dropTime < 0 && clip.track == 0 && next.videoTracks > 1)
+                clip.track = 1;
+            applyCatalogTypography(clip, tile.id);
+        } else {
+            const auto folder = QDir(cazyProjectsDirectory()).filePath("Generated Media");
+            const QSize size(next.canvas.width, next.canvas.height);
+            clip.path = QDir(folder).filePath(QString("Cazy-%1-%2x%3.png").arg(tile.id).arg(size.width()).arg(size.height()));
+            if (!QFileInfo::exists(clip.path)) {
+                QDir().mkpath(folder);
+                QSaveFile file(clip.path);
+                if (!file.open(QIODevice::WriteOnly) || !catalogGenerator(tile.id, size).save(&file, "PNG") || !file.commit()) {
+                    statusBar()->showMessage("Could not save generated media.", 6000);
+                    return;
+                }
+            }
+            if (!next.media.contains(clip.path))
+                next.media.append(clip.path);
+        }
+        next.clips.append(clip);
+        commit(tile.kind == CatalogKind::Text ? "Add styled title" : "Add generated media", std::move(next), int(project.clips.size()));
     }
 
     void applyCatalogItem(int index, const QString& id, bool transition)
@@ -1118,6 +1360,13 @@ private:
         timeline->setAcceptDrops(true);
         timeline->viewport()->setAcceptDrops(true);
         connect(timeline, &TimelineView::effectDropped, this, &Studio::applyCatalogItem);
+        connect(timeline, &TimelineView::generatedPresetDropped, this,
+            [this](const QString& id, bool title, qint64 position, int track) {
+                const QStringList known = title ? QStringList{"clean", "editorial", "neon", "outline"}
+                    : QStringList{"black", "white", "purple"};
+                if (known.contains(id))
+                    applyVisualPreset({title ? CatalogKind::Text : CatalogKind::Generator, id, {}, {}}, position, track);
+            });
         connect(zoom, &QSlider::valueChanged, timeline, &TimelineView::setZoomPercent);
         connect(fit, &QPushButton::clicked, timeline, [timeline = timeline, zoom] {
             zoom->setValue(0);
@@ -4611,6 +4860,10 @@ int main(int argc, char** argv)
         studio.show();
         QApplication::processEvents();
         return studio.verifyFramingEdits() ? 0 : 7;
+    }
+    if (app.arguments().contains("--visual-catalog-test")) {
+        Studio studio(false);
+        return studio.verifyVisualCatalog() ? 0 : 13;
     }
     if (app.arguments().contains("--shortcut-smoke-test")) {
         Studio studio(false);

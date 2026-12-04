@@ -18,6 +18,7 @@ set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/ca
 qt_add_executable(CazyAI WIN32
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  src/catalog_grid.cpp src/catalog_grid.h
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
   src/creative_tools.cpp

@@ -183,21 +183,29 @@ void TimelineView::dragEnterEvent(QDragEnterEvent* event)
 void TimelineView::dragMoveEvent(QDragMoveEvent* event)
 {
     const auto* row = rowAt(event->position().y(), false);
-    if (row && row->track >= 0 && clipAt(*row, event->position()) >= 0
-        && event->mimeData()->hasFormat("application/x-cazy-creative-id"))
+    const auto payload = event->mimeData()->data("application/x-cazy-creative-id");
+    if (!row || row->track < 0 || event->position().x() < gutterWidth || payload.size() < 2 || payload.size() > 256)
+        return;
+    if (payload.startsWith('Y') || payload.startsWith('G')
+        || ((payload.startsWith('F') || payload.startsWith('T')) && clipAt(*row, event->position()) >= 0))
         event->acceptProposedAction();
 }
 
 void TimelineView::dropEvent(QDropEvent* event)
 {
     const auto* row = rowAt(event->position().y(), false);
-    if (!row || row->track < 0)
+    const auto payload = event->mimeData()->data("application/x-cazy-creative-id");
+    if (!row || row->track < 0 || event->position().x() < gutterWidth || payload.size() < 2 || payload.size() > 256)
         return;
-    const auto index = clipAt(*row, event->position());
-    const auto data = event->mimeData()->data("application/x-cazy-creative-id");
-    if (index < 0 || data.size() < 2 || data.size() > 256 || (data.front() != 'T' && data.front() != 'F'))
-        return;
-    emit effectDropped(index, QString::fromUtf8(data.mid(1)), data.front() == 'T');
+    const auto id = QString::fromUtf8(payload.mid(1));
+    if (payload.startsWith('Y') || payload.startsWith('G')) {
+        emit generatedPresetDropped(id, payload.startsWith('Y'), timeAt(event->position().x()), row->track);
+    } else {
+        const auto index = clipAt(*row, event->position());
+        if (index < 0 || (!payload.startsWith('T') && !payload.startsWith('F')))
+            return;
+        emit effectDropped(index, id, payload.startsWith('T'));
+    }
     event->acceptProposedAction();
 }
 
