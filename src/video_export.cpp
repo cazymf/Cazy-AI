@@ -390,9 +390,43 @@ QString blendName(BlendMode mode)
     }
 }
 
+int studioTargetMbps(const QString& profile)
+{
+    if (profile == "TikTok Optimized") return 12;
+    if (profile == "TikTok Ultra") return 20;
+    if (profile == "TikTok Maximum") return 35;
+    return 0;
+}
+
+// Mirrors Studio v0.4.29 quality_engine.ultra_encode_args; native preview
+// and legacy export settings remain unchanged unless explicitly selected.
 QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
 {
     const auto quality = QString::number(settings.quality);
+    if (!settings.studioEncodeProfile.isEmpty() && !settings.preview && encoder <= 1) {
+        const auto& profile = settings.studioEncodeProfile;
+        QStringList args;
+        if (encoder == 0)
+            args = {"-c:v", "h264_nvenc", "-preset", profile == "TikTok Optimized" ? "p6" : "p7",
+                "-tune", "hq", "-rc", "vbr", "-multipass", "fullres", "-spatial_aq", "1",
+                "-temporal_aq", "1", "-aq-strength", "8", "-rc-lookahead", "32", "-bf", "3",
+                "-b_ref_mode", "middle"};
+        else
+            args = {"-c:v", "libx264", "-preset", "slow", "-bf", "3",
+                "-x264-params", "aq-mode=2:rc-lookahead=48"};
+        const int mbps = studioTargetMbps(profile);
+        if (mbps > 0)
+            args += {"-b:v", QString::number(mbps) + "M",
+                "-maxrate", QString::number(mbps * 1.5, 'g') + "M",
+                "-bufsize", QString::number(mbps * 2) + "M"};
+        else if (encoder == 0)
+            args += {"-cq", quality, "-b:v", "0"};
+        else
+            args += {"-crf", quality};
+        args += {"-g", QString::number(settings.fps * 2), "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"};
+        return args;
+    }
     const int bitrate = qMax(256, qRound(16000.0 * settings.width * settings.height / (1920.0 * 1080)
                 * settings.fps / 30.0 * std::exp2((20 - settings.quality) / 12.0)));
     const auto bitRate = QString::number(bitrate) + QStringLiteral("k");
@@ -468,6 +502,15 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         return;
     }
 
+    if (!options.studioEncodeProfile.isEmpty() && !options.preview) {
+        const auto& profile = options.studioEncodeProfile;
+        if (!QStringList{"High", "Balanced", "Smaller File", "TikTok Optimized", "TikTok Ultra",
+                "TikTok Maximum"}.contains(profile)
+            || (studioTargetMbps(profile) && (options.width != 1080 || options.height != 1920 || options.fps != 60))) {
+            emit finished(false, tr("Studio TikTok profiles require 1080 × 1920 at 60 FPS."));
+            return;
+        }
+    }
     ffmpeg = ffmpegExecutable();
     ffprobe = ffprobeExecutable();
     if (ffmpeg.isEmpty() || ffprobe.isEmpty()) {
@@ -1293,7 +1336,10 @@ void VideoExport::encodeWindow(QStringList args)
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
     args += encoderSettings(encoderIndex, settings);
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
-    args += {"-pix_fmt", "yuv420p", "-bf", "0", "-video_track_timescale", timescale, "-movie_timescale", timescale};
+    args += {"-pix_fmt", "yuv420p"};
+    if (settings.studioEncodeProfile.isEmpty() || settings.preview)
+        args += {"-bf", "0"};
+    args += {"-video_track_timescale", timescale, "-movie_timescale", timescale};
     if (windows.size() == 1)
         args += {"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "output.mp4"};
     else
@@ -1379,7 +1425,8 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             render();
             return;
         }
-        if (step == Step::Render && encoderIndex < 3) {
+        const int lastEncoder = !settings.studioEncodeProfile.isEmpty() && !settings.preview ? 1 : 3;
+        if (step == Step::Render && encoderIndex < lastEncoder) {
             ++encoderIndex;
             // Rebuild every segment when the encoder changes so the muxer can copy one video stream.
             renderIndex = 0;

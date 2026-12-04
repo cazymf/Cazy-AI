@@ -2122,6 +2122,12 @@ private:
                 qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
             }
             qualityLab->show();
+            if (hasSelection()) {
+                const auto& clip = project.clips.at(selected);
+                if (clip.track >= 0 && !clip.path.isEmpty() && !isStillImage(clip.path))
+                    qualityLab->loadSource(resolveCazyAsset(clip.path, cazyStorageConfig()),
+                        clip.startMs / 1000.0, (clip.endMs - clip.startMs) / 1000.0);
+            }
             qualityLab->raise();
             qualityLab->activateWindow();
         }), {"Ctrl+L"});
@@ -4997,11 +5003,32 @@ private:
         rate->setCurrentText(canvasRate);
         auto* quality = options("Quality", {"High", "Balanced", "Small file"}, 1);
         const auto studioQuality = project.templateRender.value("quality").toString();
-        const auto studioCrf = studioTemplateQuality(studioQuality);
-        if (studioCrf >= 0) {
-            quality->addItem("Studio template · " + studioQuality);
-            quality->setCurrentIndex(quality->count() - 1);
+        for (const auto& profile : {QString("High"), QString("Balanced"), QString("Smaller File"),
+                QString("TikTok Optimized"), QString("TikTok Ultra"), QString("TikTok Maximum")}) {
+            quality->addItem("Studio HQ · " + profile, profile);
+            if (profile == studioQuality)
+                quality->setCurrentIndex(quality->count() - 1);
         }
+        auto* recipeHint = new QLabel(&dialog);
+        recipeHint->setWordWrap(true);
+        form->addRow(recipeHint);
+        const auto applyQuality = [quality, size, rate, recipeHint] {
+            const auto profile = quality->currentData().toString();
+            const bool tiktok = profile.startsWith("TikTok");
+            size->setEnabled(!tiktok);
+            rate->setEnabled(!tiktok);
+            if (tiktok) {
+                size->setCurrentIndex(4);
+                rate->setCurrentText("60");
+                const int mbps = profile == "TikTok Optimized" ? 12 : profile == "TikTok Ultra" ? 20 : 35;
+                recipeHint->setText(QString("Studio HQ H.264 · %1 Mbps target · 1080 × 1920 / 60 FPS").arg(mbps));
+            } else if (!profile.isEmpty())
+                recipeHint->setText("Studio HQ H.264 · quality-based encoding with adaptive quantization.");
+            else
+                recipeHint->setText("Native Cazy AI encoding.");
+        };
+        connect(quality, &QComboBox::currentIndexChanged, &dialog, [applyQuality](int) { applyQuality(); });
+        applyQuality();
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
@@ -5039,7 +5066,9 @@ private:
             settings.width = 16 * settings.height / 9;
         }
         settings.fps = rate->currentText().toInt();
-        settings.quality = quality->currentIndex() < 3 ? qualities[quality->currentIndex()] : studioCrf;
+        settings.studioEncodeProfile = quality->currentData().toString();
+        settings.quality = settings.studioEncodeProfile.isEmpty() ? qualities[quality->currentIndex()]
+            : studioTemplateQuality(settings.studioEncodeProfile);
         settings.preferHardware = encoder->currentIndex() == 0;
         if (region->currentData() == "selection") {
             settings.rangeStartMs = selectionStart;
