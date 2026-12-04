@@ -159,7 +159,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp };
+    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion };
 
 struct EditParameter {
     const char* name;
@@ -199,6 +199,9 @@ const QList<EditTool>& editingTools()
         {"clip.beatRamp", "Slow down at an impact timeline position, then speed back up. Move the clip so that frame lands on the nearest detected beat.",
             EditOperation::BeatRamp, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
                 {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450}}},
+        {"clip.velocityMotion", "Set motion-compensated frame interpolation or vector-directed motion blur. The shutter is measured in degrees; zero disables blur.",
+            EditOperation::VelocityMotion, {{"interpolate", 0, 0, QJsonValue::Null, true},
+                {"shutter", 0, 360, QJsonValue::Null}}},
         {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
         {"transition.duration", "Change the duration of the clip's existing library transition",
@@ -465,6 +468,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         ramp.velocity = keys;
         return setVelocity(project, target, keys, nearest - qRound64(ramp.localTimeForSource(source)), error);
     }
+    case EditOperation::VelocityMotion:
+        if (clip.isTitle() || clip.track < 0 || settings.isEmpty()) {
+            error = "Select a video clip and choose interpolation, a shutter angle, or both.";
+            return false;
+        }
+        clip.motionInterpolation = settings.value("interpolate").toBool(clip.motionInterpolation);
+        clip.velocityShutter = settings.value("shutter").toInt(clip.velocityShutter);
+        break;
     case EditOperation::MotionBlur:
         if (clip.track < 0 || clip.isTitle()) {
             error = "Choose a source-backed video clip for motion blur.";

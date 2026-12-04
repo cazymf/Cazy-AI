@@ -32,6 +32,10 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}}}}};
     if (command == "remove the speed ramp" || command == "reset velocity")
         return {QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", QJsonArray{}}}}}};
+    if (command == "enable optical flow" || command == "use optical flow interpolation")
+        return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", true}}}}};
+    if (command == "add cinematic motion blur" || command == "add smooth motion blur")
+        return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"shutter", 180}}}}};
     static const QRegularExpression beatCut(
         R"(^cut (?:(?:this|the) (?:section|clip|footage) |selected footage )?(?:on|to) (?:the )?(?:beats?|music)$)");
     if (beatCut.match(command).hasMatch() && context.rangeStartMs >= 0 && context.rangeEndMs > context.rangeStartMs)
@@ -89,7 +93,8 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
             {"effects", effects}, {"transition", clip.transitionStyle},
             {"timelineMs", clip.timelineStartMs}, {"durationMs", clip.durationMs()},
             {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()},
-            {"constantSpeed", clip.speed}, {"velocity", velocity}});
+            {"constantSpeed", clip.speed}, {"velocity", velocity}, {"motionInterpolation", clip.motionInterpolation},
+            {"velocityShutter", clip.velocityShutter}});
     }
     QJsonObject context{{"selected", selection}, {"timeline", timeline}, {"playheadMs", editor.playheadMs},
         {"videoTracks", project.videoTracks}, {"audioTracks", project.audioTracks},

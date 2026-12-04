@@ -49,6 +49,33 @@ QString number(double value)
     return QString::number(value, 'g', 12);
 }
 
+qint64 frameHistory(const EditClip& clip, qint64 position, int fps)
+{
+    const int timeHistory = clip.motionInterpolation ? qMax(4, fps / 2) : (!clip.velocity.isEmpty() ? 2 : 0);
+    return qMin(position, qint64(qMax(timeHistory, clip.motionBlurFrames - 1)));
+}
+
+QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
+    const QSize& processingSize)
+{
+    QStringList filters{QString("trim=start=0:end=%1").arg(number(sourceLength)), "settb=AVTB",
+        clip.velocity.isEmpty() ? QString("setpts=PTS/%1").arg(number(clip.speed))
+            : velocityFilter(clip.velocity, startMs)};
+    if (clip.motionInterpolation) {
+        filters << QString("scale=%1:%2:flags=lanczos").arg(processingSize.width()).arg(processingSize.height())
+            << "format=yuv420p" << "tpad=stop_mode=clone:stop_duration=1"
+            << QString("minterpolate=fps=%1:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:me=epzs:vsbmc=1:scd=fdiff").arg(fps);
+    }
+    filters << "tpad=stop_mode=clone:stop=-1" << QString("fps=%1:start_time=0").arg(fps);
+    return filters;
+}
+
+QSize motionProcessingSize(int width, int height, const ExportSettings& settings)
+{
+    const auto scale = qMin(1.0, qMax(settings.width, settings.height) / double(qMax(width, height)));
+    return {qMax(32, 2 * qRound(width * scale / 2)), qMax(32, 2 * qRound(height * scale / 2))};
+}
+
 QString findMediaTool(const QString& name)
 {
     const auto appPath = QCoreApplication::applicationDirPath();
@@ -372,6 +399,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
             && std::isfinite(clip.speed) && clip.speed >= 0.10 && clip.speed <= 4.0;
         if (!validTiming || !validVelocityKeys(clip.velocity) || clip.durationMs() <= 0
+            || clip.velocityShutter < 0 || clip.velocityShutter > 360
+            || ((clip.motionInterpolation || clip.velocityShutter) && (clip.isTitle() || clip.track < 0))
             || (clip.isTitle() && !clip.velocity.isEmpty()) || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
             || clip.endMs > std::numeric_limits<qint64>::max() / 100000) {
             emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
@@ -420,7 +449,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         std::stable_sort(copy.keyframes.begin(), copy.keyframes.end(),
                          [](const TransformKeyframe& a, const TransformKeyframe& b) { return a.timeMs < b.timeMs; });
         const auto sourceFrame = visibleStart - first;
-        const auto preroll = qMin(sourceFrame, qint64(qMax(0, copy.motionBlurFrames - 1)));
+        const auto preroll = frameHistory(copy, sourceFrame, settings.fps);
         layers.append({std::move(copy), visibleStart - windowStart, visibleEnd - visibleStart, sourceFrame, preroll});
     }
     std::stable_sort(layers.begin(), layers.end(),
@@ -560,9 +589,8 @@ void VideoExport::prepareVelocityAudio()
         auto& layer = layers[velocityIndex];
         const auto& clip = layer.clip;
         const auto streams = streamCache.value(clip.path);
-        if (!clip.velocity.isEmpty() && clip.track >= 0 && streams.video >= 0
-            && !streams.still && activeStudioMotion(settings.studioMotion)) {
-            finish(false, tr("Turn off the project-wide Studio Vector Motion to render a velocity curve."));
+        if ((clip.motionInterpolation || clip.velocityShutter) && (streams.video < 0 || streams.still)) {
+            finish(false, tr("Motion interpolation and vector shutter require moving video."));
             return;
         }
         if (!clip.velocity.isEmpty() && streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
@@ -615,7 +643,8 @@ void VideoExport::prepareVelocityAudio()
         }
         ++velocityIndex;
     }
-    if (activeStudioMotion(settings.studioMotion)) {
+    if (activeStudioMotion(settings.studioMotion) || std::any_of(layers.cbegin(), layers.cend(),
+        [](const Layer& layer) { return layer.clip.velocityShutter > 0; })) {
         prepareStudioMotion();
         return;
     }
@@ -628,7 +657,8 @@ void VideoExport::prepareStudioMotion()
     for (auto& layer : layers) {
         const auto& clip = layer.clip;
         const auto streams = streamCache.value(clip.path);
-        if (clip.track < 0 || clip.isTitle() || streams.still || streams.video < 0)
+        if (clip.track < 0 || clip.isTitle() || streams.still || streams.video < 0
+            || (!clip.velocityShutter && !activeStudioMotion(settings.studioMotion)))
             continue;
         if (streams.width <= 0 || streams.height <= 0) {
             finish(false, tr("Vector Motion requires the source frame size."));
@@ -637,9 +667,14 @@ void VideoExport::prepareStudioMotion()
         const auto history = qMin(layer.sourceFrame, qMax<qint64>(1, layer.prerollFrames));
         layer.motionStartFrame = layer.sourceFrame - history;
         layer.motionPath = QString("studio-motion-%1.mkv").arg(jobs.size());
+        const bool retimeFirst = !clip.velocity.isEmpty() || clip.motionInterpolation;
         auto width = streams.width;
         auto height = streams.height;
-        if (settings.preview) {
+        if (retimeFirst) {
+            const auto size = motionProcessingSize(width, height, settings);
+            width = size.width();
+            height = size.height();
+        } else if (settings.preview) {
             const auto scale = qMin(1.0, qMax(settings.width, settings.height) / double(qMax(width, height)));
             width = qMax(16, qRound(width * scale));
             height = qMax(16, qRound(height * scale));
@@ -647,8 +682,25 @@ void VideoExport::prepareStudioMotion()
         const auto start = qMin(clip.endMs / 1000.0 - .001,
             clip.startMs / 1000.0 + layer.motionStartFrame * clip.speed / settings.fps);
         const auto end = qMin(clip.endMs / 1000.0, start + (history + layer.frames + 1) * clip.speed / settings.fps);
-        jobs.append(QJsonObject{{"path", clip.path}, {"speed", clip.speed}, {"start", start}, {"end", end},
-            {"width", width}, {"height", height}, {"frames", history + layer.frames}, {"output", layer.motionPath}});
+        QJsonObject job{{"path", clip.path}, {"speed", clip.speed}, {"start", start}, {"end", end},
+            {"width", width}, {"height", height}, {"frames", history + layer.frames}, {"output", layer.motionPath}};
+        if (clip.velocityShutter) {
+            auto motion = activeStudioMotion(settings.studioMotion) ? settings.studioMotion
+                : studioMotionPresets().value("Smooth").toObject();
+            motion.insert("enabled", true);
+            motion.insert("shutter", clip.velocityShutter);
+            job.insert("motion", motion);
+        }
+        if (retimeFirst) {
+            const auto seek = qMin(clip.endMs - 1.0, clip.sourceForLocalTime(layer.motionStartFrame * 1000.0 / settings.fps));
+            const auto stop = qMin(double(clip.endMs), clip.sourceForLocalTime(
+                (layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps) + (clip.motionInterpolation ? 250.0 : 0.0));
+            job.insert("retimeSeek", number(seek / 1000.0));
+            job.insert("retimeStream", streams.video);
+            job.insert("retimeFilter", velocityVideoFilters(clip, seek, (stop - seek) / 1000.0,
+                settings.fps, {width, height}).join(','));
+        }
+        jobs.append(job);
     }
     if (jobs.isEmpty()) {
         render();
@@ -734,7 +786,7 @@ void VideoExport::render()
         if (end <= start)
             continue;
         const auto source = layer.sourceFrame + start - layer.firstFrame;
-        const auto preroll = qMin(source, qint64(qMax(0, layer.clip.motionBlurFrames - 1)));
+        const auto preroll = frameHistory(layer.clip, source, settings.fps);
         renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll,
             layer.motionPath, layer.motionStartFrame, layer.velocityAudio});
     }
@@ -796,7 +848,8 @@ void VideoExport::render()
                      number((layer.frames + layer.prerollFrames + 1) / double(settings.fps))};
         } else {
             startMs = qMin(clip.endMs - 1.0, clip.sourceForLocalTime((layer.sourceFrame - layer.prerollFrames) * 1000.0 / settings.fps));
-            const auto stopMs = qMin(double(clip.endMs), clip.sourceForLocalTime((layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps));
+            const auto stopMs = qMin(double(clip.endMs), clip.sourceForLocalTime(
+                (layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps) + (clip.motionInterpolation ? 250.0 : 0.0));
             sourceLength = (stopMs - startMs) / 1000.0;
             // A demuxer-side duration can cut off preroll before the requested seek time.
             args += {"-ss", number(startMs / 1000.0), "-noaccurate_seek"};
@@ -820,16 +873,15 @@ void VideoExport::render()
             QStringList filters;
             const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
-            if (!streams.still) {
-                if (clip.velocity.isEmpty()) {
+            if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
+                filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps,
+                    motionProcessingSize(streams.width, streams.height, settings));
+            } else {
+                if (!streams.still)
                     filters << QStringLiteral("trim=end=%1").arg(number(sourceLength))
                             << QStringLiteral("setpts=PTS/%1").arg(number(clip.speed));
-                } else {
-                    filters << QStringLiteral("trim=start=0:end=%1").arg(number(sourceLength))
-                            << "settb=AVTB" << velocityFilter(clip.velocity, startMs);
-                }
+                filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             }
-            filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
                 filters << QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames);
             }

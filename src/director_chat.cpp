@@ -46,6 +46,14 @@ QString describeDirectorActions(const QJsonArray& actions)
             line = points ? QString("Apply a continuous velocity curve with %1 points").arg(points)
                 : QString("Reset to constant playback speed");
         }
+        if (id == "clip.velocityMotion") {
+            QStringList changes;
+            if (options.contains("interpolate"))
+                changes.append(options.value("interpolate").toBool() ? "Enable motion interpolation" : "Disable motion interpolation");
+            if (options.contains("shutter"))
+                changes.append(options.value("shutter").toInt() ? "Set vector motion blur" : "Disable vector motion blur");
+            line = changes.join(" · ");
+        }
         if (action.contains("clipIndex"))
             line += QString(" · Clip %1").arg(action.value("clipIndex").toInt() + 1);
         if (action.contains("targetTimelineMs"))

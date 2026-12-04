@@ -241,7 +241,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Graph editor | Not started |
 | Custom BÃ©zier curves | Not started |
 | Speed ramps | Tested (direct editing and a Director beat-ramp proposal) |
-| Optical flow interpolation | Not started |
+| Optical flow interpolation | In development (block-motion interpolation tested; dense or GPU interpolation still open) |
 | Freeze frames | Not started |
 | Reverse playback | Not started |
 | Looping | Not started |
@@ -396,7 +396,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | ONNX Runtime integration | Not started |
 | TensorRT integration | Not started |
 | OpenCV integration | Not started |
-| Optical flow processing | Not started |
+| Optical flow processing | Tested (Studio Farnebäck vector blur applied to retimed footage; GPU path remains open) |
 | Shader-based effects | Not started |
 | Dedicated GPU resource management | Not started |
 | Hardware-aware quality profiles | Not started |

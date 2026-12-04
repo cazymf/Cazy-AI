@@ -90,6 +90,10 @@ QJsonObject encodeClip(const EditClip& clip)
             keys.append(QJsonObject{{"sourceMs", key.sourceMs}, {"rate", key.rate}});
         result.insert("velocity", keys);
     }
+    if (clip.motionInterpolation)
+        result.insert("motionInterpolation", true);
+    if (clip.velocityShutter)
+        result.insert("velocityShutter", clip.velocityShutter);
     QJsonObject fadeAnchors;
     const auto recordFade = [&fadeAnchors](const QString& key, const ClipFade& fade) {
         if (fade.spanMs > 0)
@@ -150,6 +154,12 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     }
     clip.timelineStartMs = integer("timelineMs", -1);
     clip.audioLink = data.value("audioLink").toString();
+    const auto interpolation = data.value("motionInterpolation");
+    clip.motionInterpolation = interpolation.toBool();
+    if (!interpolation.isUndefined() && !interpolation.isBool())
+        clip.velocityShutter = -1;
+    else
+        clip.velocityShutter = data.contains("velocityShutter") ? data.value("velocityShutter").toInt(-1) : 0;
     if (data.contains("velocity")) {
         const auto velocity = data.value("velocity");
         if (!velocity.isArray() || velocity.toArray().size() > 24) {
@@ -252,7 +262,9 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
 
 bool validClip(const EditClip& c, const EditProject& project)
 {
-    if (!validVelocityKeys(c.velocity) || (c.isTitle() && !c.velocity.isEmpty())
+    if (!validVelocityKeys(c.velocity) || c.velocityShutter < 0 || c.velocityShutter > 360
+        || ((c.motionInterpolation || c.velocityShutter) && (c.isTitle() || c.track < 0))
+        || (c.isTitle() && !c.velocity.isEmpty())
         || !validLibraryTransition(c) || !validAudioLink(c.audioLink) || (c.isTitle() && !c.audioLink.isEmpty()))
         return false;
     if (c.creativeEffects.size() > 32 || (!c.creativeEffects.isEmpty() && c.path.isEmpty()))

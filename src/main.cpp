@@ -1234,7 +1234,7 @@ private:
                 return;
             }
             const auto tool = direct.first().toObject().value("tool").toString();
-            if (tool == "clip.beatRamp" || tool == "clip.velocity") {
+            if (tool == "clip.beatRamp" || tool == "clip.velocity" || tool == "clip.velocityMotion") {
                 QString error;
                 if (!validateCopilotPlan(project, selected, direct, error)) {
                     addDirectorMessage("assistant", error);
@@ -1245,9 +1245,9 @@ private:
                 directorSnapshot = project;
                 directorProposal = direct;
                 director->setProposal(direct);
-                const auto message = tool == "clip.beatRamp"
+                const QString message = tool == "clip.beatRamp"
                     ? "Review the speed ramp. Applying it moves the selected clip so the current impact lands on the nearest detected beat."
-                    : "Review the proposed velocity reset.";
+                    : tool == "clip.velocity" ? "Review the proposed velocity reset." : describeDirectorActions(direct);
                 addDirectorMessage("assistant", message);
                 director->setActivity("Review proposed velocity edit.");
                 return;
@@ -1970,9 +1970,22 @@ private:
             .arg(clip.startMs / 1000.0).arg((clip.startMs + clip.endMs) / 2000.0).arg(clip.endMs / 1000.0));
         QStringList lines;
         for (const auto& point : clip.velocity)
-            lines.append(QString("%1 %2").arg(point.sourceMs / 1000.0, 0, 'f', 3).arg(point.rate, 0, 'g', 12));
+            lines.append(QString("%1 %2").arg(point.sourceMs / 1000.0, 0, 'f', 3).arg(point.rate, 0, 'g', 17));
         input->setPlainText(lines.join('\n'));
         layout->addWidget(input);
+        auto* motion = new QFormLayout;
+        auto* interpolate = new QCheckBox("Motion-compensated interpolation", &dialog);
+        interpolate->setChecked(clip.motionInterpolation);
+        auto* shutter = new QSpinBox(&dialog);
+        shutter->setRange(0, 360);
+        shutter->setSuffix("°");
+        shutter->setSpecialValueText("Off");
+        shutter->setValue(clip.velocityShutter);
+        motion->addRow(interpolate);
+        motion->addRow("Vector motion blur shutter", shutter);
+        interpolate->setEnabled(clip.track >= 0 && !isStillImage(clip.path));
+        shutter->setEnabled(interpolate->isEnabled());
+        layout->addLayout(motion);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1996,7 +2009,16 @@ private:
             auto next = project;
             auto focus = selected;
             QString error;
-            const QJsonArray actions{QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", points}}}}};
+            QJsonArray actions;
+            if (input->toPlainText() != lines.join('\n'))
+                actions.append(QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", points}}}});
+            if (clip.motionInterpolation != interpolate->isChecked() || clip.velocityShutter != shutter->value())
+                actions.append(QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters",
+                    QJsonObject{{"interpolate", interpolate->isChecked()}, {"shutter", shutter->value()}}}});
+            if (actions.isEmpty()) {
+                dialog.accept();
+                return;
+            }
             if (!applyCreativeBatch(next, focus, actions, error)) {
                 QMessageBox::warning(&dialog, "Velocity curve", error);
                 return;

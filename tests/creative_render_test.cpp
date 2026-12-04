@@ -30,7 +30,7 @@
 #include <functional>
 
 namespace {
-bool render(const QList<EditClip>& clips, const QString& path, ExportSettings settings)
+bool render(const QList<EditClip>& clips, const QString& path, ExportSettings settings, int timeoutMs = 25000)
 {
     VideoExport exporter;
     QEventLoop loop;
@@ -44,7 +44,7 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
             std::fprintf(stderr, "%s\n", qPrintable(detail));
         loop.quit();
     });
-    timer.start(25000);
+    timer.start(timeoutMs);
     exporter.start(clips, path, settings);
     if (exporter.isRunning())
         loop.exec();
@@ -83,7 +83,7 @@ QJsonArray probeStreams(const QString& path)
     return QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value("streams").toArray();
 }
 
-bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::function<void()>& start)
+bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::function<void()>& start, int timeoutMs = 20000)
 {
     QEventLoop loop;
     auto* player = monitor.transport();
@@ -98,7 +98,7 @@ bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::functi
             loop.quit();
     });
     QObject::connect(player, &QMediaPlayer::errorOccurred, &loop, &QEventLoop::quit);
-    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
     QTimer::singleShot(0, &loop, start);
     loop.exec();
     const bool played = decoded && player->position() >= 250;
@@ -288,12 +288,13 @@ int main(int argc, char** argv)
     const auto gameplayMode = app.arguments().indexOf("--gameplay-release");
     if (gameplayMode >= 0)
         return verifyGameplay(app.arguments().value(gameplayMode + 1), output);
-    const auto velocityMode = app.arguments().indexOf("--velocity-release");
+    const auto motionVelocity = app.arguments().contains("--velocity-motion-release");
+    const auto velocityMode = app.arguments().indexOf(motionVelocity ? "--velocity-motion-release" : "--velocity-release");
     if (velocityMode >= 0) {
         EditClip gameplay;
         gameplay.path = app.arguments().value(velocityMode + 1);
-        gameplay.startMs = 15000;
-        gameplay.endMs = gameplay.sourceDurationMs = 19500;
+        gameplay.startMs = motionVelocity ? 16500 : 15000;
+        gameplay.endMs = gameplay.sourceDurationMs = motionVelocity ? 18800 : 19500;
         gameplay.timelineStartMs = 1000;
         EditClip music;
         music.path = app.arguments().value(velocityMode + 2);
@@ -312,7 +313,8 @@ int main(int argc, char** argv)
         project.clips = {gameplay, music};
         auto focus = 0;
         QString detail;
-        auto actions = directCopilotCommand("Slow this down on the beat", {3250});
+        const auto impactRequest = gameplay.timelineStartMs + 17250 - gameplay.startMs;
+        auto actions = directCopilotCommand("Slow this down on the beat", {impactRequest});
         if (!validateCopilotPlan(project, focus, actions, detail)
             || !applyCreativeBatch(project, focus, actions, detail)) {
             std::fprintf(stderr, "%s\n", qPrintable(detail));
@@ -322,6 +324,16 @@ int main(int argc, char** argv)
         const auto impact = ramp.timelineStartMs + qRound64(ramp.localTimeForSource(17250));
         if (!timelineBeats(project).contains(impact) || project.clips.last() != music)
             return 63;
+        const auto clean = project;
+        if (motionVelocity) {
+            const QJsonArray motion{directCopilotCommand("Use optical flow interpolation", {}).first(),
+                directCopilotCommand("Add cinematic motion blur", {}).first()};
+            if (!applyCreativeBatch(project, focus, motion, detail) || !project.clips.first().motionInterpolation
+                || project.clips.first().velocityShutter != 180) {
+                std::fprintf(stderr, "%s\n", qPrintable(detail));
+                return 70;
+            }
+        }
         EditProject restored;
         if (!project.save(path("velocity.cazyai"), detail)
             || !EditProject::load(path("velocity.cazyai"), restored, detail) || restored != project)
@@ -336,22 +348,31 @@ int main(int argc, char** argv)
         QObject::connect(&preview, &SequencePreview::unavailable, &monitor,
             [](const QString& reason) { std::fprintf(stderr, "%s\n", qPrintable(reason)); });
         if (!plays(monitor, {640, 360}, [&] {
-                preview.request(restored.clips, restored.durationMs(), 1, 2800, true, 1, {}, restored.canvas, {}, {640, 60});
-            }))
+                preview.request(restored.clips, restored.durationMs(), 1, impact - 350, true, 1, {}, restored.canvas, {}, {640, 60});
+            }, motionVelocity ? 55'000 : 20'000))
             return 65;
         preview.cancel();
         ExportSettings settings{640, 360, 60, 20, true};
-        if (!render(restored.clips, path("velocity-export.mp4"), settings))
+        if (!render(restored.clips, path("velocity-export.mp4"), settings, motionVelocity ? 55'000 : 25'000))
             return 66;
         settings.rangeStartMs = impact;
         settings.rangeDurationMs = 700;
-        if (!render(restored.clips, path("velocity-range.mp4"), settings))
+        if (!render(restored.clips, path("velocity-range.mp4"), settings, motionVelocity ? 55'000 : 25'000))
             return 67;
         const auto difference = error(frame(path("velocity-export.mp4"), path("export.png"),
             QString::number(impact / 1000.0, 'f', 3)),
             frame(path("velocity-range.mp4"), path("range.png")));
         if (probeStreams(path("velocity-export.mp4")).size() < 2)
             return 68;
+        if (motionVelocity) {
+            if (!render(clean.clips, path("velocity-clean.mp4"), settings))
+                return 71;
+            const auto changed = error(frame(path("velocity-clean.mp4"), path("clean.png"), "0.22"),
+                frame(path("velocity-range.mp4"), path("motion.png"), "0.22"));
+            std::printf("Interpolated and vector-blurred range versus plain velocity curve: %.3f\n", changed);
+            if (changed < 0.25)
+                return 72;
+        }
         std::printf("Detected %.2f BPM; impact aligned at %lld ms; 60 fps preview played; range/export pixel difference %.3f\n",
             analysis.music.bpm, static_cast<long long>(impact), difference);
         return difference < 8 ? 0 : 69;

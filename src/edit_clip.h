@@ -79,6 +79,8 @@ struct EditClip {
     qint64 endMs = 0;
     double speed = 1.0;
     QList<VelocityKey> velocity;
+    bool motionInterpolation = false;
+    int velocityShutter = 0;
     double volume = 1.0;
     ClipLook look = ClipLook::Normal;
     // Track zero and up are video. Negative tracks are audio-only.

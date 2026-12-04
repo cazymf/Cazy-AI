@@ -26,6 +26,8 @@
 
 See [THIRD_PARTY.md](THIRD_PARTY.md) for pinned build recipes, notices and corresponding source. The shipped filter list is narrower than the online manual. This checkpoint replaced unavailable `eq` with `lutyuv` and `hue`, and exercised the resulting stack on Windows. [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html)
 
+Timeline velocity interpolation invokes the bundled FFmpeg `minterpolate` filter with bidirectional block-motion estimation and scene-change detection. Its output can pass through the same Studio Vector Motion implementation used for dense optical-flow blur. The retimed intermediate uses FFV1 and the Studio Quality Lab rendering algorithms remain untouched. [FFmpeg filter documentation](https://ffmpeg.org/ffmpeg-filters.html#minterpolate)
+
 ## Candidate assessment
 
 These are research candidates. No versions or weights are selected, imported, or approved for redistribution.
