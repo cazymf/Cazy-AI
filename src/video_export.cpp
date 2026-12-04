@@ -448,6 +448,19 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
         args->flags |= CREATE_NO_WINDOW;
     });
 #endif
+    ramWatch.setInterval(250);
+    connect(&process, &QProcess::started, this, [this] { ramJob.attach(process.processId()); });
+    connect(&ramWatch, &QTimer::timeout, this, [this] {
+        if (!isRunning() || !ramFailure.isEmpty()) return;
+        const auto reason = CazyRam::pressure();
+        if (reason.isEmpty()) return;
+        ramFailure = reason;
+        cancelled = true;
+        ramWatch.stop();
+        // Close our job to stop its children before they consume more RAM.
+        ramJob.close();
+        process.kill();
+    });
     connect(&process, &QProcess::finished, this, &VideoExport::processFinished);
     connect(&process, &QProcess::readyReadStandardOutput, this, &VideoExport::readOutput);
     connect(&process, &QProcess::readyReadStandardError, this, &VideoExport::readErrors);
@@ -460,6 +473,8 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
 VideoExport::~VideoExport()
 {
     process.disconnect(this);
+    ramWatch.stop();
+    ramJob.close();
     if (process.state() != QProcess::NotRunning) {
         process.kill();
         process.waitForFinished();
@@ -492,6 +507,12 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
 {
     if (isRunning())
         return;
+    ramFailure.clear();
+    const auto pressure = CazyRam::pressure();
+    if (!pressure.isEmpty()) {
+        emit finished(false, pressure);
+        return;
+    }
     if (input.isEmpty() || target.isEmpty()) {
         emit finished(false, tr("Add at least one clip and choose an MP4 destination."));
         return;
@@ -1391,6 +1412,12 @@ void VideoExport::launch(Step nextStep, const QString& program, const QStringLis
     step = nextStep;
     standardOutput.clear();
     standardError.clear();
+    const auto pressure = CazyRam::pressure();
+    if (!pressure.isEmpty()) {
+        finish(false, pressure);
+        return;
+    }
+    ramWatch.start();
     process.start(program, arguments);
 }
 
@@ -1431,10 +1458,12 @@ void VideoExport::readErrors()
 
 void VideoExport::processFinished(int code, QProcess::ExitStatus status)
 {
+    ramWatch.stop();
+    ramJob.close();
     readOutput();
     readErrors();
     if (cancelled) {
-        finish(false, tr("Export cancelled."));
+        finish(false, ramFailure.isEmpty() ? tr("Export cancelled.") : ramFailure);
         return;
     }
     if (code != 0 || status != QProcess::NormalExit) {
@@ -1602,6 +1631,8 @@ void VideoExport::publishOutput()
 void VideoExport::finish(bool success, const QString& detail)
 {
     const QString message = detail;
+    ramWatch.stop();
+    ramJob.close();
     step = Step::Idle;
     temporary.reset();
     delivery.reset();

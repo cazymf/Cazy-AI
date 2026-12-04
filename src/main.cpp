@@ -2342,6 +2342,18 @@ private:
         auto* settingsMenu = menuBar()->addMenu("&Settings");
         settingsMenu->addAction("Keyboard Shortcuts…", this, &Studio::configureShortcuts);
         settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
+        settingsMenu->addAction("Render RAM protection…", this, [this] {
+            const auto u = CazyRam::usage();
+            bool ok = false;
+            const int limit = QInputDialog::getInt(this, "Render RAM protection",
+                QString("System RAM used: %1 / %2 GiB.\nStop rendering at this total system RAM usage (GiB):\n"
+                        "Applies to timeline export, automatic previews, Shift+B and Quality Lab.\n"
+                        "Windows may still briefly exceed the threshold.")
+                    .arg(double(u.used) / CazyRam::GiB, 0, 'f', 1)
+                    .arg(double(u.total) / CazyRam::GiB, 0, 'f', 1),
+                CazyRam::budgetGiB(), 1, 1024, 1, &ok);
+            if (ok) QSettings().setValue("render/ramBudgetGiB", limit);
+        });
         stageAction = settingsMenu->addAction("Stage an asset on primary storage…", this, &Studio::stageAsset);
         cancelStageAction = settingsMenu->addAction("Cancel pending asset transfers", this, [this] {
             pendingArchiveAssets.clear();

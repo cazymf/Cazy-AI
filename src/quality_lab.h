@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
+#include "render_ram_guard.h"
 #include <QTemporaryDir>
 #include <QTimer>
 #include <memory>
@@ -41,6 +42,9 @@ private:
     QTemporaryDir workspace;
     std::unique_ptr<QTemporaryDir> customScratch;
     QProcess worker;
+    CazyRam::WorkerJob ramJob;
+    QTimer ramWatch;
+    QString ramFailure;
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
     QString source;

@@ -264,9 +264,27 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         timing->hide();
         cancel->setEnabled(false);
     });
+    ramWatch.setInterval(250);
+    connect(&worker, &QProcess::started, this, [this] {
+        ramJob.attach(worker.processId());
+        ramWatch.start();
+    });
+    connect(&ramWatch, &QTimer::timeout, this, [this] {
+        if (!isBusy() || !ramFailure.isEmpty()) return;
+        const auto reason = CazyRam::pressure();
+        if (reason.isEmpty()) return;
+        ramFailure = reason;
+        ramWatch.stop();
+        status->setText(ramFailure);
+        cancel->setEnabled(false);
+        ramJob.close();
+        worker.kill();
+    });
     connect(&worker, &QProcess::readyReadStandardOutput, this, &QualityLab::readResults);
     connect(&worker, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
+            ramWatch.stop();
+            ramJob.close();
             status->setText(worker.errorString());
             controls->setEnabled(true);
             cancel->setEnabled(false);
@@ -279,9 +297,13 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         }
     });
     connect(&worker, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
+        ramWatch.stop();
+        ramJob.close();
         readResults();
         const auto diagnostics = QString::fromUtf8(worker.readAllStandardError()).trimmed();
-        if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
+        if (!ramFailure.isEmpty())
+            status->setText(ramFailure);
+        else if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
             status->setText(diagnostics.right(1500));
         if (code != 0 || exit != QProcess::NormalExit)
             timing->hide();
@@ -292,8 +314,8 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (timelineCompletion) {
             auto done = std::exchange(timelineCompletion, {});
             forcedRecipe = {};
-            done(code == 0 && exit == QProcess::NormalExit && timelineSucceeded,
-                timelineSucceeded ? timelineResult : status->text());
+            const bool ok = ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit && timelineSucceeded;
+            done(ok, ok ? timelineResult : status->text());
         }
     });
     connect(savePreset, &QPushButton::clicked, this, [this] {
@@ -384,6 +406,11 @@ QualityLab::~QualityLab()
         worker.write("cancel\n");
         worker.waitForBytesWritten(500);
         worker.waitForFinished(1500);
+        if (isBusy()) {
+            ramJob.close();
+            worker.kill();
+            worker.waitForFinished(1500);
+        }
     }
 }
 
@@ -535,6 +562,12 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
+    ramFailure.clear();
+    const auto pressure = CazyRam::pressure();
+    if (!pressure.isEmpty()) {
+        status->setText(pressure);
+        return;
+    }
     if ((source.isEmpty() && mode != "preflight" && mode != "setup") || !workspace.isValid() || !VideoExport::isAvailable()) {
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;

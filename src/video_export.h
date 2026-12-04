@@ -7,6 +7,8 @@
 #include <QJsonObject>
 #include <QList>
 #include <QProcess>
+#include <QTimer>
+#include "render_ram_guard.h"
 #include <QTemporaryDir>
 #include <memory>
 
@@ -79,6 +81,9 @@ private:
     void finish(bool success, const QString& detail);
 
     QProcess process;
+    CazyRam::WorkerJob ramJob;
+    QTimer ramWatch;
+    QString ramFailure;
     Step step = Step::Idle;
     QList<Layer> layers;
     QList<RenderWindow> windows;
