@@ -511,7 +511,7 @@ public:
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
             auto* region = dialog->findChild<QComboBox*>("exportRange");
-            rangeChoices = region && region->count() == 3 && region->currentIndex() == 0
+            rangeChoices = region && region->count() == 4 && region->currentData() == "content"
                 && region->findData("marked") > 0 && region->findData("selection") > 0;
             dialog->reject();
         });
@@ -1219,6 +1219,10 @@ private:
         clock = new QLabel;
         controls->addWidget(play);
         controls->addWidget(framingButton);
+        auto* canvasButton = new QPushButton("Canvas / Auto Fill…");
+        canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
+        controls->addWidget(canvasButton);
+        connect(canvasButton, &QPushButton::clicked, this, &Studio::configureCanvas);
         controls->addWidget(slider, 1);
         controls->addWidget(clock);
         auto* heading = new QHBoxLayout;
@@ -1636,6 +1640,7 @@ private:
         });
         connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
+        connect(timeline, &TimelineView::clipSpeedRequested, this, &Studio::changeClipSpeed);
     }
 
     void stageAsset()
@@ -3595,6 +3600,41 @@ private:
         commit("Move clip", std::move(next), index);
     }
 
+    void changeClipSpeed(int index, double speed)
+    {
+        if (index < 0 || index >= project.clips.size() || !std::isfinite(speed) || speed < .10 || speed > 4.)
+            return;
+        auto next = project;
+        const auto events = linkedEvents(index);
+        for (const int item : events) {
+            auto& clip = next.clips[item];
+            if (clip.isTitle() || !clip.velocity.isEmpty()) {
+                statusBar()->showMessage("Use the velocity curve editor for clips with an existing curve.", 5000);
+                return;
+            }
+            const double factor = clip.speed / speed;
+            clip.speed = speed;
+            const auto duration = clip.durationMs();
+            if (duration < 1 || clip.timelineStartMs > EditProject::maxTimelineMs - duration)
+                return;
+            const auto retime = [factor](qint64 value) { return qRound64(value * factor); };
+            for (auto& key : clip.keyframes) key.timeMs = qMin(duration, retime(key.timeMs));
+            for (auto& effect : clip.creativeEffects) {
+                effect.keyOffsetMs = qBound(-EditProject::maxTimelineMs, retime(effect.keyOffsetMs), EditProject::maxTimelineMs);
+                for (auto& key : effect.keys) key.timeMs = qMin(duration, retime(key.timeMs));
+            }
+            for (auto* fade : {&clip.fadeInMs, &clip.fadeOutMs, &clip.audioFadeInMs, &clip.audioFadeOutMs})
+                *fade = qMin(duration, retime(*fade));
+            for (auto* fade : {&clip.videoInFade, &clip.videoOutFade, &clip.audioInFade, &clip.audioOutFade}) {
+                fade->spanMs = qBound<qint64>(0, retime(fade->spanMs), EditProject::maxTimelineMs);
+                fade->offsetMs = qBound(-EditProject::maxTimelineMs, retime(fade->offsetMs), EditProject::maxTimelineMs);
+            }
+            clip.transitionMs = qMin(duration, retime(clip.transitionMs));
+            clip.transitionOffsetMs = qBound(-EditProject::maxTimelineMs, retime(clip.transitionOffsetMs), EditProject::maxTimelineMs);
+        }
+        commit(QString("Change speed to %1%").arg(qRound(speed * 100)), std::move(next), index);
+    }
+
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
     {
         if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut - sourceIn < 40
@@ -4931,7 +4971,7 @@ private:
         static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
             {1080, 1920}, {1440, 2560}, {2160, 3840}};
         QDialog dialog(this);
-        dialog.setWindowTitle("Project canvas");
+        dialog.setWindowTitle("Canvas templates / Auto Fill");
         auto* form = new QFormLayout(&dialog);
         auto* size = new QComboBox(&dialog);
         int chosen = -1;
@@ -4947,7 +4987,7 @@ private:
         }
         size->setCurrentIndex(chosen);
         auto* fit = new QComboBox(&dialog);
-        fit->addItems({"Fit inside canvas", "Fill and crop", "Blurred video background"});
+        fit->addItems({"Normal / Black (fit)", "Fill / Crop", "Auto Fill / Blurred video"});
         fit->setCurrentIndex(int(project.canvas.mode));
         auto* rate = new QSpinBox(&dialog);
         rate->setRange(1, 240);
@@ -4958,11 +4998,38 @@ private:
         auto* brightness = new QSpinBox(&dialog);
         brightness->setRange(0, 150);
         brightness->setValue(project.canvas.brightness);
-        form->addRow("Frame size", size);
+        auto* foreground = new QSpinBox(&dialog);
+        foreground->setRange(25, 400);
+        foreground->setSuffix("%");
+        int foregroundIndex = hasSelection() && project.clips.at(selected).track >= 0 && !project.clips.at(selected).isTitle() ? selected : -1;
+        if (foregroundIndex < 0)
+            for (int i = 0; i < project.clips.size(); ++i)
+                if (project.clips.at(i).track == 0 && !project.clips.at(i).isTitle()
+                    && playhead >= project.clips.at(i).timelineStartMs && playhead < project.clips.at(i).timelineEndMs()) {
+                    foregroundIndex = i;
+                    break;
+                }
+        foreground->setValue(foregroundIndex >= 0 ? qRound(project.clips.at(foregroundIndex).transform.scale * 100) : 165);
+        foreground->setEnabled(foregroundIndex >= 0);
+        auto* quick = new QPushButton("TikTok • 1080 × 1920 / 60 FPS • Auto Fill", &dialog);
+        connect(quick, &QPushButton::clicked, &dialog, [=] {
+            size->setCurrentIndex(size->findData(QSize(1080, 1920)));
+            rate->setValue(60);
+            fit->setCurrentIndex(int(CanvasMode::Blurred));
+            blur->setValue(50);
+            brightness->setValue(85);
+            foreground->setValue(165);
+        });
+        form->addRow(quick);
+        form->addRow("Canvas resolution", size);
         form->addRow("Frame rate", rate);
-        form->addRow("Framing", fit);
+        form->addRow("Background template", fit);
         form->addRow("Background blur", blur);
         form->addRow("Background brightness (%)", brightness);
+        form->addRow("Foreground size — current clip", foreground);
+        auto* note = new QLabel("Apply, then use Edit framing in the preview to drag or scroll to resize the foreground.", &dialog);
+        note->setWordWrap(true);
+        form->addRow(note);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -4973,7 +5040,22 @@ private:
         const auto dimensions = size->currentData().toSize();
         next.canvas = {dimensions.width(), dimensions.height(), rate->value(), CanvasMode(fit->currentIndex()),
             blur->value(), brightness->value()};
-        commit("Change project canvas", std::move(next), selected);
+        if (foregroundIndex >= 0) {
+            auto& clip = next.clips[foregroundIndex];
+            const double desired = foreground->value() / 100.0;
+            if (qAbs(desired - clip.transform.scale) > .005) {
+                const double ratio = desired / clip.transform.scale;
+                clip.transform.scale = desired;
+                for (auto& key : clip.keyframes)
+                    key.transform.scale = qBound(.05, key.transform.scale * ratio, 4.);
+            }
+        }
+        const bool editFrame = next.canvas.mode == CanvasMode::Blurred && foregroundIndex >= 0;
+        commit("Change project canvas", std::move(next), foregroundIndex >= 0 ? foregroundIndex : selected);
+        if (editFrame) {
+            framingButton->setChecked(true);
+            refreshFraming();
+        }
     }
 
     void exportProject()
@@ -5029,11 +5111,33 @@ private:
         };
         connect(quality, &QComboBox::currentIndexChanged, &dialog, [applyQuality](int) { applyQuality(); });
         applyQuality();
+        auto* framing = options("Canvas framing", {"Normal / Black (fit)", "Fill / Crop", "Auto Fill / Blurred video"}, int(project.canvas.mode));
+        auto* framingHint = new QLabel("Use Auto Fill to keep the full landscape image over a blurred portrait background.", &dialog);
+        framingHint->setWordWrap(true);
+        form->addRow(framingHint);
+        bool framingExplicit = false;
+        const auto suggestFraming = [&, this] {
+            if (framingExplicit) return;
+            const bool portrait = size->currentIndex() == 4 || (size->currentIndex() == 5 && project.canvas.height > project.canvas.width);
+            const bool landscapeProject = project.canvas.width > project.canvas.height;
+            framing->setCurrentIndex(portrait && landscapeProject && project.canvas.mode == CanvasMode::Fit
+                ? int(CanvasMode::Blurred) : int(project.canvas.mode));
+        };
+        connect(framing, &QComboBox::activated, &dialog, [&](int) { framingExplicit = true; });
+        connect(size, &QComboBox::currentIndexChanged, &dialog, [suggestFraming](int) { suggestFraming(); });
+        suggestFraming();
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
         const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
         auto* region = options("Range", {"Entire timeline"}, 0);
         region->setObjectName("exportRange");
+        qint64 contentStart = project.durationMs();
+        for (const auto& clip : project.clips)
+            contentStart = qMin(contentStart, clip.timelineStartMs);
+        if (contentStart > 0 && contentStart < project.durationMs()) {
+            region->addItem("Content only — skip leading empty space (" + timeText(contentStart) + ")", "content");
+            region->setCurrentIndex(region->findData("content"));
+        }
         if (end > start)
             region->addItem("Marked range - " + timeText(start) + " to " + timeText(end), "marked");
         qint64 selectionStart = project.durationMs(), selectionEnd = 0;
@@ -5070,7 +5174,10 @@ private:
         settings.quality = settings.studioEncodeProfile.isEmpty() ? qualities[quality->currentIndex()]
             : studioTemplateQuality(settings.studioEncodeProfile);
         settings.preferHardware = encoder->currentIndex() == 0;
-        if (region->currentData() == "selection") {
+        if (region->currentData() == "content") {
+            settings.rangeStartMs = contentStart;
+            settings.rangeDurationMs = project.durationMs() - contentStart;
+        } else if (region->currentData() == "selection") {
             settings.rangeStartMs = selectionStart;
             settings.rangeDurationMs = selectionEnd - selectionStart;
         } else if (region->currentData() == "marked") {
@@ -5079,6 +5186,10 @@ private:
         }
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;
+        settings.canvas.width = settings.width;
+        settings.canvas.height = settings.height;
+        settings.canvas.fps = settings.fps;
+        settings.canvas.mode = CanvasMode(framing->currentIndex());
         settings.trackVolumes = project.trackVolumes;
         settings.trackAudioEffects = project.trackAudioEffects;
         settings.studioFx = project.studioFx;

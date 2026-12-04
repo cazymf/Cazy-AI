@@ -579,6 +579,11 @@ void TimelineView::paintEvent(QPaintEvent*)
         ghost.track = change->track;
         ghost.start = change->start;
         ghost.end = change->end;
+        if (gesture == Gesture::Speed) {
+            const int percent = qRound(change->speed * 100);
+            ghost.label = QString("%1% speed · %2").arg(percent).arg(percent == 100 ? QString("Normal")
+                : QString("%1% %2").arg(qAbs(percent - 100)).arg(percent < 100 ? "slower" : "faster"));
+        }
         if (const auto* row = rowForTrack(ghost.track)) {
             painter.setOpacity(0.84);
             drawBlock(painter, ghost, bounds(*row, ghost), true, true);
@@ -752,6 +757,15 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     const int track = row ? row->track : selectedTrack;
     if (pressedClip >= 0) {
         const auto modifiers = event->modifiers();
+        if (modifiers.testFlag(Qt::ControlModifier) && !modifiers.testFlag(Qt::ShiftModifier)
+            && !blocks[pressedClip].title && blocks[pressedClip].velocity.isEmpty()) {
+            // A Ctrl click still toggles selection; only a horizontal drag retimes.
+            pressedPosition = position.toPoint();
+            pressedTime = dragTimeAt(position.x());
+            gesture = Gesture::Speed;
+            event->accept();
+            return;
+        }
         if (modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::ShiftModifier)) {
             emit clipSelectionModified(pressedClip, modifiers);
             clearGesture();
@@ -814,11 +828,12 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (pressedClip >= 0) {
-        const int distance = (position - pressedPosition).manhattanLength();
+        const int distance = gesture == Gesture::Speed ? qAbs(position.x() - pressedPosition.x())
+            : (position - pressedPosition).manhattanLength();
         if (dragActive || distance >= QApplication::startDragDistance()) {
             dragActive = true;
             updateDrag(position, event->modifiers());
-            if (!dragScroll.isActive())
+            if (gesture != Gesture::Speed && !dragScroll.isActive())
                 dragScroll.start();
         }
         return;
@@ -841,12 +856,21 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
     dragPosition = position;
     dragModifiers = modifiers;
     const auto& block = blocks[pressedClip];
-    Change proposed{block.track, block.start, block.end, block.in, block.out};
+    Change proposed{block.track, block.start, block.end, block.in, block.out, block.speed};
     const auto shift = dragTimeAt(position.x()) - pressedTime;
     const bool snap = snapEnabled && !modifiers.testFlag(Qt::AltModifier);
     const qint64 maxTime = std::max(EditProject::maxTimelineMs, duration);
 
-    if (gesture == Gesture::Move) {
+    if (gesture == Gesture::Speed) {
+        // 20 screen pixels = 10 percentage points. Independent of timeline zoom.
+        const auto sourceLength = block.out - block.in;
+        const auto remaining = qMax<qint64>(1, EditProject::maxTimelineMs - block.start);
+        const double minimum = qMax(.10, sourceLength / double(remaining));
+        proposed.speed = qBound(qMin(4., minimum),
+            qRound((block.speed + (position.x() - pressedPosition.x()) / 200.0) * 100) / 100.0, 4.);
+        proposed.end = block.start + qRound64(sourceLength / proposed.speed);
+        viewport()->setCursor(Qt::SizeHorCursor);
+    } else if (gesture == Gesture::Move) {
         const auto* row = rowAt(position.y(), true);
         proposed.track = row ? row->track : block.track;
         if (block.title && proposed.track < 0) {
@@ -950,6 +974,15 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         event->accept();
         return;
     }
+    if (gesture == Gesture::Speed && !dragActive) {
+        const int clip = pressedClip;
+        clearGesture();
+        if (clip >= 0)
+            emit clipSelectionModified(clip, Qt::ControlModifier);
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::ResizeTrack || !dragActive || !viewport()->rect().contains(event->position().toPoint())) {
         clearGesture();
         viewport()->update();
@@ -966,7 +999,10 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
     if (finalChange) {
         const auto& block = blocks[clip];
         const auto& result = *finalChange;
-        if (action == Gesture::Move) {
+        if (action == Gesture::Speed) {
+            if (qAbs(result.speed - block.speed) > .0001)
+                emit clipSpeedRequested(clip, result.speed);
+        } else if (action == Gesture::Move) {
             if (result.track != block.track || result.start != block.start)
                 emit clipPlacementRequested(clip, result.track, result.start);
         } else if (result.in != block.in || result.out != block.out) {

@@ -47,6 +47,7 @@ signals:
     void trackMuteRequested(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
     void clipTrimRequested(int clipIndex, qint64 sourceInMs, qint64 sourceOutMs, qint64 timelineStartMs);
+    void clipSpeedRequested(int clipIndex, double speed);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -93,9 +94,10 @@ private:
         qint64 end;
         qint64 in;
         qint64 out;
+        double speed = 1.0;
     };
 
-    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, ResizeTrack, TrackVolume };
+    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume };
 
     void rebuildRows();
     void updateScrollRanges();
