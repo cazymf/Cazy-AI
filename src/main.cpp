@@ -463,6 +463,46 @@ public:
         return grid && drop(grid) && project.clips.size() == 2 && project.clips.last().titleStyle.glowRadius > 0;
     }
 
+    bool verifyTimelineGestures()
+    {
+        EditClip clip;
+        clip.title = "Gesture fixture";
+        clip.timelineStartMs = 1000;
+        clip.endMs = 6000;
+        EditProject fixture;
+        fixture.videoTracks = 1;
+        fixture.clips = {clip};
+        open(fixture, {});
+        show();
+        QApplication::processEvents();
+        auto* surface = timeline->viewport();
+        const auto dispatch = [surface](QEvent::Type type, QPointF point, Qt::MouseButton button,
+                                       Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QMouseEvent event(type, point, surface->mapToGlobal(point.toPoint()), button, buttons, modifiers);
+            QCoreApplication::sendEvent(surface, &event);
+        };
+        const QPointF inside(surface->width() * 0.45, 47);
+        // Zoom out to fit, so this point is inside the visible portion of the event.
+        timeline->setZoomPercent(0);
+        dispatch(QEvent::MouseButtonPress, inside, Qt::LeftButton, Qt::LeftButton);
+        if (selected != 0 || playhead <= clip.timelineStartMs || playhead >= clip.timelineEndMs())
+            return false;
+        dispatch(QEvent::MouseButtonRelease, inside, Qt::LeftButton, Qt::NoButton);
+        if (project != fixture)
+            return false;
+        const auto clickedTime = playhead;
+        QWheelEvent wheel(inside, surface->mapToGlobal(inside.toPoint()), {}, {0, 120}, Qt::NoButton,
+            Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(surface, &wheel);
+        if (playhead != clickedTime || project != fixture)
+            return false;
+        dispatch(QEvent::MouseButtonPress, {160, 10}, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        dispatch(QEvent::MouseMove, {300, 10}, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+        dispatch(QEvent::MouseButtonRelease, {300, 10}, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        return copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs
+            && playhead == clickedTime && project == fixture;
+    }
+
     bool verifyEditorShortcuts()
     {
         EditClip a;
@@ -1374,6 +1414,11 @@ private:
         });
         connect(timeline, &TimelineView::clipSelectionModified, this, &Studio::modifyClipSelection);
         connect(timeline, &TimelineView::seekRequested, this, &Studio::seek);
+        connect(timeline, &TimelineView::editRangeRequested, this, [this](qint64 start, qint64 end) {
+            copilotContext.rangeStartMs = start;
+            copilotContext.rangeEndMs = end;
+            showCopilotRange();
+        });
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
         connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
@@ -1805,6 +1850,10 @@ private:
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
         auto* player = menuBar()->addMenu("&Playback");
+        player->addAction("Clear marked timeline range", this, [this] {
+            copilotContext.rangeStartMs = copilotContext.rangeEndMs = -1;
+            showCopilotRange();
+        });
         registerShortcut("playback.toggle", player->addAction("Play / pause", this, &Studio::togglePlayback), {"Space"});
         registerShortcut("playback.first", player->addAction("Go to timeline start", this, [this] { seek(0); }), {"Home"}, true);
         registerShortcut("playback.last", player->addAction("Go to timeline end", this, [this] { seek(project.durationMs()); }), {"End"}, true);
@@ -3804,9 +3853,11 @@ private:
             else if (!monitor->isLoading())
                 player->play();
         } else if (playback) {
+            const bool keepDecodedPreview = player->isPlaying() && pausedQuality == -3 && pausedFps < 0;
             stopPlayback();
             previewTitle->setText("Timeline preview paused");
-            requestPreview(false);
+            if (!keepDecodedPreview)
+                requestPreview(false);
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
             if (playhead >= project.durationMs())
@@ -4411,6 +4462,11 @@ private:
             quality->setCurrentIndex(quality->count() - 1);
         }
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
+        const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
+        const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
+        QComboBox* region = nullptr;
+        if (end > start)
+            region = options("Range", {"Entire timeline", "Marked range · " + timeText(start) + " to " + timeText(end)}, 0);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -4433,6 +4489,10 @@ private:
         settings.fps = rate->currentText().toInt();
         settings.quality = quality->currentIndex() < 3 ? qualities[quality->currentIndex()] : studioCrf;
         settings.preferHardware = encoder->currentIndex() == 0;
+        if (region && region->currentIndex() == 1) {
+            settings.rangeStartMs = start;
+            settings.rangeDurationMs = end - start;
+        }
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;
         settings.trackVolumes = project.trackVolumes;
@@ -4864,6 +4924,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);
         return studio.verifyVisualCatalog() ? 0 : 13;
+    }
+    if (app.arguments().contains("--timeline-gestures-test")) {
+        Studio studio(false);
+        return studio.verifyTimelineGestures() ? 0 : 14;
     }
     if (app.arguments().contains("--shortcut-smoke-test")) {
         Studio studio(false);

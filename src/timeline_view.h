@@ -39,6 +39,7 @@ signals:
     void effectDropped(int index, QString id, bool transition);
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
+    void editRangeRequested(qint64 start, qint64 end);
     void trackSelected(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
     void clipTrimRequested(int clipIndex, qint64 sourceInMs, qint64 sourceOutMs, qint64 timelineStartMs);
@@ -89,7 +90,7 @@ private:
         qint64 out;
     };
 
-    enum class Gesture { None, Seek, Move, TrimIn, TrimOut, ResizeTrack };
+    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, ResizeTrack };
 
     void rebuildRows();
     void updateScrollRanges();

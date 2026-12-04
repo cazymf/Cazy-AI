@@ -440,3 +440,11 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 - Added a targeted visual-catalog check covering different FX and title samples, CPU fade and GPU CrossWarp, a generator, a Studio profile, cache reuse, double-click effect application and native timeline drops for an effect and styled title. It passed in the Release build. Verified rendered samples visually. Preset previews are still images, with transitions sampled at their midpoint. Existing effect defaults and saved presets are shown without manufacturing new effect variants.
 - VEGAS Pro's category list and thumbnail panel informed the interaction model. See https://help.magix-hub.com/video/vegas/21/en/content/topics/window_videofx.htm. No proprietary assets or code were imported.
 - Installed and launched experimental.8 from G:/CazyAI/App. The packaged and installed visual catalog checks both passed. The targeted startup, editor framing and shortcuts checks passed. Preserved the single desktop shortcut and its custom icon. Rollback snapshot: F:/CazyAI_Storage/Backups/Before-visual-catalog-8-20261204-132650.
+
+## Manual editing overhaul checkpoint
+
+- Audited the open VEGAS Pro Track pane, snapping and preview controls against the installed Cazy AI editor and official references. See VEGAS_MANUAL_PARITY.md for the feature-by-feature status.
+- Added click-to-seek inside clips and Shift-drag range marking on the ruler. Zoom and modified multi-selection retain their existing semantics. The preview pauses without a replacement render when paused quality and frame rate match playback.
+- MP4 export can use the marked timeline range through the existing render window, preserving the normal encoding and effects path. Entire timeline remains the default. No changes to AI models or Quality Lab code.
+- Persistent segment handoff, loop playback, full track controls and linked audio/video remain open. Next, prototype a persistent synchronized audio/video transport or prerolling decoder pair and measure it against the render-ahead baseline, then take linked source events and track controls through preview and export together.
+- Targeted Release tests passed for click-to-seek, cursor zoom preserving the edit, Shift-drag marking, keyboard shortcuts and framing.

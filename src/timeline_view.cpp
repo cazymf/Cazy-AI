@@ -678,6 +678,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     setFocus(Qt::MouseFocusReason);
     const auto position = event->position();
     const auto* row = rowAt(position.y(), false);
+    if (position.y() < rulerHeight && position.x() >= gutterWidth && event->modifiers().testFlag(Qt::ShiftModifier)) {
+        gesture = Gesture::Range;
+        pressedTime = qMin(duration, timeAt(position.x()));
+        event->accept();
+        return;
+    }
     if (row && position.x() < gutterWidth) {
         const auto boundary = rulerHeight + row->top + row->height - verticalScrollBar()->value();
         if (boundary - position.y() <= 5) {
@@ -710,6 +716,7 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
         else if (handle > 0 && rect.right() - position.x() <= handle)
             gesture = Gesture::TrimOut;
         const int clicked = pressedClip;
+        seek(timeAt(position.x()));
         setSelectedClip(clicked);
         selectTrack(track);
         if (selection.size() > 1 && selection.contains(clicked))
@@ -738,6 +745,14 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
     }
     if (gesture == Gesture::Seek) {
         seek(timeAt(position.x()));
+        event->accept();
+        return;
+    }
+    if (gesture == Gesture::Range) {
+        const auto edge = qMin(duration, timeAt(position.x()));
+        if (edge != pressedTime)
+            emit editRangeRequested(qMin(edge, pressedTime), qMax(edge, pressedTime));
+        event->accept();
         return;
     }
     if (pressedClip >= 0) {
@@ -861,6 +876,14 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    if (gesture == Gesture::Range) {
+        const auto edge = qMin(duration, timeAt(event->position().x()));
+        if (edge != pressedTime)
+            emit editRangeRequested(qMin(edge, pressedTime), qMax(edge, pressedTime));
+        clearGesture();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::ResizeTrack || !dragActive || !viewport()->rect().contains(event->position().toPoint())) {
         clearGesture();
         viewport()->update();

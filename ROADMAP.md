@@ -84,3 +84,7 @@ AI Director development is paused. Preserve the existing Director features and Q
 ## Visual preset browsing
 
 Video FX, transitions, title styles, generators and profiles now have searchable cached preview grids. Additional preset authoring controls, hover animation and cut-point-specific transition drop targeting remain separate work.
+
+## VEGAS manual workflow audit
+
+See VEGAS_MANUAL_PARITY.md for the current implementation status. Prioritize bounded-startup continuous playback, timeline interaction regressions, track controls and linked source events. Advance graph editing, audio automation and workspace improvements after these core paths are verified.
