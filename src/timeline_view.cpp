@@ -23,7 +23,10 @@
 #include <limits>
 
 namespace {
-constexpr int gutterWidth = 72;
+constexpr int gutterWidth = 144;
+constexpr int gainStart = 65;
+constexpr int gainEnd = 129;
+double gainAt(double x) { return qBound(0., (x - gainStart) / (gainEnd - gainStart), 1.); }
 constexpr int rulerHeight = 29;
 constexpr int laneHeight = 43;
 constexpr int lanePadding = 5;
@@ -494,7 +497,22 @@ void TimelineView::paintEvent(QPaintEvent*)
         painter.setPen(QColor(row.track == selectedTrack ? "#eadfff" : "#b8c6dc"));
         const int textTop = std::clamp(top, rulerHeight, std::max(rulerHeight, top + row.height - laneHeight));
         const auto name = audio ? tr("A%1").arg(-row.track) : tr("V%1").arg(row.track + 1);
-        painter.drawText(QRect(12, textTop, gutterWidth - 12, laneHeight), Qt::AlignVCenter, name);
+        painter.drawText(QRect(8, textTop, audio ? 30 : gutterWidth - 12, laneHeight), Qt::AlignVCenter, name);
+        if (audio) {
+            const double gain = gesture == Gesture::TrackVolume && volumeTrack == row.track
+                ? gainAt(volumeX) : trackGains.value(row.track, 1.);
+            const QRect mute(34, textTop + 8, 23, 24);
+            painter.fillRect(mute, QColor(gain == 0 ? "#8154c8" : "#344257"));
+            painter.setPen(QColor("#f1ebff"));
+            painter.drawText(mute, Qt::AlignCenter, tr("M"));
+            painter.drawText(QRect(gainStart, textTop + 2, gainEnd - gainStart, 17), Qt::AlignCenter,
+                tr("%1%").arg(qRound(gain * 100)));
+            painter.setPen(QPen(QColor("#65718a"), 2));
+            painter.drawLine(gainStart, textTop + 27, gainEnd, textTop + 27);
+            painter.setBrush(QColor("#c4a5ff"));
+            painter.setPen(Qt::NoPen);
+            painter.drawEllipse(QPoint(gainStart + qRound(qMin(1., gain) * (gainEnd - gainStart)), textTop + 27), 4, 4);
+        }
     }
     painter.restore();
 
@@ -696,6 +714,22 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
             return;
         }
     }
+    if (row && row->track < 0 && position.x() >= 34 && position.x() < gutterWidth) {
+        const int localY = qRound(position.y()) - rulerHeight - row->top + verticalScrollBar()->value();
+        if (localY >= 4 && localY < 34) {
+            selectTrack(row->track);
+            if (position.x() < 58)
+                emit trackMuteRequested(row->track);
+            else {
+                volumeTrack = row->track;
+                volumeX = qRound(position.x());
+                gesture = Gesture::TrackVolume;
+                viewport()->update();
+            }
+            event->accept();
+            return;
+        }
+    }
     pressedClip = row ? clipAt(*row, position) : -1;
     const int track = row ? row->track : selectedTrack;
     if (pressedClip >= 0) {
@@ -737,6 +771,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
 void TimelineView::mouseMoveEvent(QMouseEvent* event)
 {
     const auto position = event->position().toPoint();
+    if (gesture == Gesture::TrackVolume) {
+        volumeX = position.x();
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::ResizeTrack) {
         trackLaneSizes.insert(resizeTrack, qBound(36, resizeHeight + position.y() - resizeOrigin, 154));
         rebuildRows();
@@ -876,6 +916,14 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    if (gesture == Gesture::TrackVolume) {
+        const int track = volumeTrack;
+        clearGesture();
+        emit trackGainRequested(track, gainAt(event->position().x()));
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::Range) {
         const auto edge = qMin(duration, timeAt(event->position().x()));
         if (edge != pressedTime)

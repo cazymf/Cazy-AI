@@ -26,6 +26,7 @@ public:
     void keyboardNavigation(int key, Qt::KeyboardModifiers modifiers);
     void zoomAtPlayhead(int direction);
     void setZoomPercent(int value);
+    void setTrackVolumes(const QHash<int, double>& gains) { trackGains = gains; viewport()->update(); }
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
@@ -41,6 +42,8 @@ signals:
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
     void trackSelected(int track);
+    void trackGainRequested(int track, double gain);
+    void trackMuteRequested(int track);
     void clipPlacementRequested(int clipIndex, int track, qint64 timelineStartMs);
     void clipTrimRequested(int clipIndex, qint64 sourceInMs, qint64 sourceOutMs, qint64 timelineStartMs);
 
@@ -90,7 +93,7 @@ private:
         qint64 out;
     };
 
-    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, ResizeTrack };
+    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, ResizeTrack, TrackVolume };
 
     void rebuildRows();
     void updateScrollRanges();
@@ -131,6 +134,9 @@ private:
     QSet<int> selection;
     int frameRate = 30;
     QHash<int, int> trackLaneSizes;
+    QHash<int, double> trackGains;
+    int volumeTrack = -1;
+    int volumeX = 0;
     int resizeTrack = 0;
     int resizeOrigin = 0;
     int resizeHeight = 43;

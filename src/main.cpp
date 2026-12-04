@@ -1605,6 +1605,12 @@ private:
             showCopilotRange();
         });
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
+        connect(timeline, &TimelineView::trackGainRequested, this, &Studio::setTimelineTrackGain);
+        connect(timeline, &TimelineView::trackMuteRequested, this, [this](int track) {
+            const double gain = project.trackVolumes.value(track, 1.);
+            if (gain > 0) trackGainBeforeMute.insert(track, gain);
+            setTimelineTrackGain(track, gain > 0 ? 0. : trackGainBeforeMute.value(track, 1.));
+        });
         connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
     }
@@ -1987,7 +1993,7 @@ private:
         registerShortcut("edit.paste", edit->addAction("Paste clips at playhead", this, &Studio::pasteSelection), {"Ctrl+V"});
         registerShortcut("edit.selectAll", edit->addAction("Select all timeline clips", this, &Studio::selectAllClips), {"Ctrl+A"}, true);
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
-        edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio);
+        registerShortcut("timeline.unlinkAudio", edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio), {"U"}, true);
         edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
         edit->addAction("Velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
@@ -3819,7 +3825,21 @@ private:
         commit(label, std::move(next), first, inserted);
     }
 
-    void detachSelectedAudio()
+    void setTimelineTrackGain(int track, double gain)
+    {
+        if (track >= 0 || !project.containsTrack(track) || project.trackVolumes.value(track, 1.) == gain)
+            return;
+        auto next = project;
+        if (gain == 1.)
+            next.trackVolumes.remove(track);
+        else
+            next.trackVolumes.insert(track, gain);
+        commit("Change audio track volume", std::move(next), selected, multiSelection);
+    }
+
+    void detachSelectedAudio() { separateSelectedAudio(false); }
+
+    void separateSelectedAudio(bool unlink)
     {
         if (checkingGameplayAudio)
             return;
@@ -3834,7 +3854,7 @@ private:
         auto* probe = new QFutureWatcher<bool>(this);
         checkingGameplayAudio = true;
         statusBar()->showMessage("Checking the selected video's audio…");
-        connect(probe, &QFutureWatcher<bool>::finished, this, [this, probe, target, capturedRevision] {
+        connect(probe, &QFutureWatcher<bool>::finished, this, [this, probe, target, capturedRevision, unlink] {
             checkingGameplayAudio = false;
             const auto hasAudio = probe->result();
             probe->deleteLater();
@@ -3852,19 +3872,31 @@ private:
                 statusBar()->showMessage("There is no free audio track for this clip.", 5000);
                 return;
             }
-            commit("Detach gameplay audio", std::move(next), result);
+            if (unlink) {
+                next.clips[target].audioUnlinked = true;
+                next.clips[result].audioUnlinked = true;
+            }
+            commit(unlink ? "Unlink gameplay events" : "Detach gameplay audio", std::move(next), result);
         });
         probe->setFuture(QtConcurrent::run(hasGameplayAudio, path));
     }
 
     void unlinkSelectedAudio()
     {
-        if (!hasSelection() || project.clips.at(selected).audioLink.isEmpty())
+        if (!hasSelection()) return;
+        const auto& clip = project.clips.at(selected);
+        if (clip.audioUnlinked) return;
+        if (clip.audioLink.isEmpty()) {
+            if (clip.track >= 0) separateSelectedAudio(true);
             return;
+        }
         auto next = project;
-        for (const int item : linkedEvents(selected))
+        int focus = selected;
+        for (const int item : linkedEvents(selected)) {
             next.clips[item].audioUnlinked = true;
-        commit("Unlink gameplay events", std::move(next), selected);
+            if (next.clips[item].track < 0) focus = item;
+        }
+        commit("Unlink gameplay events", std::move(next), focus);
     }
 
     void relinkSelectedAudio()
@@ -4980,6 +5012,7 @@ private:
         if (!project.containsTrack(targetTrack))
             targetTrack = 0;
         timeline->setTrackCounts(project.videoTracks, project.audioTracks);
+        timeline->setTrackVolumes(project.trackVolumes);
         timeline->setClips(project.clips);
         timeline->setFrameRate(project.canvas.fps);
         timeline->setBeatMarkers(timelineBeats(project));
@@ -5107,6 +5140,7 @@ private:
         savedDirectorMessages = directorMessages;
         director->showHistory(directorMessages);
         project = std::move(next);
+        trackGainBeforeMute.clear();
         projectPath = path;
         selected = -1;
         multiSelection.clear();
@@ -5124,6 +5158,7 @@ private:
     }
 
     EditProject project;
+    QHash<int, double> trackGainBeforeMute;
     QString projectPath;
     QString stillSource;
     QString previewedSource;

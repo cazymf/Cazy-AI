@@ -20,3 +20,4 @@ References: [VEGAS cursor and selection](https://help.magix-hub.com/video/vegas/
 - Live multitrack preview supports source trims, reordering, separate audio, video layering, transform keys, opacity and mirror/flip in fit-canvas mode. Render fallback remains necessary for additional effects and project-wide processing. Sample-accurate mixing and verified gapless handoffs across every workload remain open.
 
 Stable v0.3.2 promotes the experimental.11 playback checkpoint. Titles, velocity curves, transitions and most effects still require rendered previews. Frame-perfect playback and sample-accurate audio synchronization remain open.
+- Audio track headers expose mute and volume. U separates or unlinks gameplay events and selects the audio event for independent editing.
