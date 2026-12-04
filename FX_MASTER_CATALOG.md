@@ -302,7 +302,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Noise reduction | Not started |
 | Pitch shifting | Not started |
 | Automatic ducking | Not started |
-| Vocal and instrumental separation | Not started |
+| Vocal and instrumental separation | Tested (local stems feeding lyric transcription; standalone stem placement remains open) |
 | Automatic sound-effect placement and synchronization | Not started |
 
 ## Text and typography
@@ -328,7 +328,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | 3D-style text | Not started |
 | Automatic subtitles | Not started |
 | Animated captions | Not started |
-| Lyric synchronization | Not started |
+| Lyric synchronization | Tested (editable timed word clips and per-word entry animation on real music) |
 | Reusable text presets | Not started |
 
 ## AI creative intelligence

@@ -60,3 +60,5 @@ The development preview now has Studio Visual FX, Vector Motion, editable templa
 ## Copilot velocity and lyrics
 
 Editable continuous velocity curves and reviewable nearest-beat ramps share source timing across the timeline, preview, and export. Next, add motion-compensated interpolation and motion blur specifically for retimed video, enable beat analysis from the ramp command, then integrate local vocal separation and word-timed transcription. Build editable kinetic lyric layers, add prompt controls for typography, and validate reference-guided character and gameplay action recognition on supplied media before packaging a new experimental edition.
+
+Motion-compensated retiming and a vector shutter now share the timeline renderer. Director can separate vocals locally, transcribe timed words and propose editable title clips. Next, add manual timed lyric import, typography styles and staged per-character animation, then improve character and gameplay action recognition and measure it against real footage.

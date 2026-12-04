@@ -5,6 +5,7 @@
 #include "edit_commands.h"
 #include "gl_transition_renderer.h"
 #include "local_edit_planner.h"
+#include "lyrics_analysis.h"
 #include "motion_tracking.h"
 #include "music_analysis.h"
 #include "model_inventory.h"
@@ -215,6 +216,8 @@ public:
             assetTransfer->cancel();
         if (musicJob)
             musicJob->cancel();
+        if (lyricsJob)
+            lyricsJob->cancel();
         monitor->clear();
         if (persistent) {
             QSettings settings;
@@ -512,6 +515,97 @@ public:
         const auto result = QJsonDocument(QJsonObject{{"bpm", musicResult.bpm}, {"beats", musicResult.beats.size()},
             {"cuts", cuts}, {"exportVerified", renderedOk}}).toJson();
         return renderedOk && file.open(QIODevice::WriteOnly) && file.write(result) == result.size() && file.commit();
+    }
+
+    bool verifyLyricsWorkflow(const QString& visual, const QString& soundtrack, const QString& output)
+    {
+        const QDir directory(output);
+        EditClip video;
+        video.path = visual;
+        video.startMs = 16000;
+        video.endMs = 32000;
+        video.volume = 0;
+        EditClip music;
+        music.path = soundtrack;
+        music.startMs = 38000;
+        music.endMs = 54000;
+        music.track = -1;
+        EditProject fixture;
+        fixture.media = {visual, soundtrack};
+        fixture.canvas = {480, 270, 30};
+        fixture.clips = {video, music};
+        open(fixture, {});
+        selectClip(0);
+        requestDirector("Add animated lyrics to this section.", {}, false);
+        if (!lyricsJob)
+            return false;
+        QEventLoop wait;
+        connect(lyricsJob, &QFutureWatcher<LyricsAnalysisResult>::finished, &wait, &QEventLoop::quit);
+        QTimer::singleShot(120000, &wait, &QEventLoop::quit);
+        wait.exec();
+        if (directorProposal.isEmpty() || project != fixture) {
+            if (!directorMessages.isEmpty())
+                qWarning().noquote() << directorMessages.last().text;
+            return false;
+        }
+        applyDirectorProposal();
+        const auto edited = project;
+        const auto count = edited.clips.size() - 2;
+        if (count < 4 || edited.clips.mid(0, 2) != fixture.clips || !history.canUndo())
+            return false;
+        history.undo();
+        if (project != fixture)
+            return false;
+        history.redo();
+        if (project != edited)
+            return false;
+        QString detail;
+        EditProject reopened;
+        const auto saved = directory.filePath("lyrics.cazyai");
+        if (!edited.save(saved, detail) || !EditProject::load(saved, reopened, detail) || reopened != edited)
+            return false;
+
+        SequencePreview verificationPreview(cazyCacheDirectory());
+        QEventLoop previewWait;
+        bool previewReady = false;
+        const auto& word = edited.clips.at(2);
+        const auto sample = word.timelineStartMs + word.durationMs() / 2;
+        connect(&verificationPreview, &SequencePreview::ready, &previewWait, [&](const QString& path, qint64 start, qint64, qint64, bool) {
+            if (start != sample) {
+                previewWait.quit();
+                return;
+            }
+            previewReady = QFile::copy(path, directory.filePath("preview.mp4"));
+            previewWait.quit();
+        });
+        connect(&verificationPreview, &SequencePreview::unavailable, &previewWait, [&](const QString& reason) {
+            qWarning().noquote() << reason;
+            previewWait.quit();
+        });
+        QTimer::singleShot(20000, &previewWait, &QEventLoop::quit);
+        verificationPreview.request(edited.clips, edited.durationMs(), 1, sample, false, 1, {}, edited.canvas);
+        if (!previewReady)
+            previewWait.exec();
+        if (!previewReady)
+            return false;
+
+        VideoExport render;
+        QEventLoop renderWait;
+        bool rendered = false;
+        connect(&render, &VideoExport::finished, &renderWait, [&](bool ok, const QString& reason) {
+            rendered = ok;
+            if (!ok)
+                qWarning().noquote() << reason;
+            renderWait.quit();
+        });
+        QTimer::singleShot(60000, &renderWait, &QEventLoop::quit);
+        render.start(edited.clips, directory.filePath("lyrics.mp4"), {480, 270, 30, 20, true});
+        if (render.isRunning())
+            renderWait.exec();
+        QSaveFile report(directory.filePath("report.json"));
+        const auto result = QJsonDocument(QJsonObject{{"wordCount", count}, {"sampleMs", sample},
+            {"previewVerified", previewReady}, {"exportVerified", rendered}}).toJson();
+        return rendered && report.open(QIODevice::WriteOnly) && report.write(result) == result.size() && report.commit();
     }
 
 protected:
@@ -1010,7 +1104,7 @@ private:
     void analyzeMusicTrack(int index, const QJsonObject& beatCut)
     {
         if (index < 0 || index >= project.clips.size() || project.clips[index].isTitle()
-            || musicJob || directorPlanner || directorVision) {
+            || musicJob || lyricsJob || directorPlanner || directorVision) {
             const QString message = "Select a clip with audio. Only one analysis can run at a time.";
             statusBar()->showMessage(message, 5000);
             director->setActivity(message);
@@ -1158,7 +1252,7 @@ private:
 
     void runDirectorHistory(const QString& instruction)
     {
-        if (directorPlanner || directorVision || musicJob)
+        if (directorPlanner || directorVision || musicJob || lyricsJob)
             return;
         addDirectorMessage("user", instruction);
         QString error;
@@ -1174,7 +1268,7 @@ private:
 
     void cancelDirector()
     {
-        if (!directorVision && !directorPlanner && (!musicJob || musicJob->isCanceled()))
+        if (!directorVision && !directorPlanner && !musicJob && !lyricsJob)
             return;
         delete directorVision;
         directorVision = nullptr;
@@ -1182,14 +1276,16 @@ private:
         directorPlanner = nullptr;
         if (musicJob)
             musicJob->cancel();
-        director->setBusy(musicJob != nullptr);
-        director->setActivity(musicJob ? "Stopping audio analysis…" : "Ready");
+        if (lyricsJob)
+            lyricsJob->cancel();
+        director->setBusy(musicJob || lyricsJob);
+        director->setActivity(musicJob || lyricsJob ? "Stopping audio analysis…" : "Ready");
         addDirectorMessage("assistant", "Stopped the current Director request.");
     }
 
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
-        if (directorPlanner || directorVision || musicJob)
+        if (directorPlanner || directorVision || musicJob || lyricsJob)
             return;
         if (!directorProposal.isEmpty())
             addDirectorMessage("assistant", "Previous proposal set aside while preparing another edit.");
@@ -1215,6 +1311,12 @@ private:
         const auto command = prompt.simplified().toLower().remove(QRegularExpression("[.!?]+$"));
         if (command == "analyze music" || command == "detect beats" || command == "analyze this track") {
             analyzeSelectedMusic();
+            return;
+        }
+        static const QRegularExpression lyricRequest(
+            R"(^(?:(?:add|generate|create) (?:animated )?lyrics|transcribe (?:the )?(?:vocals|lyrics|selected audio))(?: (?:to|for|from) (?:this|the selected) (?:section|clip|song))?(?: without vocal separation)?$)");
+        if (lyricRequest.match(command).hasMatch()) {
+            startDirectorLyrics(editor, !command.endsWith("without vocal separation"));
             return;
         }
         auto direct = directCopilotCommand(prompt, editor);
@@ -1328,6 +1430,80 @@ private:
             return;
         }
         analyzeMusicTrack(audio, action);
+    }
+
+    void startDirectorLyrics(const CopilotContext& editor, bool isolateVocals)
+    {
+        if (!hasSelection() || project.clips.at(selected).isTitle()) {
+            addDirectorMessage("assistant", "Select a music or audio clip in the timeline first.");
+            return;
+        }
+        const auto& focus = project.clips.at(selected);
+        const bool marked = editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs;
+        const auto from = marked ? editor.rangeStartMs : focus.timelineStartMs;
+        const auto to = marked ? editor.rangeEndMs : focus.timelineEndMs();
+        int target = selected;
+        if (focus.track >= 0) {
+            qint64 coverage = 0;
+            for (int i = 0; i < project.clips.size(); ++i) {
+                const auto& audio = project.clips.at(i);
+                const auto overlap = qMin(to, audio.timelineEndMs()) - qMax(from, audio.timelineStartMs);
+                if (audio.track < 0 && audio.volume > 0 && project.trackVolumes.value(audio.track, 1) > 0 && overlap > coverage) {
+                    coverage = overlap;
+                    target = i;
+                }
+            }
+        }
+        const auto audio = project.clips.at(target);
+        const auto start = qMax(from, audio.timelineStartMs);
+        const auto end = qMin(to, audio.timelineEndMs());
+        if (end <= start || (target == selected && !audio.builtInAudioEnabled())) {
+            addDirectorMessage("assistant", "Select a range that overlaps an audible music or audio clip.");
+            return;
+        }
+        const auto sourceIn = qRound64(audio.sourceForLocalTime(start - audio.timelineStartMs));
+        const auto sourceOut = qMin(audio.endMs, qRound64(audio.sourceForLocalTime(end - audio.timelineStartMs)));
+        const auto snapshot = project;
+        auto* watcher = new QFutureWatcher<LyricsAnalysisResult>(this);
+        lyricsJob = watcher;
+        director->setBusy(true);
+        director->setActivity(isolateVocals ? "Preparing audio for local vocal separation…" : "Preparing audio for local transcription…");
+        connect(watcher, &QFutureWatcher<LyricsAnalysisResult>::progressValueChanged, this, [this, isolateVocals](int progress) {
+            if (progress == 1 && isolateVocals)
+                director->setActivity("Separating vocals on the local GPU…");
+            if (progress == 2)
+                director->setActivity("Recognizing words and timestamps with local Whisper…");
+        });
+        connect(watcher, &QFutureWatcher<LyricsAnalysisResult>::finished, this, [this, watcher, target, snapshot] {
+            lyricsJob = nullptr;
+            director->setBusy(false);
+            if (watcher->isCanceled()) {
+                director->setActivity("Ready");
+            } else {
+                const auto result = watcher->result();
+                QString error = result.error;
+                if (error.isEmpty() && project != snapshot)
+                    error = "The timeline changed during transcription. Request lyrics again for the current edit.";
+                QJsonArray actions{QJsonObject{{"tool", "text.placeLyrics"}, {"clipIndex", target},
+                    {"parameters", QJsonObject{{"words", result.words}, {"animated", true}}}}};
+                if (error.isEmpty() && validateCopilotPlan(project, target, actions, error)) {
+                    directorSnapshot = snapshot;
+                    directorSelection = target;
+                    directorProposal = actions;
+                    director->setProposal(actions);
+                    director->setActivity("Review the editable lyric proposal.");
+                    addDirectorMessage("assistant", QString("Found %1 timed words. Apply to add editable lyric clips above the footage.")
+                        .arg(result.words.size()));
+                } else {
+                    director->setActivity(error);
+                    addDirectorMessage("assistant", error);
+                }
+            }
+            watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([audio, sourceIn, sourceOut, isolateVocals](QPromise<LyricsAnalysisResult>& job) {
+            job.addResult(analyzeLyrics(audio, sourceIn, sourceOut, isolateVocals, job));
+        }));
     }
 
     void startDirectorVision(const QString& prompt, const QStringList& files, VisualIntent intent)
@@ -3025,6 +3201,8 @@ private:
     {
         if (musicJob)
             musicJob->cancel();
+        if (lyricsJob)
+            lyricsJob->cancel();
         delete directorPlanner;
         directorPlanner = nullptr;
         delete directorVision;
@@ -3077,6 +3255,7 @@ private:
     QString directorLastInstruction;
     QStringList directorLastAttachments;
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
+    QFutureWatcher<LyricsAnalysisResult>* lyricsJob = nullptr;
     CopilotContext copilotContext;
     PreviewSettings previewSettings;
     PreviewSettings effectivePreviewSettings;
@@ -3177,6 +3356,10 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--director-beat-test" && app.arguments().size() == 5) {
         Studio studio(false);
         return studio.verifyBeatWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4)) ? 0 : 9;
+    }
+    if (app.arguments().value(1) == "--director-lyrics-test" && app.arguments().size() == 5) {
+        Studio studio(false);
+        return studio.verifyLyricsWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4)) ? 0 : 10;
     }
     Studio studio(!smoke);
     studio.show();

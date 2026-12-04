@@ -1,6 +1,7 @@
 #include "creative_tools.h"
 #include "edit_commands.h"
 #include "gl_transition_renderer.h"
+#include "lyrics_analysis.h"
 #include <QJsonArray>
 #include <QMap>
 #include <algorithm>
@@ -311,6 +312,63 @@ bool setVelocityAction(EditProject& project, int target, const QJsonObject& sett
     return setVelocity(project, target, keys, clip.timelineStartMs, error);
 }
 
+bool placeLyrics(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
+{
+    const auto source = project.clips.at(target);
+    const auto words = settings.value("words").toArray();
+    const auto animate = settings.value("animated");
+    if (source.isTitle() || words.isEmpty() || words.size() > maxLyricWords
+        || (!animate.isUndefined() && !animate.isBool()) || settings.size() != (animate.isUndefined() ? 1 : 2)) {
+        error = "Provide timed words for a source-backed clip and optionally choose per-word animation.";
+        return false;
+    }
+    QList<EditClip> titles;
+    auto previous = source.timelineStartMs;
+    for (const auto& entry : words) {
+        const auto word = entry.toObject();
+        const auto start = word.value("startMs").toInteger(-1);
+        const auto end = word.value("endMs").toInteger(-1);
+        const auto text = word.value("text").toString().simplified();
+        if (word.size() != 3 || text.isEmpty() || text.size() > 80 || start < previous || end <= start || end - start < 24
+            || end > source.timelineEndMs()) {
+            error = "Lyric words must be consecutive timed entries within the audio clip, with at least 24 ms per entry.";
+            return false;
+        }
+        EditClip title;
+        title.title = text;
+        title.titleSize = 82;
+        title.timelineStartMs = start;
+        title.endMs = end - start;
+        title.transform.y = .27;
+        if (animate.toBool(true)) {
+            auto opening = title.transform;
+            opening.scale = .88;
+            opening.opacity = .55;
+            title.keyframes = {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
+        }
+        titles.append(std::move(title));
+        previous = end;
+    }
+    auto track = project.videoTracks - 1;
+    const auto start = titles.first().timelineStartMs;
+    const auto end = titles.last().timelineEndMs();
+    const auto conflicts = std::any_of(project.clips.cbegin(), project.clips.cend(), [track, start, end](const EditClip& clip) {
+        return clip.track == track && clip.timelineStartMs < end && clip.timelineEndMs() > start;
+    });
+    if (conflicts) {
+        if (project.videoTracks == EditProject::maxTracks) {
+            error = "Free the top video track in the requested lyric range to place editable titles.";
+            return false;
+        }
+        track = project.videoTracks++;
+    }
+    for (auto& title : titles)
+        title.track = track;
+    selection = int(project.clips.size());
+    project.clips += titles;
+    return true;
+}
+
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
     const QJsonObject& settings, QString& error)
 {
@@ -564,6 +622,12 @@ QJsonObject creativeManifest()
         {"description", "Set a continuous velocity curve using 2 to 24 ordered absolute source timestamps and speed multipliers. An empty array resets the curve."},
         {"category", "Timeline"}, {"parameters", QJsonArray{QJsonObject{{"name", "points"}, {"type", "array"},
             {"required", true}}}}, {"undo", true}, {"keyframes", false}});
+    tools.append(QJsonObject{{"id", "text.placeLyrics"},
+        {"description", "Create editable lyric title clips on the top video track from ordered word timestamps already obtained through transcription or a timed reference."},
+        {"category", "Text"}, {"parameters", QJsonArray{
+            QJsonObject{{"name", "words"}, {"type", "array"}, {"required", true}},
+            QJsonObject{{"name", "animated"}, {"type", "boolean"}, {"default", true}}}},
+        {"undo", true}, {"keyframes", false}});
     for (const auto& mode : {QString("undo"), QString("redo")})
         tools.append(QJsonObject{{"id", "history." + mode}, {"description", mode + " the last eligible editor change as a single action"},
             {"category", "History"}, {"parameters", QJsonArray{}}, {"undo", true}, {"keyframes", false}});
@@ -615,6 +679,15 @@ QJsonObject creativeActionSchema()
                             {"minimum", 0.1}, {"maximum", 4.0}}}}}, {"additionalProperties", false}};
                     definition.insert("items", point);
                     definition.insert("maxItems", 24);
+                }
+                if (name == "words") {
+                    const QJsonObject word{{"type", "object"}, {"required", QJsonArray{"text", "startMs", "endMs"}},
+                        {"properties", QJsonObject{{"startMs", sourceTime}, {"endMs", sourceTime},
+                            {"text", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 80}}}}},
+                        {"additionalProperties", false}};
+                    definition.insert("items", word);
+                    definition.insert("minItems", 1);
+                    definition.insert("maxItems", maxLyricWords);
                 }
                 if (!name.isEmpty())
                     fields.insert(name, definition);
@@ -875,6 +948,7 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
         const auto success = id == "transition.library" ? applyTransition(next, active, index, parameters.toObject(), error)
             : id == "clip.keepRanges" ? keepTimelineRanges(next, active, index, parameters.toObject(), error)
             : id == "clip.velocity" ? setVelocityAction(next, index, parameters.toObject(), error)
+            : id == "text.placeLyrics" ? placeLyrics(next, active, index, parameters.toObject(), error)
             : tool == tools.cend()
             ? executeCreativeAction(next.clips[index], action, error)
             : editTimeline(next, active, index, *tool, parameters.toObject(), error);
