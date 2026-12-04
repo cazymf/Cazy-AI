@@ -17,6 +17,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
@@ -28,6 +29,7 @@
 #include <QPainter>
 #include <QStandardPaths>
 #include <QVBoxLayout>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -158,13 +160,15 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* loadPreset = new QPushButton("Load preset…", controls);
     auto* importPreset = new QPushButton("Import Studio presets…", controls);
     auto* preflight = new QPushButton("Check AI setup", controls);
+    auto* inspect = new QPushButton("Quality inspector", controls);
+    auto* deletePreset = new QPushButton("Delete preset…", controls);
     openOutput = new QPushButton("Open last export", controls);
     auto* compare = new QPushButton("Compare stills", controls);
     auto* sample = new QPushButton("Render sample…", controls);
     auto* exportVideo = new QPushButton("Render video…", controls);
     exportVideo->setProperty("primary", true);
     auto* saved = new QHBoxLayout;
-    for (auto* button : {savePreset, loadPreset, importPreset, preflight})
+    for (auto* button : {savePreset, loadPreset, deletePreset, importPreset, preflight, inspect})
         saved->addWidget(button);
     for (auto* button : {compare, sample, exportVideo, openOutput})
         actions->addWidget(button);
@@ -173,6 +177,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     useEditorEffects = new QCheckBox("Apply the current project's Studio Visual FX", controls);
     useEditorEffects->hide();
     options->addWidget(useEditorEffects);
+    useTimelineTrim = new QCheckBox("Use selected timeline clip trim", controls);
+    useTimelineTrim->hide();
+    options->addWidget(useTimelineTrim);
+    connect(useTimelineTrim, &QCheckBox::toggled, this, [this](bool enabled) {
+        setSettings({{"start", enabled ? timelineStart : 0.}, {"duration", enabled ? timelineDuration : 0.}});
+    });
     layout->addWidget(controls, 1);
     status = new QLabel("Ready", this);
     status->setWordWrap(true);
@@ -199,6 +209,19 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
     connect(preflight, &QPushButton::clicked, this, [this] { start("preflight"); });
+    connect(inspect, &QPushButton::clicked, this, [this] { start("inspect"); });
+    connect(deletePreset, &QPushButton::clicked, this, [this] {
+        QSettings store;
+        store.beginGroup("qualityLab/presets");
+        QStringList names;
+        for (const auto& key : store.childKeys())
+            names.append(QString::fromUtf8(QByteArray::fromHex(key.toLatin1())));
+        if (names.isEmpty()) { status->setText("No saved presets."); return; }
+        bool accepted = false;
+        const auto name = QInputDialog::getItem(this, "Delete preset", "Preset", names, 0, false, &accepted);
+        if (accepted && QMessageBox::question(this, "Delete preset", "Delete " + name + "?") == QMessageBox::Yes)
+            store.remove(QString::fromLatin1(name.toUtf8().toHex()));
+    });
     connect(preset, &QComboBox::activated, this, [this] {
         if (!source.isEmpty())
             start("probe", {}, false, true);
@@ -225,6 +248,11 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             controls->setEnabled(true);
             cancel->setEnabled(false);
             customScratch.reset();
+            if (timelineCompletion) {
+                auto done = std::exchange(timelineCompletion, {});
+                forcedRecipe = {};
+                done(false, worker.errorString());
+            }
         }
     });
     connect(&worker, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
@@ -238,6 +266,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         customScratch.reset();
         controls->setEnabled(true);
         cancel->setEnabled(false);
+        if (timelineCompletion) {
+            auto done = std::exchange(timelineCompletion, {});
+            forcedRecipe = {};
+            done(code == 0 && exit == QProcess::NormalExit && timelineSucceeded,
+                timelineSucceeded ? timelineResult : status->text());
+        }
     });
     connect(savePreset, &QPushButton::clicked, this, [this] {
         bool accepted = false;
@@ -297,6 +331,26 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     setSettings(recipe);
     lastOutput = store.value("qualityLab/lastOutput").toString();
     openOutput->setEnabled(QFileInfo(lastOutput).isFile());
+    recipeAutosave.setSingleShot(true);
+    recipeAutosave.setInterval(350);
+    connect(&recipeAutosave, &QTimer::timeout, this, [this] {
+        if (!persist || !hasRecipe || isBusy()) return;
+        auto recipe = settings();
+        recipe.remove("start");
+        recipe.remove("duration");
+        QSettings store;
+        store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
+    });
+    for (auto* field : fields) {
+        if (auto* choice = qobject_cast<QComboBox*>(field))
+            connect(choice, &QComboBox::currentIndexChanged, this, [this] { recipeAutosave.start(); });
+        else if (auto* spin = qobject_cast<QSpinBox*>(field))
+            connect(spin, &QSpinBox::valueChanged, this, [this] { recipeAutosave.start(); });
+        else if (auto* spin = qobject_cast<QDoubleSpinBox*>(field))
+            connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { recipeAutosave.start(); });
+        else if (auto* edit = qobject_cast<QLineEdit*>(field))
+            connect(edit, &QLineEdit::textChanged, this, [this] { recipeAutosave.start(); });
+    }
 }
 
 QualityLab::~QualityLab()
@@ -404,8 +458,37 @@ void QualityLab::loadSource(const QString& path, double startSeconds, double dur
     if (isBusy() || path.isEmpty())
         return;
     source = path;
+    timelineStart = startSeconds;
+    timelineDuration = durationSeconds;
+    useTimelineTrim->setVisible(durationSeconds > 0);
+    useTimelineTrim->setChecked(durationSeconds > 0);
     setSettings({{"start", startSeconds}, {"duration", durationSeconds}});
     start("probe");
+}
+
+void QualityLab::loadTimelineMaster(const QString& path)
+{
+    useEditorEffects->setChecked(false);
+    loadSource(path);
+}
+
+void QualityLab::renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
+    std::function<void(bool, const QString&)> completion)
+{
+    if (isBusy()) { completion(false, "Quality Lab is busy."); return; }
+    persist = false;
+    source = path;
+    useEditorEffects->setChecked(false);
+    forcedRecipe = recipe;
+    timelineSucceeded = false;
+    timelineResult.clear();
+    timelineCompletion = std::move(completion);
+    start("render", destination);
+    if (!isBusy() && timelineCompletion) {
+        auto done = std::exchange(timelineCompletion, {});
+        forcedRecipe = {};
+        done(false, status->text());
+    }
 }
 
 void QualityLab::chooseDestination(bool sample)
@@ -446,7 +529,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         status->setText("Could not create the Quality Lab cache folder.");
         return;
     }
-    auto values = settings();
+    auto values = forcedRecipe.isEmpty() ? settings() : forcedRecipe;
     const auto config = cazyStorageConfig();
     if (values.value("restoration_model") == QStringLiteral("RealBasicVSR")
         && values.value("restoration_repo").toString().isEmpty() && values.value("restoration_python").toString().isEmpty()
@@ -510,6 +593,9 @@ void QualityLab::handleResult(const QJsonObject& response)
     const auto event = response.value("event").toString();
     if (event == "preflight") {
         status->setText(response.value("text").toString());
+    } else if (event == "inspect") {
+        QMessageBox::information(this, "Video quality inspector", response.value("text").toString());
+        status->setText("Quality inspection complete.");
     } else if (event == "probe") {
         auto recipe = response.value("settings").toObject();
         recipe.remove("start");
@@ -539,6 +625,8 @@ void QualityLab::handleResult(const QJsonObject& response)
         if (event != "status")
             timing->hide();
     } else if (event == "complete") {
+        timelineSucceeded = true;
+        timelineResult = response.value("output").toString();
         if (persist) {
             auto recipe = settings();
             recipe.remove("start");

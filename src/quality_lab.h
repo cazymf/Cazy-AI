@@ -21,6 +21,10 @@ public:
     ~QualityLab() override;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
+    void loadTimelineMaster(const QString& path);
+    bool busy() const { return isBusy(); }
+    void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
+        std::function<void(bool, const QString&)> completion);
     bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
         bool restore = false);
 
@@ -48,6 +52,14 @@ private:
     QLabel* status = nullptr;
     QLabel* timing = nullptr;
     QTimer timingExpiry;
+    QTimer recipeAutosave;
+    QCheckBox* useTimelineTrim = nullptr;
+    double timelineStart = 0;
+    double timelineDuration = 0;
+    QJsonObject forcedRecipe;
+    std::function<void(bool, const QString&)> timelineCompletion;
+    QString timelineResult;
+    bool timelineSucceeded = false;
     QProgressBar* progress = nullptr;
     QPushButton* cancel = nullptr;
     QPushButton* openOutput = nullptr;

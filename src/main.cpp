@@ -99,6 +99,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <functional>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -1206,7 +1207,7 @@ protected:
 
     void closeEvent(QCloseEvent* event) override
     {
-        if (exporter.isRunning())
+        if (exporter.isRunning() || neuralExportActive)
             statusBar()->showMessage("Finish or cancel the export before closing.");
         else if (confirmDiscard()) {
             event->accept();
@@ -1268,6 +1269,18 @@ private:
             templateMenu->clear();
             templateMenu->addAction("TikTok · Auto Fill + Studio HQ", this, &Studio::applyQuickTikTokTemplate);
             templateMenu->addAction("Save current setup as named template…", this, &Studio::saveNamedStudioTemplate);
+            templateMenu->addAction("Delete named editing template…", this, [this] {
+                QSettings store;
+                store.beginGroup("editorTemplates");
+                QStringList names;
+                for (const auto& key : store.childKeys())
+                    names.append(QString::fromUtf8(QByteArray::fromHex(key.toLatin1())));
+                if (names.isEmpty()) return;
+                bool ok = false;
+                const auto name = QInputDialog::getItem(this, "Delete editing template", "Template", names, 0, false, &ok);
+                if (ok && QMessageBox::question(this, "Delete template", "Delete " + name + "?") == QMessageBox::Yes)
+                    store.remove(QString::fromLatin1(name.toUtf8().toHex()));
+            });
             templateMenu->addAction("Apply from original Studio library…", this, &Studio::applyEditingTemplateFromStudio);
             QSettings store;
             store.beginGroup("editorTemplates");
@@ -2110,6 +2123,7 @@ private:
         registerShortcut("timeline.unlinkAudio", edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio), {"U"}, true);
         edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
         edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
+        edit->addAction("Natural slow motion (source FPS → project FPS)", this, &Studio::naturalSlowMotion);
         edit->addAction("Advanced velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
@@ -2231,6 +2245,7 @@ private:
             qualityLab->activateWindow();
         }), {"Ctrl+L"});
         registerShortcut("workspace.director", workspaces->addAction("AI Director", this, &Studio::planCreativeEdits), {"Ctrl+B"});
+        workspaces->addAction("Render full timeline into Quality Lab…", this, [this] { exportTimeline(true); });
         workspaces->addAction("Effects…", this, &Studio::browseEffects);
         workspaces->addAction("Resources…", this, &Studio::editStorage);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
@@ -3461,10 +3476,50 @@ private:
         statusBar()->addPermanentWidget(cancelExport);
         connect(cancelExport, &QPushButton::clicked, &exporter, &VideoExport::cancel);
         connect(&exporter, &VideoExport::progressChanged, progress, &QProgressBar::setValue);
+        connect(&exporter, &VideoExport::progressChanged, this, [this](int percent) {
+            if (!exportElapsed.isValid()) return;
+            const auto elapsed = exportElapsed.elapsed();
+            const auto eta = percent >= 3 && percent < 100 ? timeText(elapsed * (100 - percent) / percent) : QString("estimating…");
+            statusBar()->showMessage(QString("Rendering · %1% · elapsed %2 · remaining %3").arg(percent).arg(timeText(elapsed), eta));
+        });
         connect(&exporter, &VideoExport::finished, this, [this](bool success, const QString& detail) {
             progress->hide();
             cancelExport->hide();
             updateControls();
+            if (!timelineMasterPath.isEmpty()) {
+                const auto master = std::exchange(timelineMasterPath, QString{});
+                const auto destination = std::exchange(timelineNeuralDestination, QString{});
+                if (!success) {
+                    QFile::remove(master);
+                    statusBar()->showMessage(detail, 8000);
+                    if (!detail.contains("cancel", Qt::CaseInsensitive)) QMessageBox::warning(this, "Timeline master failed", detail);
+                    return;
+                }
+                if (timelineQualityMode) {
+                    if (!qualityLab) {
+                        qualityLab = new QualityLab(this);
+                        qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
+                    }
+                    qualityLab->show();
+                    qualityLab->loadTimelineMaster(master);
+                    qualityLab->raise();
+                    return;
+                }
+                neuralExportActive = true;
+                auto* lab = new QualityLab(this);
+                lab->show();
+                updateControls();
+                lab->renderTimelineMaster(master, destination, timelineNeuralRecipe, [this, lab, master](bool ok, const QString& message) {
+                    neuralExportActive = false;
+                    QFile::remove(master);
+                    statusBar()->showMessage(ok ? "Neural timeline export saved to " + message : message, 10000);
+                    updateControls();
+                    if (ok) QMessageBox::information(this, "Neural timeline export complete", message);
+                    else QMessageBox::warning(this, "Neural timeline export failed", message);
+                    lab->deleteLater();
+                });
+                return;
+            }
             statusBar()->showMessage(success ? "Export saved to " + detail : detail, 8000);
             if (success)
                 QMessageBox::information(this, "Export complete", detail);
@@ -3948,6 +4003,24 @@ private:
             dialog.accept();
         });
         dialog.exec();
+    }
+
+    void naturalSlowMotion()
+    {
+        if (!hasSelection() || project.clips.at(selected).track < 0 || project.clips.at(selected).isTitle()
+            || isStillImage(project.clips.at(selected).path)) return;
+        const auto clip = project.clips.at(selected);
+        const auto source = readSourceFormat({clip.path}, cazyStorageConfig());
+        if (source.fps <= project.canvas.fps) {
+            statusBar()->showMessage("Natural slow motion requires a source FPS higher than the project FPS.", 6000);
+            return;
+        }
+        const auto speed = project.canvas.fps / source.fps;
+        if (speed < .10) {
+            statusBar()->showMessage("Source FPS exceeds the supported slow-motion range.", 6000);
+            return;
+        }
+        applyClipSpeed(selected, speed, 0, -1);
     }
 
     void editSimpleSpeed()
@@ -4899,7 +4972,7 @@ private:
         cut->setEnabled(hasSelection());
         duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
-        exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning());
+        exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning() && !neuralExportActive);
         framingButton->setEnabled(hasSelection() && project.clips[selected].track >= 0);
         refreshFraming();
         updateTime();
@@ -5486,10 +5559,16 @@ private:
         }
     }
 
-    void exportProject()
+    void exportProject() { exportTimeline(false); }
+
+    void exportTimeline(bool qualityTimeline)
     {
-        if (project.clips.isEmpty() || exporter.isRunning())
+        if (project.clips.isEmpty() || exporter.isRunning() || neuralExportActive)
             return;
+        if (qualityTimeline && qualityLab && qualityLab->busy()) {
+            statusBar()->showMessage("Quality Lab is busy.", 5000);
+            return;
+        }
         if (manualRenderer.isRunning()) {
             statusBar()->showMessage("Finish or cancel the pre-render before exporting.", 5000);
             return;
@@ -5499,7 +5578,7 @@ private:
             return;
         }
         QDialog dialog(this);
-        dialog.setWindowTitle("MP4 export settings");
+        dialog.setWindowTitle(qualityTimeline ? "Prepare timeline for Quality Lab" : "MP4 export settings");
         auto* form = new QFormLayout(&dialog);
         auto options = [&dialog, form](const QString& label, const QStringList& entries, int chosen) {
             auto* box = new QComboBox(&dialog);
@@ -5559,6 +5638,15 @@ private:
         connect(size, &QComboBox::currentIndexChanged, &dialog, [suggestFraming](int) { suggestFraming(); });
         suggestFraming();
         auto* encoder = options("Encoder", {"Automatic (NVIDIA if available)", "Software"}, 0);
+        auto* pipeline = options("Processing pipeline", {"NVIDIA Fast", "Standard editor", "AI Anime (Real-ESRGAN)",
+            "AI General (Real-ESRGAN)", "RIFE AI + Anime"}, 0);
+        auto* sampling = options("AI sampling", {"Fast (30 FPS)", "Balanced (60 FPS)", "Every output frame"}, 2);
+        pipeline->setCurrentText(project.templateRender.value("pipeline").toString("NVIDIA Fast"));
+        sampling->setCurrentText(project.templateRender.value("sampling").toString("Every output frame"));
+        if (qualityTimeline) { pipeline->setCurrentIndex(0); pipeline->setEnabled(false); }
+        const auto toggleSampling = [=] { sampling->setEnabled(pipeline->currentIndex() >= 2); };
+        connect(pipeline, &QComboBox::currentIndexChanged, &dialog, [=](int) { toggleSampling(); });
+        toggleSampling();
         const auto start = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto end = qMin(project.durationMs(), copilotContext.rangeEndMs);
         auto* region = options("Range", {"Entire timeline"}, 0);
@@ -5582,7 +5670,26 @@ private:
         }
         if (selectionEnd > selectionStart)
             region->addItem("Selected clip time range - " + timeText(selectionStart) + " to " + timeText(selectionEnd), "selection");
+        auto* estimate = new QLabel(&dialog);
+        estimate->setWordWrap(true);
+        form->addRow(estimate);
+        const auto updateEstimate = [=, this] {
+            const auto profile = quality->currentData().toString();
+            const double seconds = (region->currentData() == "content" ? project.durationMs() - contentStart :
+                region->currentData() == "marked" ? end - start :
+                region->currentData() == "selection" ? selectionEnd - selectionStart : project.durationMs()) / 1000.;
+            const int mbps = profile == "TikTok Optimized" ? 12 : profile == "TikTok Ultra" ? 20 : profile == "TikTok Maximum" ? 35 : 0;
+            estimate->setText(QString("Duration %1 s · ").arg(seconds, 0, 'f', 2) +
+                (mbps ? QString("Estimated %1 MB").arg(seconds * (mbps + .192) / 8., 0, 'f', 1) : "File size depends on source complexity"));
+        };
+        connect(region, &QComboBox::currentIndexChanged, &dialog, [=](int) { updateEstimate(); });
+        connect(quality, &QComboBox::currentIndexChanged, &dialog, [=](int) { updateEstimate(); });
+        updateEstimate();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        auto* saveOnly = buttons->addButton("Save settings only", QDialogButtonBox::ActionRole);
+        saveOnly->setVisible(!qualityTimeline);
+        bool saveSettingsOnly = false;
+        connect(saveOnly, &QPushButton::clicked, &dialog, [&] { saveSettingsOnly = true; dialog.accept(); });
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -5626,14 +5733,69 @@ private:
         settings.trackAudioEffects = project.trackAudioEffects;
         settings.studioFx = project.studioFx;
         settings.studioMotion = project.studioMotion;
-        auto path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
+        const bool neural = !qualityTimeline && pipeline->currentIndex() >= 2;
+        if (neural && (settings.studioEncodeProfile.startsWith("TikTok") || activeStudioMotion(settings.studioMotion))) {
+            QMessageBox::warning(this, "Neural pipeline", "Use NVIDIA Fast or Standard editor for TikTok bitrate profiles and project vector motion blur, as in Cazy Studio.");
+            return;
+        }
+        if (saveSettingsOnly) {
+            auto next = project;
+            next.canvas = settings.canvas;
+            next.templateRender.insert("quality", settings.studioEncodeProfile);
+            next.templateRender.insert("pipeline", pipeline->currentText());
+            next.templateRender.insert("sampling", sampling->currentText());
+            commit("Save export settings", std::move(next), selected, multiSelection);
+            return;
+        }
+        if (pipeline->currentIndex() == 1) settings.preferHardware = false;
+        QString path;
+        if (!qualityTimeline)
+            path = QFileDialog::getSaveFileName(this, "Export timeline as MP4",
             QDir(cazyExportsDirectory()).filePath(projectPath.isEmpty() ? "Cazy Edit.mp4" : QFileInfo(projectPath).completeBaseName() + ".mp4"),
             "MP4 video (*.mp4)");
-        if (path.isEmpty())
+        if (!qualityTimeline && path.isEmpty())
             return;
-        if (!path.endsWith(".mp4", Qt::CaseInsensitive))
+        if (!qualityTimeline && !path.endsWith(".mp4", Qt::CaseInsensitive))
             path += ".mp4";
+        if (qualityTimeline || neural) {
+            if (!timelineQualityDirectory.isValid()) {
+                QMessageBox::warning(this, "Quality Lab", "Could not create timeline master cache.");
+                return;
+            }
+            timelineMasterPath = timelineQualityDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4");
+            timelineQualityMode = qualityTimeline;
+            timelineNeuralDestination = neural ? path : QString{};
+            const int targetFps = settings.fps;
+            int baseFps = targetFps;
+            if (neural && pipeline->currentIndex() == 4) {
+                double sourceRate = 0;
+                for (const auto& clip : project.clips)
+                    if (clip.track >= 0 && !clip.isTitle() && !isStillImage(clip.path))
+                        sourceRate = qMax(sourceRate, readSourceFormat({clip.path}, cazyStorageConfig()).fps * clip.speed);
+                if (sourceRate > 0) baseFps = qBound(1, qRound(sourceRate), targetFps);
+                if (baseFps < targetFps && !QList<int>{30,60,120,240}.contains(targetFps)) {
+                    QMessageBox::warning(this, "RIFE", "RIFE output must be 30, 60, 120 or 240 FPS.");
+                    timelineMasterPath.clear();
+                    timelineNeuralDestination.clear();
+                    return;
+                }
+            }
+            timelineNeuralRecipe = QJsonObject{{"preset", "Clean"}, {"resolution", "Source"},
+                {"fps", baseFps < targetFps ? targetFps : 0},
+                {"frame_method", baseFps < targetFps ? "RIFE AI" : "Native / Duplicate"},
+                {"upscale", pipeline->currentIndex() == 3 ? "Real-ESRGAN General" : "Real-ESRGAN Anime"},
+                {"ai_speed", sampling->currentText()}, {"encoder", "Auto / NVIDIA NVENC"},
+                {"quality", "Maximum"}, {"fit", "Fit / black bars"}, {"sharpen", 0},
+                {"saturation", 100}, {"contrast", 100}, {"denoise", 0}, {"motion_blur", 0},
+                {"restoration_model", "Off"}, {"start", 0}, {"duration", 0}};
+            settings.fps = baseFps;
+            settings.canvas.fps = baseFps;
+            settings.studioEncodeProfile = "High";
+            settings.quality = 12;
+            path = timelineMasterPath;
+        }
         stopPlayback();
+        exportElapsed.restart();
         progress->setValue(0);
         progress->show();
         cancelExport->show();
@@ -5910,6 +6072,13 @@ private:
     QProgressBar* progress = nullptr;
     Updater updater;
     VideoExport exporter;
+    QElapsedTimer exportElapsed;
+    QTemporaryDir timelineQualityDirectory{QDir(cazyTempDirectory()).filePath("cazy-timeline-quality-XXXXXX")};
+    QString timelineMasterPath;
+    QString timelineNeuralDestination;
+    QJsonObject timelineNeuralRecipe;
+    bool timelineQualityMode = false;
+    bool neuralExportActive = false;
     SequencePreview preview;
     struct ManualPreview { qint64 start = 0; qint64 end = 0; QString path; };
     QTemporaryDir manualCacheDirectory;

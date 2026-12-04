@@ -90,6 +90,27 @@ def main():
     if mode == "probe":
         emit("probe", info=quality.media_summary(info), settings=quality.encode_settings(opts))
         return
+    if mode == "inspect":
+        width, height, fps = quality.output_specs(info, opts)
+        lines = [
+            f"Source: {info.width} × {info.height} @ {info.fps:g} FPS",
+            f"Source duration: {info.duration:.2f} seconds",
+            f"Output: {width} × {height} @ {fps:g} FPS",
+            f"Frame generation: {opts.frame_method}",
+            f"Upscaling: {opts.upscale}",
+            f"AI processing rate: {quality.ai_processing_fps(info, opts, fps):g} FPS",
+            f"Temporal restoration: {opts.restoration_model}",
+            f"Motion effect: {opts.motion_blur_mode}",
+            f"Virtual shutter: {opts.fluid_shutter}°",
+            f"Encoder: {opts.encoder}",
+            f"Start: {opts.start:.2f}s; duration: {opts.duration:.2f}s (0 = remaining)",
+            f"Editor effects: {len(visual_fx or [])}",
+        ]
+        if fps > info.fps and opts.frame_method == "Native / Duplicate":
+            lines.append("Output repeats frames; no additional motion detail is generated.")
+        lines.append("Requested settings only; actual GPU usage and quality require a render.")
+        emit("inspect", text="\n".join(lines))
+        return
     if mode == "compare":
         original, enhanced = quality.compare_images(str(source), opts.start, opts, request["previewDirectory"],
                                                     visual_fx_stack=visual_fx)
