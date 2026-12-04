@@ -4,7 +4,7 @@
 
 - Simplified clip speed controls with natural slow motion, optical-flow interpolation and vector shutter presets. Ctrl-drag right slows and stretches; left speeds up and compresses, including linked audio.
 - Double-click selects a clip time range for playback; multi-selection supports group ranges. Frame-step buttons repeat while held.
-- Shift+B pre-renders selected ranges at project resolution and FPS, reuses cached composite preview media, marks cached ranges in green, and invalidates the session cache after edits.
+- Shift+B pre-renders selected ranges at project resolution and FPS using the native encoder fallback chain, reuses cached composite preview media, marks cached ranges in green, and invalidates the session cache after edits.
 - Project properties include Video/Canvas tabs, custom dimensions, FPS and saved/deletable templates. Normal editing does not require TikTok Auto Fill.
 - Timeline export supports Studio HQ encoding, lossless multi-window assembly, NVIDIA/CPU, Real-ESRGAN Anime/General and RIFE + Anime via the original Quality Lab worker. Neural export uses an intermediate quality-12 timeline master; optional addons are required.
 - Full timeline master can be opened in Quality Lab. Quality inspector, automatic recipe persistence, trim toggle, recipe display, preset deletion, and managed RIFE/Real-ESRGAN setup are available.

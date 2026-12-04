@@ -485,13 +485,16 @@ public:
         fixture.clips = {a};
         open(fixture, {});
         selectClipPlaybackRange(0);
-        if (!playSelectedRange || playhead != 500 || previewPlaybackEnd() != 1500)
+        if (!playSelectedRange || playhead != 500 || previewPlaybackEnd() != 1500) {
+            qWarning() << "Migration preview range mismatch" << playSelectedRange << playhead << previewPlaybackEnd();
             return false;
+        }
         bool done = false, success = false;
         QEventLoop wait;
-        connect(&manualRenderer, &VideoExport::finished, &wait, [&](bool ok, const QString&) {
+        connect(&manualRenderer, &VideoExport::finished, &wait, [&](bool ok, const QString& detail) {
             done = true;
             success = ok;
+            if (!ok) qWarning() << "Migration pre-render failed:" << detail;
             wait.quit();
         });
         prerenderSelection();
@@ -499,12 +502,16 @@ public:
             QTimer::singleShot(45000, &wait, &QEventLoop::quit);
             wait.exec();
         }
-        if (!success || manualPreviews.size() != 1 || !QFileInfo(manualPreviews.first().path).isFile())
+        if (!success || manualPreviews.size() != 1 || !QFileInfo(manualPreviews.first().path).isFile()) {
+            qWarning() << "Migration cache missing" << success << manualPreviews.size() << statusBar()->currentMessage();
             return false;
+        }
         const auto path = manualPreviews.first().path;
         seek(800);
-        if (monitor->transport()->source() != QUrl::fromLocalFile(path))
+        if (monitor->transport()->source() != QUrl::fromLocalFile(path)) {
+            qWarning() << "Migration cache not reused" << monitor->transport()->source() << path;
             return false;
+        }
         auto next = project;
         next.clips[0].title = "Edited";
         commit("Edit title", std::move(next), 0);
@@ -3365,7 +3372,9 @@ private:
         settings.canvas = project.canvas;
         settings.quality = 16;
         settings.preview = false;
-        settings.studioEncodeProfile = "High";
+        // Full project resolution/FPS and effects, but use the native encoder
+        // fallback chain for preview cache files. HQ export can require an
+        // encoder that is not available in the bundled LGPL media tools.
         settings.rangeStartMs = start;
         settings.rangeDurationMs = end - start;
         settings.masterVolume = project.masterVolume;
