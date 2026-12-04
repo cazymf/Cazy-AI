@@ -86,6 +86,8 @@
 #include <QTextEdit>
 #include <QTableWidget>
 #include <QTabBar>
+#include <QVideoSink>
+#include <QVideoFrame>
 #include <QTabWidget>
 #include <QPalette>
 #include <QUndoStack>
@@ -501,6 +503,51 @@ public:
         dispatch(QEvent::MouseButtonRelease, {300, 10}, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
         return copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs
             && playhead == clickedTime && project == fixture;
+    }
+
+    bool verifyDirectPlayback(const QString& path)
+    {
+        EditClip clip;
+        clip.path = path;
+        clip.endMs = clip.sourceDurationMs = 48683;
+        EditProject fixture;
+        fixture.canvas = {2560, 1440, 120};
+        auto second = clip;
+        clip.endMs = 6000;
+        second.startMs = second.timelineStartMs = clip.endMs;
+        fixture.clips = {clip, second};
+        open(fixture, {});
+        show();
+        auto* player = monitor->transport();
+        QEventLoop wait;
+        QElapsedTimer elapsed;
+        qint64 startup = -1;
+        connect(player->videoSink(), &QVideoSink::videoFrameChanged, &wait, [&](const QVideoFrame& frame) {
+            if (frame.isValid() && player->source() == QUrl::fromLocalFile(path) && startup < 0) {
+                startup = elapsed.elapsed();
+                wait.quit();
+            }
+        });
+        elapsed.start();
+        togglePlayback();
+        QTimer::singleShot(5000, &wait, &QEventLoop::quit);
+        wait.exec();
+        if (startup < 0)
+            return false;
+        seek(7000);
+        QEventLoop seekWait;
+        bool positioned = false;
+        connect(player->videoSink(), &QVideoSink::videoFrameChanged, &seekWait, [&](const QVideoFrame& frame) {
+            if (frame.isValid() && qAbs(frame.startTime() / 1000 - 7000) <= 50) {
+                positioned = true;
+                seekWait.quit();
+            }
+        });
+        QTimer::singleShot(2000, &seekWait, &QEventLoop::quit);
+        seekWait.exec();
+        std::fprintf(stderr, "Direct timeline first frame: %lld ms, seek verified: %d\n",
+            static_cast<long long>(startup), int(positioned));
+        return startup < 1000 && positioned && !player->isPlaying();
     }
 
     bool verifyTimelineLoop()
@@ -3876,8 +3923,10 @@ private:
         stillSource.clear();
         playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
         timeline->setPlayhead(playhead);
-        if (playhead < project.durationMs())
-            scrub.start();
+        if (playhead < project.durationMs()) {
+            if (directSizes.isEmpty() || !directPreview(false))
+                scrub.start();
+        }
         else {
             monitor->clear();
             previewTitle->setText("Timeline preview");
@@ -3887,6 +3936,7 @@ private:
 
     void stopPlayback()
     {
+        wantedDirectProbe.clear();
         playback = false;
         scrub.stop();
         preview.cancel();
@@ -3933,10 +3983,71 @@ private:
         return loopingRange() ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
     }
 
+    bool directPreview(bool playing)
+    {
+        if (project.clips.isEmpty() || loopingRange() || !project.studioFx.isEmpty()
+            || !project.studioMotion.isEmpty() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
+            return false;
+        const auto& clip = project.clips.first();
+        if (clip.track < 0 || clip.path.isEmpty() || isStillImage(clip.path) || clip.sourceDurationMs <= 0
+            || project.trackAudioEffects.value(clip.track) != TrackAudioEffect::None)
+            return false;
+        const auto gain = clip.volume * project.masterVolume * project.trackVolumes.value(clip.track, 1.);
+        if (gain > 1.)
+            return false;
+        // Adjacent splits of one unaltered recording share the same source clock and decoder.
+        qint64 previousEnd = 0;
+        for (const auto& part : project.clips) {
+            EditClip plain;
+            plain.path = clip.path;
+            plain.startMs = plain.timelineStartMs = previousEnd;
+            plain.endMs = part.endMs;
+            plain.sourceDurationMs = clip.sourceDurationMs;
+            plain.track = clip.track;
+            plain.volume = clip.volume;
+            plain.music = part.music;
+            plain.gameplayMarkers = part.gameplayMarkers;
+            if (part != plain || part.endMs <= previousEnd)
+                return false;
+            previousEnd = part.endMs;
+        }
+        if (previousEnd != clip.sourceDurationMs)
+            return false;
+        const auto path = resolveCazyAsset(clip.path, cazyStorageConfig());
+        if (!directSizes.contains(path)) {
+            wantedDirectProbe = path;
+            if (!pendingDirectProbes.contains(path)) {
+                pendingDirectProbes.insert(path);
+                auto* watcher = new QFutureWatcher<SourceFormat>(this);
+                connect(watcher, &QFutureWatcher<SourceFormat>::finished, this, [this, watcher, path] {
+                    directSizes.insert(path, watcher->result().size);
+                    pendingDirectProbes.remove(path);
+                    watcher->deleteLater();
+                    if (wantedDirectProbe == path && !sourceMode)
+                        requestPreview(playback);
+                });
+                watcher->setFuture(QtConcurrent::run(readSourceFormat, QStringList{path}, cazyStorageConfig()));
+            }
+            return true;
+        }
+        const auto size = directSizes.value(path);
+        if (size.isEmpty() || qint64(size.width()) * project.canvas.height != qint64(size.height()) * project.canvas.width)
+            return false;
+        preview.cancel();
+        proxyStart = 0;
+        proxyDuration = previousEnd;
+        monitor->load(path, playhead, 1, gain, ClipLook::Normal, playing);
+        previewTitle->setText(playing ? "Timeline playback" : "Timeline preview paused");
+        return true;
+    }
+
     void requestPreview(bool playing)
     {
+        wantedDirectProbe.clear();
         const auto end = playing ? previewPlaybackEnd() : project.durationMs();
         if (!sourceMode && playhead < end) {
+            if (directPreview(playing))
+                return;
             auto options = previewSettings;
             if (!playing) {
                 if (pausedQuality != -3)
@@ -4846,6 +4957,9 @@ private:
     SequencePreview preview;
     MotionTracking tracking;
     QHash<QString, QSize> framingSources;
+    QHash<QString, QSize> directSizes;
+    QSet<QString> pendingDirectProbes;
+    QString wantedDirectProbe;
 };
 
 namespace {
@@ -4992,6 +5106,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);
         return studio.verifyVisualCatalog() ? 0 : 13;
+    }
+    if (app.arguments().value(1) == "--direct-gameplay-test") {
+        Studio studio(false);
+        return studio.verifyDirectPlayback(app.arguments().value(2)) ? 0 : 16;
     }
     if (app.arguments().contains("--timeline-loop-test")) {
         Studio studio(false);
