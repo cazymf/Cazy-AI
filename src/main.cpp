@@ -204,7 +204,10 @@ public:
             restoreState(settings.value("window/state").toByteArray());
             previewSettings.longEdge = settings.value("preview/longEdge", previewSettings.longEdge).toInt();
             previewSettings.maxFps = settings.value("preview/maxFps", previewSettings.maxFps).toInt();
+            pausedQuality = settings.value("preview/pausedQuality", pausedQuality).toInt();
+            pausedFps = settings.value("preview/pausedFps", pausedFps).toInt();
         }
+        refreshPreviewQualityControls();
         directorDock->show();
         directorDock->raise();
         refresh(true);
@@ -686,10 +689,23 @@ private:
         controls->addWidget(framingButton);
         controls->addWidget(slider, 1);
         controls->addWidget(clock);
-        layout->addWidget(previewTitle);
+        auto* heading = new QHBoxLayout;
+        heading->addWidget(previewTitle, 1);
+        playbackQuality = new QComboBox;
+        playbackQuality->setAccessibleName("Playback preview quality");
+        addPreviewQualities(playbackQuality);
+        auto* previewOptions = new QPushButton("Preview settings…");
+        heading->addWidget(playbackQuality);
+        heading->addWidget(previewOptions);
+        layout->addLayout(heading);
         layout->addWidget(monitor, 1);
         layout->addLayout(controls);
         setCentralWidget(body);
+        connect(previewOptions, &QPushButton::clicked, this, &Studio::configurePreview);
+        connect(playbackQuality, &QComboBox::currentIndexChanged, this, [this] {
+            previewSettings.longEdge = playbackQuality->currentData().toInt();
+            savePreviewSettings();
+        });
         connect(play, &QPushButton::clicked, this, &Studio::togglePlayback);
         connect(framingButton, &QPushButton::toggled, this, [this](bool enabled) {
             if (enabled && hasSelection()) {
@@ -2708,6 +2724,7 @@ private:
                 player->play();
         } else if (playback) {
             stopPlayback();
+            requestPreview(false);
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
             if (playhead >= project.durationMs())
@@ -2722,8 +2739,19 @@ private:
     {
         if (!sourceMode && playhead < project.durationMs()) {
             auto options = previewSettings;
-            if (options.longEdge < 0)
+            if (!playing) {
+                if (pausedQuality != -3)
+                    options.longEdge = pausedQuality;
+                if (pausedFps >= 0)
+                    options.maxFps = pausedFps;
+            }
+            options.adaptive = playing && options.longEdge == -1;
+            options.maximum = options.longEdge == -2;
+            options.singleFrame = !playing && (options.maximum || pausedQuality == 0);
+            if (options.longEdge == -1)
                 options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
+            else if (options.maximum)
+                options.longEdge = 0;
             if (options != effectivePreviewSettings) {
                 effectivePreviewSettings = options;
                 ++revision;
@@ -2868,45 +2896,78 @@ private:
         watcher->setFuture(QtConcurrent::run(readSourceFormat, candidates, cazyStorageConfig()));
     }
 
+    void addPreviewQualities(QComboBox* quality)
+    {
+        quality->addItem("Auto", -1);
+        quality->addItem("Performance — 360p", 640);
+        quality->addItem("Low — 480p", 854);
+        quality->addItem("Balanced — 720p", 1280);
+        quality->addItem("High — 1080p", 1920);
+        quality->addItem("Native — project resolution", 0);
+        quality->addItem("Maximum — full-quality effects", -2);
+    }
+
+    void refreshPreviewQualityControls()
+    {
+        const QSignalBlocker block(playbackQuality);
+        const auto index = playbackQuality->findData(previewSettings.longEdge);
+        if (index < 0)
+            previewSettings.longEdge = -1;
+        playbackQuality->setCurrentIndex(qMax(0, index));
+    }
+
+    void savePreviewSettings()
+    {
+        if (persistent) {
+            QSettings settings;
+            settings.setValue("preview/longEdge", previewSettings.longEdge);
+            settings.setValue("preview/maxFps", previewSettings.maxFps);
+            settings.setValue("preview/pausedQuality", pausedQuality);
+            settings.setValue("preview/pausedFps", pausedFps);
+        }
+        if (!sourceMode)
+            requestPreview(playback);
+    }
+
     void configurePreview()
     {
         QDialog dialog(this);
         dialog.setWindowTitle("Timeline preview");
         auto* form = new QFormLayout(&dialog);
         auto* quality = new QComboBox(&dialog);
-        quality->addItem("480p proxy", 854);
-        quality->addItem("Auto (match the monitor)", -1);
-        quality->addItem("720p", 1280);
-        quality->addItem("1080p", 1920);
-        quality->addItem("1440p", 2560);
-        quality->addItem("Project canvas", 0);
+        addPreviewQualities(quality);
         quality->setCurrentIndex(qMax(0, quality->findData(previewSettings.longEdge)));
-        auto* rate = new QComboBox(&dialog);
-        for (const int fps : {24, 30, 60, 120, 240})
-            rate->addItem(QString("Up to %1 fps").arg(fps), fps);
-        rate->addItem("Project frame rate", 0);
-        rate->setCurrentIndex(qMax(0, rate->findData(previewSettings.maxFps)));
-        form->addRow("Preview quality", quality);
-        form->addRow("Preview frame rate", rate);
+        auto* still = new QComboBox(&dialog);
+        still->addItem("Match playback", -3);
+        addPreviewQualities(still);
+        still->setCurrentIndex(qMax(0, still->findData(pausedQuality)));
+        const auto addRates = [&dialog](int current, bool paused) {
+            auto* rate = new QComboBox(&dialog);
+            if (paused)
+                rate->addItem("Match playback", -1);
+            rate->addItem("Project frame rate", 0);
+            for (const int fps : {24, 30, 60, 120, 240})
+                rate->addItem(QString("Up to %1 fps").arg(fps), fps);
+            rate->setCurrentIndex(qMax(0, rate->findData(current)));
+            return rate;
+        };
+        auto* rate = addRates(previewSettings.maxFps, false);
+        auto* stillRate = addRates(pausedFps, true);
+        form->addRow("Playback quality", quality);
+        form->addRow("Playback frame rate", rate);
+        form->addRow("Paused quality", still);
+        form->addRow("Paused frame rate", stillRate);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
             return;
-        const PreviewSettings next{quality->currentData().toInt(), rate->currentData().toInt()};
-        if (next == previewSettings)
-            return;
-        previewSettings = next;
-        if (persistent) {
-            QSettings settings;
-            settings.setValue("preview/longEdge", next.longEdge);
-            settings.setValue("preview/maxFps", next.maxFps);
-        }
-        if (!sourceMode) {
-            stopPlayback();
-            requestPreview(false);
-        }
+        previewSettings = {quality->currentData().toInt(), rate->currentData().toInt()};
+        pausedQuality = still->currentData().toInt();
+        pausedFps = stillRate->currentData().toInt();
+        refreshPreviewQualityControls();
+        savePreviewSettings();
     }
 
     void editStudioFx()
@@ -3495,7 +3556,10 @@ private:
     int directorAnalyzedTrack = -1;
     ClipMusic directorAnalyzedMusic;
     CopilotContext copilotContext;
-    PreviewSettings previewSettings;
+    PreviewSettings previewSettings{-1, 30};
+    int pausedQuality = -3;
+    int pausedFps = -1;
+    QComboBox* playbackQuality = nullptr;
     PreviewSettings effectivePreviewSettings;
     QByteArray defaultWorkspaceState;
     QSize defaultWorkspaceSize;

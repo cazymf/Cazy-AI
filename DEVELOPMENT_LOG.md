@@ -361,3 +361,8 @@ The master creative-engine program is active on `development`. v0.3.1 remains th
 - Repeated the real-media tests for the 60 fps motion-enabled ramp, the bass-hit analysis and edit, and 22 word-synced lyric titles with typography. The packaged Quality Lab matched the verified TikTok Master baseline byte for byte, and the local RealBasicVSR path completed a 1920 × 1080, 30 fps restoration.
 - The packaged Director applied, undid and redid a reference-guided Varesa keep-only edit. A fresh temporal scan reported two sampled combat events. The tested styled lyric frame measured 43.08 dB PSNR between preview and export.
 - Changed release notes, development log, roadmap and catalog statuses. See the release notes for the setup checksum, commands to try and known limits. Next, review the user's hands-on results, then continue motion performance, independently referenced visual validation and manual timed lyric import.
+
+## Preview monitor quality checkpoint
+
+- Added direct quality controls from 360p through project-native and full-quality inspection, separate paused and playback frame-rate settings, and render-speed adaptation for Auto. The shared renderer keeps project geometry and uses its existing asynchronous preparation and NVENC path. Maximum uses full-quality effect preparation without changing export settings.
+- Windows Release compiled and all six CTest checks passed. Modified the monitor controls and sequence preview. Next, exercise both quality modes and native dimensions in the app, then verify the combined usability release.

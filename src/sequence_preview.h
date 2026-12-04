@@ -11,6 +11,9 @@
 struct PreviewSettings {
     int longEdge = 854;
     int maxFps = 30;
+    bool adaptive = false;
+    bool maximum = false;
+    bool singleFrame = false;
     bool operator==(const PreviewSettings&) const = default;
 };
 
@@ -68,6 +71,7 @@ private:
         bool prefetch;
         bool cancelled = false;
         bool announced = false;
+        bool adaptive = false;
     };
 
     void drive();
@@ -95,4 +99,5 @@ private:
     QString lastDisplayedPath;
     QStringList retiredFiles;
     quint64 renderId = 0;
+    int adaptiveLongEdge = 1280;
 };

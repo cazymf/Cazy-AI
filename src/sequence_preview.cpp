@@ -79,6 +79,7 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
         discardPrefetched();
         failedPrefetchAt.reset();
         latestRevision = revision;
+        adaptiveLongEdge = 1280;
     }
     if (!cacheDirectory.isValid() || !VideoExport::isAvailable()) {
         cancel();
@@ -139,7 +140,8 @@ void SequencePreview::drive()
 
     const bool following = current && current->range.playable && current->range.revision == waiting->revision
         && current->range.end() == waiting->position;
-    const qint64 requestedLength = !waiting->play ? scrubPlaybackMs
+    const qint64 requestedLength = !waiting->play ? (waiting->previewSettings.singleFrame
+        ? qMax(1, 1000 / qMax(1, waiting->canvas.fps)) : scrubPlaybackMs)
         : following ? followUpLength() : firstPlaybackMs;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
                       waiting->play, waiting->revision};
@@ -152,7 +154,9 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     settings.width = request.canvas.width;
     settings.height = request.canvas.height;
     const auto longEdge = qMax(settings.width, settings.height);
-    const auto limit = request.previewSettings.longEdge;
+    const auto configured = request.previewSettings.longEdge;
+    const auto limit = request.previewSettings.adaptive && request.play
+        ? (configured > 0 ? qMin(configured, adaptiveLongEdge) : adaptiveLongEdge) : configured;
     if (limit > 0 && limit < longEdge) {
         const auto halfScale = limit / (2.0 * longEdge);
         settings.width = 2 * qRound(settings.width * halfScale);
@@ -166,8 +170,8 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     settings.trackAudioEffects = request.trackAudioEffects;
     settings.studioFx = request.studioFx;
     settings.studioMotion = request.studioMotion;
-    settings.preview = true;
-    settings.quality = 25;
+    settings.preview = !request.previewSettings.maximum;
+    settings.quality = request.previewSettings.maximum ? 16 : 25;
     settings.rangeStartMs = range.start;
     settings.rangeDurationMs = range.duration;
     settings.masterVolume = request.volume;
@@ -175,7 +179,7 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     const auto clips = request.clips;
     const auto destination = cacheDirectory.filePath(QString("preview-%1.mp4").arg(++renderId));
 
-    job = Job{range, {}, prefetch, false, !prefetch};
+    job = Job{range, {}, prefetch, false, !prefetch, request.play && request.previewSettings.adaptive};
     job->elapsed.start();
     if (!prefetch)
         emit rendering();
@@ -198,6 +202,12 @@ void SequencePreview::renderFinished(bool success, const QString& result)
         && playback->revision == completed.range.revision && current->range.end() == completed.range.start;
     if (success && (foreground || upcoming)) {
         Cache cache{result, completed.range, completed.elapsed.elapsed()};
+        if (completed.adaptive && cache.range.duration >= 1000) {
+            if (cache.renderMs > cache.range.duration * .78)
+                adaptiveLongEdge = adaptiveLongEdge > 1280 ? 1280 : adaptiveLongEdge > 854 ? 854 : 640;
+            else if (cache.renderMs < cache.range.duration * .35)
+                adaptiveLongEdge = adaptiveLongEdge < 854 ? 854 : adaptiveLongEdge < 1280 ? 1280 : 1920;
+        }
         if (foreground) {
             present(std::move(cache));
         } else {
