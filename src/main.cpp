@@ -19,6 +19,7 @@
 #include "model_inventory.h"
 #include "preview_monitor.h"
 #include "quality_lab.h"
+#include "render_complete_dialog.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
 #include "studio_import.h"
@@ -2315,13 +2316,17 @@ private:
             panels->addAction(panel->toggleViewAction());
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
-        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab…", this, [this] {
+        const auto originalQualityLab = [this] {
+            if (!timelineMasterPath.isEmpty()) {
+                statusBar()->showMessage("Finish the timeline master render first.", 5000);
+                return;
+            }
             if (!qualityLab) {
                 qualityLab = new QualityLab(this);
                 qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
             }
             qualityLab->show();
-            if (hasSelection()) {
+            if (!qualityLab->busy() && hasSelection()) {
                 const auto& clip = project.clips.at(selected);
                 if (clip.track >= 0 && !clip.path.isEmpty() && !isStillImage(clip.path))
                     qualityLab->loadSource(resolveCazyAsset(clip.path, cazyStorageConfig()),
@@ -2329,7 +2334,17 @@ private:
             }
             qualityLab->raise();
             qualityLab->activateWindow();
+        };
+        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab — edited timeline…", this, [this, originalQualityLab] {
+            if (qualityLab && qualityLab->busy()) {
+                qualityLab->show();
+                qualityLab->raise();
+                return;
+            }
+            if (project.clips.isEmpty()) originalQualityLab();
+            else exportTimeline(true, true);
         }), {"Ctrl+L"});
+        workspaces->addAction("Quality Lab — original footage (ignores timeline speed/effects)…", this, originalQualityLab);
         registerShortcut("workspace.director", workspaces->addAction("AI Director", this, &Studio::planCreativeEdits), {"Ctrl+B"});
         workspaces->addAction("Render full timeline into Quality Lab…", this, [this] { exportTimeline(true); });
         auto* studioTools = workspaces->addMenu("Original Studio tools");
@@ -3690,6 +3705,7 @@ private:
             if (!timelineMasterPath.isEmpty()) {
                 const auto master = std::exchange(timelineMasterPath, QString{});
                 const auto destination = std::exchange(timelineNeuralDestination, QString{});
+                if (timelineQualityMode && qualityLab) qualityLab->setEnabled(true);
                 if (!success) {
                     QFile::remove(master);
                     statusBar()->showMessage(detail, 8000);
@@ -3715,7 +3731,7 @@ private:
                     QFile::remove(master);
                     statusBar()->showMessage(ok ? "Neural timeline export saved to " + message : message, 10000);
                     updateControls();
-                    if (ok) QMessageBox::information(this, "Neural timeline export complete", message);
+                    if (ok) showRenderComplete(this, "Neural timeline export complete", message);
                     else QMessageBox::warning(this, "Neural timeline export failed", message);
                     lab->deleteLater();
                 });
@@ -3723,7 +3739,7 @@ private:
             }
             statusBar()->showMessage(success ? "Export saved to " + detail : detail, 8000);
             if (success)
-                QMessageBox::information(this, "Export complete", detail);
+                showRenderComplete(this, "Export complete", detail);
             else if (!detail.contains("cancel", Qt::CaseInsensitive))
                 QMessageBox::warning(this, "Export failed", detail);
         });
@@ -5853,10 +5869,13 @@ private:
 
     void exportProject() { exportTimeline(false); }
 
-    void exportTimeline(bool qualityTimeline)
+    void exportTimeline(bool qualityTimeline, bool preferSelection = false)
     {
-        if (project.clips.isEmpty() || exporter.isRunning() || neuralExportActive)
+        if (project.clips.isEmpty()) return;
+        if (exporter.isRunning() || neuralExportActive) {
+            statusBar()->showMessage("Finish or cancel the active render first.", 5000);
             return;
+        }
         if (qualityTimeline && qualityLab && qualityLab->busy()) {
             statusBar()->showMessage("Quality Lab is busy.", 5000);
             return;
@@ -5872,6 +5891,11 @@ private:
         QDialog dialog(this);
         dialog.setWindowTitle(qualityTimeline ? "Prepare timeline for Quality Lab" : "MP4 export settings");
         auto* form = new QFormLayout(&dialog);
+        if (qualityTimeline) {
+            auto* explanation = new QLabel("Render an edited timeline snapshot first, preserving speed, velocity curves, titles, transitions, audio and effects. Quality Lab will process this snapshot, not the original footage.", &dialog);
+            explanation->setWordWrap(true);
+            form->addRow(explanation);
+        }
         auto options = [&dialog, form](const QString& label, const QStringList& entries, int chosen) {
             auto* box = new QComboBox(&dialog);
             box->addItems(entries);
@@ -5935,7 +5959,13 @@ private:
         auto* sampling = options("AI sampling", {"Fast (30 FPS)", "Balanced (60 FPS)", "Every output frame"}, 2);
         pipeline->setCurrentText(project.templateRender.value("pipeline").toString("NVIDIA Fast"));
         sampling->setCurrentText(project.templateRender.value("sampling").toString("Every output frame"));
-        if (qualityTimeline) { pipeline->setCurrentIndex(0); pipeline->setEnabled(false); }
+        if (qualityTimeline) {
+            pipeline->setCurrentIndex(0);
+            pipeline->setEnabled(false);
+            quality->setCurrentIndex(0);
+            quality->setEnabled(false);
+            recipeHint->setText("High-quality timeline master for further processing; final encoding is chosen in Quality Lab.");
+        }
         const auto toggleSampling = [=] { sampling->setEnabled(pipeline->currentIndex() >= 2); };
         connect(pipeline, &QComboBox::currentIndexChanged, &dialog, [=](int) { toggleSampling(); });
         toggleSampling();
@@ -5960,8 +5990,11 @@ private:
             selectionStart = qMin(selectionStart, clip.timelineStartMs);
             selectionEnd = qMax(selectionEnd, clip.timelineEndMs());
         }
-        if (selectionEnd > selectionStart)
+        if (selectionEnd > selectionStart) {
             region->addItem("Selected clip time range - " + timeText(selectionStart) + " to " + timeText(selectionEnd), "selection");
+            if (qualityTimeline && preferSelection) region->setCurrentIndex(region->findData("selection"));
+        }
+        if (qualityTimeline && !preferSelection) region->setCurrentIndex(0);
         auto* estimate = new QLabel(&dialog);
         estimate->setWordWrap(true);
         form->addRow(estimate);
@@ -6098,6 +6131,9 @@ private:
             settings.studioEncodeProfile = "High";
             settings.quality = 12;
             path = timelineMasterPath;
+            // Prevent another Quality Lab job from replacing the snapshot while
+            // the editor is rendering it. Re-enable in the completion handler.
+            if (qualityTimeline && qualityLab) qualityLab->setEnabled(false);
         }
         stopPlayback();
         exportElapsed.restart();

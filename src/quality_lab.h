@@ -31,6 +31,7 @@ public:
         bool restore = false);
 
 private:
+    void loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited);
     void chooseSource();
     void chooseDestination(bool sample);
     void start(const QString& mode, const QString& destination = {}, bool sample = false, bool usePreset = false);
@@ -51,6 +52,7 @@ private:
     QString source;
     QString lastOutput;
     bool hasRecipe = false;
+    bool timelineInput = false;
     bool persist = true;
     std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;

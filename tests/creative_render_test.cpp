@@ -787,6 +787,30 @@ int main(int argc, char** argv)
     if (!unchanged || !render(migrated.clips, path("studio-import.mp4"), migratedSettings))
         return 50;
 
+    // Regression: a selected slow-motion timeline master must represent
+    // timeline duration, not the original source trim's duration.
+    EditClip slowMaster;
+    slowMaster.path = path("source.mp4");
+    slowMaster.startMs = 100;
+    slowMaster.endMs = 500;
+    slowMaster.speed = .25;
+    slowMaster.timelineStartMs = 500;
+    ExportSettings masterSettings{320, 180, 30, 12, false};
+    masterSettings.rangeStartMs = slowMaster.timelineStartMs;
+    masterSettings.rangeDurationMs = slowMaster.durationMs();
+    const auto masterVideo = path("slow-timeline-master.mp4");
+    if (!render({slowMaster}, masterVideo, masterSettings)) return 105;
+    QProcess masterProbe;
+    masterProbe.start(VideoExport::ffprobeExecutable(), {"-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", masterVideo});
+    if (!masterProbe.waitForFinished(15000) || masterProbe.exitCode() != 0) return 106;
+    bool durationOk = false;
+    const double masterDuration = masterProbe.readAllStandardOutput().trimmed().toDouble(&durationOk);
+    if (!durationOk || qAbs(masterDuration - 1.6) > .12) {
+        std::fprintf(stderr, "Slow-motion master duration mismatch: %.3f seconds\n", masterDuration);
+        return 107;
+    }
+
     const auto highTone = path("track-effect-tone.wav");
     if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi",
         "-i", "sine=frequency=6500:sample_rate=48000:duration=1", "-c:a", "pcm_s16le", highTone}) != 0)

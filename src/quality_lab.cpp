@@ -1,4 +1,5 @@
 #include "quality_lab.h"
+#include "render_complete_dialog.h"
 #include "storage_paths.h"
 #include "video_export.h"
 
@@ -331,6 +332,9 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             forcedRecipe = {};
             const bool ok = ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit && timelineSucceeded;
             done(ok, ok ? timelineResult : status->text());
+        } else if (persist && currentMode == "render" && ramFailure.isEmpty()
+                   && !renderFailed && code == 0 && exit == QProcess::NormalExit && timelineSucceeded) {
+            showRenderComplete(this, "Quality Lab render complete", timelineResult);
         }
     });
     connect(savePreset, &QPushButton::clicked, this, [this] {
@@ -432,7 +436,7 @@ QualityLab::~QualityLab()
 void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
 {
     editorEffects = std::move(provider);
-    useEditorEffects->setVisible(bool(editorEffects));
+    useEditorEffects->setVisible(bool(editorEffects) && !timelineInput);
 }
 
 bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)
@@ -522,9 +526,20 @@ void QualityLab::chooseSource()
 
 void QualityLab::loadSource(const QString& path, double startSeconds, double durationSeconds)
 {
+    loadInput(path, startSeconds, durationSeconds, false);
+}
+
+void QualityLab::loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited)
+{
     if (isBusy() || path.isEmpty())
         return;
+    timelineInput = edited;
+    useEditorEffects->setChecked(false);
+    useEditorEffects->setVisible(bool(editorEffects) && !timelineInput);
     source = path;
+    media->setText((timelineInput ? QString("EDITED TIMELINE SNAPSHOT — speed and effects included · ")
+                                 : QString("ORIGINAL FOOTAGE — timeline speed and clip edits not included · "))
+                   + QFileInfo(path).fileName());
     timelineStart = startSeconds;
     timelineDuration = durationSeconds;
     useTimelineTrim->setVisible(durationSeconds > 0);
@@ -535,8 +550,7 @@ void QualityLab::loadSource(const QString& path, double startSeconds, double dur
 
 void QualityLab::loadTimelineMaster(const QString& path)
 {
-    useEditorEffects->setChecked(false);
-    loadSource(path);
+    loadInput(path, 0, 0, true);
 }
 
 void QualityLab::renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
@@ -544,8 +558,10 @@ void QualityLab::renderTimelineMaster(const QString& path, const QString& destin
 {
     if (isBusy()) { completion(false, "Quality Lab is busy."); return; }
     persist = false;
+    timelineInput = true;
     source = path;
     useEditorEffects->setChecked(false);
+    useEditorEffects->hide();
     forcedRecipe = recipe;
     setSettings(recipe);
     hasRecipe = true;
@@ -579,6 +595,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     ramFailure.clear();
     renderFailed = false;
+    timelineSucceeded = false;
+    timelineResult.clear();
     lastPercent = -1;
     remainingEstimate.clear();
     currentMode = mode;
@@ -635,7 +653,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         scratchPath = customScratch->path();
     }
     const auto compatibilityTool = legacyFFmpeg();
-    const auto effects = editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
+    const auto effects = !timelineInput && editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
     const QJsonObject request{{"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
         {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
@@ -687,8 +705,11 @@ void QualityLab::handleResult(const QJsonObject& response)
         recipe.remove("duration");
         setSettings(recipe);
         hasRecipe = true;
-        media->setText(QFileInfo(source).fileName() + " · " + response.value("info").toString());
-        status->setText("Source analyzed.");
+        media->setText((timelineInput ? QString("EDITED TIMELINE SNAPSHOT — speed and effects included · ")
+                                     : QString("ORIGINAL FOOTAGE — timeline speed and clip edits not included · "))
+                       + QFileInfo(source).fileName() + " · " + response.value("info").toString());
+        status->setText(timelineInput ? "Timeline snapshot ready. Reopen edited timeline Quality Lab after changing edits."
+                                      : "Original source analyzed.");
     } else if (event == "progress") {
         if (!cancel->isEnabled())
             return;
