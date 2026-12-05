@@ -101,3 +101,7 @@ Quality Lab is the primary export interface with a dedicated top-level menu. Tim
 ## v0.4.5 audio continuity and AI dependencies
 
 Normalize two-channel audio before timeline mixing to tolerate mid-stream AAC speaker-label changes without resetting audio/video clocks. Share safe index-based stereo decoding with waveform, beat and lyric analysis. Verify channel separation, source offsets, tempo and duration before release. Local vision and instruction models are now downloaded; full reference-style planning and automatic visual correction remain a separate milestone.
+
+## Reference-guided lyric workflow
+
+The scoped Director workflow analyzes a single attached local video for typography, transcribes selected timeline audio locally and proposes editable word titles. Style matching is an estimate from sampled frames, reviewed before Apply. Exact reference reconstruction, continuous tracking, automatic text correction/forced alignment and inferred per-character animation remain separate work. Preserve the existing timeline and apply new lyrics through one undo step. Verify real-media behavior and Windows release checks before promotion.

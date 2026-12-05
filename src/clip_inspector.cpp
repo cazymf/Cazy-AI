@@ -233,7 +233,7 @@ void ClipInspector::buildVisualTab()
 {
     auto* layout = scrollTab(tabs, tr("Visual"));
     auto* composite = section(layout, tr("Compositing"));
-    blend = choices({tr("Normal"), tr("Multiply"), tr("Screen"), tr("Add")});
+    blend = choices({tr("Normal"), tr("Multiply"), tr("Screen"), tr("Add"), tr("Difference")});
     mask = choices({tr("None"), tr("Rectangle"), tr("Ellipse")});
     fadeIn = timeField();
     fadeOut = timeField();

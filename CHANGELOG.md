@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.6 - Reference-guided lyrics
+
+- Attach one example video and ask Director to add lyrics like the reference. The local vision model estimates font category, capitalization, size, placement and Normal/Difference blending from decoded frames and enlarged lettering details.
+- Transcribe the selected timeline audio with local Demucs/Whisper, then review and apply editable word titles in one undo step. Preserve existing cuts, speed changes, audio and effects.
+- Added Difference blending to the shared preview/export path and clip inspector. Sparse reference frames guide appearance; exact motion reconstruction and perfect transcription are not claimed.
+- Reuses installed local models. No model weights or additional AI runtime are bundled.
+
 ## v0.4.5 — Continuous stereo decoding
 
 - Fix exports failing when AAC speaker labels change mid-stream despite retaining two audio channels.

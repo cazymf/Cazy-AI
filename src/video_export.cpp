@@ -388,6 +388,7 @@ QString blendName(BlendMode mode)
     case BlendMode::Multiply: return QStringLiteral("multiply");
     case BlendMode::Screen: return QStringLiteral("screen");
     case BlendMode::Add: return QStringLiteral("addition");
+    case BlendMode::Difference: return QStringLiteral("difference");
     default: return QStringLiteral("normal");
     }
 }

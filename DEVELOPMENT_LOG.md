@@ -1,6 +1,10 @@
 # Development log
 
-Updated December 4, 2026.
+Updated December 5, 2026.
+
+## Latest checkpoint - v0.4.6
+
+Reference-guided lyrics are implemented and locally verified. The native workflow analyzed the supplied example, isolated/transcribed the selected song into 29 editable titles, preserved every original clip, passed one-step undo/redo and project reopen, and exported a sample with the new typography. The installed editor lists both newly prepared models. Next require passing Windows build, deterministic renderer/editor tests and installer checks before stable merge and publication. Historical checkpoints follow; see the v0.4.6 section at the end for scope and limitations.
 
 ## v0.3.6 release checkpoint
 
@@ -531,3 +535,18 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Added a synthetic two-channel FC+LFE fixture with distinct 440/880 Hz signals; the render regression verifies left/right separation and duration. Local test passed. The user project failed before this change and exported at 19.633333 s with equally long stereo audio afterward (diagnostic export preserved clip timing, with vector motion disabled for the audio check).
 - Downloaded Qwen3-VL 8B Instruct and Qwen3 14B into the existing primary Ollama model store through the native model manager. Both generated local test responses. Existing Whisper large-v3-turbo Q5 and Demucs weights/runtimes were found and reused. Reference-style planning integration remains unfinished; do not claim a downloaded model automatically reproduces a video edit.
 - No weights, private media, transcripts or local test paths are included in Git. Next: complete speech runtime checks, pass Windows build/installer/render CI, and publish v0.4.5 before collecting further editor feedback.
+
+- Completed: Qwen3-VL 8B Instruct and Qwen3 14B generated local responses; every expected manifest blob is present with matching size. The vision model accepted the reference contact sheet, although its font/case classification was imperfect; reference-style automation needs cropped-frame analysis and result verification.
+- Whisper produced 29 timed entries from the sample. Demucs reported CUDA availability and completed a two-second CPU separation into vocal/instrumental stems. Existing resources were reused without new duplicate speech-model downloads.
+- Local full creative render suite passed after waveform/music/lyrics decode changes. Windows PR workflow 47542640315 and stable workflow 47543414167 passed. Published immutable v0.4.5 with installer and SHA-256; latest-release API verified the stable tag and both assets.
+- The editor UI model-dropdown inspection could not be completed because native app access approval timed out. Disk models and native Ollama inference were verified. No pending work remains for the scoped audio hotfix/download task; next implement and test reference-style planning separately, and inspect the editor model selector when access is available.
+
+## v0.4.6 - Reference-guided editable lyrics
+
+- Added a dedicated local video-reference path for natural requests such as "Add lyrics like this reference; keep my cuts and effects." Explicit attachments take precedence over older conversation references. Ambiguous/missing references and unreadable text produce an actionable error.
+- Samples six decoded frames and enlarged lettering details. Runs the existing compatible local Qwen vision model over loopback with a bounded JSON schema; validates and aggregates observed font category, casing, placement, size and blend. Sparse stills establish appearance only; hard word changes are used rather than claiming unobserved motion. Model confidence and the estimated style are shown before Apply.
+- Chains reference analysis into existing local Demucs/Whisper transcription. Reference footage supplies typography, while the selected timeline audio supplies words and speed-aware timestamps. Adds editable titles as one atomic, undoable proposal; existing cuts, retiming, audio and effects are preserved. Cancellation and project-change checks cover both phases.
+- Extended the existing alpha-preserving FFmpeg blend path with Difference. Preview, export, project persistence and the clip inspector use the same appended enum value; previous blend values remain compatible.
+- Local MSVC Release build and full creative-render suite passed. Synthetic regression passed unchanged cuts/retiming, strict style validation and rollback, project round-trip, preview/export parity, 951 inverted text pixels and 55,105 untouched background pixels. Startup, Copilot and timeline gesture checks passed. Per-frame analysis recognized uppercase serif lettering and Difference blending in the supplied reference. The real-project workflow completed local vocal separation/transcription into 29 timed titles, unchanged original clips, undo/redo, saved-project reopen and sample export. This verifies workflow mechanics, not exact typography or every recognized word/timestamp.
+- Removed added text labels from analysis images after they confused per-frame font classification. Aggregate independent observations instead of trusting a multi-image summary. Small lettering and font/size estimates remain imperfect, so show the estimated style and retain editable titles. Confirmed Qwen3 14B and Qwen3-VL 8B Instruct in the installed Director model selector; Automatic selection is preserved.
+- Modified native Director, reference analyzer, lyric action registry, blend validation/inspector/exporter, build/test sources and catalogs. No new runtime, weights, private media, transcripts or local paths are shipped. Next: finish the real-project workflow, pass Windows CI and installer checks, then publish v0.4.6.

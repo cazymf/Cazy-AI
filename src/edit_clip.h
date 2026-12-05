@@ -6,7 +6,7 @@
 #include <QtGlobal>
 
 enum class ClipLook { Normal, Monochrome, Warm };
-enum class BlendMode { Normal, Multiply, Screen, Add };
+enum class BlendMode { Normal, Multiply, Screen, Add, Difference };
 enum class MaskShape { None, Rectangle, Ellipse };
 enum class ClipEffect { None, Vignette, Sharpen, EdgeGlow };
 

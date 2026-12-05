@@ -10,6 +10,7 @@
 #include "studio_import.h"
 #include "studio_fx.h"
 #include "studio_template.h"
+#include "reference_style.h"
 #include <QFile>
 #include <QDataStream>
 #include <QSettings>
@@ -99,6 +100,85 @@ bool verifyStereoNormalization(const QString& directory)
     };
     return level(0, 440) > level(0, 880) * 8
         && level(1, 880) > level(1, 440) * 8;
+}
+
+QImage frame(const QString& path, const QString& png, const QString& position);
+double error(const QImage& a, const QImage& b);
+
+bool verifyReferenceLyrics(const QString& directory)
+{
+    if (!requestsReferenceLyrics("Put synced lyrics on my song like this example video")
+        || !requestsReferenceLyrics("Add lyrics like this reference; keep my cuts and effects")
+        || requestsReferenceLyrics("Explain what lyrics mean")
+        || requestsReferenceLyrics("Make my cuts match the attached video")) return false;
+    QJsonObject style{{"font", "Times New Roman"}, {"uppercase", true}, {"blend", "difference"}, {"animation", "none"},
+        {"layouts", QJsonArray{QJsonObject{{"x", 0}, {"y", 0}, {"size", 240}},
+            QJsonObject{{"x", .08}, {"y", -.05}, {"size", 140}}}}};
+    QString message;
+    if (!validateLyricReferenceStyle(style, message)) return false;
+    auto invalid = style;
+    invalid.insert("uppercase", "yes");
+    if (validateLyricReferenceStyle(invalid, message)) return false;
+    invalid = style;
+    invalid.insert("layouts", QJsonArray{QJsonObject{{"x", 2}, {"y", 0}, {"size", 80}}});
+    if (validateLyricReferenceStyle(invalid, message)) return false;
+
+    const auto imagePath = QDir(directory).filePath("reference-background.png");
+    QImage background(320, 180, QImage::Format_RGB32);
+    background.fill(QColor(40, 100, 180));
+    if (!background.save(imagePath)) return false;
+    EditClip first;
+    first.path = imagePath;
+    first.endMs = first.sourceDurationMs = 500;
+    first.speed = .5;
+    first.volume = 0;
+    EditClip second = first;
+    second.timelineStartMs = 1000;
+    second.speed = 1;
+    second.endMs = second.sourceDurationMs = 1000;
+    EditProject before;
+    before.media = {imagePath};
+    before.clips = {first, second};
+    const auto words = QJsonArray{QJsonObject{{"text", "Sample"}, {"startMs", 100}, {"endMs", 450}},
+        QJsonObject{{"text", "test"}, {"startMs", 500}, {"endMs", 900}}};
+    QJsonArray actions{QJsonObject{{"tool", "text.placeLyrics"}, {"clipIndex", 0},
+        {"parameters", QJsonObject{{"words", words}, {"referenceStyle", style}}}}};
+    auto edited = before;
+    int selection = 0;
+    if (!applyCreativeBatch(edited, selection, actions, message) || edited.clips.size() != 4
+        || edited.clips.at(0) != first || edited.clips.at(1) != second || edited.videoTracks != 2
+        || edited.clips.at(2).title != "SAMPLE" || edited.clips.at(2).blend != BlendMode::Difference
+        || !edited.clips.at(2).keyframes.isEmpty() || edited.clips.at(3).titleSize != 140
+        || qAbs(edited.clips.at(3).transform.x - .08) > .0001) return false;
+    const auto saved = QDir(directory).filePath("reference-lyrics.cazyai");
+    EditProject reopened;
+    if (!edited.save(saved, message) || !EditProject::load(saved, reopened, message) || reopened != edited) return false;
+    auto failed = before;
+    auto badAction = actions.first().toObject();
+    auto parameters = badAction.value("parameters").toObject();
+    parameters.insert("referenceStyle", invalid);
+    badAction.insert("parameters", parameters);
+    if (applyCreativeBatch(failed, selection, {badAction}, message) || failed != before) return false;
+
+    const auto fullPath = QDir(directory).filePath("reference-export.mp4");
+    const auto rangePath = QDir(directory).filePath("reference-preview.mp4");
+    const ExportSettings full{320, 180, 30, 18, false};
+    auto range = full;
+    range.rangeStartMs = 200;
+    range.rangeDurationMs = 200;
+    if (!render(edited.clips, fullPath, full) || !render(edited.clips, rangePath, range)) return false;
+    const auto original = frame(fullPath, QDir(directory).filePath("reference-export.png"), "0.200");
+    const auto preview = frame(rangePath, QDir(directory).filePath("reference-preview.png"), "0");
+    if (original.isNull() || preview.isNull() || error(original, preview) > 6) return false;
+    int inverted = 0, unchanged = 0;
+    for (int y = 0; y < original.height(); ++y) for (int x = 0; x < original.width(); ++x) {
+        const auto pixel = original.pixelColor(x, y);
+        if (qAbs(pixel.red() - 215) < 22 && qAbs(pixel.green() - 155) < 22 && qAbs(pixel.blue() - 75) < 22) ++inverted;
+        if (qAbs(pixel.red() - 40) < 15 && qAbs(pixel.green() - 100) < 15 && qAbs(pixel.blue() - 180) < 15) ++unchanged;
+    }
+    std::printf("Reference lyrics: unchanged cuts/retiming, editable style persistence, %d inverted text pixels, %d unchanged background pixels\n",
+        inverted, unchanged);
+    return inverted > 250 && unchanged > 40000;
 }
 
 QImage frame(const QString& path, const QString& png, const QString& position = "0")
@@ -389,6 +469,23 @@ int main(int argc, char** argv)
     const auto path = [&](const QString& name) { return output.filePath(name); };
     if (!output.isValid())
         return 1;
+    if (app.arguments().value(1) == "--reference-style-check") {
+        QPromise<ReferenceStyleResult> job;
+        job.start();
+        const auto result = analyzeLyricReference(app.arguments().value(2), {}, 0, job);
+        job.finish();
+        const QJsonObject report{{"style", result.style}, {"model", result.model}, {"frames", result.frames},
+            {"confidence", result.confidence}, {"evidence", result.evidence}, {"error", result.error},
+            {"observations", result.observations}};
+        QFile file(app.arguments().value(3));
+        if (!file.open(QIODevice::WriteOnly)) return 109;
+        file.write(QJsonDocument(report).toJson());
+        std::printf("Reference: %s, %.0f%% confidence, %s\n", qPrintable(result.model), result.confidence * 100,
+            qPrintable(result.error.isEmpty() ? describeLyricReferenceStyle(result.style) : result.error));
+        return result.error.isEmpty() ? 0 : 109;
+    }
+    if (app.arguments().value(1) == "--reference-lyrics-regression")
+        return verifyReferenceLyrics(output.path()) ? 0 : 110;
     if (app.arguments().value(1) == "--audio-layout-check")
         return verifyStereoNormalization(output.path()) ? 0 : 108;
     const auto musicMode = app.arguments().indexOf("--music-release");

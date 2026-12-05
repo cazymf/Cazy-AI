@@ -2,6 +2,7 @@
 #include "edit_commands.h"
 #include "gl_transition_renderer.h"
 #include "lyrics_analysis.h"
+#include "reference_style.h"
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QMap>
@@ -320,11 +321,23 @@ bool placeLyrics(EditProject& project, int& selection, int target, const QJsonOb
     const auto source = project.clips.at(target);
     const auto words = settings.value("words").toArray();
     const auto animate = settings.value("animated");
+    const auto reference = settings.value("referenceStyle");
+    auto remaining = settings;
+    remaining.remove("words");
+    remaining.remove("animated");
+    remaining.remove("referenceStyle");
     if (source.isTitle() || words.isEmpty() || words.size() > maxLyricWords
-        || (!animate.isUndefined() && !animate.isBool()) || settings.size() != (animate.isUndefined() ? 1 : 2)) {
+        || !settings.value("words").isArray() || !remaining.isEmpty()
+        || (!animate.isUndefined() && !animate.isBool())) {
         error = "Provide timed words for a source-backed clip and optionally choose per-word animation.";
         return false;
     }
+    if (!reference.isUndefined() && (!reference.isObject() || !validateLyricReferenceStyle(reference.toObject(), error))) {
+        if (error.isEmpty()) error = "Provide a valid reference lyric style object.";
+        return false;
+    }
+    const auto style = reference.toObject();
+    const auto layouts = style.value("layouts").toArray();
     QList<EditClip> titles;
     auto previous = source.timelineStartMs;
     for (const auto& entry : words) {
@@ -343,10 +356,22 @@ bool placeLyrics(EditProject& project, int& selection, int target, const QJsonOb
         title.timelineStartMs = start;
         title.endMs = end - start;
         title.transform.y = .27;
-        if (animate.toBool(true)) {
+        const auto animation = style.isEmpty() ? (animate.toBool(true) ? QString("pop") : QString("none"))
+                                               : style.value("animation").toString();
+        if (!style.isEmpty()) {
+            const auto layout = layouts.at(titles.size() % layouts.size()).toObject();
+            title.title = style.value("uppercase").toBool() ? text.toUpper() : text;
+            title.titleStyle.family = style.value("font").toString();
+            title.titleSize = layout.value("size").toInt();
+            title.transform.x = layout.value("x").toDouble();
+            title.transform.y = layout.value("y").toDouble();
+            title.blend = style.value("blend") == "difference" ? BlendMode::Difference : BlendMode::Normal;
+        }
+        if (animation != "none") {
             auto opening = title.transform;
-            opening.scale = .88;
-            opening.opacity = .55;
+            opening.opacity = animation == "pop" ? .55 : 0;
+            if (animation == "pop") opening.scale = .88;
+            if (animation == "rise") opening.y += .05;
             title.keyframes = {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
         }
         titles.append(std::move(title));
@@ -728,7 +753,8 @@ QJsonObject creativeManifest()
         {"description", "Create editable lyric title clips on the top video track from ordered word timestamps already obtained through transcription or a timed reference."},
         {"category", "Text"}, {"parameters", QJsonArray{
             QJsonObject{{"name", "words"}, {"type", "array"}, {"required", true}},
-            QJsonObject{{"name", "animated"}, {"type", "boolean"}, {"default", true}}}},
+            QJsonObject{{"name", "animated"}, {"type", "boolean"}, {"default", true}},
+            QJsonObject{{"name", "referenceStyle"}, {"type", "object"}}}},
         {"undo", true}, {"keyframes", false}});
     tools.append(QJsonObject{{"id", "text.style"}, {"category", "Text"},
         {"description", "Style editable titles with an installed font, #RRGGBB colors, gradient, glow, outline, character reveal and a transition. Animation choices: none, fade, pop, rise. wholeTrack applies to every title on the selected track."},
@@ -794,6 +820,8 @@ QJsonObject creativeActionSchema()
                     definition.insert("minItems", 1);
                     definition.insert("maxItems", maxLyricWords);
                 }
+                if (id == "text.placeLyrics" && name == "referenceStyle")
+                    definition = lyricReferenceStyleSchema();
                 if (id == "text.style" && name == "animation")
                     definition.insert("enum", QJsonArray{"none", "fade", "pop", "rise"});
                 if (id == "text.style" && (name == "color" || name.endsWith("Color") || name == "gradientEnd"))
