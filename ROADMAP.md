@@ -97,3 +97,7 @@ Direct playback for supported multitrack edits and selected-clip time-range expo
 ## v0.4.4 timeline selection and export workflow
 
 Quality Lab is the primary export interface with a dedicated top-level menu. Timeline time-range handles and upper-band movement connect one visible range to playback, looping, Shift+B and Quality Lab export. Verify mouse interaction and export routing in Windows CI before release. Continue gathering manual editing feedback after this scoped release.
+
+## v0.4.5 audio continuity and AI dependencies
+
+Normalize two-channel audio before timeline mixing to tolerate mid-stream AAC speaker-label changes without resetting audio/video clocks. Share safe index-based stereo decoding with waveform, beat and lyric analysis. Verify channel separation, source offsets, tempo and duration before release. Local vision and instruction models are now downloaded; full reference-style planning and automatic visual correction remain a separate milestone.

@@ -1,4 +1,5 @@
 #include "lyrics_analysis.h"
+#include "audio_decode.h"
 #include "storage_paths.h"
 #include "video_export.h"
 
@@ -98,8 +99,10 @@ LyricsAnalysisResult analyzeLyrics(const EditClip& clip, qint64 sourceIn, qint64
     const auto ffmpeg = VideoExport::ffmpegExecutable();
     const auto duration = sourceOut - sourceIn;
     job.setProgressRange(0, 4);
-    auto error = runStage(ffmpeg, {"-nostdin", "-v", "error", "-ss", seconds(sourceIn), "-protocol_whitelist", "file",
-        "-i", resolveCazyAsset(clip.path, config), "-t", seconds(duration), "-map", "0:a:0", "-vn", "-ac", isolateVocals ? "2" : "1",
+    auto error = runStage(ffmpeg, QStringList{"-nostdin", "-v", "error", "-ss", seconds(sourceIn), "-protocol_whitelist", "file",
+        "-i", resolveCazyAsset(clip.path, config), "-t", seconds(duration), "-map", "0:a:0", "-vn"}
+            + stereoDecodeArguments(resolveCazyAsset(clip.path, config))
+            + QStringList{"-ac", isolateVocals ? "2" : "1",
         "-ar", isolateVocals ? "44100" : "16000", "-c:a", "pcm_s16le", isolateVocals ? "mix.wav" : "speech.wav"},
         scratch.path(), 90'000, job);
     if (!error.isEmpty())

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.5 — Continuous stereo decoding
+
+- Fix exports failing when AAC speaker labels change mid-stream despite retaining two audio channels.
+- Prepare bounded, continuous stereo audio before mixing, preserving channel order, retiming and output duration.
+- Apply index-based stereo decoding to waveform, beat and lyric analysis. Mono and multichannel downmix behavior is unchanged.
+
+
 ## v0.4.4 — Timeline range handles and Quality Lab export
 
 - Double-click a clip, then drag the highlighted ruler range handles across other cuts. Drag its upper band to move the whole range.

@@ -520,3 +520,14 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Promoted Quality Lab to its own top-level menu. File Export / Render, the main export button, Ctrl+E and Ctrl+L open the same complete editor-bound Quality Lab with all existing presets and processing settings.
 - Added the timeline-range-and-export CTest mouse regression: double-click, right extension across a second cut, left adjustment, whole-range move, ruler range creation and handle crossing. Verifies unchanged media, preview/export range agreement and shared Quality Lab entry points.
 - Windows compilation and targeted local checks are in progress; require passing Windows CI and installer/render checks before publishing v0.4.4. No new dependencies or media.
+
+- Completed: local MSVC Release build passed. Mouse range/export routing, startup, framing, shortcut and staged pre-render checks passed. Windows PR workflow 47536703626 and stable workflow 47537434602 passed all build, installer, editor and render checks. Published immutable v0.4.4 installer and SHA-256; latest-release API verified stable v0.4.4 with both assets. Next collect user testing feedback; no unfinished work in this scoped update.
+
+## v0.4.5 — AAC channel-label export fix and local AI preparation
+
+- Reproduced the reported SWR LFE+LFE2 failure with the supplied song and project. Stream metadata was stereo, but its final four AAC frames changed speaker labels without changing the channel count.
+- Canonicalize audible two-channel sources in a bounded float-PCM pass before the timeline mixer; preserve source offsets and reuse the canonical audio during windowed rendering and variable-speed audio preparation. A simple in-graph remap was rejected because filter reinitialization doubled audio duration.
+- Applied channel-index mapping in the simple waveform, music-analysis and lyric-transcription decode passes. Mono and multichannel paths retain normal downmix behavior.
+- Added a synthetic two-channel FC+LFE fixture with distinct 440/880 Hz signals; the render regression verifies left/right separation and duration. Local test passed. The user project failed before this change and exported at 19.633333 s with equally long stereo audio afterward (diagnostic export preserved clip timing, with vector motion disabled for the audio check).
+- Downloaded Qwen3-VL 8B Instruct and Qwen3 14B into the existing primary Ollama model store through the native model manager. Both generated local test responses. Existing Whisper large-v3-turbo Q5 and Demucs weights/runtimes were found and reused. Reference-style planning integration remains unfinished; do not claim a downloaded model automatically reproduces a video edit.
+- No weights, private media, transcripts or local test paths are included in Git. Next: complete speech runtime checks, pass Windows build/installer/render CI, and publish v0.4.5 before collecting further editor feedback.

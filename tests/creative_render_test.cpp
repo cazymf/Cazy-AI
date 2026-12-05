@@ -11,6 +11,7 @@
 #include "studio_fx.h"
 #include "studio_template.h"
 #include <QFile>
+#include <QDataStream>
 #include <QSettings>
 #include <QDir>
 #include "video_export.h"
@@ -51,6 +52,53 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
     if (exporter.isRunning())
         loop.exec();
     return success;
+}
+
+bool verifyStereoNormalization(const QString& directory)
+{
+    const auto fixture = QDir(directory).filePath("speaker-labels.wav");
+    QFile wav(fixture);
+    if (!wav.open(QIODevice::WriteOnly)) return false;
+    QDataStream bytes(&wav);
+    bytes.setByteOrder(QDataStream::LittleEndian);
+    constexpr int frames = 48000;
+    constexpr double pi = 3.14159265358979323846;
+    wav.write("RIFF", 4); bytes << quint32(60 + frames * 4);
+    wav.write("WAVEfmt ", 8);
+    bytes << quint32(40) << quint16(0xfffe) << quint16(2) << quint32(48000)
+          << quint32(192000) << quint16(4) << quint16(16) << quint16(22) << quint16(16)
+          << quint32(0x0c); // Two physical channels, labeled FC + LFE.
+    wav.write(QByteArray::fromHex("0100000000001000800000aa00389b71"));
+    wav.write("data", 4); bytes << quint32(frames * 4);
+    for (int i = 0; i < frames; ++i)
+        bytes << qint16(10000 * std::sin(2 * pi * 440 * i / 48000.))
+              << qint16(7000 * std::sin(2 * pi * 880 * i / 48000.));
+    wav.close();
+    EditClip sound;
+    sound.path = fixture;
+    sound.track = -1;
+    sound.endMs = sound.sourceDurationMs = 1000;
+    const auto output = QDir(directory).filePath("speaker-labels.mp4");
+    if (!render({sound}, output, ExportSettings{320, 180, 30, 20, false})) return false;
+    QProcess decoder;
+    decoder.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", output,
+        "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "s16le", "pipe:1"});
+    if (!decoder.waitForFinished(15000) || decoder.exitCode() != 0) return false;
+    const auto pcm = decoder.readAllStandardOutput();
+    const auto count = pcm.size() / 4;
+    if (qAbs(count - frames) > 1024) return false;
+    const auto level = [&](int channel, double frequency) {
+        double real = 0, imaginary = 0;
+        for (int i = 1024; i < qMin<qsizetype>(count, frames - 1024); ++i) {
+            const auto sample = qFromLittleEndian<qint16>(pcm.constData() + i * 4 + channel * 2);
+            const auto phase = 2 * pi * frequency * i / 48000.;
+            real += sample * std::cos(phase);
+            imaginary += sample * std::sin(phase);
+        }
+        return std::hypot(real, imaginary);
+    };
+    return level(0, 440) > level(0, 880) * 8
+        && level(1, 880) > level(1, 440) * 8;
 }
 
 QImage frame(const QString& path, const QString& png, const QString& position = "0")
@@ -341,6 +389,8 @@ int main(int argc, char** argv)
     const auto path = [&](const QString& name) { return output.filePath(name); };
     if (!output.isValid())
         return 1;
+    if (app.arguments().value(1) == "--audio-layout-check")
+        return verifyStereoNormalization(output.path()) ? 0 : 108;
     const auto musicMode = app.arguments().indexOf("--music-release");
     if (musicMode >= 0) {
         EditClip music;
@@ -810,6 +860,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Slow-motion master duration mismatch: %.3f seconds\n", masterDuration);
         return 107;
     }
+
+    if (!verifyStereoNormalization(output.path())) return 108;
 
     const auto highTone = path("track-effect-tone.wav");
     if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi",
