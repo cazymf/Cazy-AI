@@ -438,3 +438,9 @@ Timeline tools `clip.move`, `clip.trim`, `clip.split`, `clip.remove`, and `effec
 **Effects â†’ Plan edits with local AI** connects to a running Ollama service on loopback port 11435 or 11434. It sends timeline metadata and the tool manifest, then offers the generated JSON for review and execution. The planner receives no media frames or source file paths.
 
 Beat tracking, BPM and transient detection use local librosa analysis. Source-relative beats persist with the clip and inform timeline snap points and cut commands. A synthetic 120 BPM source verified detected beats, editable cuts, project reopen and shared rendering. Automated effect synchronization and musical-drop detection remain open.
+
+## Reference-guided lyric titles - v0.4.6
+
+`text.placeLyrics` accepts an optional strictly validated `referenceStyle` with installed font, uppercase flag, Normal/Difference blend, animation choice and up to eight normalized position/size layouts. New words remain individual editable timeline titles. Natural reference-lyric requests run local frame analysis before source-audio transcription and offer one atomic proposal. Sparse frame analysis uses hard word changes; exact motion reconstruction is not claimed.
+
+Difference composition is shared by preview/export and persists as an appended blend enum. Synthetic validation covers retained edits/retiming, rollback, persistence, pixel inversion, transparent background and preview/export parity. Real Qwen reference recognition and full local speech integration require their own hardware checks. No effect engine or model runtime was added.

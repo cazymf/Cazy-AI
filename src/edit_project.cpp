@@ -363,7 +363,7 @@ bool validClip(const EditClip& c, const EditProject& project)
         || !validFade(c.fadeInMs, c.videoInFade) || !validFade(c.fadeOutMs, c.videoOutFade)
         || !validFade(c.audioFadeInMs, c.audioInFade) || !validFade(c.audioFadeOutMs, c.audioOutFade)
         || c.motionBlurFrames < 1 || c.motionBlurFrames > 8
-        || !between(int(c.look), 0, int(ClipLook::Warm)) || !between(int(c.blend), 0, int(BlendMode::Add))
+        || !between(int(c.look), 0, int(ClipLook::Warm)) || !between(int(c.blend), 0, int(BlendMode::Difference))
         || !between(int(c.effect), 0, int(ClipEffect::EdgeGlow)) || !between(int(c.mask), 0, int(MaskShape::Ellipse))
         || !between(c.maskWidth, .01, 1) || !between(c.maskHeight, .01, 1) || !between(c.maskFeather, 0, 1)
         || c.title.size() > 4096 || !hexColor.match(c.titleColor).hasMatch() || !between(c.titleSize, 8, 300))

@@ -1,5 +1,6 @@
 #include "director_chat.h"
 #include "creative_tools.h"
+#include "reference_style.h"
 #include "ollama_request.h"
 
 #include <QComboBox>
@@ -46,6 +47,8 @@ QString describeDirectorActions(const QJsonArray& actions)
             line = "Apply " + options.value("style").toString() + " transition";
         if (id == "text.placeLyrics")
             line = QString("Add %1 editable lyric titles").arg(options.value("words").toArray().size());
+        if (id == "text.placeLyrics" && options.value("referenceStyle").isObject())
+            line += " | " + describeLyricReferenceStyle(options.value("referenceStyle").toObject());
         if (id == "text.style") {
             line = options.value("wholeTrack").toBool() ? "Style titles on the selected track" : "Style the selected title";
             if (!options.value("font").toString().isEmpty())
