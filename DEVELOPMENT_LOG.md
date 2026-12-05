@@ -496,3 +496,10 @@ Verified the unified registration and launched G:/CazyAI/App/CazyAI.exe with the
 
 Ship verified Cazy AI updates through Help > Check for updates by default. After targeted verification, publish a GitHub release with the tagged version, updater-compatible Windows x64 installer filename and SHA-256 checksum. Verify that GitHub exposes the release and installer digest on the intended stable or experimental channel. Keep development checkpoints on the development branch and use the in-place update path. Use a local-only installer when explicitly requested.
 - v0.3.5 adds Delete track to the timeline header context menu. Empty tracks are removed immediately. Occupied tracks require confirmation and deletion is undoable. Verified both paths in the packaged app using a copy of a gameplay and music project. Startup, framing and keyboard checks passed.
+
+## v0.4.3 direct timeline Quality Lab
+
+- Ctrl+L opens the complete Quality Lab immediately, including presets, profiles, interpolation, temporal blur, restoration and encoding controls. Removed the original-footage workspace entry and the manual snapshot workspace action.
+- Every Quality Lab media operation prepares a fresh edited master internally at project canvas dimensions and FPS, including current selected timeline span (all content when nothing is selected), retiming, layers, project FX and audio. Final settings remain in Quality Lab. Intermediate preparation supports progress and cancellation; FX are not applied twice.
+- Source picker is hidden in the editor-bound Quality Lab. Standalone diagnostics retain source loading. Worker processing and timeline preparation share the busy guard.
+- Validation pending Windows CI build, startup and existing retiming/render regression suite. No dependencies or media added. Next verify CI before stable merge and publication.

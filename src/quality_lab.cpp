@@ -77,6 +77,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     controls = new QWidget(this);
     auto* options = new QVBoxLayout(controls);
     auto* open = new QPushButton("Choose source video…", controls);
+    open->setObjectName("qualityLabSource");
     options->addWidget(open);
     media = new QLabel("Choose a video to see its source dimensions and frame rate.", controls);
     media->setWordWrap(true);
@@ -257,7 +258,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             store.remove(QString::fromLatin1(name.toUtf8().toHex()));
     });
     connect(preset, &QComboBox::activated, this, [this] {
-        if (!source.isEmpty())
+        if (!source.isEmpty() || timelineProvider)
             start("probe", {}, false, true);
         else
             hasRecipe = false;
@@ -433,6 +434,18 @@ QualityLab::~QualityLab()
     }
 }
 
+void QualityLab::setTimelineProvider(TimelineProvider provider)
+{
+    if (isBusy()) return;
+    timelineProvider = std::move(provider);
+    timelineInput = true;
+    if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
+    useEditorEffects->hide();
+    useTimelineTrim->hide();
+    media->setText("Edited timeline · current selection, or all content when nothing is selected");
+    status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
+}
+
 void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
 {
     editorEffects = std::move(provider);
@@ -475,7 +488,7 @@ bool QualityLab::verifyRender(const QString& input, const QString& output, const
 
 bool QualityLab::isBusy() const
 {
-    return worker.state() != QProcess::NotRunning;
+    return preparingTimeline || worker.state() != QProcess::NotRunning;
 }
 
 QJsonObject QualityLab::settings() const
@@ -579,7 +592,7 @@ void QualityLab::renderTimelineMaster(const QString& path, const QString& destin
 
 void QualityLab::chooseDestination(bool sample)
 {
-    if (source.isEmpty()) {
+    if (source.isEmpty() && !timelineProvider) {
         status->setText("Choose a source video first.");
         return;
     }
@@ -593,6 +606,26 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
+    if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
+        preparingTimeline = true;
+        controls->setEnabled(false);
+        status->setText("Preparing current edited timeline, including speed, audio and effects…");
+        timelineProvider([this, mode, destination, sample, usePreset](bool ok, const QString& result) {
+            preparingTimeline = false;
+            controls->setEnabled(true);
+            if (!ok) { status->setText(result); return; }
+            if (timelineInput && !source.isEmpty()) QFile::remove(source);
+            source = result;
+            timelineInput = true;
+            useEditorEffects->setChecked(false);
+            useEditorEffects->hide();
+            media->setText("Edited timeline · current selection, or all content when nothing is selected");
+            preparedInput = true;
+            start(mode, destination, sample, usePreset);
+            preparedInput = false;
+        });
+        return;
+    }
     ramFailure.clear();
     renderFailed = false;
     timelineSucceeded = false;
@@ -708,7 +741,7 @@ void QualityLab::handleResult(const QJsonObject& response)
         media->setText((timelineInput ? QString("EDITED TIMELINE SNAPSHOT — speed and effects included · ")
                                      : QString("ORIGINAL FOOTAGE — timeline speed and clip edits not included · "))
                        + QFileInfo(source).fileName() + " · " + response.value("info").toString());
-        status->setText(timelineInput ? "Timeline snapshot ready. Reopen edited timeline Quality Lab after changing edits."
+        status->setText(timelineInput ? "Edited timeline ready. New processing jobs automatically include the latest edits."
                                       : "Original source analyzed.");
     } else if (event == "progress") {
         if (!cancel->isEnabled())
