@@ -258,7 +258,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             store.remove(QString::fromLatin1(name.toUtf8().toHex()));
     });
     connect(preset, &QComboBox::activated, this, [this] {
-        if (!source.isEmpty())
+        if (!source.isEmpty() || timelineProvider)
             start("probe", {}, false, true);
         else
             hasRecipe = false;
