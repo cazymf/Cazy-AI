@@ -442,7 +442,7 @@ void QualityLab::setTimelineProvider(TimelineProvider provider)
     if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
     useEditorEffects->hide();
     useTimelineTrim->hide();
-    media->setText("Edited timeline · current selection, or all content when nothing is selected");
+    media->setText("Edited timeline · marked time range, selected clips, or all content");
     status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
 }
 
@@ -619,7 +619,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             timelineInput = true;
             useEditorEffects->setChecked(false);
             useEditorEffects->hide();
-            media->setText("Edited timeline · current selection, or all content when nothing is selected");
+            media->setText("Edited timeline · marked time range, selected clips, or all content");
             preparedInput = true;
             start(mode, destination, sample, usePreset);
             preparedInput = false;

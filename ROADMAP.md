@@ -93,3 +93,7 @@ See VEGAS_MANUAL_PARITY.md for the current implementation status. Prioritize bou
 ## Stable v0.3.2 checkpoint
 
 Direct playback for supported multitrack edits and selected-clip time-range export are included. Remaining playback work includes sample-accurate mixing, frame-perfect timing, and fast handoffs between live and rendered ranges. Titles, velocity curves, transitions and most effects use rendered previews. See VEGAS_MANUAL_PARITY.md for the remaining manual editing work.
+
+## v0.4.4 timeline selection and export workflow
+
+Quality Lab is the primary export interface with a dedicated top-level menu. Timeline time-range handles and upper-band movement connect one visible range to playback, looping, Shift+B and Quality Lab export. Verify mouse interaction and export routing in Windows CI before release. Continue gathering manual editing feedback after this scoped release.

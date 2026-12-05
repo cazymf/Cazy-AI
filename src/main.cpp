@@ -535,51 +535,76 @@ public:
     bool verifyTimelineGestures()
     {
         EditClip clip;
-        clip.title = "Gesture fixture";
+        clip.title = "Range fixture";
         clip.timelineStartMs = 1000;
         clip.endMs = 6000;
+        auto second = clip;
+        second.title = "Second cut";
+        second.timelineStartMs = 7000;
+        second.endMs = 3000;
         EditProject fixture;
         fixture.videoTracks = 1;
-        fixture.clips = {clip};
+        fixture.clips = {clip, second};
         open(fixture, {});
         show();
         QApplication::processEvents();
+        timeline->setZoomPercent(0);
+        timeline->setSnapping(true);
         auto* surface = timeline->viewport();
-        const auto dispatch = [surface](QEvent::Type type, QPointF point, Qt::MouseButton button,
+        const double pixelsPerMs = qMin(.8, qMax(1, surface->width() - 144 - 15) / 10000.);
+        const auto point = [pixelsPerMs](qint64 ms, double y) { return QPointF(144 + ms * pixelsPerMs, y); };
+        const auto dispatch = [surface](QEvent::Type type, QPointF position, Qt::MouseButton button,
                                        Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
-            QMouseEvent event(type, point, surface->mapToGlobal(point.toPoint()), button, buttons, modifiers);
+            QMouseEvent event(type, position, surface->mapToGlobal(position.toPoint()), button, buttons, modifiers);
             QCoreApplication::sendEvent(surface, &event);
         };
-        const QPointF inside(surface->width() * 0.45, 47);
-        // Zoom out to fit, so this point is inside the visible portion of the event.
-        timeline->setZoomPercent(0);
-        dispatch(QEvent::MouseButtonPress, inside, Qt::LeftButton, Qt::LeftButton);
-        if (selected != 0 || playhead <= clip.timelineStartMs || playhead >= clip.timelineEndMs())
+        const auto drag = [&](QPointF from, QPointF to) {
+            dispatch(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+            dispatch(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+            dispatch(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        };
+        dispatch(QEvent::MouseButtonDblClick, point(4000, 47), Qt::LeftButton, Qt::LeftButton);
+        dispatch(QEvent::MouseButtonRelease, point(4000, 47), Qt::LeftButton, Qt::NoButton);
+        if (!playSelectedRange || copilotContext.rangeStartMs != 1000 || copilotContext.rangeEndMs != 7000)
             return false;
-        dispatch(QEvent::MouseButtonRelease, inside, Qt::LeftButton, Qt::NoButton);
-        if (project != fixture)
+        // Extend the double-click highlight over the second cut using its right handle.
+        drag(point(7000, 6), point(10000, 6));
+        if (copilotContext.rangeStartMs != 1000 || copilotContext.rangeEndMs != 10000
+            || previewPlaybackEnd() != 10000 || qualityTimelineRange() != QPair<qint64, qint64>{1000, 10000}
+            || selected != 0 || project != fixture || rangeFollowsClips)
             return false;
-        const auto clickedTime = playhead;
-        QWheelEvent wheel(inside, surface->mapToGlobal(inside.toPoint()), {}, {0, 120}, Qt::NoButton,
-            Qt::ControlModifier, Qt::NoScrollPhase, false);
-        QCoreApplication::sendEvent(surface, &wheel);
-        if (playhead != clickedTime || project != fixture)
+        drag(point(1000, 6), point(3000, 6));
+        if (qAbs(copilotContext.rangeStartMs - 3000) > 34 || copilotContext.rangeEndMs != 10000)
             return false;
-        dispatch(QEvent::MouseButtonPress, {160, 10}, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
-        dispatch(QEvent::MouseMove, {300, 10}, Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
-        dispatch(QEvent::MouseButtonRelease, {300, 10}, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
-        bool rangeChoices = false;
-        QTimer::singleShot(0, this, [&] {
-            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
-            if (!dialog) return;
-            auto* region = dialog->findChild<QComboBox*>("exportRange");
-            rangeChoices = region && region->count() == 4 && region->currentData() == "content"
-                && region->findData("marked") > 0 && region->findData("selection") > 0;
-            dialog->reject();
-        });
+        // Move the range by its upper band without touching the media events.
+        const auto length = copilotContext.rangeEndMs - copilotContext.rangeStartMs;
+        drag(point(6000, 6), point(5000, 6));
+        if (qAbs(copilotContext.rangeStartMs - 2000) > 34
+            || copilotContext.rangeEndMs - copilotContext.rangeStartMs != length || project != fixture)
+            return false;
+        // A plain ruler drag creates a new range; crossing a handle keeps ordered endpoints.
+        drag(point(3000, 22), point(5000, 22));
+        if (qAbs(copilotContext.rangeStartMs - 3000) > 34 || qAbs(copilotContext.rangeEndMs - 5000) > 34)
+            return false;
+        drag(point(3000, 6), point(6000, 6));
+        if (qAbs(copilotContext.rangeStartMs - 5000) > 34 || qAbs(copilotContext.rangeEndMs - 6000) > 34
+            || !playSelectedRange || previewPlaybackEnd() != copilotContext.rangeEndMs || project != fixture)
+            return false;
+        // All primary export entrances open the same full Quality Lab, without a settings modal.
         exportProject();
-        return rangeChoices && copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs
-            && playhead == clickedTime && project == fixture;
+        auto* sameLab = qualityLab;
+        if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget())
+            return false;
+        sameLab->hide();
+        exportButton->click();
+        if (qualityLab != sameLab || !sameLab->isVisible()) return false;
+        auto* menu = menuBar()->findChild<QMenu*>("qualityLabMenu");
+        if (!menu || menu->actions().isEmpty()) return false;
+        sameLab->hide();
+        menu->actions().first()->trigger();
+        if (qualityLab != sameLab || !sameLab->isVisible()) return false;
+        sameLab->hide();
+        return project == fixture;
     }
 
     bool verifyDirectPlayback(const QString& path)
@@ -1765,7 +1790,7 @@ private:
         auto* snap = new QPushButton("Snap");
         snap->setCheckable(true);
         snap->setChecked(true);
-        exportButton = new QPushButton("Export MP4…");
+        exportButton = new QPushButton("Export / Render…");
         exportButton->setProperty("primary", true);
         for (auto* button : {tracks, title, transition, cut, duplicate, remove, ripple, snap})
             row->addWidget(button);
@@ -1814,6 +1839,8 @@ private:
         connect(timeline, &TimelineView::editRangeRequested, this, [this](qint64 start, qint64 end) {
             copilotContext.rangeStartMs = start;
             copilotContext.rangeEndMs = end;
+            playSelectedRange = end > start;
+            rangeFollowsClips = false;
             showCopilotRange();
         });
         connect(timeline, &TimelineView::trackSelected, this, [this](int track) { targetTrack = track; });
@@ -2192,7 +2219,7 @@ private:
         registerShortcut("project.saveAs", file->addAction("Save project as…", this, [this] { saveProject(true); }), {"Ctrl+Shift+S"});
         file->addSeparator();
         registerShortcut("project.import", file->addAction("Import media…", this, &Studio::importMedia), {"Ctrl+I"});
-        registerShortcut("project.export", file->addAction("Export MP4…", this, &Studio::exportProject), {"Ctrl+E"});
+        registerShortcut("project.export", file->addAction("Export / Render…", this, &Studio::exportProject), {"Ctrl+E"});
         auto* edit = menuBar()->addMenu("&Edit");
         auto* undo = history.createUndoAction(this, "Undo");
         edit->addAction(undo);
@@ -2257,6 +2284,10 @@ private:
         effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
+        auto* qualityMenu = menuBar()->addMenu("&Quality Lab");
+        qualityMenu->setObjectName("qualityLabMenu");
+        auto* qualityAction = qualityMenu->addAction("Export / Render…", this, &Studio::openQualityLab);
+        registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
         auto* loopRange = player->addAction("Loop marked timeline range");
         loopRange->setCheckable(true);
@@ -2316,63 +2347,6 @@ private:
             panels->addAction(panel->toggleViewAction());
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
-        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab…", this, [this] {
-            if (!qualityLab) qualityLab = new QualityLab(this);
-            qualityLab->setTimelineProvider([this](std::function<void(bool, const QString&)> done) {
-                if (project.clips.isEmpty() || !timelineQualityDirectory.isValid()) {
-                    done(false, "Add clips to the timeline first.");
-                    return;
-                }
-                ExportSettings settings;
-                settings.width = project.canvas.width;
-                settings.height = project.canvas.height;
-                settings.fps = project.canvas.fps;
-                settings.canvas = project.canvas;
-                settings.masterVolume = project.masterVolume;
-                settings.trackVolumes = project.trackVolumes;
-                settings.trackAudioEffects = project.trackAudioEffects;
-                settings.studioFx = project.studioFx;
-                settings.studioMotion = project.studioMotion;
-                settings.studioEncodeProfile = "High";
-                settings.quality = 12;
-                qint64 first = project.durationMs(), last = 0;
-                auto selection = multiSelection;
-                if (hasSelection()) selection.insert(selected);
-                for (int index : selection) {
-                    if (index < 0 || index >= project.clips.size()) continue;
-                    first = qMin(first, project.clips[index].timelineStartMs);
-                    last = qMax(last, project.clips[index].timelineEndMs());
-                }
-                if (last <= first) {
-                    first = project.durationMs();
-                    last = project.durationMs();
-                    for (const auto& clip : project.clips) first = qMin(first, clip.timelineStartMs);
-                }
-                settings.rangeStartMs = first;
-                settings.rangeDurationMs = last - first;
-                const auto path = timelineQualityDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4");
-                auto* job = new VideoExport(this);
-                auto* dialog = new QProgressDialog("Preparing edited timeline…", "Cancel", 0, 100, qualityLab);
-                dialog->setWindowTitle("Quality Lab");
-                dialog->setAutoClose(false);
-                dialog->setMinimumDuration(0);
-                connect(dialog, &QProgressDialog::canceled, job, &VideoExport::cancel);
-                connect(job, &VideoExport::progressChanged, dialog, &QProgressDialog::setValue);
-                connect(job, &VideoExport::stageChanged, dialog, &QProgressDialog::setLabelText);
-                connect(job, &VideoExport::finished, this, [job, dialog, path, done](bool ok, const QString& detail) {
-                    dialog->deleteLater();
-                    job->deleteLater();
-                    if (!ok) QFile::remove(path);
-                    done(ok, ok ? path : detail);
-                });
-                stopPlayback();
-                dialog->show();
-                job->start(project.clips, path, settings);
-            });
-            qualityLab->show();
-            qualityLab->raise();
-            qualityLab->activateWindow();
-        }), {"Ctrl+L"});
         auto* studioTools = workspaces->addMenu("Original Studio tools");
         studioTools->addAction("AutoDirector / Abyss full-run scanner", this, [this] { launchStudioTools("director"); });
         studioTools->addAction("Creative Lab / Montage / Thumbnail / Music sync", this, [this] { launchStudioTools("creative"); });
@@ -3442,7 +3416,7 @@ private:
             start = qMin(start, clip.timelineStartMs);
             end = qMax(end, clip.timelineEndMs());
         }
-        if (end <= start && copilotContext.rangeEndMs > copilotContext.rangeStartMs) {
+        if (copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs) {
             start = qMax<qint64>(0, copilotContext.rangeStartMs);
             end = qMin(project.durationMs(), copilotContext.rangeEndMs);
         }
@@ -4911,6 +4885,7 @@ private:
         copilotContext.rangeStartMs = start;
         copilotContext.rangeEndMs = end;
         playSelectedRange = true;
+        rangeFollowsClips = true;
         showCopilotRange();
         seek(start);
     }
@@ -5893,7 +5868,75 @@ private:
         }
     }
 
-    void exportProject() { exportTimeline(false); }
+    QPair<qint64, qint64> qualityTimelineRange() const
+    {
+        const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
+        const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
+        if (copilotContext.rangeStartMs >= 0 && markedEnd > markedStart)
+            return {markedStart, markedEnd};
+        qint64 first = project.durationMs(), last = 0;
+        for (int index : selectedClipIndices()) {
+            if (index < 0 || index >= project.clips.size()) continue;
+            first = qMin(first, project.clips[index].timelineStartMs);
+            last = qMax(last, project.clips[index].timelineEndMs());
+        }
+        if (last <= first) {
+            first = project.durationMs();
+            last = project.durationMs();
+            for (const auto& clip : project.clips) first = qMin(first, clip.timelineStartMs);
+        }
+        return {first, last};
+    }
+
+    void openQualityLab()
+    {
+        if (!qualityLab) qualityLab = new QualityLab(this);
+        qualityLab->setTimelineProvider([this](std::function<void(bool, const QString&)> done) {
+            if (project.clips.isEmpty() || !timelineQualityDirectory.isValid()) {
+                done(false, "Add clips to the timeline first.");
+                return;
+            }
+            ExportSettings settings;
+            settings.width = project.canvas.width;
+            settings.height = project.canvas.height;
+            settings.fps = project.canvas.fps;
+            settings.canvas = project.canvas;
+            settings.masterVolume = project.masterVolume;
+            settings.trackVolumes = project.trackVolumes;
+            settings.trackAudioEffects = project.trackAudioEffects;
+            settings.studioFx = project.studioFx;
+            settings.studioMotion = project.studioMotion;
+            settings.studioEncodeProfile = "High";
+            settings.quality = 12;
+            const auto [first, last] = qualityTimelineRange();
+            settings.rangeStartMs = first;
+            settings.rangeDurationMs = last - first;
+            const auto path = timelineQualityDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4");
+            auto* job = new VideoExport(this);
+            auto* dialog = new QProgressDialog("Preparing edited timeline…", "Cancel", 0, 100, qualityLab);
+            dialog->setWindowTitle("Quality Lab");
+            dialog->setAutoClose(false);
+            dialog->setMinimumDuration(0);
+            connect(dialog, &QProgressDialog::canceled, job, &VideoExport::cancel);
+            connect(job, &VideoExport::progressChanged, dialog, &QProgressDialog::setValue);
+            connect(job, &VideoExport::stageChanged, dialog, &QProgressDialog::setLabelText);
+            connect(job, &VideoExport::finished, this, [job, dialog, path, done](bool ok, const QString& detail) {
+                dialog->deleteLater();
+                job->deleteLater();
+                if (!ok) QFile::remove(path);
+                done(ok, ok ? path : detail);
+            });
+            stopPlayback();
+            dialog->show();
+            job->start(project.clips, path, settings);
+        });
+        qualityLab->show();
+        qualityLab->raise();
+        qualityLab->activateWindow();
+
+    }
+
+    void exportProject() { openQualityLab(); }
 
     void exportTimeline(bool qualityTimeline, bool preferSelection = false)
     {
@@ -6247,7 +6290,7 @@ private:
         timeline->setSelectedTrack(targetTrack);
         // Clip retiming/trimming can change the bounds of a double-clicked range.
         // Keep the selected playback range in sync with the current project.
-        if (playSelectedRange) {
+        if (playSelectedRange && rangeFollowsClips) {
             qint64 start = project.durationMs(), end = 0;
             for (int index : selectedClipIndices()) {
                 const auto& clip = project.clips.at(index);
@@ -6432,6 +6475,7 @@ private:
     bool playback = false;
     bool loopMarkedRange = false;
     bool playSelectedRange = false;
+    bool rangeFollowsClips = false;
     qint64 lastPreviewEnd = -1;
     int selected = -1;
     QSet<int> multiSelection;

@@ -76,7 +76,8 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
     setAccessibleName(tr("Editing timeline"));
     setAccessibleDescription(tr("Click a track label to select it or the ruler to seek. Drag clips to move "
         "them, or drag their edges to trim. Hold Alt to bypass snapping. Use Control and the scroll "
-        "wheel to zoom, F to fit, and brackets to select an adjacent clip."));
+        "wheel to zoom, F to fit, and brackets to select an adjacent clip. Double-click a clip to select its "
+        "time range; drag the ruler range handles to extend it or its upper band to move it."));
     horizontalScrollBar()->setSingleStep(45);
     verticalScrollBar()->setSingleStep(laneHeight);
     dragScroll.setInterval(24);
@@ -597,6 +598,12 @@ void TimelineView::paintEvent(QPaintEvent*)
         if (right > left) {
             painter.fillRect(QRectF(left, 0, right - left, rulerHeight), QColor("#53478a"));
             painter.fillRect(QRectF(left, rulerHeight, right - left, height - rulerHeight), QColor(144, 120, 230, 38));
+            painter.setPen(QPen(QColor("#c9b5ff"), 2));
+            for (const auto edge : {positionAt(rangeStart), positionAt(rangeEnd)}) {
+                if (edge < gutterWidth || edge > width) continue;
+                painter.drawLine(QPointF(edge, 0), QPointF(edge, rulerHeight));
+                painter.fillRect(QRectF(edge - 4, 1, 8, 11), QColor("#c9b5ff"));
+            }
         }
     }
     for (const auto& range : preRenderedRanges) {
@@ -725,9 +732,29 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     setFocus(Qt::MouseFocusReason);
     const auto position = event->position();
     const auto* row = rowAt(position.y(), false);
-    if (position.y() < rulerHeight && position.x() >= gutterWidth && event->modifiers().testFlag(Qt::ShiftModifier)) {
-        gesture = Gesture::Range;
+    if (position.y() < rulerHeight && position.x() >= gutterWidth) {
+        pressedPosition = position.toPoint();
+        dragPosition = pressedPosition;
+        dragModifiers = event->modifiers();
         pressedTime = qMin(duration, timeAt(position.x()));
+        const bool valid = rangeStart >= 0 && rangeEnd > rangeStart;
+        const bool nearStart = valid && qAbs(position.x() - positionAt(rangeStart)) <= 8;
+        const bool nearEnd = valid && qAbs(position.x() - positionAt(rangeEnd)) <= 8;
+        if (nearStart || nearEnd) {
+            gesture = Gesture::Range;
+            pressedTime = nearStart && (!nearEnd || qAbs(position.x() - positionAt(rangeStart))
+                < qAbs(position.x() - positionAt(rangeEnd))) ? rangeEnd : rangeStart;
+            viewport()->setCursor(Qt::SizeHorCursor);
+        } else if (valid && position.y() < 14 && position.x() > positionAt(rangeStart)
+                   && position.x() < positionAt(rangeEnd) && event->modifiers() == Qt::NoModifier) {
+            gesture = Gesture::RangeMove;
+            pressedRangeStart = rangeStart;
+            pressedRangeEnd = rangeEnd;
+            viewport()->setCursor(Qt::SizeAllCursor);
+        } else {
+            gesture = Gesture::Range;
+            if (!event->modifiers().testFlag(Qt::ShiftModifier)) seek(pressedTime);
+        }
         event->accept();
         return;
     }
@@ -841,10 +868,21 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    if (gesture == Gesture::Range) {
-        const auto edge = qMin(duration, timeAt(position.x()));
-        if (edge != pressedTime)
-            emit editRangeRequested(qMin(edge, pressedTime), qMax(edge, pressedTime));
+    if (gesture == Gesture::Range || gesture == Gesture::RangeMove) {
+        dragPosition = position;
+        dragModifiers = event->modifiers();
+        updateRange(position, event->modifiers());
+        if (!dragScroll.isActive()) dragScroll.start();
+        event->accept();
+        return;
+    }
+    if (gesture == Gesture::None && position.y() < rulerHeight && position.x() >= gutterWidth) {
+        const bool valid = rangeStart >= 0 && rangeEnd > rangeStart;
+        if (valid && (qAbs(position.x() - positionAt(rangeStart)) <= 8 || qAbs(position.x() - positionAt(rangeEnd)) <= 8))
+            viewport()->setCursor(Qt::SizeHorCursor);
+        else if (valid && position.y() < 14 && position.x() > positionAt(rangeStart) && position.x() < positionAt(rangeEnd))
+            viewport()->setCursor(Qt::SizeAllCursor);
+        else viewport()->unsetCursor();
         event->accept();
         return;
     }
@@ -936,6 +974,29 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
     viewport()->update();
 }
 
+void TimelineView::updateRange(const QPoint& position, Qt::KeyboardModifiers modifiers)
+{
+    const bool snap = snapEnabled && !modifiers.testFlag(Qt::AltModifier);
+    const auto frameTime = [this](qint64 ms) {
+        return qRound64(qRound64(ms * frameRate / 1000.) * 1000. / frameRate);
+    };
+    qint64 start, end;
+    if (gesture == Gesture::RangeMove) {
+        const auto length = pressedRangeEnd - pressedRangeStart;
+        start = std::clamp(frameTime(pressedRangeStart + timeAt(position.x()) - pressedTime), 0LL, qMax(0LL, duration - length));
+        if (snap) start = std::clamp(start + snapDelta(start, start + length, -1), 0LL, qMax(0LL, duration - length));
+        end = start + length;
+    } else {
+        auto edge = qBound(0LL, frameTime(timeAt(position.x())), duration);
+        if (snap) edge = qBound(0LL, edge + snapDelta(edge, std::nullopt, -1), duration);
+        start = qMin(edge, pressedTime);
+        end = qMax(edge, pressedTime);
+    }
+    if (end <= start) return;
+    setEditRange(start, end);
+    emit editRangeRequested(start, end);
+}
+
 void TimelineView::scrollDuringDrag()
 {
     const int x = dragPosition.x();
@@ -958,8 +1019,10 @@ void TimelineView::scrollDuringDrag()
         else if (y >= viewport()->height() - edgeMargin)
             verticalScrollBar()->setValue(beforeY + 7);
     }
-    if (scrollOffset() != beforeX || verticalScrollBar()->value() != beforeY)
-        updateDrag(dragPosition, dragModifiers);
+    if (scrollOffset() != beforeX || verticalScrollBar()->value() != beforeY) {
+        if (gesture == Gesture::Range || gesture == Gesture::RangeMove) updateRange(dragPosition, dragModifiers);
+        else updateDrag(dragPosition, dragModifiers);
+    }
 }
 
 void TimelineView::clearGesture()
@@ -987,10 +1050,9 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         event->accept();
         return;
     }
-    if (gesture == Gesture::Range) {
-        const auto edge = qMin(duration, timeAt(event->position().x()));
-        if (edge != pressedTime)
-            emit editRangeRequested(qMin(edge, pressedTime), qMax(edge, pressedTime));
+    if (gesture == Gesture::Range || gesture == Gesture::RangeMove) {
+        if ((event->position().toPoint() - pressedPosition).manhattanLength() >= QApplication::startDragDistance())
+            updateRange(event->position().toPoint(), event->modifiers());
         clearGesture();
         event->accept();
         return;

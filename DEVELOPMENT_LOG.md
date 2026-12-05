@@ -503,3 +503,20 @@ Ship verified Cazy AI updates through Help > Check for updates by default. After
 - Every Quality Lab media operation prepares a fresh edited master internally at project canvas dimensions and FPS, including current selected timeline span (all content when nothing is selected), retiming, layers, project FX and audio. Final settings remain in Quality Lab. Intermediate preparation supports progress and cancellation; FX are not applied twice.
 - Source picker is hidden in the editor-bound Quality Lab. Standalone diagnostics retain source loading. Worker processing and timeline preparation share the busy guard.
 - Validation pending Windows CI build, startup and existing retiming/render regression suite. No dependencies or media added. Next verify CI before stable merge and publication.
+
+## Next update backlog — December 5, 2026
+
+User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now; defer implementation and another release until requested.
+
+- Add a dedicated top-level Quality Lab section to the main menu bar alongside File, Edit, Effects and Playback; do not hide it under Workspace.
+- Make the complete Quality Lab the primary Export / Render interface. Route the normal export action/button and export shortcut to the same editor-bound Quality Lab; retain Ctrl+L access.
+- Preserve all Quality Lab presets, profiles and processing/encoding settings, with the edited timeline (speed changes, cuts, layers, titles, audio and FX) connected automatically. Avoid introducing a separate preparation/settings dialog or original-footage export workflow.
+- v0.4.3 validation is complete: pull-request Windows build, installer checks, editor and shared renderer suite passed; stable workflow 47468914894 passed and published v0.4.3 with installer and checksum. User reports everything works so far.
+
+## v0.4.4 — Timeline range handles and primary Quality Lab export
+
+- Implemented visible draggable time-range boundaries in the ruler. Double-click a clip, then drag either handle across adjacent cuts. Drag the upper highlighted ruler band to move the whole range; drag elsewhere in the ruler to create a range. Supports crossing boundaries, clip-edge snapping, Alt bypass and edge scrolling.
+- Explicitly adjusted ranges remain independent of clip selection. Playback/looping use the updated bounds, Shift+B prefers the marked range, and Quality Lab export prioritizes it over the selected clip.
+- Promoted Quality Lab to its own top-level menu. File Export / Render, the main export button, Ctrl+E and Ctrl+L open the same complete editor-bound Quality Lab with all existing presets and processing settings.
+- Added the timeline-range-and-export CTest mouse regression: double-click, right extension across a second cut, left adjustment, whole-range move, ruler range creation and handle crossing. Verifies unchanged media, preview/export range agreement and shared Quality Lab entry points.
+- Windows compilation and targeted local checks are in progress; require passing Windows CI and installer/render checks before publishing v0.4.4. No new dependencies or media.
