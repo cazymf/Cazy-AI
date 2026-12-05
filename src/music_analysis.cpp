@@ -1,4 +1,5 @@
 #include "music_analysis.h"
+#include "audio_decode.h"
 #include "storage_paths.h"
 #include "video_export.h"
 
@@ -64,9 +65,10 @@ MusicAnalysisResult analyzeMusic(const EditClip& clip, QPromise<MusicAnalysisRes
     QProcess decoder;
     const auto duration = clip.endMs - clip.startMs;
     if (!run(decoder, VideoExport::ffmpegExecutable(),
-        {"-nostdin", "-v", "error", "-ss", QString::number(clip.startMs / 1000.0, 'f', 3),
+        QStringList{"-nostdin", "-v", "error", "-ss", QString::number(clip.startMs / 1000.0, 'f', 3),
          "-i", resolveCazyAsset(clip.path, config), "-t", QString::number(duration / 1000.0, 'f', 3),
-         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "22050", "-c:a", "pcm_f32le", pcm}, 90'000, job))
+         "-map", "0:a:0", "-vn"} + stereoDecodeArguments(resolveCazyAsset(clip.path, config))
+            + QStringList{"-ac", "1", "-ar", "22050", "-c:a", "pcm_f32le", pcm}, 90'000, job))
         return {{}, "Could not decode audio from the selected clip. " + decoder.errorString()
             + " " + QString::fromUtf8(decoder.readAllStandardError()).simplified().right(450)};
 

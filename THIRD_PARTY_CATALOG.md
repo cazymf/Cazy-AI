@@ -52,3 +52,11 @@ These are research candidates. No versions or weights are selected, imported, or
 | [Whisper](https://github.com/openai/whisper), [Whisper model card](https://huggingface.co/openai/whisper-large-v3), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Demucs](https://github.com/facebookresearch/demucs), [Segment Anything](https://github.com/facebookresearch/segment-anything), [SAM 2](https://github.com/facebookresearch/sam2) | Candidate speech, source separation, and segmentation stacks. Consider whisper.cpp as a native Windows adapter and compare maintained forks/providers for separation. Verify model-specific licenses before acquisition. Local Ollama text models are suitable candidates for planning, with no local vision or speech runtime confirmed in the project environment. |
 
 Before adopting a candidate, record its exact revision, applicable code and asset licenses, Windows build results, render quality and performance comparison, and planned integration method. No new runtimes, shaders, or model weights were required for this checkpoint.
+
+## AAC stereo channel-label continuity — v0.4.5
+
+Reuse FFmpeg's documented [channelmap filter](https://ffmpeg.org/ffmpeg-filters.html#channelmap), mapping two physical channels by index to FL/FR. Perform export normalization in a simple float-PCM decode before the time-based mixer; metadata-triggered filtergraph reinitialization must not reset timeline clocks. Verified with the reported AAC input and a generated channel-separation fixture. Existing mono/multichannel downmix paths remain unchanged. No new library or redistribution dependency.
+
+## Local model preparation — December 5, 2026
+
+Official Ollama models [Qwen3-VL 8B Instruct](https://ollama.com/library/qwen3-vl:8b-instruct) and [Qwen3 14B](https://ollama.com/library/qwen3:14b) were downloaded to managed primary storage and returned local generation responses on Windows. Model files remain external to the repository and installer. The existing Whisper large-v3-turbo Q5 and Demucs models/runtimes are reused. More complete reference-style analysis and review-loop integration require separate implementation and verification.

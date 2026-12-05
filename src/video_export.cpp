@@ -739,7 +739,7 @@ void VideoExport::probeNext()
         const auto& clip = layers[probeIndex].clip;
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height:stream_disposition=attached_pic:format=format_name",
+                "-show_entries", "stream=index,codec_type,width,height,channels:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
         }
@@ -756,6 +756,28 @@ void VideoExport::prepareVelocityAudio()
         const auto streams = streamCache.value(clip.path);
         if ((clip.motionInterpolation || clip.velocityShutter) && (streams.video < 0 || streams.still)) {
             finish(false, tr("Motion interpolation and vector shutter require moving video."));
+            return;
+        }
+        // AAC can change its speaker labels mid-stream while retaining two
+        // channels. Canonicalize by channel index in a simple, continuous PCM
+        // pass before the time-based mixing graph. Remapping inside that graph
+        // alone would let FFmpeg reinitialize its clocks and duplicate audio.
+        if (streams.audioChannels == 2 && clip.builtInAudioEnabled() && clip.volume > 0
+            && settings.trackVolumes.value(clip.track, 1) > 0 && layer.stereoAudio.isEmpty()) {
+            const auto localStart = qMax(0LL, layer.sourceFrame - layer.prerollFrames) * 1000. / settings.fps;
+            const auto localEnd = (layer.sourceFrame + layer.frames + 1) * 1000. / settings.fps;
+            layer.stereoSourceStartMs = clip.velocity.isEmpty()
+                ? qMax(clip.startMs, qint64(std::floor(clip.sourceForLocalTime(localStart)))) : clip.startMs;
+            const qint64 sourceEnd = clip.velocity.isEmpty()
+                ? qMin(clip.endMs, qint64(std::ceil(clip.sourceForLocalTime(localEnd)))) : clip.endMs;
+            layer.stereoAudio = QString("stereo-source-%1.wav").arg(velocityIndex);
+            emit stageChanged(tr("Preparing continuous stereo audio"));
+            launch(Step::NormalizeStereo, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-ss", number(layer.stereoSourceStartMs / 1000.0), "-protocol_whitelist", "file", "-i", clip.path,
+                "-map", QString("0:%1").arg(streams.audio), "-vn",
+                "-af", "channelmap=map=0-FL|1-FR:channel_layout=stereo,aresample=48000",
+                "-t", number((sourceEnd - layer.stereoSourceStartMs) / 1000.0),
+                "-c:a", "pcm_f32le", "-rf64", "auto", layer.stereoAudio});
             return;
         }
         if (!clip.velocity.isEmpty() && streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
@@ -800,8 +822,9 @@ void VideoExport::prepareVelocityAudio()
             file.close();
             layer.velocityAudio = QString("velocity-audio-%1.wav").arg(velocityIndex);
             launch(Step::VelocityDecode, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-ss", number(clip.startMs / 1000.0), "-protocol_whitelist", "file", "-i", clip.path,
-                "-map", QString("0:%1").arg(streams.audio), "-af",
+                "-ss", number(layer.stereoAudio.isEmpty() ? clip.startMs / 1000.0 : 0),
+                "-protocol_whitelist", "file", "-i", layer.stereoAudio.isEmpty() ? clip.path : layer.stereoAudio,
+                "-map", layer.stereoAudio.isEmpty() ? QString("0:%1").arg(streams.audio) : QString("0:a:0"), "-af",
                 QString("aresample=48000:async=1000:first_pts=0,apad,atrim=end_sample=%1").arg(sourceSamples),
                 "-ar", "48000", "-ac", "2", "-c:a", "pcm_s24le", "velocity-input.wav"});
             return;
@@ -956,7 +979,7 @@ void VideoExport::render()
         const auto source = layer.sourceFrame + start - layer.firstFrame;
         const auto preroll = frameHistory(layer.clip, source, settings.fps);
         renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll,
-            layer.motionPath, layer.motionStartFrame, layer.velocityAudio});
+            layer.motionPath, layer.motionStartFrame, layer.velocityAudio, layer.stereoAudio, layer.stereoSourceStartMs});
     }
     gpuComposite = gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
         && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
@@ -1053,6 +1076,10 @@ void VideoExport::render()
         const bool hasVelocityAudio = hasAudio && !layer.velocityAudio.isEmpty();
         if (hasVelocityAudio)
             args += {"-i", layer.velocityAudio};
+        const bool hasStereoAudio = hasAudio && !hasVelocityAudio && !layer.stereoAudio.isEmpty();
+        if (hasStereoAudio)
+            args += {"-ss", number(qMax(0., startMs - layer.stereoSourceStartMs) / 1000.),
+                "-i", layer.stereoAudio};
         if (hasVideo) {
             if (!glShader.isEmpty()) {
                 finish(false, tr("Place the native GPU transition on the topmost video layer during its overlap."));
@@ -1271,6 +1298,8 @@ void VideoExport::render()
                 audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
                 audioOffset = local;
             } else {
+                if (hasStereoAudio)
+                    audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
                 const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
                 filters = {QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
                     "aresample=48000:async=1000:first_pts=0", "asetpts=PTS-STARTPTS"};
@@ -1309,7 +1338,7 @@ void VideoExport::render()
                 ++audioCount;
             }
         }
-        inputIndex += 1 + int(hasMotion) + int(hasVelocityAudio);
+        inputIndex += 1 + int(hasMotion) + int(hasVelocityAudio) + int(hasStereoAudio);
     }
 
     if (!glShader.isEmpty())
@@ -1545,8 +1574,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 streams.width = stream.value("width").toInt();
                 streams.height = stream.value("height").toInt();
             }
-            if (type == "audio" && streams.audio < 0)
+            if (type == "audio" && streams.audio < 0) {
                 streams.audio = stream.value("index").toInt(-1);
+                streams.audioChannels = stream.value("channels").toInt();
+            }
         }
         const auto& path = layers[probeIndex].clip.path;
         if (streams.video < 0 && streams.audio < 0) {
@@ -1558,6 +1589,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    if (step == Step::NormalizeStereo) {
+        prepareVelocityAudio();
+        return;
+    }
     if (step == Step::VelocityDecode) {
         const auto& layer = layers[velocityIndex];
         const auto& clip = layer.clip;

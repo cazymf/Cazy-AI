@@ -1,4 +1,5 @@
 #include "audio_waveform.h"
+#include "audio_decode.h"
 #include "video_export.h"
 
 #include <QElapsedTimer>
@@ -21,9 +22,9 @@ QList<float> readAudioWaveform(const QString& path, qint64 inMs, qint64 outMs)
         args->flags |= CREATE_NO_WINDOW;
     });
 #endif
-    process.start(ffmpeg, {"-hide_banner", "-v", "error", "-nostdin", "-ss", QString::number(inMs / 1000.0, 'f', 3),
+    process.start(ffmpeg, QStringList{"-hide_banner", "-v", "error", "-nostdin", "-ss", QString::number(inMs / 1000.0, 'f', 3),
         "-protocol_whitelist", "file", "-i", path, "-t", QString::number((outMs - inMs) / 1000.0, 'f', 3),
-        "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "2000", "-c:a", "pcm_s16le", "-f", "s16le", "-"});
+        "-map", "0:a:0", "-vn"} + stereoDecodeArguments(path) + QStringList{"-ac", "1", "-ar", "2000", "-c:a", "pcm_s16le", "-f", "s16le", "-"});
     if (!process.waitForStarted(3000))
         return {};
     QElapsedTimer elapsed;
