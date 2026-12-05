@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.4 — Timeline range handles and Quality Lab export
+
+- Double-click a clip, then drag the highlighted ruler range handles across other cuts. Drag its upper band to move the whole range.
+- Updated time ranges drive playback, looping, Shift+B pre-render and Quality Lab export.
+- Quality Lab has its own top-level menu and is the main Export / Render interface for the export button, File menu, Ctrl+E and Ctrl+L.
+
+
 ## v0.4.2 — Edited timeline Quality Lab and render completion
 
 - Ctrl+L opens the edited timeline workflow by default, with the selected clip time range selected when available. Original-footage Quality Lab remains an explicit separate workspace action.

@@ -103,7 +103,7 @@ private:
         double speed = 1.0;
     };
 
-    enum class Gesture { None, Seek, Range, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume };
+    enum class Gesture { None, Seek, Range, RangeMove, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume };
 
     void rebuildRows();
     void updateScrollRanges();
@@ -123,6 +123,7 @@ private:
     void selectTrack(int track);
     void selectAdjacentClip(int direction);
     void seek(qint64 timeMs);
+    void updateRange(const QPoint& position, Qt::KeyboardModifiers modifiers);
     void updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers);
     void scrollDuringDrag();
     void clearGesture();
@@ -159,6 +160,8 @@ private:
     int pressedClip = -1;
     QPoint pressedPosition;
     qint64 pressedTime = 0;
+    qint64 pressedRangeStart = 0;
+    qint64 pressedRangeEnd = 0;
     bool dragActive = false;
     std::optional<Change> change;
     QPoint dragPosition;
