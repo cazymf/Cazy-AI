@@ -2316,37 +2316,63 @@ private:
             panels->addAction(panel->toggleViewAction());
         workspaces->addAction("Project canvas…", this, &Studio::configureCanvas);
         workspaces->addAction("Match canvas to source", this, &Studio::matchCanvas);
-        const auto originalQualityLab = [this] {
-            if (!timelineMasterPath.isEmpty()) {
-                statusBar()->showMessage("Finish the timeline master render first.", 5000);
-                return;
-            }
-            if (!qualityLab) {
-                qualityLab = new QualityLab(this);
-                qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
-            }
+        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab…", this, [this] {
+            if (!qualityLab) qualityLab = new QualityLab(this);
+            qualityLab->setTimelineProvider([this](std::function<void(bool, const QString&)> done) {
+                if (project.clips.isEmpty() || !timelineQualityDirectory.isValid()) {
+                    done(false, "Add clips to the timeline first.");
+                    return;
+                }
+                ExportSettings settings;
+                settings.width = project.canvas.width;
+                settings.height = project.canvas.height;
+                settings.fps = project.canvas.fps;
+                settings.canvas = project.canvas;
+                settings.masterVolume = project.masterVolume;
+                settings.trackVolumes = project.trackVolumes;
+                settings.trackAudioEffects = project.trackAudioEffects;
+                settings.studioFx = project.studioFx;
+                settings.studioMotion = project.studioMotion;
+                settings.studioEncodeProfile = "High";
+                settings.quality = 12;
+                qint64 first = project.durationMs(), last = 0;
+                auto selection = multiSelection;
+                if (hasSelection()) selection.insert(selected);
+                for (int index : selection) {
+                    if (index < 0 || index >= project.clips.size()) continue;
+                    first = qMin(first, project.clips[index].timelineStartMs);
+                    last = qMax(last, project.clips[index].timelineEndMs());
+                }
+                if (last <= first) {
+                    first = project.durationMs();
+                    last = project.durationMs();
+                    for (const auto& clip : project.clips) first = qMin(first, clip.timelineStartMs);
+                }
+                settings.rangeStartMs = first;
+                settings.rangeDurationMs = last - first;
+                const auto path = timelineQualityDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4");
+                auto* job = new VideoExport(this);
+                auto* dialog = new QProgressDialog("Preparing edited timeline…", "Cancel", 0, 100, qualityLab);
+                dialog->setWindowTitle("Quality Lab");
+                dialog->setAutoClose(false);
+                dialog->setMinimumDuration(0);
+                connect(dialog, &QProgressDialog::canceled, job, &VideoExport::cancel);
+                connect(job, &VideoExport::progressChanged, dialog, &QProgressDialog::setValue);
+                connect(job, &VideoExport::stageChanged, dialog, &QProgressDialog::setLabelText);
+                connect(job, &VideoExport::finished, this, [job, dialog, path, done](bool ok, const QString& detail) {
+                    dialog->deleteLater();
+                    job->deleteLater();
+                    if (!ok) QFile::remove(path);
+                    done(ok, ok ? path : detail);
+                });
+                stopPlayback();
+                dialog->show();
+                job->start(project.clips, path, settings);
+            });
             qualityLab->show();
-            if (!qualityLab->busy() && hasSelection()) {
-                const auto& clip = project.clips.at(selected);
-                if (clip.track >= 0 && !clip.path.isEmpty() && !isStillImage(clip.path))
-                    qualityLab->loadSource(resolveCazyAsset(clip.path, cazyStorageConfig()),
-                        clip.startMs / 1000.0, (clip.endMs - clip.startMs) / 1000.0);
-            }
             qualityLab->raise();
             qualityLab->activateWindow();
-        };
-        registerShortcut("workspace.qualityLab", workspaces->addAction("Quality Lab — edited timeline…", this, [this, originalQualityLab] {
-            if (qualityLab && qualityLab->busy()) {
-                qualityLab->show();
-                qualityLab->raise();
-                return;
-            }
-            if (project.clips.isEmpty()) originalQualityLab();
-            else exportTimeline(true, true);
         }), {"Ctrl+L"});
-        workspaces->addAction("Quality Lab — original footage (ignores timeline speed/effects)…", this, originalQualityLab);
-        registerShortcut("workspace.director", workspaces->addAction("AI Director", this, &Studio::planCreativeEdits), {"Ctrl+B"});
-        workspaces->addAction("Render full timeline into Quality Lab…", this, [this] { exportTimeline(true); });
         auto* studioTools = workspaces->addMenu("Original Studio tools");
         studioTools->addAction("AutoDirector / Abyss full-run scanner", this, [this] { launchStudioTools("director"); });
         studioTools->addAction("Creative Lab / Montage / Thumbnail / Music sync", this, [this] { launchStudioTools("creative"); });

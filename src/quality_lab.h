@@ -21,6 +21,8 @@ class QualityLab final : public QDialog {
 public:
     explicit QualityLab(QWidget* parent = nullptr);
     ~QualityLab() override;
+    using TimelineProvider = std::function<void(std::function<void(bool, const QString&)>)>;
+    void setTimelineProvider(TimelineProvider provider);
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
@@ -53,6 +55,9 @@ private:
     QString lastOutput;
     bool hasRecipe = false;
     bool timelineInput = false;
+    bool preparingTimeline = false;
+    bool preparedInput = false;
+    TimelineProvider timelineProvider;
     bool persist = true;
     std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;
