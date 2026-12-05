@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.2 — Edited timeline Quality Lab and render completion
+
+- Ctrl+L opens the edited timeline workflow by default, with the selected clip time range selected when available. Original-footage Quality Lab remains an explicit separate workspace action.
+- Quality Lab identifies original footage versus an edited timeline snapshot, including a reminder to prepare a new snapshot after edits. Project Visual FX are not applied a second time to a composited master.
+- Timeline export, neural timeline export, Quality Lab video and sample renders offer Open output folder, Play video, and Close after successful delivery. Temporary caches do not trigger completion pop-ups.
+- Regression test checks selected slow-motion timeline master duration against source trim duration (25% playback speed).
+
 ## v0.4.1 — Render and playback reliability
 
 - Persistent Shift+B progress below the preview, including stage, percentage, elapsed time, estimated remaining time and cancellation. Ready and failure states remain visible.
