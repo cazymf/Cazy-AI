@@ -53,6 +53,9 @@
 #include <QFileInfo>
 #include <QFontComboBox>
 #include <QHeaderView>
+#include <QGraphicsScene>
+#include <QGraphicsView>
+#include <QPen>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QJsonDocument>
@@ -612,6 +615,82 @@ public:
         menu->actions().first()->trigger();
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
+        return project == fixture;
+    }
+
+    bool verifyTransformGraph()
+    {
+        EditClip title;
+        title.title = "Graph test";
+        title.endMs = 1500;
+        title.keyframes = {{0, title.transform}, {1000, title.transform}};
+        EditProject fixture;
+        fixture.clips = {title};
+        open(fixture, {});
+        selectClip(0);
+        QTimer::singleShot(0, this, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* table = dialog->findChild<QTableWidget*>();
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            if (!table || !buttons) {
+                dialog->reject();
+                return;
+            }
+            table->item(1, 3)->setText("2.5");
+            buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        editTransformGraph();
+        if (transformAt(project.clips.front(), 500).scale != 1.75)
+            return false;
+        history.undo();
+        return project == fixture;
+    }
+
+    bool verifySlide()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        EditClip left;
+        left.path = scratch.filePath("left.mp4");
+        left.startMs = 1000;
+        left.endMs = 3000;
+        left.sourceDurationMs = 5000;
+        auto middle = left;
+        middle.timelineStartMs = 2000;
+        auto right = middle;
+        right.timelineStartMs = 4000;
+        EditProject fixture;
+        fixture.clips = {left, middle, right};
+        open(fixture, {});
+        selectClip(1);
+        QTimer::singleShot(0, this, [] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->setIntValue(15);
+            dialog->accept();
+        });
+        slideClip();
+        const auto offset = qRound64(15000.0 / fixture.canvas.fps);
+        if (project.clips[0].timelineEndMs() != 2000 + offset
+            || project.clips[1].timelineStartMs != 2000 + offset
+            || project.clips[1].startMs != middle.startMs || project.clips[1].endMs != middle.endMs
+            || project.clips[2].timelineStartMs != 4000 + offset || project.clips[2].timelineEndMs() != 6000)
+            return false;
+        history.undo();
+        if (project != fixture) return false;
+        selectClip(1);
+        QTimer::singleShot(0, this, [] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->setIntValue(-15);
+            dialog->accept();
+        });
+        rippleTrimEnd();
+        if (project.clips[0] != left || project.clips[1].timelineEndMs() != 4000 - offset
+            || project.clips[2].timelineStartMs != 4000 - offset || project.clips[2].startMs != right.startMs)
+            return false;
+        history.undo();
         return project == fixture;
     }
 
@@ -2542,7 +2621,10 @@ private:
         edit->addAction("Natural slow motion (source FPS → project FPS)", this, &Studio::naturalSlowMotion);
         edit->addAction("Advanced velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
+        edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
+        edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
+        edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
@@ -3944,6 +4026,11 @@ private:
         connect(&preview, &SequencePreview::rendering, this, [this] {
             if (!sourceMode)
                 previewTitle->setText(playback ? "Buffering timeline preview…" : "Preparing timeline preview…");
+        });
+        connect(&preview, &SequencePreview::renderProgress, this, [this](int percent) {
+            if (!sourceMode)
+                previewTitle->setText(playback ? tr("Buffering timeline preview (%1%)").arg(percent)
+                                               : tr("Preparing timeline preview (%1%)").arg(percent));
         });
         connect(&preview, &SequencePreview::unavailable, this, [this](const QString& reason) {
             playback = false;
@@ -6287,6 +6374,16 @@ private:
             const auto [first, last] = qualityTimelineRange();
             settings.rangeStartMs = first;
             settings.rangeDurationMs = last - first;
+            const auto storage = cazyStorageConfig();
+            for (const auto& clip : project.clips) {
+                if (clip.path.isEmpty() || clip.timelineEndMs() <= first || clip.timelineStartMs >= last)
+                    continue;
+                if (!QFileInfo(resolveCazyAsset(clip.path, storage)).isFile()) {
+                    done(false, tr("Missing media: %1. Use File > Relink missing media.")
+                        .arg(QFileInfo(clip.path).fileName()));
+                    return;
+                }
+            }
             const auto path = timelineQualityDirectory.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".mp4");
             auto* job = new VideoExport(this);
             auto* dialog = new QProgressDialog("Preparing edited timeline…", "Cancel", 0, 100, qualityLab);
@@ -6305,6 +6402,12 @@ private:
             stopPlayback();
             dialog->show();
             job->start(project.clips, path, settings);
+        }, [this] {
+            const auto [first, last] = qualityTimelineRange();
+            if (last <= first) return tr("Edited timeline is empty");
+            return tr("Edited timeline  |  %1 to %2  |  %3 duration  |  %4 x %5, %6 fps")
+                .arg(timeText(first), timeText(last), timeText(last - first))
+                .arg(project.canvas.width).arg(project.canvas.height).arg(project.canvas.fps);
         });
         qualityLab->show();
         qualityLab->raise();
@@ -6688,6 +6791,153 @@ private:
         setWindowModified(recoveredProject || !history.isClean() || directorMessages != savedDirectorMessages);
     }
 
+    void rippleTrimEnd()
+    {
+        if (!hasSelection()) return;
+        const auto index = selected;
+        const auto group = linkedEvents(index);
+        const auto& primary = project.clips.at(index);
+        const auto boundary = primary.timelineEndMs();
+        QSet<int> rippleTracks;
+        QSet<int> downstream;
+        qint64 minimum = -EditProject::maxTimelineMs, maximum = EditProject::maxTimelineMs - boundary;
+        const auto reject = [this] {
+            statusBar()->showMessage("Ripple trim needs matching linked media and a clear cut on each affected track.", 6000);
+        };
+        for (int item : group) {
+            const auto& clip = project.clips.at(item);
+            if (clip.path.isEmpty() || clip.speed != 1 || !clip.velocity.isEmpty()
+                || clip.sourceDurationMs <= 0 || clip.timelineEndMs() != boundary) {
+                reject();
+                return;
+            }
+            rippleTracks.insert(clip.track);
+            minimum = qMax(minimum, 40 - clip.durationMs());
+            maximum = qMin(maximum, clip.sourceDurationMs - clip.endMs);
+        }
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& clip = project.clips.at(i);
+            if (group.contains(i) || !rippleTracks.contains(clip.track)) continue;
+            if (clip.timelineStartMs >= boundary) {
+                downstream.insert(i);
+                maximum = qMin(maximum, EditProject::maxTimelineMs - clip.timelineEndMs());
+            } else if (clip.timelineEndMs() > primary.timelineStartMs) {
+                reject();
+                return;
+            }
+        }
+        for (int item : downstream)
+            for (int linked : linkedEvents(item))
+                if (!downstream.contains(linked)) {
+                    reject();
+                    return;
+                }
+        const auto fps = project.canvas.fps;
+        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
+        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
+            statusBar()->showMessage("There is no room to ripple trim this clip.", 5000);
+            return;
+        }
+        const auto original = project;
+        bool accepted = false;
+        const auto frames = QInputDialog::getInt(this, "Ripple trim clip end",
+            "Trim offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
+        if (!accepted || frames == 0 || original != project) return;
+        const auto offset = qRound64(frames * 1000.0 / fps);
+        auto next = project;
+        for (int item : group) {
+            auto& clip = next.clips[item];
+            trimClip(clip, clip.startMs, clip.endMs + offset, clip.timelineStartMs);
+        }
+        for (int item : downstream)
+            next.clips[item].timelineStartMs += offset;
+        commit("Ripple trim clip end", std::move(next), index, multiSelection);
+    }
+
+    void slideClip()
+    {
+        if (!hasSelection()) return;
+        const auto index = selected;
+        const auto group = linkedEvents(index);
+        QList<QPair<int, int>> neighbors;
+        QSet<int> adjusted;
+        qint64 minimum = -EditProject::maxTimelineMs, maximum = EditProject::maxTimelineMs;
+        const auto reject = [this] {
+            statusBar()->showMessage("Slide needs touching neighbors with source handles and matching linked tracks.", 6000);
+        };
+        for (int item : group) {
+            const auto& clip = project.clips.at(item);
+            int left = -1, right = -1;
+            for (int i = 0; i < project.clips.size(); ++i) {
+                if (i == item) continue;
+                const auto& other = project.clips.at(i);
+                if (other.track != clip.track) continue;
+                if (other.timelineEndMs() == clip.timelineStartMs && left == -1)
+                    left = i;
+                else if (other.timelineStartMs == clip.timelineEndMs() && right == -1)
+                    right = i;
+                else if (other.timelineEndMs() >= clip.timelineStartMs && other.timelineStartMs <= clip.timelineEndMs()) {
+                    reject();
+                    return;
+                }
+            }
+            if (left < 0 || right < 0) {
+                reject();
+                return;
+            }
+            const auto& a = project.clips.at(left);
+            const auto& b = project.clips.at(right);
+            if (a.path.isEmpty() || b.path.isEmpty() || a.speed != 1 || b.speed != 1
+                || !a.velocity.isEmpty() || !b.velocity.isEmpty() || a.sourceDurationMs <= 0) {
+                reject();
+                return;
+            }
+            for (int i = 0; i < project.clips.size(); ++i) {
+                if (i == item || i == left || i == right) continue;
+                const auto& other = project.clips.at(i);
+                if (other.track == clip.track && other.timelineEndMs() > a.timelineStartMs
+                    && other.timelineStartMs < b.timelineEndMs()) {
+                    reject();
+                    return;
+                }
+            }
+            minimum = qMax(minimum, qMax(40 - a.durationMs(), -b.startMs));
+            maximum = qMin(maximum, qMin(a.sourceDurationMs - a.endMs, b.durationMs() - 40));
+            neighbors.append({left, right});
+            adjusted.insert(left);
+            adjusted.insert(right);
+        }
+        for (int item : adjusted)
+            for (int linked : linkedEvents(item))
+                if (!adjusted.contains(linked)) {
+                    reject();
+                    return;
+                }
+        const auto fps = project.canvas.fps;
+        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
+        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
+            statusBar()->showMessage("The adjacent source clips have no room to slide.", 5000);
+            return;
+        }
+        const auto original = project;
+        bool accepted = false;
+        const auto frames = QInputDialog::getInt(this, "Slide clip", "Timeline offset (project frames)",
+            0, firstFrame, lastFrame, 1, &accepted);
+        if (!accepted || frames == 0 || original != project) return;
+        const auto offset = qRound64(frames * 1000.0 / fps);
+        auto next = project;
+        for (int i = 0; i < group.size(); ++i) {
+            auto& left = next.clips[neighbors[i].first];
+            auto& right = next.clips[neighbors[i].second];
+            trimClip(left, left.startMs, left.endMs + offset, left.timelineStartMs);
+            trimClip(right, right.startMs + offset, right.endMs, right.timelineStartMs + offset);
+            next.clips[group[i]].timelineStartMs += offset;
+        }
+        commit("Slide clip", std::move(next), index, multiSelection);
+    }
+
     void slipClipSource()
     {
         if (!hasSelection()) {
@@ -6730,6 +6980,139 @@ private:
             clip.endMs += offset;
         }
         commit("Slip clip source", std::move(next), index, multiSelection);
+    }
+
+    void editTransformGraph()
+    {
+        if (!hasSelection() || project.clips.at(selected).track < 0) {
+            statusBar()->showMessage("Select a video or title to edit its transform keys.", 5000);
+            return;
+        }
+        const auto index = selected;
+        const auto original = project.clips.at(index);
+        const auto openedProject = project;
+        const auto duration = original.durationMs();
+        struct Property { const char* name; double ClipTransform::*value; double min; double max; };
+        constexpr Property properties[] = {
+            {"X", &ClipTransform::x, -2, 2}, {"Y", &ClipTransform::y, -2, 2},
+            {"Scale", &ClipTransform::scale, .05, 4}, {"Rotation", &ClipTransform::rotation, -360, 360},
+            {"Opacity", &ClipTransform::opacity, 0, 1}
+        };
+        QDialog dialog(this);
+        dialog.setWindowTitle("Transform keyframe graph");
+        dialog.resize(780, 560);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* property = new QComboBox(&dialog);
+        for (const auto& field : properties) property->addItem(field.name);
+        layout->addWidget(property);
+        auto* scene = new QGraphicsScene(&dialog);
+        auto* graph = new QGraphicsView(scene, &dialog);
+        graph->setRenderHint(QPainter::Antialiasing);
+        graph->setMinimumHeight(175);
+        layout->addWidget(graph);
+        auto* table = new QTableWidget(0, 6, &dialog);
+        table->setHorizontalHeaderLabels({"Time (ms)", "X", "Y", "Scale", "Rotation", "Opacity"});
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        layout->addWidget(table);
+        const auto addRow = [&](const TransformKeyframe& key) {
+            const QSignalBlocker blocker(table);
+            const auto row = table->rowCount();
+            table->insertRow(row);
+            table->setItem(row, 0, new QTableWidgetItem(QString::number(key.timeMs)));
+            for (int i = 0; i < 5; ++i)
+                table->setItem(row, i + 1, new QTableWidgetItem(QString::number(key.transform.*properties[i].value, 'g', 17)));
+        };
+        for (const auto& key : original.keyframes) addRow(key);
+        const auto readKeys = [&]() -> std::optional<QList<TransformKeyframe>> {
+            QList<TransformKeyframe> keys;
+            for (int row = 0; row < table->rowCount(); ++row) {
+                bool valid = false;
+                const auto time = table->item(row, 0)->text().toLongLong(&valid);
+                if (!valid || time < 0 || time > duration) return std::nullopt;
+                ClipTransform transform;
+                for (int i = 0; i < 5; ++i) {
+                    const auto value = table->item(row, i + 1)->text().toDouble(&valid);
+                    const auto& field = properties[i];
+                    if (!valid || !std::isfinite(value) || value < field.min || value > field.max)
+                        return std::nullopt;
+                    transform.*field.value = value;
+                }
+                keys.append({time, transform});
+            }
+            std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.timeMs < b.timeMs; });
+            for (int i = 1; i < keys.size(); ++i)
+                if (keys[i - 1].timeMs == keys[i].timeMs) return std::nullopt;
+            return keys;
+        };
+        const auto draw = [&] {
+            scene->clear();
+            constexpr QRectF plot(0, 0, 660, 130);
+            scene->setSceneRect(plot.adjusted(-8, -8, 8, 8));
+            scene->addRect(plot, QPen(QColor("#617084")));
+            const auto keys = readKeys();
+            if (!keys) return;
+            const auto& field = properties[property->currentIndex()];
+            auto sample = original;
+            sample.keyframes = *keys;
+            const auto at = [&](qint64 ms) {
+                const auto v = transformAt(sample, ms).*field.value;
+                return QPointF(plot.width() * ms / qMax(1LL, duration),
+                    plot.height() * (field.max - v) / (field.max - field.min));
+            };
+            const QPen curve(QColor("#80d7c8"), 2);
+            auto previous = at(0);
+            for (const auto& key : *keys) {
+                const auto point = at(key.timeMs);
+                scene->addLine(QLineF(previous, point), curve);
+                scene->addEllipse(QRectF(point.x() - 3, point.y() - 3, 6, 6), curve);
+                previous = point;
+            }
+            scene->addLine(QLineF(previous, at(duration)), curve);
+            graph->fitInView(scene->sceneRect(), Qt::KeepAspectRatio);
+        };
+        connect(property, &QComboBox::currentIndexChanged, &dialog, draw);
+        connect(table, &QTableWidget::cellChanged, &dialog, draw);
+        auto* actions = new QHBoxLayout;
+        auto* add = new QPushButton("Add key at playhead", &dialog);
+        auto* removeKey = new QPushButton("Remove key", &dialog);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        actions->addWidget(add);
+        actions->addWidget(removeKey);
+        actions->addStretch();
+        actions->addWidget(buttons);
+        layout->addLayout(actions);
+        connect(add, &QPushButton::clicked, &dialog, [&] {
+            const auto keys = readKeys();
+            if (!keys || keys->size() >= 1024) return;
+            const auto at = qBound(0LL, playhead - original.timelineStartMs, duration);
+            if (std::any_of(keys->cbegin(), keys->cend(), [at](const auto& key) { return key.timeMs == at; }))
+                return;
+            auto sample = original;
+            sample.keyframes = *keys;
+            addRow({at, transformAt(sample, at)});
+            draw();
+        });
+        connect(removeKey, &QPushButton::clicked, &dialog, [&] {
+            if (table->currentRow() < 0) return;
+            table->removeRow(table->currentRow());
+            draw();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            const auto keys = readKeys();
+            if (!keys) {
+                QMessageBox::warning(&dialog, "Transform keys", "Use unique times within the clip and values within the transform range.");
+                return;
+            }
+            if (openedProject == project) {
+                auto next = project;
+                next.clips[index].keyframes = *keys;
+                commit("Edit transform keyframes", std::move(next), index, multiSelection);
+            }
+            dialog.accept();
+        });
+        QTimer::singleShot(0, &dialog, draw);
+        dialog.exec();
     }
 
     void editTitleTiming()
@@ -7357,6 +7740,14 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--transform-graph-test")) {
+        Studio studio(false);
+        return studio.verifyTransformGraph() ? 0 : 25;
+    }
+    if (app.arguments().contains("--slide-test")) {
+        Studio studio(false);
+        return studio.verifySlide() ? 0 : 24;
     }
     if (app.arguments().contains("--slip-test")) {
         Studio studio(false);

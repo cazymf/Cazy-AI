@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.10 - Trim tools, transform graph and export review
+
+- Slide a clip between touching neighbors or ripple-trim a clip end by project frames. The editor checks source handles and linked tracks before applying an undoable edit.
+- Edit transform key values in a table with a live graph for position, scale, rotation and opacity.
+- Show preview preparation progress once the renderer reports it. Quality Lab displays the edited range and source canvas and reports missing media before starting a timeline master.
+
 ## v0.4.9 - Title timing and source slip
 
 - Edit lyric text and title start/end times together, seek the existing title and waveform timeline, and shift selected rows by an offset. Apply all changes in one undo step.

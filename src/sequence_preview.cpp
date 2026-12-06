@@ -64,6 +64,10 @@ SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     prefetchDelay.setInterval(140);
     connect(&prefetchDelay, &QTimer::timeout, this, &SequencePreview::startPrefetch);
     connect(&renderer, &VideoExport::finished, this, &SequencePreview::renderFinished);
+    connect(&renderer, &VideoExport::progressChanged, this, [this](int percent) {
+        if (job && !job->cancelled && job->announced && waiting && job->range.contains(*waiting))
+            emit renderProgress(percent);
+    });
 }
 
 bool SequencePreview::Range::contains(const Request& request) const

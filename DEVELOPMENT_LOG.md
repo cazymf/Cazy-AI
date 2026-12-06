@@ -583,3 +583,13 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Added lyric/title timing table, selected row offset, waveform reference timeline, and source slip for fixed-speed clips with known source lengths. Source slip preserves linked A/V sync and timeline placement. Local Windows build and both undo regressions passed.
 - Long playback harness now logs preview failures and starts its request inside the event loop, avoiding stalls after synchronous setup failures. Full stress verification is tracked separately from this editing checkpoint.
 - Remaining work: proxies, preparation progress, slide and ripple trimming, graph, audio automation, automatic lyric alignment, final review.
+
+## v0.4.10 checkpoint
+
+- Added guarded, undoable slide and ripple end trim, transform keyframe graph with numeric editing, preview progress, and Quality Lab range and missing-media review. Added Windows dialog regressions for slide, ripple and transform edits.
+- A 62-second real-media preview with gameplay and a separate song track completed with one load, 14.347 s startup, 55 ms maximum frame gap, 71 ms maximum audio callback gap and 105 ms maximum timestamp difference. This is one local configuration.
+- Remaining: editable media proxies, audio envelopes and metering, automatic lyric alignment, drag curve editing and more codec coverage.
+
+- Dense-effects stress result remains open: a 62-second run with constant-speed retiming, vignette and 36 Difference titles timed out before the first decoded frame in continuous mode. Start profiling preview render windows and overlapping title composition there.
+
+- Release validation: v0.4.8 shipped with installer and checksum after stable workflow 47669065390 passed. v0.4.9 PR workflow 47669205225 passed and the merge started stable publication. Local v0.4.10 Windows build, transform and trim dialogs, timeline, recovery, title timing, and creative-render suite passed.

@@ -434,15 +434,16 @@ QualityLab::~QualityLab()
     }
 }
 
-void QualityLab::setTimelineProvider(TimelineProvider provider)
+void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QString()> describe)
 {
     if (isBusy()) return;
     timelineProvider = std::move(provider);
+    describeTimeline = std::move(describe);
     timelineInput = true;
     if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
     useEditorEffects->hide();
     useTimelineTrim->hide();
-    media->setText("Edited timeline · marked time range, selected clips, or all content");
+    media->setText(describeTimeline());
     status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
 }
 
@@ -608,6 +609,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
         preparingTimeline = true;
+        media->setText(describeTimeline());
         controls->setEnabled(false);
         status->setText("Preparing current edited timeline, including speed, audio and effects…");
         timelineProvider([this, mode, destination, sample, usePreset](bool ok, const QString& result) {
@@ -619,7 +621,6 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             timelineInput = true;
             useEditorEffects->setChecked(false);
             useEditorEffects->hide();
-            media->setText("Edited timeline · marked time range, selected clips, or all content");
             preparedInput = true;
             start(mode, destination, sample, usePreset);
             preparedInput = false;

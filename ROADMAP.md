@@ -121,3 +121,7 @@ Recent preview reuse, periodic recovery and manual missing-media relinking are i
 ### v0.4.9 checkpoint
 
 Manual lyric text/timing correction and phrase shifts are available in one dialog, with a waveform reference. Source slip is available for fixed-speed media with known source length, including linked events. Slide, ripple trim and deeper waveform editing remain open.
+
+### v0.4.10 checkpoint
+
+Added slide and ripple end trim for supported cuts, a transform graph with table editing, preview preparation percentages and Quality Lab range review. Editable proxy storage, audio envelopes and meters, automatic lyric alignment, drag curve editing and more codec coverage remain open.
