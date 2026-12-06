@@ -21,7 +21,7 @@ public:
     void showHistory(const QList<DirectorMessage>& messages);
     void setContext(const QString& context);
     void setActivity(const QString& activity);
-    void setProposal(const QJsonArray& actions);
+    void setProposal(const QJsonArray& actions, const QString& summary = {});
     void setBusy(bool busy);
     void setCanRegenerate(bool enabled);
     void focusInstruction();

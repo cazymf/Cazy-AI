@@ -238,10 +238,10 @@ void DirectorChat::setActivity(const QString& activity)
     activityLabel->setText(activity);
 }
 
-void DirectorChat::setProposal(const QJsonArray& actions)
+void DirectorChat::setProposal(const QJsonArray& actions, const QString& summary)
 {
     hasProposal = !actions.isEmpty();
-    proposal->setPlainText(describeDirectorActions(actions));
+    proposal->setPlainText(hasProposal ? summary + "\n" + describeDirectorActions(actions) : QString{});
     proposal->setVisible(hasProposal);
     updateControls();
 }
