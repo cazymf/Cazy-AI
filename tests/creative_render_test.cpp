@@ -236,7 +236,7 @@ bool plays(PreviewMonitor& monitor, const QSize& expectedSize, const std::functi
     return played;
 }
 
-int verifyContinuousPlayback(const QString& video, const QString& music)
+int verifyContinuousPlayback(const QString& video, const QString& music, bool layered = false)
 {
     auto gameplay = EditClip{};
     gameplay.path = video;
@@ -308,9 +308,24 @@ int verifyContinuousPlayback(const QString& video, const QString& music)
     });
     PreviewSettings settings;
     settings.continuous = true;
+    QList<EditClip> clips{gameplay, repeat, sound};
+    if (layered) {
+        clips[0].speed = .8;
+        clips[0].endMs = 24'800;
+        clips[1].effect = ClipEffect::Vignette;
+        for (int i = 0; i < 36; ++i) {
+            EditClip title;
+            title.track = 1;
+            title.title = QString("Timing %1").arg(i + 1);
+            title.blend = BlendMode::Difference;
+            title.timelineStartMs = 22'000 + i * 360;
+            title.endMs = 330;
+            clips.append(std::move(title));
+        }
+    }
     clock.start();
     QTimer::singleShot(0, &wait, [&] {
-        preview.request({gameplay, repeat, sound}, 62'000, 1, 0, true, 1, {}, {2560, 1440, 120}, {}, settings);
+        preview.request(clips, 62'000, 1, 0, true, 1, {}, {2560, 1440, 120}, {}, settings);
     });
     QTimer::singleShot(180'000, &wait, &QEventLoop::quit);
     wait.exec();
@@ -580,6 +595,9 @@ int main(int argc, char** argv)
             analysis.music.bpm, static_cast<long long>(reopened.clips.size() - 2), delta);
         return delta < 6 ? 0 : 38;
     }
+    const auto layeredMode = app.arguments().indexOf("--layered-playback");
+    if (layeredMode >= 0)
+        return verifyContinuousPlayback(app.arguments().value(layeredMode + 1), app.arguments().value(layeredMode + 2), true);
     const auto continuousMode = app.arguments().indexOf("--continuous-playback");
     if (continuousMode >= 0)
         return verifyContinuousPlayback(app.arguments().value(continuousMode + 1), app.arguments().value(continuousMode + 2));

@@ -34,6 +34,7 @@ public:
 
 signals:
     void rendering();
+    void renderProgress(int percent);
     void ready(const QString& path, qint64 start, qint64 duration, qint64 position, bool play);
     void unavailable(const QString& reason);
 
