@@ -20,6 +20,7 @@ public:
     void pause();
     void release();
     bool measure = false;
+    bool meterAudio = false;
     bool running() const { return advancing; }
 signals:
     void positionChanged(qint64 position);
@@ -27,6 +28,7 @@ signals:
     void seekFrame(qint64 timelineMs);
     void delivered(bool video, qint64 pts, qint64 clock);
     void failed(QString message);
+    void audioPeakReady(int track, float peak);
 protected:
     void resizeEvent(QResizeEvent* event) override;
 private:

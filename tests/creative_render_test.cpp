@@ -11,6 +11,7 @@
 #include "studio_fx.h"
 #include "studio_template.h"
 #include "reference_style.h"
+#include "lyrics_analysis.h"
 #include <QFile>
 #include <QDataStream>
 #include <QSettings>
@@ -53,6 +54,57 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
     if (exporter.isRunning())
         loop.exec();
     return success;
+}
+
+bool verifyAudioGainEnvelope(const QString& directory)
+{
+    const auto fixture = QDir(directory).filePath("gain-source.wav");
+    QProcess source;
+    source.start(VideoExport::ffmpegExecutable(), {"-y", "-v", "error", "-f", "lavfi",
+        "-i", "sine=frequency=440:sample_rate=48000:duration=2", fixture});
+    if (!source.waitForFinished(10000) || source.exitCode() != 0) {
+        qWarning().noquote() << "Gain fixture" << source.readAllStandardError();
+        return false;
+    }
+
+    EditClip clip;
+    clip.path = fixture;
+    clip.track = -1;
+    clip.endMs = clip.sourceDurationMs = 2000;
+    clip.audioGainKeys = {{0, 1.0}, {1000, 0.0}, {2000, 1.0}};
+    EditProject project, reopened;
+    project.clips = {clip};
+    project.media = {fixture};
+    QString detail;
+    const auto projectFile = QDir(directory).filePath("gain.cazyai");
+    if (!project.save(projectFile, detail) || !EditProject::load(projectFile, reopened, detail)
+        || project != reopened) {
+        qWarning().noquote() << "Gain project round-trip" << detail;
+        return false;
+    }
+
+    const auto path = QDir(directory).filePath("gain-range.mp4");
+    ExportSettings settings{320, 180, 30, 20, false};
+    settings.rangeStartMs = 500;
+    settings.rangeDurationMs = 1000;
+    if (!render(reopened.clips, path, settings)) return false;
+    QProcess decoder;
+    decoder.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", path,
+        "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"});
+    if (!decoder.waitForFinished(10000) || decoder.exitCode() != 0) return false;
+    const auto pcm = decoder.readAllStandardOutput();
+    if (pcm.size() < 46'000 * 2) return false;
+    const auto peak = [&](int first, int last) {
+        int value = 0;
+        for (int i = first; i < last; ++i)
+            value = qMax(value, std::abs(int(qFromLittleEndian<qint16>(pcm.constData() + i * 2))));
+        return value;
+    };
+    const auto early = peak(2400, 4800);
+    const auto middle = peak(23280, 24720);
+    const auto late = peak(43200, 45600);
+    std::printf("Gain range peaks: %d %d %d\n", early, middle, late);
+    return early > 400 && late > 400 && middle * 4 < qMin(early, late);
 }
 
 bool verifyStereoNormalization(const QString& directory)
@@ -269,7 +321,7 @@ int verifyContinuousPlayback(const QString& video, const QString& music, bool la
                 wait.quit();
                 return;
             }
-            monitor.load(path, position, 1, 0.25, ClipLook::Normal, play);
+            monitor.load(path, position, 1, 0, ClipLook::Normal, play);
         });
     QObject::connect(&preview, &SequencePreview::unavailable, &wait, [&](const QString& reason) {
         std::fprintf(stderr, "Continuous preview unavailable: %s\n", qPrintable(reason));
@@ -546,6 +598,17 @@ int main(int argc, char** argv)
     }
     if (app.arguments().value(1) == "--reference-lyrics-regression")
         return verifyReferenceLyrics(output.path()) ? 0 : 110;
+    if (app.arguments().value(1) == "--lyric-alignment-regression") {
+        const QList<LyricCue> cues{{"Go!", 1200}, {"missing", 1500}, {"Again", 1800}};
+        const QJsonArray transcript{
+            QJsonObject{{"text", "Go"}, {"startMs", 100}, {"endMs", 200}},
+            QJsonObject{{"text", "go"}, {"startMs", 1250}, {"endMs", 1400}},
+            QJsonObject{{"text", "again"}, {"startMs", 1820}, {"endMs", 1900}}
+        };
+        return matchLyricCues(cues, transcript) == QList<int>{1, -1, 2} ? 0 : 114;
+    }
+    if (app.arguments().value(1) == "--audio-gain-regression")
+        return verifyAudioGainEnvelope(output.path()) ? 0 : 113;
     if (app.arguments().value(1) == "--audio-layout-check")
         return verifyStereoNormalization(output.path()) ? 0 : 108;
     const auto musicMode = app.arguments().indexOf("--music-release");

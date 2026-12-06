@@ -159,3 +159,56 @@ LyricsAnalysisResult analyzeLyrics(const EditClip& clip, qint64 sourceIn, qint64
     job.setProgressValue(4);
     return {std::move(words), {}};
 }
+
+
+QList<int> matchLyricCues(const QList<LyricCue>& cues, const QJsonArray& transcript)
+{
+    QList<int> matches(cues.size(), -1);
+    if (cues.isEmpty() || cues.size() > maxLyricWords || transcript.size() > maxLyricWords)
+        return matches;
+    const auto normalize = [](const QString& text) {
+        static const QRegularExpression punctuation("[^\\p{L}\\p{N}]");
+        auto normalized = text.normalized(QString::NormalizationForm_KC).toCaseFolded();
+        return normalized.remove(punctuation);
+    };
+    QStringList cueText, spokenText;
+    for (const auto& cue : cues) cueText.append(normalize(cue.text));
+    for (const auto& entry : transcript) spokenText.append(normalize(entry.toObject().value("text").toString()));
+
+    const auto columns = transcript.size() + 1;
+    const auto cell = [columns](qsizetype row, qsizetype column) { return row * columns + column; };
+    QList<int> scores((cues.size() + 1) * columns, 0);
+    QList<char> direction(scores.size(), 0);
+    for (qsizetype i = 1; i <= cues.size(); ++i) {
+        for (qsizetype j = 1; j < columns; ++j) {
+            const auto here = cell(i, j);
+            const auto up = scores[cell(i - 1, j)];
+            const auto left = scores[cell(i, j - 1)];
+            scores[here] = qMax(up, left);
+            direction[here] = up >= left ? 'u' : 'l';
+            const auto word = transcript.at(j - 1).toObject();
+            const auto start = word.value("startMs").toInteger(-1);
+            const auto end = word.value("endMs").toInteger(-1);
+            const auto drift = qAbs(start - cues.at(i - 1).startMs);
+            if (start < 0 || end <= start || drift > 2500 || cueText.at(i - 1).isEmpty()
+                || cueText.at(i - 1) != spokenText.at(j - 1))
+                continue;
+            // Prioritize matching words, then choose the closest timing when a word repeats.
+            const auto match = scores[cell(i - 1, j - 1)] + 1'000'000 - int(drift);
+            if (match > scores[here]) {
+                scores[here] = match;
+                direction[here] = 'm';
+            }
+        }
+    }
+    auto i = cues.size();
+    auto j = transcript.size();
+    while (i > 0 && j > 0) {
+        switch (direction[cell(i, j)]) {
+        case 'm': matches[--i] = int(--j); break;
+        case 'u': --i; break;
+        default: --j; break;
+        }
+    }
+    return matches;
+}

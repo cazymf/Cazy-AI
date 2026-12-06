@@ -593,3 +593,11 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Dense-effects stress result remains open: a 62-second run with constant-speed retiming, vignette and 36 Difference titles timed out before the first decoded frame in continuous mode. Start profiling preview render windows and overlapping title composition there.
 
 - Release validation: v0.4.8 shipped with installer and checksum after stable workflow 47669065390 passed. v0.4.9 PR workflow 47669205225 passed and the merge started stable publication. Local v0.4.10 Windows build, transform and trim dialogs, timeline, recovery, title timing, and creative-render suite passed.
+
+## v0.4.11 checkpoint
+
+- Clip gain points are persisted at source time so trims and fixed or variable retiming keep them attached to the media. The existing FFmpeg volume filter evaluates each window at its actual clip offset; regression measures a quiet midpoint in a range export and verifies save/reopen. Playback meters use Qt audio buffers and present live track peaks separately from decoded preview output.
+- Session proxies use bundled FFmpeg scaling and OpenH264 video encoding, with audio streams copied, and are never written into the project. They are opt-in and a source size/mtime check rejects stale copies. Proxy generation and original project preservation are tested.
+- Alignment matches normalized selected word titles to existing Demucs/Whisper local transcript timestamps in order. A repeat-word regression verifies nearby matching and unchanged unmatched words. Timing proposals stay in the lyric dialog until Apply. Phoneme-level alignment and song-specific validation are future work.
+- Preview render planning gives blended layers higher budget cost, reducing simultaneous full-frame intermediates. Basic real-media playback passed. The original dense run timed out and the repeat was stopped because local playback interrupted the desktop session. Keep subsequent local checks silent.
+- v0.4.9 published after Windows installer checks, and v0.4.10 PR Windows checks passed before merging.

@@ -82,6 +82,12 @@ QJsonObject encodeClip(const EditClip& clip)
         {"effect", int(clip.effect)}, {"title", clip.title}, {"titleColor", clip.titleColor},
         {"titleSize", clip.titleSize}
     };
+    if (!clip.audioGainKeys.isEmpty()) {
+        QJsonArray points;
+        for (const auto& key : clip.audioGainKeys)
+            points.append(QJsonArray{key.sourceMs, key.gain});
+        result.insert("audioGainKeys", points);
+    }
     if (clip.audioUnlinked)
         result.insert("audioUnlinked", true);
     if (!clip.audioLink.isEmpty())
@@ -166,6 +172,18 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         return clip;
     }
     clip.timelineStartMs = integer("timelineMs", -1);
+    if (data.contains("audioGainKeys")) {
+        const auto points = data.value("audioGainKeys");
+        if (!points.isArray() || points.toArray().size() > EditClip::maxAudioGainKeys) {
+            clip.audioGainKeys.append({-1, 0});
+        } else {
+            for (const auto& value : points.toArray()) {
+                const auto point = value.toArray();
+                clip.audioGainKeys.append({point.size() == 2 ? point[0].toInteger(-1) : -1,
+                    point.size() == 2 ? point[1].toDouble(-1) : -1});
+            }
+        }
+    }
     clip.audioLink = data.value("audioLink").toString();
     clip.audioUnlinked = data.value("audioUnlinked").toBool();
     if (data.contains("gameplayMarkers")) {
@@ -329,6 +347,15 @@ bool validClip(const EditClip& c, const EditProject& project)
         || c.timelineStartMs < 0 || c.timelineStartMs > EditProject::maxTimelineMs || c.durationMs() <= 0
         || c.timelineEndMs() > EditProject::maxTimelineMs)
         return false;
+
+    if (c.audioGainKeys.size() > EditClip::maxAudioGainKeys || (c.isTitle() && !c.audioGainKeys.isEmpty()))
+        return false;
+    qint64 previousGain = -1;
+    for (const auto& key : c.audioGainKeys) {
+        if (key.sourceMs <= previousGain || key.sourceMs > EditProject::maxMediaMs || !between(key.gain, 0, 2))
+            return false;
+        previousGain = key.sourceMs;
+    }
 
     const auto validTimes = [](const QList<qint64>& times) {
         if (times.size() > ClipMusic::maxMarkers)

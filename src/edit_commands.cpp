@@ -170,6 +170,7 @@ int detachGameplayAudio(EditProject& project, int index)
     audio.speed = video.speed;
     audio.velocity = video.velocity;
     audio.volume = video.volume;
+    audio.audioGainKeys = video.audioGainKeys;
     audio.pan = video.pan;
     audio.audioFadeInMs = video.audioFadeInMs;
     audio.audioFadeOutMs = video.audioFadeOutMs;
@@ -196,6 +197,7 @@ int relinkGameplayAudio(EditProject& project, int index)
             return belongs(clip) && clip.track >= 0;
         }))
         return -1;
+    const auto savedClips = project.clips;
     ClipMusic music;
     for (const auto& clip : std::as_const(project.clips))
         if (belongs(clip) && clip.track < 0 && clip.music != ClipMusic{}) {
@@ -212,6 +214,13 @@ int relinkGameplayAudio(EditProject& project, int index)
             }
             if (first < 0)
                 first = int(i);
+            for (const auto& audio : savedClips)
+                if (audio.track < 0 && belongs(audio) && audio.path == clip.path
+                    && audio.startMs == clip.startMs && audio.endMs == clip.endMs
+                    && audio.timelineStartMs == clip.timelineStartMs) {
+                    clip.audioGainKeys = audio.audioGainKeys;
+                    break;
+                }
             clip.audioLink.clear();
             clip.audioUnlinked = false;
             if (clip.music == ClipMusic{})

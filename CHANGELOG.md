@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.11 - Audio envelopes, proxies and lyric timing alignment
+
+- Edit source-time gain points, preview them and render the same envelope through Quality Lab. The mixer shows playback and live track peaks.
+- Create lower-resolution preview copies for selected video sources from Playback. They are available during the editing session and timeline exports use the original media.
+- Match selected lyric rows to local vocal timestamps and review the proposed timing changes before applying. Unmatched words keep their existing timing.
+- Bound the number of expensive blend layers evaluated together in preview render windows.
+
 ## v0.4.10 - Trim tools, transform graph and export review
 
 - Slide a clip between touching neighbors or ripple-trim a clip end by project frames. The editor checks source handles and linked tracks before applying an undoable edit.

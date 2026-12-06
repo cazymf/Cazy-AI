@@ -70,3 +70,7 @@ Decode six bounded reference samples with the existing pinned FFmpeg build and e
 ### v0.4.7 timeline interaction and preview batching
 
 Reuses installed Qt 6.8.3 Widgets mouse events, painting, timers and scrollbars on Windows/MSVC. Official Qt QMouseEvent documentation and the VEGAS Pro event-selection manual informed interaction behavior only; no third-party implementation was copied. Existing FFmpeg composition and fade filters are unchanged. No new dependency, binary, model, license or redistribution requirement. Validation: dedicated viewport gesture regression plus existing shared render tests and Windows CI.
+
+### v0.4.11 proxy, audio and transcript timing
+
+Reuses bundled FFmpeg scale and volume evaluation with OpenH264 and Qt 6.8 audio-buffer output. The preview render planner reuses its existing window budget. Transcript matching reuses the installed Demucs/Whisper workflow and word timestamp output. No dependency, license or model additions. References: https://ffmpeg.org/ffmpeg-filters.html, https://doc.qt.io/qt-6/qaudiobufferoutput.html, https://github.com/ggml-org/whisper.cpp/blob/master/examples/cli/README.md.
