@@ -103,6 +103,13 @@ struct EditClip {
     bool motionInterpolation = false;
     int velocityShutter = 0;
     double volume = 1.0;
+    struct AudioGainKey {
+        qint64 sourceMs = 0;
+        double gain = 1;
+        bool operator==(const AudioGainKey&) const = default;
+    };
+    static constexpr int maxAudioGainKeys = 32;
+    QList<AudioGainKey> audioGainKeys;
     ClipLook look = ClipLook::Normal;
     // Track zero and up are video. Negative tracks are audio-only.
     int track = 0;

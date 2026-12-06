@@ -125,3 +125,7 @@ Manual lyric text/timing correction and phrase shifts are available in one dialo
 ### v0.4.10 checkpoint
 
 Added slide and ripple end trim for supported cuts, a transform graph with table editing, preview preparation percentages and Quality Lab range review. Editable proxy storage, audio envelopes and meters, automatic lyric alignment, drag curve editing and more codec coverage remain open.
+
+### v0.4.11 checkpoint
+
+Session proxies, per-clip audio gain envelopes, preview/live audio meters and reviewed transcript-based lyrics alignment are implemented. Remaining refinements include persistent proxy management, direct curve dragging, track-level gain automation, phoneme-level alignment and more dense real-media playback testing.

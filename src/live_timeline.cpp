@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "live_timeline.h"
+#include "audio_peak.h"
 #include "edit_commands.h"
 #include <QAudioBufferOutput>
 #include <QAudioBuffer>
@@ -123,12 +124,15 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
     d->audio.setVolume(c.builtInAudioEnabled() ? c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.) : 0.);
     d->player.setAudioOutput(&d->audio);
-    if (c.track < 0) {
+    if (c.track < 0 || c.builtInAudioEnabled()) {
         d->probe = std::make_unique<QAudioBufferOutput>();
         d->player.setAudioBufferOutput(d->probe.get());
         connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, this, [this,d,i](const QAudioBuffer& buffer) {
             if (advancing && d->started && buffer.isValid()) {
                 const auto& clip = sequence.clips[i];
+                if (meterAudio)
+                    emit audioPeakReady(clip.track, audioPeak(buffer) * d->audio.volume());
+                if (clip.track >= 0) return;
                 const auto pts = clip.timelineStartMs + buffer.startTime()/1000 - clip.startMs;
                 const auto now = origin + clock.elapsed();
                 if (measure) emit delivered(false, pts, now);

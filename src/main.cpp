@@ -30,9 +30,12 @@
 #include "updater.h"
 #include "vision_scan.h"
 
+#include "audio_peak.h"
+#include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QComboBox>
 #include <QClipboard>
 #include <QCheckBox>
@@ -616,6 +619,31 @@ public:
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
         return project == fixture;
+    }
+
+    bool verifyPreviewProxy()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        const auto source = scratch.filePath("proxy-input.mp4");
+        QProcess fixture;
+        fixture.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1024x576:r=30:d=1",
+            "-c:v", "libopenh264", source});
+        if (!fixture.waitForFinished(12000) || fixture.exitCode()) return false;
+        EditClip clip;
+        clip.path = source;
+        clip.endMs = clip.sourceDurationMs = 1000;
+        EditProject original;
+        original.clips = {clip};
+        original.media = {source};
+        open(original, {});
+        selectClip(0);
+        createPreviewProxy();
+        const auto proxy = proxyMedia(source, true);
+        if (proxy == source || !QFileInfo(proxy).isFile() || project != original
+            || proxyMedia(source, false) != source) return false;
+        usePreviewProxies->setChecked(false);
+        return proxyMedia(source, true) == source;
     }
 
     bool verifyTransformGraph()
@@ -2626,6 +2654,7 @@ private:
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
+        edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         auto* automatic = copilot->addAction("Automatically apply confirmed impact ramps");
@@ -2675,6 +2704,13 @@ private:
         auto* qualityAction = qualityMenu->addAction("Export / Render…", this, &Studio::openQualityLab);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
+        player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
+        usePreviewProxies = player->addAction("Use preview proxies");
+        usePreviewProxies->setCheckable(true);
+        connect(usePreviewProxies, &QAction::toggled, this, [this] {
+            ++revision;
+            if (!sourceMode) seek(playhead);
+        });
         auto* loopRange = player->addAction("Loop marked timeline range");
         loopRange->setCheckable(true);
         connect(loopRange, &QAction::toggled, this, [this](bool enabled) {
@@ -5134,6 +5170,78 @@ private:
         commit("Relink gameplay audio", std::move(next), result);
     }
 
+    void editGainEnvelope()
+    {
+        if (!hasSelection()) return;
+        int index = selected;
+        for (int item : linkedEvents(selected))
+            if (project.clips.at(item).track < 0) index = item;
+        const auto current = project.clips.at(index);
+        if (current.path.isEmpty() || !current.builtInAudioEnabled()) {
+            statusBar()->showMessage("Select an audio event or a clip with embedded audio.", 5000);
+            return;
+        }
+        const auto before = project;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Clip gain envelope");
+        dialog.resize(440, 370);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* table = new QTableWidget(0, 2, &dialog);
+        table->setHorizontalHeaderLabels({"Source time (ms)", "Gain (%)"});
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        layout->addWidget(table);
+        const auto addRow = [&](qint64 time, double gain) {
+            const auto row = table->rowCount();
+            table->insertRow(row);
+            table->setItem(row, 0, new QTableWidgetItem(QString::number(time)));
+            table->setItem(row, 1, new QTableWidgetItem(QString::number(gain * 100, 'g', 12)));
+        };
+        for (const auto& point : current.audioGainKeys) addRow(point.sourceMs, point.gain);
+        auto* controls = new QHBoxLayout;
+        auto* add = new QPushButton("Add point", &dialog);
+        auto* removePoint = new QPushButton("Remove point", &dialog);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        controls->addWidget(add);
+        controls->addWidget(removePoint);
+        controls->addStretch();
+        controls->addWidget(buttons);
+        layout->addLayout(controls);
+        connect(add, &QPushButton::clicked, &dialog, [&] {
+            if (table->rowCount() < EditClip::maxAudioGainKeys)
+                addRow(table->rowCount() ? current.endMs : current.startMs, 1);
+        });
+        connect(removePoint, &QPushButton::clicked, &dialog, [&] {
+            if (table->currentRow() >= 0) table->removeRow(table->currentRow());
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            QList<EditClip::AudioGainKey> points;
+            QSet<qint64> times;
+            const auto end = current.sourceDurationMs > 0 ? current.sourceDurationMs : EditProject::maxMediaMs;
+            for (int row = 0; row < table->rowCount(); ++row) {
+                bool validTime = false, validGain = false;
+                const auto time = table->item(row, 0)->text().toLongLong(&validTime);
+                const auto gain = table->item(row, 1)->text().toDouble(&validGain);
+                if (!validTime || time < 0 || time > end || times.contains(time)
+                    || !validGain || !std::isfinite(gain) || gain < 0 || gain > 200) {
+                    table->setCurrentCell(row, 0);
+                    QMessageBox::warning(&dialog, "Clip gain", "Enter unique source times and gain between 0 and 200 percent.");
+                    return;
+                }
+                times.insert(time);
+                points.append({time, gain / 100.0});
+            }
+            std::sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.sourceMs < b.sourceMs; });
+            if (project == before) {
+                auto next = project;
+                next.clips[index].audioGainKeys = points;
+                commit("Edit clip gain envelope", std::move(next), selected, multiSelection);
+            }
+            dialog.accept();
+        });
+        dialog.exec();
+    }
+
     void adjustMix()
     {
         QDialog dialog(this);
@@ -5167,11 +5275,56 @@ private:
             audioEffects.insert(track, effects);
             form->addRow(label + " audio effect", effects);
         }
+        auto* playbackButton = new QPushButton(tr("Play / pause preview"), &dialog);
+        connect(playbackButton, &QPushButton::clicked, &dialog, [this] { togglePlayback(); });
+        panel->addWidget(playbackButton);
+        auto* mixedPeak = new QProgressBar(channels);
+        mixedPeak->setRange(0, 100);
+        form->addRow(tr("Preview output peak"), mixedPeak);
+        QHash<int, QProgressBar*> trackPeaks;
+        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
+            auto* meter = new QProgressBar(channels);
+            meter->setRange(0, 100);
+            trackPeaks.insert(track, meter);
+            form->addRow(track < 0 ? tr("A%1 live peak").arg(-track) : tr("V%1 live peak").arg(track + 1), meter);
+        }
+        QAudioBufferOutput meterOutput;
+        auto* transport = monitor->transport();
+        auto* previousOutput = transport->audioBufferOutput();
+        transport->setAudioBufferOutput(&meterOutput);
+        float pendingPeak = 0.f;
+        connect(&meterOutput, &QAudioBufferOutput::audioBufferReceived, &dialog, [&](const QAudioBuffer& buffer) {
+            const auto* output = transport->audioOutput();
+            if (!monitor->showingLive() && output && !output->isMuted())
+                pendingPeak = qMax(pendingPeak, audioPeak(buffer) * output->volume());
+        });
+        QTimer meterRefresh;
+        meterRefresh.setInterval(90);
+        connect(&meterRefresh, &QTimer::timeout, &dialog, [&] {
+            const auto showingLive = monitor->showingLive();
+            mixedPeak->setEnabled(!showingLive);
+            mixedPeak->setValue(showingLive ? 0 : qBound(0, qRound(pendingPeak * 100), 100));
+            pendingPeak = 0.f;
+            for (auto i = trackPeaks.cbegin(); i != trackPeaks.cend(); ++i) {
+                i.value()->setEnabled(showingLive);
+                i.value()->setValue(showingLive ? qBound(0, qRound(livePeaks.value(i.key()) * 100), 100) : 0);
+            }
+            livePeaks.clear();
+        });
+        mixerMeterActive = true;
+        if (live) live->meterAudio = true;
+        meterRefresh.start();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         panel->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        if (dialog.exec() == QDialog::Accepted) {
+        const auto accepted = dialog.exec() == QDialog::Accepted;
+        meterRefresh.stop();
+        mixerMeterActive = false;
+        if (live) live->meterAudio = false;
+        transport->setAudioBufferOutput(previousOutput);
+        livePeaks.clear();
+        if (accepted) {
             auto next = project;
             next.masterVolume = master->value() / 100.0;
             next.trackVolumes.clear();
@@ -5466,6 +5619,10 @@ private:
         end = liveEnd;
         if (!live) {
             live = new LiveTimeline(monitor);
+            live->meterAudio = mixerMeterActive;
+            connect(live, &LiveTimeline::audioPeakReady, this, [this](int track, float peak) {
+                livePeaks[track] = qMax(livePeaks.value(track), peak);
+            });
             static_cast<QStackedLayout*>(monitor->layout())->addWidget(live);
             connect(live, &LiveTimeline::positionChanged, this, [this](qint64 position) {
                 if (playback && !sourceMode) {
@@ -5493,9 +5650,90 @@ private:
         }
         preview.cancel();
         monitor->showLive(live);
+        for (auto& clip : span.clips) clip.path = proxyMedia(clip.path, playing);
         live->cue(span, playhead, end, playing);
         previewTitle->setText("Live timeline");
         return true;
+    }
+
+    QString proxyMedia(const QString& path, bool playing) const
+    {
+        if (!playing || path.isEmpty() || !usePreviewProxies->isChecked() || !project.studioMotion.isEmpty())
+            return path;
+        const auto proxy = previewProxies.value(path);
+        if (proxy.path.isEmpty() || !QFileInfo::exists(proxy.path)) return path;
+        const QFileInfo source(resolveCazyAsset(path, cazyStorageConfig()));
+        return source.size() == proxy.sourceSize && source.lastModified() == proxy.sourceModified ? proxy.path : path;
+    }
+
+    void createPreviewProxy()
+    {
+        const auto* item = library->currentItem();
+        const auto path = hasSelection() && project.clips.at(selected).track >= 0
+            ? project.clips.at(selected).path : item ? item->data(Qt::UserRole).toString() : QString{};
+        const QFileInfo source(resolveCazyAsset(path, cazyStorageConfig()));
+        if (path.isEmpty() || !source.isFile() || isStillImage(path)) {
+            statusBar()->showMessage("Select a video source or video clip first.", 5000);
+            return;
+        }
+        const auto existing = previewProxies.value(path);
+        if (!existing.path.isEmpty() && QFileInfo::exists(existing.path)
+            && existing.sourceSize == source.size() && existing.sourceModified == source.lastModified()) {
+            usePreviewProxies->setChecked(true);
+            statusBar()->showMessage("Preview proxy is already ready.", 5000);
+            return;
+        }
+        if (!previewProxyDirectory)
+            previewProxyDirectory = std::make_unique<QTemporaryDir>(QDir(cazyCacheDirectory()).filePath("media-proxies-XXXXXX"));
+        const auto ffmpeg = VideoExport::ffmpegExecutable();
+        if (ffmpeg.isEmpty() || !previewProxyDirectory->isValid()) {
+            statusBar()->showMessage("Preview proxy tools or cache are unavailable.", 5000);
+            return;
+        }
+        const auto destination = previewProxyDirectory->filePath(QUuid::createUuid().toString(QUuid::Id128) + ".mkv");
+        QProcess process;
+        QProgressDialog proxyProgress(tr("Creating a preview proxy for %1").arg(source.fileName()), tr("Cancel"), 0, 0, this);
+        proxyProgress.setWindowModality(Qt::WindowModal);
+        proxyProgress.setMinimumDuration(0);
+        proxyProgress.setAutoClose(false);
+#ifdef Q_OS_WIN
+        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+            args->flags |= CREATE_NO_WINDOW;
+        });
+#endif
+        QEventLoop wait;
+        bool complete = false;
+        connect(&proxyProgress, &QProgressDialog::canceled, &process, &QProcess::kill);
+        connect(&process, &QProcess::errorOccurred, &wait, [&](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) wait.quit();
+        });
+        connect(&process, &QProcess::finished, &wait, [&](int code, QProcess::ExitStatus status) {
+            complete = status == QProcess::NormalExit && code == 0;
+            wait.quit();
+        });
+        stopPlayback();
+        proxyProgress.show();
+        QTimer::singleShot(0, &wait, [&] {
+            process.start(ffmpeg, {"-v", "error", "-nostdin", "-i", source.absoluteFilePath(),
+                "-map", "0:v:0", "-map", "0:a?", "-vf",
+                "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-c:v", "libopenh264", "-b:v", "2800k",
+                "-g", "30", "-c:a", "copy", destination});
+        });
+        wait.exec();
+        proxyProgress.hide();
+        if (!complete || QFileInfo(destination).size() < 1) {
+            QFile::remove(destination);
+            if (!proxyProgress.wasCanceled()) {
+                const auto error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+                QMessageBox::warning(this, "Preview proxy", error.isEmpty() ? process.errorString() : error.left(500));
+            }
+            return;
+        }
+        previewProxies.insert(path, {destination, source.size(), source.lastModified()});
+        usePreviewProxies->setChecked(true);
+        ++revision;
+        statusBar()->showMessage("Preview proxy ready for this editing session.", 6000);
     }
 
     bool directPreview(bool playing)
@@ -5528,7 +5766,7 @@ private:
         }
         if (previousEnd != clip.sourceDurationMs)
             return false;
-        const auto path = resolveCazyAsset(clip.path, cazyStorageConfig());
+        const auto path = resolveCazyAsset(proxyMedia(clip.path, playing), cazyStorageConfig());
         if (!directSizes.contains(path)) {
             wantedDirectProbe = path;
             if (!pendingDirectProbes.contains(path)) {
@@ -5606,7 +5844,10 @@ private:
                 lastPreviewEnd = end;
                 ++revision;
             }
-            preview.request(project.clips, end, project.masterVolume, playhead, playing,
+            auto clips = project.clips;
+            if (!options.maximum)
+                for (auto& clip : clips) clip.path = proxyMedia(clip.path, playing);
+            preview.request(clips, end, project.masterVolume, playhead, playing,
                 revision, project.trackVolumes, project.canvas, project.trackAudioEffects, options,
                 project.studioFx, project.studioMotion);
         }
@@ -7115,6 +7356,92 @@ private:
         dialog.exec();
     }
 
+    void alignTitleRows(QDialog& dialog, QTableWidget& table)
+    {
+        const auto rows = table.selectionModel()->selectedRows();
+        if (rows.isEmpty() || rows.size() > maxLyricWords) {
+            QMessageBox::information(&dialog, "Align lyrics", "Select up to 300 word rows first.");
+            return;
+        }
+        QList<QPair<int, LyricCue>> requested;
+        qint64 first = EditProject::maxTimelineMs, last = 0;
+        for (const auto& row : rows) {
+            bool startOk = false, endOk = false;
+            const auto start = table.item(row.row(), 1)->text().toLongLong(&startOk);
+            const auto end = table.item(row.row(), 2)->text().toLongLong(&endOk);
+            if (!startOk || !endOk || start < 0 || end <= start || end > EditProject::maxTimelineMs) {
+                QMessageBox::warning(&dialog, "Align lyrics", "Enter valid times in the selected rows.");
+                return;
+            }
+            first = qMin(first, start);
+            last = qMax(last, end);
+            requested.append({row.row(), {table.item(row.row(), 0)->text(), start}});
+        }
+        QList<EditClip> sources;
+        QStringList labels;
+        for (const auto& clip : project.clips) {
+            if (clip.path.isEmpty() || !clip.builtInAudioEnabled() || clip.timelineStartMs >= last
+                || clip.timelineEndMs() <= first || isStillImage(clip.path))
+                continue;
+            sources.append(clip);
+            labels.append(QString("%1 %2 | %3").arg(clip.track < 0 ? "A" : "V")
+                .arg(clip.track < 0 ? -clip.track : clip.track + 1)
+                .arg(QFileInfo(clip.path).fileName() + "  " + timeText(clip.timelineStartMs)));
+        }
+        if (sources.isEmpty()) {
+            QMessageBox::information(&dialog, "Align lyrics", "Add audio beneath the titles first.");
+            return;
+        }
+        bool accepted = false;
+        const auto label = QInputDialog::getItem(&dialog, "Align lyrics", "Audio to match", labels, 0, false, &accepted);
+        if (!accepted) return;
+        const auto audio = sources.at(labels.indexOf(label));
+        const auto localIn = qMax(0LL, first - audio.timelineStartMs - 750);
+        const auto localOut = qMin(audio.durationMs(), last - audio.timelineStartMs + 750);
+        const auto sourceIn = qBound(audio.startMs, qRound64(audio.sourceForLocalTime(localIn)), audio.endMs);
+        const auto sourceOut = qBound(sourceIn, qRound64(audio.sourceForLocalTime(localOut)), audio.endMs);
+
+        QProgressDialog alignmentProgress("Matching word timing with local vocal analysis...", "Cancel", 0, 4, &dialog);
+        alignmentProgress.setWindowModality(Qt::WindowModal);
+        alignmentProgress.setMinimumDuration(0);
+        alignmentProgress.setAutoClose(false);
+        QFutureWatcher<LyricsAnalysisResult> watcher;
+        QEventLoop wait;
+        connect(&alignmentProgress, &QProgressDialog::canceled, &watcher, &QFutureWatcherBase::cancel);
+        connect(&watcher, &QFutureWatcherBase::progressValueChanged, &alignmentProgress, &QProgressDialog::setValue);
+        connect(&watcher, &QFutureWatcherBase::finished, &wait, &QEventLoop::quit);
+        alignmentProgress.show();
+        watcher.setFuture(QtConcurrent::run([audio, sourceIn, sourceOut](QPromise<LyricsAnalysisResult>& job) {
+            job.addResult(analyzeLyrics(audio, sourceIn, sourceOut, true, job));
+        }));
+        if (!watcher.isFinished()) wait.exec();
+        alignmentProgress.hide();
+        if (watcher.isCanceled()) return;
+        const auto analyzed = watcher.result();
+        if (!analyzed.error.isEmpty()) {
+            QMessageBox::warning(&dialog, "Align lyrics", analyzed.error);
+            return;
+        }
+
+        std::stable_sort(requested.begin(), requested.end(), [](const auto& a, const auto& b) {
+            return a.second.startMs < b.second.startMs;
+        });
+        QList<LyricCue> cues;
+        for (const auto& entry : requested) cues.append(entry.second);
+        const auto matches = matchLyricCues(cues, analyzed.words);
+        int applied = 0;
+        for (int i = 0; i < matches.size(); ++i) {
+            if (matches.at(i) < 0) continue;
+            const auto word = analyzed.words.at(matches.at(i)).toObject();
+            const auto row = requested.at(i).first;
+            table.item(row, 1)->setText(QString::number(word.value("startMs").toInteger()));
+            table.item(row, 2)->setText(QString::number(word.value("endMs").toInteger()));
+            ++applied;
+        }
+        QMessageBox::information(&dialog, "Align lyrics",
+            tr("Matched %1 of %2 selected rows. Review the proposed timings before applying.").arg(applied).arg(rows.size()));
+    }
+
     void editTitleTiming()
     {
         QList<int> titles;
@@ -7176,9 +7503,12 @@ private:
         auto* controls = new QHBoxLayout;
         auto* locate = new QPushButton("Seek to title", &dialog);
         auto* shift = new QPushButton("Shift selected...", &dialog);
+        auto* align = new QPushButton("Align selected to audio...", &dialog);
+        connect(align, &QPushButton::clicked, &dialog, [this, table, &dialog] { alignTitleRows(dialog, *table); });
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         controls->addWidget(locate);
         controls->addWidget(shift);
+        controls->addWidget(align);
         controls->addStretch();
         controls->addWidget(buttons);
         layout->addLayout(controls);
@@ -7461,6 +7791,16 @@ private:
     EditProject lastRecovery;
     QTimer recoveryTimer;
     bool recoveredProject = false;
+    bool mixerMeterActive = false;
+    struct PreviewProxy {
+        QString path;
+        qint64 sourceSize = 0;
+        QDateTime sourceModified;
+    };
+    QAction* usePreviewProxies = nullptr;
+    QHash<QString, PreviewProxy> previewProxies;
+    std::unique_ptr<QTemporaryDir> previewProxyDirectory;
+    QHash<int, float> livePeaks;
     QString stillSource;
     QString previewedSource;
     QString previewedMedia;
@@ -7740,6 +8080,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--preview-proxy-test")) {
+        Studio studio(false);
+        return studio.verifyPreviewProxy() ? 0 : 26;
     }
     if (app.arguments().contains("--transform-graph-test")) {
         Studio studio(false);

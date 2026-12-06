@@ -448,3 +448,7 @@ Difference composition is shared by preview/export and persists as an appended b
 ### v0.4.7 fade editing and preview boundaries
 
 Existing video/title and audio fade fields now have draggable timeline handles and painted ramps. Matching linked A/V events receive corresponding fades through the same undoable project command; persistence and shared preview/export filters are reused. A title-boundary fallback fix allows preview render windows to span successive words. No new effect algorithm or separate export path. Regression covers fade gestures, linked values, undo/redo, reopen and render-window boundaries; existing creative-render coverage verifies shared fade composition.
+
+### v0.4.11 audio envelopes and preview budgeting
+
+Clip automation uses gain points keyed to source time and existing FFmpeg volume filtering before track effects. Bounded preview windows lower the concurrent graph cost of non-normal blend events. Export retains original media and the existing final rendering path. Range export regression measures the expected gain dip across a render-window offset.

@@ -694,7 +694,13 @@ void VideoExport::planRenderWindows()
     // Reserve command-line space for FFmpeg options and leave headroom for decoder resources.
     // The filtergraph itself is passed in a file.
     constexpr qsizetype inputBudget = 12000;
-    const auto cost = [](const Layer& layer) { return qMax<qsizetype>(500, layer.clip.path.size() + 180); };
+    const auto cost = [this](const Layer& layer) {
+        const auto base = qMax<qsizetype>(500, layer.clip.path.size() + 180);
+        // Each non-normal layer creates several full-frame intermediate streams.
+        // Limit how many a preview filter graph carries across the entire window.
+        return settings.preview && layer.clip.track >= 0 && layer.clip.blend != BlendMode::Normal
+            ? 5 * base : base;
+    };
     if (std::accumulate(layers.cbegin(), layers.cend(), qsizetype(0),
                         [&cost](qsizetype total, const Layer& layer) { return total + cost(layer); }) <= inputBudget) {
         windows.append({0, totalFrames});
@@ -1323,7 +1329,25 @@ void VideoExport::render()
                 filters << QStringLiteral("afade=t=out:ss=0:ns=%1").arg(fadeOut.spanMs * samplesPerMs);
             }
             filters << QStringLiteral("asetpts=PTS-STARTPTS");
-            filters << QStringLiteral("volume=%1").arg(number(qBound(0.0, clip.volume, 2.0) * trackVolume));
+            const auto gain = number(qBound(0.0, clip.volume, 2.0) * trackVolume);
+            if (clip.audioGainKeys.isEmpty()) {
+                filters << QStringLiteral("volume=%1").arg(gain);
+            } else {
+                const auto& keys = clip.audioGainKeys;
+                const auto clock = QStringLiteral("(t+%1)").arg(number(local / double(sampleRate)));
+                auto expression = number(keys.last().gain);
+                for (auto j = keys.size() - 1; j > 0; --j) {
+                    const auto& left = keys.at(j - 1);
+                    const auto& right = keys.at(j);
+                    const auto from = clip.localTimeForSource(left.sourceMs) / 1000.0;
+                    const auto to = clip.localTimeForSource(right.sourceMs) / 1000.0;
+                    if (to <= from) continue;
+                    const auto ramp = QStringLiteral("(%1+(%2)*clip((%3-(%4))/%5,0,1))")
+                        .arg(number(left.gain), number(right.gain - left.gain), clock, number(from), number(to - from));
+                    expression = QStringLiteral("if(lt(%1,%2),%3,%4)").arg(clock, number(to), ramp, expression);
+                }
+                filters << QStringLiteral("volume='%1*(%2)':eval=frame").arg(gain, expression);
+            }
             if (clip.pan != 0.0) {
                 const auto left = number(1.0 - qMax(0.0, clip.pan));
                 const auto right = number(1.0 + qMin(0.0, clip.pan));
