@@ -484,6 +484,46 @@ int main(int argc, char** argv)
             qPrintable(result.error.isEmpty() ? describeLyricReferenceStyle(result.style) : result.error));
         return result.error.isEmpty() ? 0 : 109;
     }
+    if (app.arguments().value(1) == "--preview-cache-regression") {
+        EditClip title;
+        title.title = "Preview cache";
+        title.endMs = 6000;
+        SequencePreview preview(output.path());
+        QEventLoop wait;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QString readyPath;
+        int renders = 0;
+        QObject::connect(&timeout, &QTimer::timeout, &wait, &QEventLoop::quit);
+        QObject::connect(&preview, &SequencePreview::rendering, &wait, [&] { ++renders; });
+        QObject::connect(&preview, &SequencePreview::unavailable, &wait, [&](const QString& reason) {
+            qWarning() << reason;
+            wait.quit();
+        });
+        QObject::connect(&preview, &SequencePreview::ready, &wait, [&](const QString& path) {
+            readyPath = path;
+            wait.quit();
+        });
+        const auto request = [&](qint64 position, quint64 revision) {
+            readyPath.clear();
+            const auto before = renders;
+            preview.request({title}, 6000, 1, position, true, revision, {}, {320, 180, 30});
+            if (readyPath.isEmpty() && renders > before) {
+                timeout.start(7000);
+                wait.exec();
+                timeout.stop();
+            }
+            preview.cancel();
+            return readyPath;
+        };
+        const auto first = request(0, 1);
+        const auto second = request(3000, 1);
+        if (first.isEmpty() || second.isEmpty() || first == second || request(500, 1) != first || renders != 2)
+            return 111;
+        title.title = "Changed preview";
+        const auto revised = request(500, 2);
+        return !revised.isEmpty() && revised != first && renders == 3 && !QFile::exists(second) ? 0 : 112;
+    }
     if (app.arguments().value(1) == "--reference-lyrics-regression")
         return verifyReferenceLyrics(output.path()) ? 0 : 110;
     if (app.arguments().value(1) == "--audio-layout-check")

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.8 - Preview reuse and project recovery
+
+- Reuse recently rendered timeline previews when scrubbing or replaying. Project edits invalidate old previews.
+- Recover periodic autosaves from the File menu. Recovery opens a separate unsaved project.
+- Locate missing sources from the File menu and update matching timeline clips and media library entries in a single undo step.
+
 ## v0.4.7 - Timeline selection and fades
 
 - Drag empty timeline space to box-select events. Ctrl/Shift adds events; drag a selected event to move the selection together. Escape cancels the selection gesture.

@@ -86,6 +86,8 @@ private:
     void present(Cache cache);
     void discardPrefetched();
     void cleanRetired();
+    void remember(Cache cache);
+    qsizetype recentIndex(const Request& request) const;
 
     QTemporaryDir cacheDirectory;
     VideoExport renderer;
@@ -97,7 +99,7 @@ private:
     std::optional<Cache> current;
     std::optional<Cache> prefetched;
     std::optional<qint64> failedPrefetchAt;
-    QString lastDisplayedPath;
+    QList<Cache> recent;
     QStringList retiredFiles;
     quint64 renderId = 0;
     int adaptiveLongEdge = 1280;
