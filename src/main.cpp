@@ -238,6 +238,11 @@ public:
         refreshPreviewQualityControls();
         refresh(true);
         statusBar()->showMessage("Ready");
+        if (persistent) {
+            recoveryTimer.setInterval(15000);
+            connect(&recoveryTimer, &QTimer::timeout, this, &Studio::writeRecovery);
+            recoveryTimer.start();
+        }
     }
 
     ~Studio() override
@@ -608,6 +613,28 @@ public:
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
         return project == fixture;
+    }
+
+    bool verifyRecovery()
+    {
+        QTemporaryDir temp;
+        if (!temp.isValid()) return false;
+        recoveryPath = temp.filePath("recovery.cazyai");
+        EditClip title;
+        title.title = "Unsaved title";
+        title.endMs = 1500;
+        auto edited = project;
+        edited.clips = {title};
+        commit("Add title", edited, 0);
+        writeRecovery();
+        EditProject restored;
+        QString error;
+        if (!EditProject::load(recoveryPath, restored, error) || restored != edited)
+            return false;
+        const auto original = temp.filePath("original.cazyai");
+        if (!project.save(original, error)) return false;
+        open(std::move(restored), original);
+        return !QFile::exists(temp.filePath("recovery.cazyai")) && QFile::exists(original);
     }
 
     bool verifyTimelineTools()
@@ -1471,6 +1498,7 @@ protected:
         if (exporter.isRunning() || neuralExportActive)
             statusBar()->showMessage("Finish or cancel the export before closing.");
         else if (confirmDiscard()) {
+            QFile::remove(recoveryPath);
             event->accept();
             return;
         }
@@ -2418,6 +2446,8 @@ private:
         templates->addAction("Save current setup…", this, &Studio::saveEditingTemplate);
         templates->addAction("Apply template…", this, [this] { applyEditingTemplate(false); });
         templates->addAction("Apply from Studio template library…", this, [this] { applyEditingTemplate(true); });
+        file->addAction("Recover autosaved project...", this, &Studio::openRecovery);
+        file->addAction("Relink missing media...", this, &Studio::relinkMissingMedia);
         registerShortcut("project.save", file->addAction("Save project", this, [this] { saveProject(); }), {"Ctrl+S"});
         registerShortcut("project.saveAs", file->addAction("Save project as…", this, [this] { saveProject(true); }), {"Ctrl+Shift+S"});
         file->addSeparator();
@@ -6584,12 +6614,93 @@ private:
     {
         const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
         setWindowTitle(name + "[*] · " CAZY_EDITION " v" CAZY_DISPLAY_VERSION);
-        setWindowModified(!history.isClean() || directorMessages != savedDirectorMessages);
+        setWindowModified(recoveredProject || !history.isClean() || directorMessages != savedDirectorMessages);
+    }
+
+    QString recoveryDirectory() const
+    {
+        return QDir(cazyProjectsDirectory()).filePath("Recovery");
+    }
+
+    void writeRecovery()
+    {
+        if (history.isClean() && directorMessages == savedDirectorMessages && !recoveredProject)
+            return;
+        if (recoveryPath.isEmpty()) {
+            if (!QDir().mkpath(recoveryDirectory()))
+                return;
+            const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
+            recoveryPath = QDir(recoveryDirectory()).filePath(name + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".cazyai");
+        }
+        auto snapshot = project;
+        snapshot.directorHistory = directorMessages;
+        if (snapshot == lastRecovery && QFile::exists(recoveryPath))
+            return;
+        QString error;
+        if (snapshot.save(recoveryPath, error))
+            lastRecovery = std::move(snapshot);
+        else
+            statusBar()->showMessage("Could not save recovery copy: " + error, 5000);
+    }
+
+    void openRecovery()
+    {
+        if (!QDir(recoveryDirectory()).exists()) {
+            statusBar()->showMessage("No autosaved projects found.", 5000);
+            return;
+        }
+        const auto path = QFileDialog::getOpenFileName(this, "Recover autosaved project",
+            recoveryDirectory(), "Cazy AI project (*.cazyai)");
+        if (path.isEmpty())
+            return;
+        EditProject snapshot;
+        QString error;
+        if (!EditProject::load(path, snapshot, error)) {
+            QMessageBox::warning(this, "Recover autosaved project", error);
+            return;
+        }
+        if (confirmDiscard()) {
+            open(std::move(snapshot), {});
+            recoveredProject = true;
+            updateTitle();
+            statusBar()->showMessage("Recovery copy opened. Save it as a project.", 6000);
+        }
+    }
+
+    void relinkMissingMedia()
+    {
+        QSet<QString> missing;
+        for (const auto& path : project.media)
+            if (!path.isEmpty() && !QFileInfo(path).isFile()) missing.insert(path);
+        for (const auto& clip : project.clips)
+            if (!clip.path.isEmpty() && !QFileInfo(clip.path).isFile()) missing.insert(clip.path);
+        if (missing.isEmpty()) {
+            statusBar()->showMessage("No missing media found.", 5000);
+            return;
+        }
+        auto next = project;
+        bool replaced = false;
+        auto paths = missing.values();
+        paths.sort();
+        for (const auto& oldPath : paths) {
+            const auto replacement = QFileDialog::getOpenFileName(this,
+                "Locate " + QFileInfo(oldPath).fileName(), QFileInfo(oldPath).absolutePath());
+            if (replacement.isEmpty() || !QFileInfo(replacement).isFile())
+                continue;
+            replaced = true;
+            for (auto& media : next.media)
+                if (media == oldPath) media = replacement;
+            for (auto& clip : next.clips)
+                if (clip.path == oldPath) clip.path = replacement;
+        }
+        if (!replaced) return;
+        next.media.removeDuplicates();
+        commit("Relink missing media", std::move(next), selected, multiSelection);
     }
 
     bool confirmDiscard()
     {
-        if (history.isClean() && directorMessages == savedDirectorMessages)
+        if (!recoveredProject && history.isClean() && directorMessages == savedDirectorMessages)
             return true;
         const auto choice = QMessageBox::question(this, "Unsaved project", "Save current changes?",
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
@@ -6614,6 +6725,9 @@ private:
             return false;
         }
         projectPath = path;
+        QFile::remove(recoveryPath);
+        recoveryPath.clear();
+        recoveredProject = false;
         savedDirectorMessages = directorMessages;
         history.setClean();
         updateTitle();
@@ -6686,6 +6800,9 @@ private:
         project = std::move(next);
         trackGainBeforeMute.clear();
         projectPath = path;
+        if (!recoveryPath.isEmpty()) QFile::remove(recoveryPath);
+        recoveryPath.clear();
+        recoveredProject = false;
         selected = -1;
         multiSelection.clear();
         gameplayEvents = {};
@@ -6705,6 +6822,10 @@ private:
     EditProject project;
     QHash<int, double> trackGainBeforeMute;
     QString projectPath;
+    QString recoveryPath;
+    EditProject lastRecovery;
+    QTimer recoveryTimer;
+    bool recoveredProject = false;
     QString stillSource;
     QString previewedSource;
     QString previewedMedia;
@@ -6984,6 +7105,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--recovery-test")) {
+        Studio studio(false);
+        return studio.verifyRecovery() ? 0 : 21;
     }
     if (app.arguments().contains("--timeline-tools-test")) {
         Studio studio(false);

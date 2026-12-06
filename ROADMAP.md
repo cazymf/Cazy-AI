@@ -113,3 +113,7 @@ The scoped Director workflow analyzes a single attached local video for typograp
 - Next timeline work: dedicated slip/slide and ripple tools, trim feedback and configurable familiar shortcuts.
 - Following milestones: graph editor for animated properties; audio envelopes and metering; caption timing/correction workspace; autosave/recovery and source relinking; coordinated finishing/export workspace.
 - These are incremental milestones. v0.4.7 does not mark the complete workstation or autonomous editing phases finished.
+
+### v0.4.8 checkpoint
+
+Recent preview reuse, periodic recovery and manual missing-media relinking are implemented. Longer layered playback verification, proxy management, background preparation feedback, advanced trim tools, graph editing, audio automation, lyric correction and final review remain open.

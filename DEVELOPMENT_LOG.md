@@ -572,3 +572,8 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Keep up to 12 recently displayed preview ranges, capped at 256 MiB excluding the current and prefetched ranges. Revisiting a matching range skips its foreground render. Project revisions retire saved ranges, and prefetch skips a range already in the cache.
 - Local MSVC Release build, preview-cache regression and creative-render suite passed. Changed SequencePreview, CMake test registration and the creative render test. No dependency changes or private assets.
 - Next: test longer layered projects, then work on proxy management and trim tools. This checkpoint is on development for Windows CI.
+
+## v0.4.8 release checkpoint
+
+- Includes the recent preview cache, periodic atomic recovery copies, and File menu recovery and missing-media relinking. Recovery opens as a separate unsaved project. Relinking updates all matching clip and library paths together through undo.
+- Local Windows Release build, startup, timeline tools, recovery round-trip and preview cache regression passed. Windows release CI pending. Remaining: real-media stress tests, proxies, advanced trim and graph tools, audio automation, lyric timing and finishing workflow.
