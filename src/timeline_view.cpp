@@ -77,7 +77,9 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
     setAccessibleDescription(tr("Click a track label to select it or the ruler to seek. Drag clips to move "
         "them, or drag their edges to trim. Hold Alt to bypass snapping. Use Control and the scroll "
         "wheel to zoom, F to fit, and brackets to select an adjacent clip. Double-click a clip to select its "
-        "time range; drag the ruler range handles to extend it or its upper band to move it."));
+        "time range; drag the ruler range handles to extend it or its upper band to move it. "
+        "Drag empty track space to box-select clips; hold Ctrl or Shift to add to the selection. "
+        "Drag the small handles along the top of a clip to set its fades."));
     horizontalScrollBar()->setSingleStep(45);
     verticalScrollBar()->setSingleStep(laneHeight);
     dragScroll.setInterval(24);
@@ -106,6 +108,8 @@ void TimelineView::setClips(const QList<EditClip>& clips)
             block.waveformSource = clip.path;
             block.waveformKey = clip.path + QChar(0) + QString::number(clip.startMs) + ':' + QString::number(clip.endMs);
         }
+        block.fadeInMs = clip.track < 0 ? clip.audioFadeInMs : clip.fadeInMs;
+        block.fadeOutMs = clip.track < 0 ? clip.audioFadeOutMs : clip.fadeOutMs;
         block.keyframeTimes.reserve(clip.keyframes.size());
         for (const auto& keyframe : clip.keyframes)
             block.keyframeTimes.append(clip.timelineStartMs + keyframe.timeMs);
@@ -456,6 +460,25 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
             painter.fontMetrics().elidedText(block.label, Qt::ElideMiddle, int(label.width())));
     }
 
+    if (!ghost && rect.width() >= 30) {
+        auto in = block.fadeInMs, out = block.fadeOutMs;
+        if (fadeChange && pressedClip >= 0 && &block == &blocks[pressedClip]) {
+            if (gesture == Gesture::FadeIn) in = *fadeChange;
+            if (gesture == Gesture::FadeOut) out = *fadeChange;
+        }
+        const double inX = qBound(rect.left() + 5, positionAt(block.start + in), rect.right() - 5);
+        const double outX = qBound(rect.left() + 5, positionAt(block.end - out), rect.right() - 5);
+        painter.save();
+        painter.setClipRect(rect, Qt::IntersectClip);
+        painter.setPen(QPen(QColor("#a2ded6"), 1.3));
+        if (in > 0) painter.drawLine(QPointF(rect.left(), rect.bottom()), QPointF(inX, rect.top() + 5));
+        if (out > 0) painter.drawLine(QPointF(outX, rect.top() + 5), QPointF(rect.right(), rect.bottom()));
+        painter.setBrush(QColor("#a2ded6"));
+        painter.drawPolygon(QPolygonF{{inX - 4, rect.top() + 2}, {inX + 4, rect.top() + 2}, {inX, rect.top() + 9}});
+        painter.drawPolygon(QPolygonF{{outX - 4, rect.top() + 2}, {outX + 4, rect.top() + 2}, {outX, rect.top() + 9}});
+        painter.restore();
+    }
+
     if (highlighted && rect.width() >= 17 && !ghost) {
         painter.setPen(QPen(border, 2));
         painter.drawLine(QPointF(rect.left() + 4, rect.top() + 9), QPointF(rect.left() + 4, rect.bottom() - 9));
@@ -563,6 +586,12 @@ void TimelineView::paintEvent(QPaintEvent*)
             drawBlock(painter, block, rect, index == selected || selection.contains(index), false);
             painter.setOpacity(1);
         }
+    }
+
+    if (gesture == Gesture::BoxSelect && dragActive) {
+        painter.setPen(QPen(QColor("#a2ded6"), 1, Qt::DashLine));
+        painter.setBrush(QColor(110, 210, 200, 32));
+        painter.drawRect(selectionBox());
     }
 
     if (blocks.isEmpty()) {
@@ -810,7 +839,11 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
         const auto rect = bounds(*row, blocks[pressedClip]);
         const double handle = rect.width() >= 18.0 ? std::min(7.0, rect.width() / 4.0) : 0;
         gesture = Gesture::Move;
-        if (handle > 0 && position.x() - rect.left() <= handle)
+        const auto fade = fadeHandleAt(blocks[pressedClip], rect, position);
+        if (fade) {
+            gesture = *fade ? Gesture::FadeIn : Gesture::FadeOut;
+            fadeChange = *fade ? blocks[pressedClip].fadeInMs : blocks[pressedClip].fadeOutMs;
+        } else if (handle > 0 && position.x() - rect.left() <= handle)
             gesture = Gesture::TrimIn;
         else if (handle > 0 && rect.right() - position.x() <= handle)
             gesture = Gesture::TrimOut;
@@ -823,7 +856,15 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
         else
             emit clipSelected(clicked);
     } else if (position.x() >= gutterWidth) {
-        gesture = Gesture::Seek;
+        gesture = Gesture::BoxSelect;
+        pressedPosition = dragPosition = position.toPoint();
+        pressedTime = dragTimeAt(position.x());
+        boxOriginScroll = verticalScrollBar()->value();
+        boxOriginalSelection = selection;
+        if (selected >= 0) boxOriginalSelection.insert(selected);
+        boxOriginalFocus = selected;
+        boxAdditive = event->modifiers().testFlag(Qt::ControlModifier)
+            || event->modifiers().testFlag(Qt::ShiftModifier);
         if (row)
             selectTrack(track);
         seek(timeAt(position.x()));
@@ -863,6 +904,15 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
         event->accept();
         return;
     }
+    if (gesture == Gesture::BoxSelect) {
+        if (dragActive || (position - pressedPosition).manhattanLength() >= QApplication::startDragDistance()) {
+            dragActive = true;
+            updateBoxSelection(position);
+            if (!dragScroll.isActive()) dragScroll.start();
+        }
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::Seek) {
         seek(timeAt(position.x()));
         event->accept();
@@ -891,7 +941,12 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
             : (position - pressedPosition).manhattanLength();
         if (dragActive || distance >= QApplication::startDragDistance()) {
             dragActive = true;
-            updateDrag(position, event->modifiers());
+            if (gesture == Gesture::FadeIn || gesture == Gesture::FadeOut) {
+                dragPosition = position;
+                dragModifiers = event->modifiers();
+                fadeChange = fadeDurationAt(position);
+                viewport()->update();
+            } else updateDrag(position, event->modifiers());
             if (gesture != Gesture::Speed && !dragScroll.isActive())
                 dragScroll.start();
         }
@@ -907,7 +962,9 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
     const auto rect = bounds(*row, blocks[clip]);
     const bool nearEdge = rect.width() >= 18
         && (position.x() - rect.left() <= 7 || rect.right() - position.x() <= 7);
-    viewport()->setCursor(nearEdge ? Qt::SizeHorCursor : Qt::OpenHandCursor);
+    const auto fade = fadeHandleAt(blocks[clip], rect, position);
+    viewport()->setCursor(fade ? Qt::CrossCursor : nearEdge ? Qt::SizeHorCursor : Qt::OpenHandCursor);
+    viewport()->setToolTip(fade ? (*fade ? tr("Drag to set fade in") : tr("Drag to set fade out")) : QString{});
 }
 
 void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers)
@@ -1013,7 +1070,7 @@ void TimelineView::scrollDuringDrag()
     } else if (x <= gutterWidth + edgeMargin) {
         setScrollOffset(beforeX - 11);
     }
-    if (gesture == Gesture::Move) {
+    if (gesture == Gesture::Move || gesture == Gesture::BoxSelect) {
         if (y <= rulerHeight + edgeMargin)
             verticalScrollBar()->setValue(beforeY - 7);
         else if (y >= viewport()->height() - edgeMargin)
@@ -1021,8 +1078,52 @@ void TimelineView::scrollDuringDrag()
     }
     if (scrollOffset() != beforeX || verticalScrollBar()->value() != beforeY) {
         if (gesture == Gesture::Range || gesture == Gesture::RangeMove) updateRange(dragPosition, dragModifiers);
-        else updateDrag(dragPosition, dragModifiers);
+        else if (gesture == Gesture::BoxSelect) updateBoxSelection(dragPosition);
+        else if (gesture == Gesture::FadeIn || gesture == Gesture::FadeOut) {
+            fadeChange = fadeDurationAt(dragPosition);
+            viewport()->update();
+        } else updateDrag(dragPosition, dragModifiers);
     }
+}
+
+
+QRectF TimelineView::selectionBox() const
+{
+    const QPointF origin(positionAt(pressedTime), pressedPosition.y() + boxOriginScroll - verticalScrollBar()->value());
+    return QRectF(origin, dragPosition).normalized();
+}
+
+void TimelineView::updateBoxSelection(const QPoint& position)
+{
+    dragPosition = position;
+    const auto box = selectionBox();
+    auto picked = boxAdditive ? boxOriginalSelection : QSet<int>{};
+    for (const auto& row : rows)
+        for (const int index : row.clips)
+            if (bounds(row, blocks[index]).intersects(box)) picked.insert(index);
+    selection = picked;
+    selected = picked.isEmpty() ? -1 : *std::min_element(picked.cbegin(), picked.cend());
+    viewport()->setCursor(Qt::CrossCursor);
+    viewport()->update();
+}
+
+std::optional<bool> TimelineView::fadeHandleAt(const Block& block, const QRectF& rect, const QPointF& position) const
+{
+    if (rect.width() < 30 || position.y() > rect.top() + 12) return std::nullopt;
+    const auto inX = qBound(rect.left() + 5, positionAt(block.start + block.fadeInMs), rect.right() - 5);
+    const auto outX = qBound(rect.left() + 5, positionAt(block.end - block.fadeOutMs), rect.right() - 5);
+    const auto inDistance = qAbs(position.x() - inX), outDistance = qAbs(position.x() - outX);
+    if (qMin(inDistance, outDistance) > 7) return std::nullopt;
+    return inDistance <= outDistance;
+}
+
+qint64 TimelineView::fadeDurationAt(const QPoint& position) const
+{
+    if (pressedClip < 0 || pressedClip >= blocks.size()) return 0;
+    const auto& block = blocks[pressedClip];
+    const auto at = dragTimeAt(position.x());
+    const auto span = gesture == Gesture::FadeIn ? at - block.start : block.end - at;
+    return qBound(0LL, qRound64(qRound64(span * frameRate / 1000.) * 1000. / frameRate), block.end - block.start);
 }
 
 void TimelineView::clearGesture()
@@ -1032,6 +1133,7 @@ void TimelineView::clearGesture()
     pressedClip = -1;
     dragActive = false;
     change.reset();
+    fadeChange.reset();
     viewport()->unsetCursor();
 }
 
@@ -1042,6 +1144,27 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    if (gesture == Gesture::BoxSelect) {
+        const bool moved = dragActive || (event->position().toPoint() - pressedPosition).manhattanLength() >= QApplication::startDragDistance();
+        if (moved) updateBoxSelection(event->position().toPoint());
+        const auto picked = selection;
+        clearGesture();
+        if (moved) emit clipBoxSelectionRequested(picked);
+        viewport()->update();
+        event->accept();
+        return;
+    }
+    if (gesture == Gesture::FadeIn || gesture == Gesture::FadeOut) {
+        const auto index = pressedClip;
+        const bool in = gesture == Gesture::FadeIn;
+        const auto span = fadeDurationAt(event->position().toPoint());
+        const bool moved = dragActive;
+        clearGesture();
+        if (moved) emit clipFadeRequested(index, in, span);
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::TrackVolume) {
         const int track = volumeTrack;
         clearGesture();
@@ -1138,6 +1261,10 @@ void TimelineView::selectAdjacentClip(int direction)
 void TimelineView::keyPressEvent(QKeyEvent* event)
 {
     if (event->key() == Qt::Key_Escape && gesture != Gesture::None) {
+        if (gesture == Gesture::BoxSelect) {
+            selection = boxOriginalSelection;
+            selected = boxOriginalFocus;
+        }
         clearGesture();
         viewport()->update();
         event->accept();
