@@ -117,3 +117,7 @@ The scoped Director workflow analyzes a single attached local video for typograp
 ### v0.4.8 checkpoint
 
 Recent preview reuse, periodic recovery and manual missing-media relinking are implemented. Longer layered playback verification, proxy management, background preparation feedback, advanced trim tools, graph editing, audio automation, lyric correction and final review remain open.
+
+### v0.4.9 checkpoint
+
+Manual lyric text/timing correction and phrase shifts are available in one dialog, with a waveform reference. Source slip is available for fixed-speed media with known source length, including linked events. Slide, ripple trim and deeper waveform editing remain open.

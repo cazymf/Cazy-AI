@@ -615,6 +615,75 @@ public:
         return project == fixture;
     }
 
+    bool verifySlip()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        EditClip video;
+        video.path = scratch.filePath("source.mp4");
+        video.startMs = 1000;
+        video.endMs = 3000;
+        video.sourceDurationMs = 6000;
+        video.timelineStartMs = 500;
+        video.audioLink = QUuid::createUuid().toString(QUuid::Id128);
+        auto audio = video;
+        audio.track = -1;
+        EditProject fixture;
+        fixture.audioTracks = 1;
+        fixture.media = {video.path};
+        fixture.clips = {video, audio};
+        open(fixture, {});
+        selectClip(0);
+        QTimer::singleShot(0, this, [] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->setIntValue(15);
+            dialog->accept();
+        });
+        slipClipSource();
+        const auto shift = qRound64(15000.0 / fixture.canvas.fps);
+        for (const auto& clip : project.clips)
+            if (clip.startMs != 1000 + shift || clip.endMs != 3000 + shift || clip.timelineStartMs != 500)
+                return false;
+        history.undo();
+        return project == fixture;
+    }
+
+    bool verifyTitleTiming()
+    {
+        EditClip title;
+        title.title = "Original";
+        title.endMs = 1000;
+        title.timelineStartMs = 500;
+        const EditProject before = [&] {
+            auto fixture = project;
+            fixture.clips = {title};
+            return fixture;
+        }();
+        open(before, {});
+        QTimer::singleShot(0, this, [] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* table = dialog->findChild<QTableWidget*>();
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            if (!table || !buttons) {
+                dialog->reject();
+                return;
+            }
+            table->item(0, 0)->setText("Corrected");
+            table->item(0, 1)->setText("750");
+            table->item(0, 2)->setText("1400");
+            buttons->button(QDialogButtonBox::Ok)->click();
+        });
+        editTitleTiming();
+        if (project.clips.size() != 1) return false;
+        const auto& edited = project.clips.front();
+        if (edited.title != "Corrected" || edited.timelineStartMs != 750 || edited.timelineEndMs() != 1400)
+            return false;
+        history.undo();
+        return project == before;
+    }
+
     bool verifyRecovery()
     {
         QTemporaryDir temp;
@@ -2472,6 +2541,8 @@ private:
         edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
         edit->addAction("Natural slow motion (source FPS → project FPS)", this, &Studio::naturalSlowMotion);
         edit->addAction("Advanced velocity curve…", this, &Studio::editVelocityCurve);
+        edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
+        edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Title typography…", this, &Studio::editTitleTypography);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
@@ -6617,6 +6688,187 @@ private:
         setWindowModified(recoveredProject || !history.isClean() || directorMessages != savedDirectorMessages);
     }
 
+    void slipClipSource()
+    {
+        if (!hasSelection()) {
+            statusBar()->showMessage("Select a media clip to slip.", 5000);
+            return;
+        }
+        const auto index = selected;
+        const auto linked = linkedEvents(index);
+        qint64 minimum = -EditProject::maxMediaMs, maximum = EditProject::maxMediaMs;
+        for (const int item : linked) {
+            const auto& clip = project.clips.at(item);
+            if (clip.path.isEmpty() || clip.sourceDurationMs <= 0 || !clip.velocity.isEmpty()) {
+                statusBar()->showMessage("Slip needs a media clip with a known source length and fixed speed.", 5000);
+                return;
+            }
+            minimum = qMax(minimum, -clip.startMs);
+            maximum = qMin(maximum, clip.sourceDurationMs - clip.endMs);
+        }
+        if (minimum == 0 && maximum == 0) {
+            statusBar()->showMessage("There is no unused source footage to slip into.", 5000);
+            return;
+        }
+        const auto openedProject = project;
+        const auto fps = project.canvas.fps;
+        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
+        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        if (firstFrame == 0 && lastFrame == 0) {
+            statusBar()->showMessage("There is less than one frame of unused source footage.", 5000);
+            return;
+        }
+        bool accepted = false;
+        const auto frames = QInputDialog::getInt(this, "Slip clip source",
+            "Source offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
+        if (!accepted || frames == 0 || project != openedProject) return;
+        const auto offset = qRound64(frames * 1000.0 / fps);
+        auto next = project;
+        for (const int item : linked) {
+            auto& clip = next.clips[item];
+            clip.startMs += offset;
+            clip.endMs += offset;
+        }
+        commit("Slip clip source", std::move(next), index, multiSelection);
+    }
+
+    void editTitleTiming()
+    {
+        QList<int> titles;
+        const auto selection = selectedClipIndices();
+        for (int index = 0; index < project.clips.size(); ++index)
+            if (project.clips.at(index).isTitle())
+                titles.append(index);
+        if (titles.isEmpty()) {
+            statusBar()->showMessage("Add titles or generate lyrics first.", 5000);
+            return;
+        }
+        std::stable_sort(titles.begin(), titles.end(), [this](int a, int b) {
+            return project.clips.at(a).timelineStartMs < project.clips.at(b).timelineStartMs;
+        });
+
+        const auto openedProject = project;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Lyrics and title timing");
+        dialog.resize(760, 520);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* table = new QTableWidget(titles.size(), 3, &dialog);
+        table->setHorizontalHeaderLabels({"Text", "Start (ms)", "End (ms)"});
+        table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        for (int row = 0; row < titles.size(); ++row) {
+            const auto& title = project.clips.at(titles.at(row));
+            table->setItem(row, 0, new QTableWidgetItem(title.title));
+            table->setItem(row, 1, new QTableWidgetItem(QString::number(title.timelineStartMs)));
+            table->setItem(row, 2, new QTableWidgetItem(QString::number(title.timelineEndMs())));
+        }
+        for (int row = 0; row < titles.size(); ++row)
+            if (selection.contains(titles.at(row)))
+                table->selectionModel()->select(table->model()->index(row, 0),
+                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        layout->addWidget(table);
+        auto* referenceTimeline = new TimelineView(&dialog);
+        referenceTimeline->setMinimumHeight(140);
+        referenceTimeline->setFrameRate(project.canvas.fps);
+        referenceTimeline->setTrackCounts(1, project.audioTracks);
+        QList<EditClip> referenceClips;
+        for (const auto& clip : project.clips) {
+            if (clip.track < 0) {
+                referenceClips.append(clip);
+            } else if (clip.isTitle()) {
+                auto title = clip;
+                title.track = 0;
+                referenceClips.append(std::move(title));
+            }
+        }
+        referenceTimeline->setClips(referenceClips);
+        referenceTimeline->setPlayhead(playhead);
+        connect(referenceTimeline, &TimelineView::seekRequested, &dialog, [this, referenceTimeline](qint64 position) {
+            seek(position);
+            referenceTimeline->setPlayhead(playhead);
+        });
+        layout->addWidget(referenceTimeline);
+
+        auto* controls = new QHBoxLayout;
+        auto* locate = new QPushButton("Seek to title", &dialog);
+        auto* shift = new QPushButton("Shift selected...", &dialog);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        controls->addWidget(locate);
+        controls->addWidget(shift);
+        controls->addStretch();
+        controls->addWidget(buttons);
+        layout->addLayout(controls);
+        connect(locate, &QPushButton::clicked, &dialog, [this, table, referenceTimeline] {
+            const auto row = table->currentRow();
+            if (row < 0) return;
+            bool valid = false;
+            const auto start = table->item(row, 1)->text().toLongLong(&valid);
+            if (valid && start >= 0 && start < project.durationMs()) {
+                seek(start);
+                referenceTimeline->setPlayhead(playhead);
+            }
+        });
+        connect(shift, &QPushButton::clicked, &dialog, [table, &dialog] {
+            const auto rows = table->selectionModel()->selectedRows();
+            if (rows.isEmpty()) return;
+            bool accepted = false;
+            const auto offset = QInputDialog::getInt(&dialog, "Shift selected titles",
+                "Offset (ms)", 0, -600000, 600000, 1, &accepted);
+            if (!accepted) return;
+            QList<QPair<qint64, qint64>> timing;
+            for (const auto& index : rows) {
+                bool startOk = false, endOk = false;
+                auto start = table->item(index.row(), 1)->text().toLongLong(&startOk);
+                auto end = table->item(index.row(), 2)->text().toLongLong(&endOk);
+                if (!startOk || !endOk || start < 0 || end <= start || end > EditProject::maxTimelineMs
+                    || start + offset < 0 || end + offset > EditProject::maxTimelineMs) {
+                    QMessageBox::warning(&dialog, "Shift selected titles", "The shift would put a title outside the timeline.");
+                    return;
+                }
+                timing.append({start + offset, end + offset});
+            }
+            for (int i = 0; i < rows.size(); ++i) {
+                table->item(rows[i].row(), 1)->setText(QString::number(timing[i].first));
+                table->item(rows[i].row(), 2)->setText(QString::number(timing[i].second));
+            }
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            if (project != openedProject) {
+                QMessageBox::warning(&dialog, "Title timing", "The project changed. Reopen the title timing editor.");
+                dialog.reject();
+                return;
+            }
+            auto next = project;
+            for (int row = 0; row < titles.size(); ++row) {
+                auto& title = next.clips[titles.at(row)];
+                const auto text = table->item(row, 0)->text();
+                bool startOk = false, endOk = false;
+                const auto start = table->item(row, 1)->text().toLongLong(&startOk);
+                const auto end = table->item(row, 2)->text().toLongLong(&endOk);
+                if (text.trimmed().isEmpty() || text.size() > 4096 || !startOk || !endOk
+                    || start < 0 || end <= start || end > EditProject::maxTimelineMs) {
+                    table->setCurrentCell(row, 0);
+                    QMessageBox::warning(&dialog, "Title timing", "Enter text and a valid start and end time for the selected row.");
+                    return;
+                }
+                title.title = text;
+                if (end - start != title.durationMs()) {
+                    if (title.speed != 1 || !title.velocity.isEmpty()) {
+                        QMessageBox::warning(&dialog, "Title timing", "Change the duration of retimed titles on the timeline.");
+                        return;
+                    }
+                    trimClip(title, 0, end - start, start);
+                }
+                title.timelineStartMs = start;
+            }
+            commit("Edit title timing", std::move(next), selected, multiSelection);
+            dialog.accept();
+        });
+        dialog.exec();
+    }
+
     QString recoveryDirectory() const
     {
         return QDir(cazyProjectsDirectory()).filePath("Recovery");
@@ -7105,6 +7357,14 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--slip-test")) {
+        Studio studio(false);
+        return studio.verifySlip() ? 0 : 23;
+    }
+    if (app.arguments().contains("--title-timing-test")) {
+        Studio studio(false);
+        return studio.verifyTitleTiming() ? 0 : 22;
     }
     if (app.arguments().contains("--recovery-test")) {
         Studio studio(false);

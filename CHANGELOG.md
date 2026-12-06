@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.9 - Title timing and source slip
+
+- Edit lyric text and title start/end times together, seek the existing title and waveform timeline, and shift selected rows by an offset. Apply all changes in one undo step.
+- Slip fixed-speed source media in project-frame increments. Linked audio and video use the same source offset.
+
 ## v0.4.8 - Preview reuse and project recovery
 
 - Reuse recently rendered timeline previews when scrubbing or replaying. Project edits invalidate old previews.
