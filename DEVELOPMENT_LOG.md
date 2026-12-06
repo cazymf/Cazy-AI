@@ -601,3 +601,11 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Alignment matches normalized selected word titles to existing Demucs/Whisper local transcript timestamps in order. A repeat-word regression verifies nearby matching and unchanged unmatched words. Timing proposals stay in the lyric dialog until Apply. Phoneme-level alignment and song-specific validation are future work.
 - Preview render planning gives blended layers higher budget cost, reducing simultaneous full-frame intermediates. Basic real-media playback passed. The original dense run timed out and the repeat was stopped because local playback interrupted the desktop session. Keep subsequent local checks silent.
 - v0.4.9 published after Windows installer checks, and v0.4.10 PR Windows checks passed before merging.
+
+- Published stable v0.4.10 after workflow 47670548490. Published stable v0.4.11 after PR Windows workflow 47671128575 and stable workflow 47671967097 passed. The latest release targets fbfceefce28c342a5929718d66fb54e80f0c39bc and includes the Windows installer and checksum. Installer SHA-256: 6564d91cbdaab3c8ec7a1fe0893fbdbf768a291c93225cdaeed541a1568a9b4a.
+- Muted offscreen dense-media rerun passed after blend budget tuning: one load, 23.314 s startup, 61.918 s video and 61.971 s audio delivery, 36 ms maximum frame gap, 31 ms maximum audio callback gap, 23 ms maximum observed A/V timestamp difference. Conditions: one existing recording, separate music, retiming, vignette and 36 Difference titles. This verifies continuous mode for one workload and does not close the startup latency or broader codec coverage backlog.
+
+## v0.4.12 Director drafts
+
+- Stage reviewable proposals through the existing creative batch executor on an isolated project, including newly detected music for ramps. Show actual event counts and duration, reject stale and empty edits and commit the reviewed result as one undo step. Immediate editing shortcuts retain their existing behavior. Added integration coverage to the offline Copilot smoke test. No additional model dependencies.
+- Windows Release build and offscreen Copilot smoke passed, including draft isolation, exact apply, undo and stale-proposal protection. The unpackaged local executable needs Qt on PATH. CI also checks the deployment contains Qt6OpenGLWidgets.dll before installer assembly.

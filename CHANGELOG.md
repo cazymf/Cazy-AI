@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.12 - Reviewed Director drafts
+
+- Director proposals for model edits, lyric placement, visual keep ranges and velocity changes now show the resulting event count and duration. Apply commits the reviewed project in one undo step.
+
 ## v0.4.11 - Audio envelopes, proxies and lyric timing alignment
 
 - Edit source-time gain points, preview them and render the same envelope through Quality Lab. The mixer shows playback and live track peaks.

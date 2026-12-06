@@ -1,3 +1,4 @@
+#include <QMap>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -297,6 +298,32 @@ public:
                     input = candidate;
             if (!input || input->accessibleName().isEmpty())
                 return false;
+            directorSnapshot = project;
+            CopilotContext draftContext;
+            draftContext.playheadMs = 1000;
+            const auto cutActions = directCopilotCommand("Cut here", draftContext);
+            if (!stageDirectorDraft(cutActions, project, selected) || project != fixture || directorDraft.clips.size() != 2)
+                return false;
+            const auto expected = directorDraft;
+            applyDirectorProposal();
+            if (project != expected || !directorProposal.isEmpty())
+                return false;
+            history.undo();
+            if (project != fixture)
+                return false;
+            directorSnapshot = project;
+            if (!stageDirectorDraft(cutActions, project, selected))
+                return false;
+            auto changed = project;
+            changed.clips.first().title = "Manual change";
+            commit("Manual title edit", changed, selected);
+            applyDirectorProposal();
+            if (project != changed)
+                return false;
+            clearDirectorProposal();
+            history.undo();
+            seek(1000);
+            directorMessages.clear();
             input->setPlainText("Cut here");
             QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
             QCoreApplication::sendEvent(input, &enter);
@@ -1404,7 +1431,7 @@ public:
         QTimer::singleShot(60000, &wait, &QEventLoop::quit);
         wait.exec();
         if (ramp) {
-            if (directorProposal.isEmpty() || project != fixture || directorAnalyzedTrack != 1) {
+            if (directorProposal.isEmpty() || project != fixture || directorDraft.clips.size() != 2 || directorDraft.clips.at(1).music.beats.isEmpty()) {
                 if (!directorMessages.isEmpty())
                     qWarning().noquote() << directorMessages.last().text;
                 return false;
@@ -2851,10 +2878,7 @@ private:
                         .arg(result.music.transients.size()).arg(result.music.bassHits.size());
                     if (beatEdit.value("tool") == QStringLiteral("clip.beatRamp")) {
                         const int focus = beatEdit.value("clipIndex").toInt();
-                        if (offerBeatRamp(next, focus, beatEdit, message)) {
-                            directorAnalyzedTrack = index;
-                            directorAnalyzedMusic = result.music;
-                        }
+                        offerBeatRamp(next, focus, beatEdit, message);
                     } else {
                         auto focus = selected;
                         bool cut = false;
@@ -2978,9 +3002,67 @@ private:
     void clearDirectorProposal()
     {
         directorProposal = {};
-        directorAnalyzedTrack = -1;
-        directorAnalyzedMusic = {};
+        directorDraft = {};
+        directorSnapshot = {};
         director->setProposal({});
+    }
+
+    bool stageDirectorDraft(const QJsonArray& actions, const EditProject& base, int focus)
+    {
+        const bool stale = project != directorSnapshot;
+        auto draft = base;
+        QString error;
+        if (stale || !applyCreativeBatch(draft, focus, actions, error) || draft == directorSnapshot) {
+            if (stale)
+                error = "The timeline changed during planning. Regenerate this proposal.";
+            else if (error.isEmpty())
+                error = "This proposal would leave the timeline unchanged.";
+            clearDirectorProposal();
+            director->setActivity(error);
+            addDirectorMessage("assistant", error);
+            return false;
+        }
+        auto summary = QString("Timeline events %1 to %2 | Duration %3 to %4")
+            .arg(directorSnapshot.clips.size()).arg(draft.clips.size())
+            .arg(timeText(directorSnapshot.durationMs()), timeText(draft.durationMs()));
+        const auto byTrack = [](const EditProject& edit) {
+            QMap<int, QList<const EditClip*>> tracks;
+            for (const auto& clip : edit.clips)
+                tracks[clip.track].append(&clip);
+            return tracks;
+        };
+        const auto before = byTrack(directorSnapshot);
+        const auto after = byTrack(draft);
+        for (int track = -EditProject::maxTracks; track < EditProject::maxTracks; ++track) {
+            const auto oldEvents = before.value(track);
+            const auto newEvents = after.value(track);
+            qsizetype first = 0, oldEnd = oldEvents.size(), newEnd = newEvents.size();
+            while (first < oldEnd && first < newEnd && *oldEvents[first] == *newEvents[first])
+                ++first;
+            while (oldEnd > first && newEnd > first && *oldEvents[oldEnd - 1] == *newEvents[newEnd - 1]) {
+                --oldEnd;
+                --newEnd;
+            }
+            if (first == oldEnd && first == newEnd)
+                continue;
+            qint64 start = EditProject::maxTimelineMs, end = 0;
+            const auto include = [&](const EditClip* clip) {
+                start = qMin(start, clip->timelineStartMs);
+                end = qMax(end, clip->timelineEndMs());
+            };
+            for (auto i = first; i < oldEnd; ++i)
+                include(oldEvents[i]);
+            for (auto i = first; i < newEnd; ++i)
+                include(newEvents[i]);
+            summary += QString("\n%1%2  %3 - %4")
+                .arg(track < 0 ? "A" : "V").arg(track < 0 ? -track : track + 1)
+                .arg(timeText(start), timeText(end));
+        }
+        directorDraft = std::move(draft);
+        directorDraftSelection = focus;
+        directorProposal = actions;
+        director->setProposal(actions, summary);
+        return true;
     }
 
     void runDirectorHistory(const QString& instruction)
@@ -3093,8 +3175,8 @@ private:
                 }
                 directorSelection = selected;
                 directorSnapshot = project;
-                directorProposal = direct;
-                director->setProposal(direct);
+                if (!stageDirectorDraft(direct, project, selected))
+                    return;
                 const QString message = tool == "clip.velocity" ? "Review the proposed velocity reset." : describeDirectorActions(direct);
                 addDirectorMessage("assistant", message);
                 director->setActivity("Review proposed edit.");
@@ -3122,9 +3204,9 @@ private:
         connect(planner, &LocalEditPlanner::planned, this, [this, planner](const QJsonArray& actions, const QString& model) {
             directorPlanner = nullptr;
             planner->deleteLater();
-            directorProposal = actions;
-            director->setProposal(actions);
             director->setBusy(false);
+            if (!stageDirectorDraft(actions, directorSnapshot, directorSelection))
+                return;
             director->setActivity("Review " + QString::number(actions.size()) + " proposed actions from " + model + ".");
             addDirectorMessage("assistant", model + " proposed these edits.\n" + describeDirectorActions(actions));
         });
@@ -3140,19 +3222,11 @@ private:
 
     bool offerBeatRamp(const EditProject& available, int focus, const QJsonObject& action, const QString& summary = {})
     {
-        QString error;
         QJsonArray actions{action};
-        auto staged = available;
-        auto selection = focus;
-        if (!applyCreativeBatch(staged, selection, actions, error)) {
-            addDirectorMessage("assistant", summary.isEmpty() ? error : summary + " " + error);
-            director->setActivity(error);
-            return false;
-        }
         directorSelection = focus;
         directorSnapshot = project;
-        directorProposal = actions;
-        director->setProposal(actions);
+        if (!stageDirectorDraft(actions, available, focus))
+            return false;
         const auto params = action.value("parameters").toObject();
         const auto marker = params.value("bassHit").toBool() ? "bass hit" : "beat";
         const auto& source = available.clips.at(focus);
@@ -3161,7 +3235,7 @@ private:
             source.gameplayMarkers.cend(), [assetImpact](const auto& confirmed) {
                 return qAbs(confirmed.sourceMs - assetImpact) <= 2;
             });
-        const auto& ramp = staged.clips.at(focus);
+        const auto& ramp = directorDraft.clips.at(focus);
         const auto destination = ramp.timelineStartMs + qRound64(ramp.localTimeForSource(assetImpact));
         auto message = QString("Apply will move the selected clip to %1 and land the impact on a detected %2 at %3.")
             .arg(timeText(ramp.timelineStartMs), marker, timeText(destination));
@@ -3365,11 +3439,13 @@ private:
                 QJsonObject parameters{{"words", result.words}, {"animated", true}};
                 if (!referenceStyle.isEmpty()) parameters.insert("referenceStyle", referenceStyle);
                 QJsonArray actions{QJsonObject{{"tool", "text.placeLyrics"}, {"clipIndex", target}, {"parameters", parameters}}};
-                if (error.isEmpty() && validateCopilotPlan(project, target, actions, error)) {
+                if (error.isEmpty()) {
                     directorSnapshot = snapshot;
                     directorSelection = target;
-                    directorProposal = actions;
-                    director->setProposal(actions);
+                    if (!stageDirectorDraft(actions, project, target)) {
+                        watcher->deleteLater();
+                        return;
+                    }
                     director->setActivity("Review the editable lyric proposal.");
                     addDirectorMessage("assistant", QString("Found %1 timed words. Apply to add editable lyric clips above the footage.%2")
                         .arg(result.words.size()).arg(referenceStyle.isEmpty() ? QString{} :
@@ -3479,15 +3555,10 @@ private:
             } else if (!retained.isEmpty()) {
                 QJsonArray actions{QJsonObject{{"tool", "clip.keepRanges"}, {"clipIndex", directorSelection},
                     {"parameters", QJsonObject{{"ranges", retained}}}}};
-                QString error;
-                if (validateCopilotPlan(project, directorSelection, actions, error)) {
-                    directorProposal = actions;
-                    director->setProposal(actions);
+                if (stageDirectorDraft(actions, project, directorSelection)) {
                     review += party
                         ? "\nApply will remove footage assigned to a different confirmed party. Burst and uncertain sections are retained."
                         : "\nApply will remove the sampled absent sections and compact this clip. Uncertain sections are retained.";
-                } else {
-                    review += "\n" + error;
                 }
             } else if (keep) {
                 review += "\nThe scan did not identify both matching and clearly absent sections. The timeline is unchanged.";
@@ -3667,25 +3738,8 @@ private:
             director->setActivity("The timeline changed after planning. Regenerate this proposal.");
             return;
         }
-        QString error;
-        director->setActivity("Applying edits…");
         const auto actions = directorProposal;
-        bool applied = false;
-        if (directorAnalyzedTrack >= 0) {
-            auto next = project;
-            auto selection = directorSelection;
-            next.clips[directorAnalyzedTrack].music = directorAnalyzedMusic;
-            applied = applyCreativeBatch(next, selection, actions, error);
-            if (applied)
-                commit("Analyze music and apply speed ramp", std::move(next), selection);
-        } else {
-            applied = applyCreativeActions(actions, &error, directorSelection);
-        }
-        if (!applied) {
-            director->setActivity(error);
-            addDirectorMessage("assistant", error);
-            return;
-        }
+        commit("Apply Director draft", directorDraft, directorDraftSelection);
         addDirectorMessage("assistant", QString("Applied %1 actions.").arg(actions.size()));
         director->setActivity("Edits applied.");
         clearDirectorProposal();
@@ -7825,15 +7879,15 @@ private:
     QList<DirectorMessage> savedDirectorMessages;
     QJsonArray directorProposal;
     EditProject directorSnapshot;
+    EditProject directorDraft;
+    int directorDraftSelection = -1;
     int directorSelection = -1;
     QString directorLastInstruction;
     QStringList directorLastAttachments;
     QFutureWatcher<MusicAnalysisResult>* musicJob = nullptr;
     QFutureWatcher<LyricsAnalysisResult>* lyricsJob = nullptr;
     QFutureWatcher<ReferenceStyleResult>* referenceJob = nullptr;
-    int directorAnalyzedTrack = -1;
     bool automaticDirectorRamps = false;
-    ClipMusic directorAnalyzedMusic;
     CopilotContext copilotContext;
     PreviewSettings previewSettings{-1, 30};
     int pausedQuality = -3;

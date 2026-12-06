@@ -63,6 +63,7 @@ jobs:
           Copy-Item build/CazyAI.exe stage/
           windeployqt --release --no-translations --no-compiler-runtime stage/CazyAI.exe
           if ($LASTEXITCODE) { throw 'Qt deployment failed' }
+          if (!(Test-Path stage/Qt6OpenGLWidgets.dll)) { throw 'Missing deployed Qt OpenGL Widgets runtime' }
           $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64') -Directory | Where-Object Name -Match '^Microsoft\.VC[0-9]+\.CRT$' | Select-Object -First 1
           if (!$crt) { throw 'MSVC app-local runtime not found' }
           Copy-Item (Join-Path $crt.FullName '*.dll') stage/

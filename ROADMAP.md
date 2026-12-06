@@ -129,3 +129,7 @@ Added slide and ripple end trim for supported cuts, a transform graph with table
 ### v0.4.11 checkpoint
 
 Session proxies, per-clip audio gain envelopes, preview/live audio meters and reviewed transcript-based lyrics alignment are implemented. Remaining refinements include persistent proxy management, direct curve dragging, track-level gain automation, phoneme-level alignment and more dense real-media playback testing.
+
+### Director roadmap
+
+Reviewed project drafts and outcome counts are implemented. Next benchmark character/action grounding and lyric onset errors on labelled footage, followed by reference-style scoring and preference learning.
