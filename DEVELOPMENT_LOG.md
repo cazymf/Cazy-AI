@@ -609,3 +609,5 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 
 - Stage reviewable proposals through the existing creative batch executor on an isolated project, including newly detected music for ramps. Show actual event counts and duration, reject stale and empty edits and commit the reviewed result as one undo step. Immediate editing shortcuts retain their existing behavior. Added integration coverage to the offline Copilot smoke test. No additional model dependencies.
 - Windows Release build and offscreen Copilot smoke passed, including draft isolation, exact apply, undo and stale-proposal protection. The unpackaged local executable needs Qt on PATH. CI also checks the deployment contains Qt6OpenGLWidgets.dll before installer assembly.
+
+- Stable v0.4.12 published from 9639054b87256ecee601c0b8f5e5c7a56a395a08 after Windows PR run 47675308678 and release run 47675789315 passed. Verified the installer and SHA-256 sidecar are present. Next run labelled action and lyric timing benchmarks before changing model selection.
