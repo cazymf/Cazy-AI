@@ -271,7 +271,10 @@ int verifyContinuousPlayback(const QString& video, const QString& music)
             }
             monitor.load(path, position, 1, 0.25, ClipLook::Normal, play);
         });
-    QObject::connect(&preview, &SequencePreview::unavailable, &wait, &QEventLoop::quit);
+    QObject::connect(&preview, &SequencePreview::unavailable, &wait, [&](const QString& reason) {
+        std::fprintf(stderr, "Continuous preview unavailable: %s\n", qPrintable(reason));
+        wait.quit();
+    });
     QObject::connect(player, &QMediaPlayer::mediaStatusChanged, &wait,
         [&](QMediaPlayer::MediaStatus status) {
             if (status == QMediaPlayer::EndOfMedia || status == QMediaPlayer::InvalidMedia) {
@@ -306,7 +309,9 @@ int verifyContinuousPlayback(const QString& video, const QString& music)
     PreviewSettings settings;
     settings.continuous = true;
     clock.start();
-    preview.request({gameplay, repeat, sound}, 62'000, 1, 0, true, 1, {}, {2560, 1440, 120}, {}, settings);
+    QTimer::singleShot(0, &wait, [&] {
+        preview.request({gameplay, repeat, sound}, 62'000, 1, 0, true, 1, {}, {2560, 1440, 120}, {}, settings);
+    });
     QTimer::singleShot(180'000, &wait, &QEventLoop::quit);
     wait.exec();
     player->setAudioBufferOutput(nullptr);

@@ -577,3 +577,9 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 
 - Includes the recent preview cache, periodic atomic recovery copies, and File menu recovery and missing-media relinking. Recovery opens as a separate unsaved project. Relinking updates all matching clip and library paths together through undo.
 - Local Windows Release build, startup, timeline tools, recovery round-trip and preview cache regression passed. Windows release CI pending. Remaining: real-media stress tests, proxies, advanced trim and graph tools, audio automation, lyric timing and finishing workflow.
+
+## v0.4.9 checkpoint
+
+- Added lyric/title timing table, selected row offset, waveform reference timeline, and source slip for fixed-speed clips with known source lengths. Source slip preserves linked A/V sync and timeline placement. Local Windows build and both undo regressions passed.
+- Long playback harness now logs preview failures and starts its request inside the event loop, avoiding stalls after synchronous setup failures. Full stress verification is tracked separately from this editing checkpoint.
+- Remaining work: proxies, preparation progress, slide and ripple trimming, graph, audio automation, automatic lyric alignment, final review.
