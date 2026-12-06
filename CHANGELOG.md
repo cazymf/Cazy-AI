@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.7 - Timeline selection and fades
+
+- Drag empty timeline space to box-select events. Ctrl/Shift adds events; drag a selected event to move the selection together. Escape cancels the selection gesture.
+- Drag the small top-edge fade handles to set event fade in/out. Matching linked audio/video fades move together, with undo/redo and saved-project persistence.
+- Keep rendered preview windows spanning short title events instead of forcing a new preview at every lyric boundary. Existing live playback and shared export composition remain in use.
+
 ## v0.4.6 - Reference-guided lyrics
 
 - Attach one example video and ask Director to add lyrics like the reference. The local vision model estimates font category, capitalization, size, placement and Normal/Difference blending from decoded frames and enlarged lettering details.

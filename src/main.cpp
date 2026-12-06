@@ -610,6 +610,116 @@ public:
         return project == fixture;
     }
 
+    bool verifyTimelineTools()
+    {
+        EditClip first;
+        first.title = "First event";
+        first.timelineStartMs = 1000;
+        first.endMs = 4000;
+        EditClip second = first;
+        second.title = "Second event";
+        second.timelineStartMs = 5000;
+        EditProject fixture;
+        fixture.videoTracks = fixture.audioTracks = 1;
+        fixture.clips = {first, second};
+        open(fixture, {});
+        show();
+        QApplication::processEvents();
+        timeline->setZoomPercent(0);
+        timeline->setSnapping(false);
+        auto* surface = timeline->viewport();
+        const auto scale = qMin(.8, qMax(1, surface->width() - 144 - 15) / 9000.);
+        const auto point = [scale](qint64 ms, double y) { return QPointF(144 + ms * scale, y); };
+        const auto dispatch = [surface](QEvent::Type type, QPointF position, Qt::MouseButton button,
+                                       Qt::MouseButtons buttons, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QMouseEvent event(type, position, surface->mapToGlobal(position.toPoint()), button, buttons, modifiers);
+            QCoreApplication::sendEvent(surface, &event);
+        };
+        const auto drag = [&](QPointF from, QPointF to, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            dispatch(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton, modifiers);
+            dispatch(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton, modifiers);
+            dispatch(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton, modifiers);
+        };
+        const auto check = [](bool ok, const char* stage) {
+            if (!ok) qWarning() << "Timeline tools regression:" << stage;
+            return ok;
+        };
+        drag(point(8800, 100), point(2500, 48));
+        if (!check(multiSelection == QSet<int>{0, 1} && project == fixture, "box selection")) return false;
+        drag(point(3000, 55), point(4000, 55));
+        if (!check(qAbs(project.clips.at(0).timelineStartMs - 2000) <= qCeil(1 / scale)
+                && project.clips.at(1).timelineStartMs - project.clips.at(0).timelineStartMs == 4000,
+                "group move after box selection")) return false;
+        history.undo();
+        if (!check(project == fixture, "group undo")) return false;
+        selectClip(0);
+        drag(point(8800, 100), point(5500, 48), Qt::ControlModifier);
+        if (!check(multiSelection == QSet<int>{0, 1}, "additive box selection")) return false;
+        dispatch(QEvent::MouseButtonPress, point(500, 100), Qt::LeftButton, Qt::LeftButton);
+        dispatch(QEvent::MouseMove, point(2500, 48), Qt::NoButton, Qt::LeftButton);
+        QKeyEvent cancel(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(timeline, &cancel);
+        dispatch(QEvent::MouseButtonRelease, point(2500, 48), Qt::LeftButton, Qt::NoButton);
+        if (!check(multiSelection == QSet<int>{0, 1} && project == fixture, "cancel selection")) return false;
+        selectClip(0);
+        drag(point(1000, 40) + QPointF(5, 0), point(2000, 40));
+        if (!check(qAbs(project.clips.at(0).fadeInMs - 1000) <= 34 && project.clips.at(1) == second,
+                "fade in handle")) return false;
+        history.undo();
+        if (!check(project == fixture, "fade undo")) return false;
+        history.redo();
+        drag(point(5000, 40) - QPointF(6, 0), point(4000, 40));
+        if (!check(qAbs(project.clips.at(0).fadeOutMs - 1000) <= 34, "fade out handle")) return false;
+        const auto faded = project;
+        dispatch(QEvent::MouseButtonPress, point(2000, 40), Qt::LeftButton, Qt::LeftButton);
+        dispatch(QEvent::MouseMove, point(3500, 40), Qt::NoButton, Qt::LeftButton);
+        QCoreApplication::sendEvent(timeline, &cancel);
+        dispatch(QEvent::MouseButtonRelease, point(3500, 40), Qt::LeftButton, Qt::NoButton);
+        if (!check(project == faded, "cancel fade")) return false;
+
+        QTemporaryDir scratch;
+        auto video = first;
+        video.title.clear();
+        video.path = scratch.filePath("linked.mp4");
+        QFile media(video.path);
+        if (!media.open(QIODevice::WriteOnly)) return false;
+        media.close();
+        video.sourceDurationMs = 4000;
+        video.audioLink = QUuid::createUuid().toString(QUuid::Id128);
+        auto audio = video;
+        audio.track = -1;
+        fixture.media = {video.path};
+        fixture.clips = {video, audio};
+        open(fixture, {});
+        timeline->clipFadeRequested(0, true, 600);
+        if (!check(project.clips.at(0).fadeInMs == 600 && project.clips.at(1).audioFadeInMs == 600,
+                "linked audio/video fades")) return false;
+        auto saved = project;
+        QString error;
+        EditProject loaded;
+        if (!saved.save(scratch.filePath("fades.cazyai"), error)
+            || !EditProject::load(scratch.filePath("fades.cazyai"), loaded, error) || loaded != saved) return false;
+        history.undo();
+        if (!check(project == fixture, "linked fade undo")) return false;
+
+        auto active = first;
+        active.timelineStartMs = 0;
+        active.endMs = 100;
+        auto future = active;
+        future.timelineStartMs = 500;
+        auto tail = active;
+        tail.timelineStartMs = 2900;
+        fixture.media.clear();
+        fixture.clips = {future, active, tail};
+        open(fixture, {});
+        playhead = 0;
+        pausedQuality = -3;
+        pausedFps = -1;
+        auto end = fixture.durationMs();
+        if (!check(!livePreview(true, end) && end == fixture.durationMs(), "render across word boundaries")) return false;
+        return true;
+    }
+
     bool verifyDirectPlayback(const QString& path)
     {
         EditClip clip;
@@ -1920,6 +2030,33 @@ private:
         connect(timeline, &TimelineView::clipPlacementRequested, this, &Studio::placeClip);
         connect(timeline, &TimelineView::clipTrimRequested, this, &Studio::trimSelection);
         connect(timeline, &TimelineView::clipSpeedRequested, this, &Studio::changeClipSpeed);
+        connect(timeline, &TimelineView::clipBoxSelectionRequested, this, [this](const QSet<int>& indices) {
+            multiSelection = indices;
+            if (indices.isEmpty()) {
+                selected = -1;
+                timeline->setSelectedClip(-1);
+                timeline->setSelectedClips({});
+                inspector->clear();
+                updateControls();
+            } else focusClip(*std::min_element(indices.cbegin(), indices.cend()), false);
+        });
+        connect(timeline, &TimelineView::clipFadeRequested, this, [this](int index, bool in, qint64 duration) {
+            if (index < 0 || index >= project.clips.size()) return;
+            auto next = project;
+            for (const int item : linkedEvents(index)) {
+                auto& clip = next.clips[item];
+                const auto span = qBound(0LL, duration, clip.durationMs());
+                if (clip.track >= 0) {
+                    (in ? clip.fadeInMs : clip.fadeOutMs) = span;
+                    (in ? clip.videoInFade : clip.videoOutFade) = {};
+                }
+                if (clip.track < 0 || clip.builtInAudioEnabled()) {
+                    (in ? clip.audioFadeInMs : clip.audioFadeOutMs) = span;
+                    (in ? clip.audioInFade : clip.audioOutFade) = {};
+                }
+            }
+            commit(in ? "Set fade in" : "Set fade out", std::move(next), index);
+        });
     }
 
     void stageAsset()
@@ -5113,6 +5250,7 @@ private:
     {
         if (framingButton->isChecked() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
             return false;
+        qint64 liveEnd = end;
         EditProject span = project;
         span.clips.clear();
         for (const auto& clip : project.clips) {
@@ -5126,9 +5264,10 @@ private:
             check.clips = {clip};
             if (!LiveTimeline::supports(check)) {
                 if (clip.timelineStartMs > playhead)
-                    end = qMin(end, clip.timelineStartMs);
+                    liveEnd = qMin(liveEnd, clip.timelineStartMs);
                 else {
-                    end = qMin(end, clip.timelineEndMs());
+                    // A rendered window can include several titles/FX events. Cutting it at
+                    // every event end creates decoder handoffs for every lyric word.
                     return false;
                 }
             } else
@@ -5136,6 +5275,7 @@ private:
         }
         if (!LiveTimeline::supports(span))
             return false;
+        end = liveEnd;
         if (!live) {
             live = new LiveTimeline(monitor);
             static_cast<QStackedLayout*>(monitor->layout())->addWidget(live);
@@ -6844,6 +6984,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--timeline-tools-test")) {
+        Studio studio(false);
+        return studio.verifyTimelineTools() ? 0 : 20;
     }
     if (app.arguments().contains("--timeline-gestures-test")) {
         Studio studio(false);

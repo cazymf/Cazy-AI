@@ -42,6 +42,8 @@ signals:
     void clipSelected(int index);
     void clipDoubleClicked(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
+    void clipBoxSelectionRequested(QSet<int> indices);
+    void clipFadeRequested(int index, bool fadeIn, qint64 durationMs);
     void effectDropped(int index, QString id, bool transition);
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
@@ -85,6 +87,8 @@ private:
         QString waveformSource;
         QString waveformKey;
         QList<VelocityKey> velocity;
+        qint64 fadeInMs = 0;
+        qint64 fadeOutMs = 0;
     };
 
     struct Row {
@@ -103,7 +107,7 @@ private:
         double speed = 1.0;
     };
 
-    enum class Gesture { None, Seek, Range, RangeMove, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume };
+    enum class Gesture { None, Seek, Range, RangeMove, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume, BoxSelect, FadeIn, FadeOut };
 
     void rebuildRows();
     void updateScrollRanges();
@@ -127,6 +131,10 @@ private:
     void updateDrag(const QPoint& position, Qt::KeyboardModifiers modifiers);
     void scrollDuringDrag();
     void clearGesture();
+    QRectF selectionBox() const;
+    void updateBoxSelection(const QPoint& position);
+    qint64 fadeDurationAt(const QPoint& position) const;
+    std::optional<bool> fadeHandleAt(const Block& block, const QRectF& rect, const QPointF& position) const;
     void requestWaveforms();
 
     QList<Block> blocks;
@@ -163,6 +171,11 @@ private:
     qint64 pressedRangeStart = 0;
     qint64 pressedRangeEnd = 0;
     bool dragActive = false;
+    QSet<int> boxOriginalSelection;
+    int boxOriginalFocus = -1;
+    int boxOriginScroll = 0;
+    bool boxAdditive = false;
+    std::optional<qint64> fadeChange;
     std::optional<Change> change;
     QPoint dragPosition;
     Qt::KeyboardModifiers dragModifiers = Qt::NoModifier;

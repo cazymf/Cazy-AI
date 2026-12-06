@@ -552,3 +552,15 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Modified native Director, reference analyzer, lyric action registry, blend validation/inspector/exporter, build/test sources and catalogs. No new runtime, weights, private media, transcripts or local paths are shipped. The real-project workflow, Windows CI and installer checks are complete; stable v0.4.6 is published.
 
 - Completed release: PR workflow 47551887126 and stable workflow 47552591803 passed. Stable merge 730dd532b6036a3f7b42bbd3ef08f43ed1cafcb8 published immutable v0.4.6 with CazyAI-Setup.exe (32,720,517 bytes) and checksum. Latest-release API verified the stable tag, merge target, uploaded assets and installer digest a838a82a96c82a401fa8eba50a15e6fd6a85ccc1164e196df27ae92c27c83983. The user installed v0.4.6 and resumed editing the existing project. No unfinished work remains in the scoped release.
+
+## v0.4.7 - Timeline tools and preview batching (2026-12-06)
+
+- Implemented empty-space rectangle selection, Ctrl/Shift additive selection, drag scrolling and Escape cancellation. Selection uses existing multi-event move commands without altering clips until a move is committed.
+- Added top-edge fade handles and visual fade ramps for video/title and audio events. Duration is frame-aligned and bounded by the event; commits use existing undo and persistence. Matching linked A/V events receive corresponding fades together.
+- Fixed live-preview eligibility scanning: unsupported active events no longer shorten the fallback render window, and future live boundaries are applied only when live playback is actually eligible. This removes forced per-word fallback windows on lyric sequences.
+- Added timeline-tools regression covering real viewport selection, group movement, additive selection, cancellation, fades, undo/redo, linked fades, project round-trip and fallback boundaries. Pixel-resolution movement tolerance is explicit; relative spacing remains exact.
+- Reused existing Qt mouse/paint APIs and FFmpeg shared renderer. Research: official VEGAS event-selection manual and Qt 6 QMouseEvent documentation; no external source copied and no dependency/model changes.
+- Modified CMakeLists.txt, src/main.cpp, src/timeline_view.{h,cpp}, changelog, roadmap and capability/dependency catalogs. No private paths, media, transcripts, credentials or weights included. Local regression and Windows CI results will be recorded before release.
+- Follow-up work remains on the roadmap: recent-range cache/proxies, slip/slide/ripple refinements, graph editor, audio envelopes, caption workspace, recovery/relinking and finishing workflow. Scope intentionally remains a reviewable incremental release.
+
+- Local validation completed: MSVC Release build, timeline-tools, startup, timeline-range-and-export, Copilot actions, framing, shortcuts and full creative-render suite passed. Shared preview/export pixel differences remained within existing tolerances (1.515, 2.965 and 1.695 mean). Release awaits clean GitHub Windows installer CI.

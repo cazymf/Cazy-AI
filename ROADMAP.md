@@ -105,3 +105,11 @@ Normalize two-channel audio before timeline mixing to tolerate mid-stream AAC sp
 ## Reference-guided lyric workflow
 
 The scoped Director workflow analyzes a single attached local video for typography, transcribes selected timeline audio locally and proposes editable word titles. Style matching is an estimate from sampled frames, reviewed before Apply. Exact reference reconstruction, continuous tracking, automatic text correction/forced alignment and inferred per-character animation remain separate work. Preserve the existing timeline and apply new lyrics through one undo step. Verify real-media behavior and Windows release checks before promotion.
+
+## Next editor completion milestones (December 2026)
+
+- v0.4.7 scope: empty-space box selection, additive selection and group movement; visible draggable fade handles with linked A/V and undo; rendered previews spanning short lyric boundaries.
+- Next playback work: bounded recent-range cache, longer-project stress testing, proxy management and clearer background preparation status.
+- Next timeline work: dedicated slip/slide and ripple tools, trim feedback and configurable familiar shortcuts.
+- Following milestones: graph editor for animated properties; audio envelopes and metering; caption timing/correction workspace; autosave/recovery and source relinking; coordinated finishing/export workspace.
+- These are incremental milestones. v0.4.7 does not mark the complete workstation or autonomous editing phases finished.

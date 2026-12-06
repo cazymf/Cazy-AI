@@ -444,3 +444,7 @@ Beat tracking, BPM and transient detection use local librosa analysis. Source-re
 `text.placeLyrics` accepts an optional strictly validated `referenceStyle` with installed font, uppercase flag, Normal/Difference blend, animation choice and up to eight normalized position/size layouts. New words remain individual editable timeline titles. Natural reference-lyric requests run local frame analysis before source-audio transcription and offer one atomic proposal. Sparse frame analysis uses hard word changes; exact motion reconstruction is not claimed.
 
 Difference composition is shared by preview/export and persists as an appended blend enum. Synthetic validation covers retained edits/retiming, rollback, persistence, pixel inversion, transparent background and preview/export parity. Real Qwen reference recognition and full local speech integration require their own hardware checks. No effect engine or model runtime was added.
+
+### v0.4.7 fade editing and preview boundaries
+
+Existing video/title and audio fade fields now have draggable timeline handles and painted ramps. Matching linked A/V events receive corresponding fades through the same undoable project command; persistence and shared preview/export filters are reused. A title-boundary fallback fix allows preview render windows to span successive words. No new effect algorithm or separate export path. Regression covers fade gestures, linked values, undo/redo, reopen and render-window boundaries; existing creative-render coverage verifies shared fade composition.
