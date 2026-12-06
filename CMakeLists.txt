@@ -68,6 +68,8 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
 target_include_directories(CazyCreativeTest PRIVATE src)
 target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
 add_test(NAME creative-render COMMAND CazyCreativeTest)
+add_test(NAME preview-cache COMMAND CazyCreativeTest --preview-cache-regression)
+set_tests_properties(preview-cache PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 35)
 add_test(NAME reference-lyrics COMMAND CazyCreativeTest --reference-lyrics-regression)
 set_tests_properties(reference-lyrics PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
 set_tests_properties(creative-render PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 100)

@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,6 +14,8 @@ constexpr qint64 firstPlaybackMs = 1600;
 constexpr qint64 minimumPrefetchMs = 4000;
 constexpr qint64 maximumPrefetchMs = 12'000;
 constexpr qint64 scrubPlaybackMs = 250;
+constexpr qsizetype recentLimit = 12;
+constexpr qint64 recentByteLimit = 256LL * 1024 * 1024;
 }
 
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps)
@@ -79,6 +82,10 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     if (latestRevision != revision) {
         cancel();
         discardPrefetched();
+        for (const auto& cache : recent)
+            retiredFiles.append(cache.path);
+        recent.clear();
+        cleanRetired();
         failedPrefetchAt.reset();
         latestRevision = revision;
         adaptiveLongEdge = 1280;
@@ -128,6 +135,12 @@ void SequencePreview::drive()
     if (prefetched && prefetched->range.contains(*waiting) && QFile::exists(prefetched->path)) {
         cancelJob();
         present(std::exchange(prefetched, std::nullopt).value());
+        return;
+    }
+    const auto index = recentIndex(*waiting);
+    if (index >= 0) {
+        cancelJob();
+        present(recent.takeAt(index));
         return;
     }
     if (job) {
@@ -252,7 +265,9 @@ bool SequencePreview::wantsPrefetch() const
         || playback->revision != current->range.revision || current->range.end() >= playback->duration)
         return false;
     const auto start = current->range.end();
-    return failedPrefetchAt != start && (!prefetched || prefetched->range.start != start
+    auto next = *playback;
+    next.position = start;
+    return recentIndex(next) < 0 && failedPrefetchAt != start && (!prefetched || prefetched->range.start != start
         || prefetched->range.revision != playback->revision || !QFile::exists(prefetched->path));
 }
 
@@ -275,10 +290,10 @@ void SequencePreview::present(Cache cache)
 {
     const auto request = std::exchange(waiting, std::nullopt).value();
     if (current && current->path != cache.path) {
-        // Keep the previous file until the media player has switched away from it.
-        if (!lastDisplayedPath.isEmpty())
-            retiredFiles.append(lastDisplayedPath);
-        lastDisplayedPath = current->path;
+        if (current->range.revision == cache.range.revision)
+            remember(*current);
+        else
+            retiredFiles.append(current->path);
     }
     if (prefetched && (prefetched->range.revision != cache.range.revision
                        || prefetched->range.start != cache.range.end()))
@@ -300,6 +315,29 @@ void SequencePreview::discardPrefetched()
     retiredFiles.append(prefetched->path);
     prefetched.reset();
     cleanRetired();
+}
+
+qsizetype SequencePreview::recentIndex(const Request& request) const
+{
+    for (auto i = recent.size(); i > 0; --i) {
+        const auto& cache = recent.at(i - 1);
+        if (cache.range.contains(request) && QFile::exists(cache.path))
+            return i - 1;
+    }
+    return -1;
+}
+
+void SequencePreview::remember(Cache cache)
+{
+    recent.append(std::move(cache));
+    qint64 bytes = 0;
+    for (const auto& entry : recent)
+        bytes += QFileInfo(entry.path).size();
+    while (recent.size() > recentLimit || bytes > recentByteLimit) {
+        const auto oldest = recent.takeFirst();
+        bytes -= QFileInfo(oldest.path).size();
+        retiredFiles.append(oldest.path);
+    }
 }
 
 void SequencePreview::cleanRetired()
