@@ -564,3 +564,5 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Follow-up work remains on the roadmap: recent-range cache/proxies, slip/slide/ripple refinements, graph editor, audio envelopes, caption workspace, recovery/relinking and finishing workflow. Scope intentionally remains a reviewable incremental release.
 
 - Local validation completed: MSVC Release build, timeline-tools, startup, timeline-range-and-export, Copilot actions, framing, shortcuts and full creative-render suite passed. Shared preview/export pixel differences remained within existing tolerances (1.515, 2.965 and 1.695 mean). Release awaits clean GitHub Windows installer CI.
+
+- Completed release: PR Windows workflow 47642244005 and stable workflow 47642869683 passed. PR #7 merged as 2986e5e6e508767af6fb3e705878c8d101f57daf. Stable v0.4.7 published CazyAI-Setup.exe (32,730,123 bytes) and checksum; latest-release API verified uploaded assets and installer SHA-256 e09eae07818a105a369bcc5770a45bae643e0fdd20e307c7d55d264e099f0716. Local migration-preview check also passed. No unfinished work remains in this scoped release; larger editor milestones remain on the roadmap.
