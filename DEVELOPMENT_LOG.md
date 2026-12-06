@@ -611,3 +611,9 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 - Windows Release build and offscreen Copilot smoke passed, including draft isolation, exact apply, undo and stale-proposal protection. The unpackaged local executable needs Qt on PATH. CI also checks the deployment contains Qt6OpenGLWidgets.dll before installer assembly.
 
 - Stable v0.4.12 published from 9639054b87256ecee601c0b8f5e5c7a56a395a08 after Windows PR run 47675308678 and release run 47675789315 passed. Verified the installer and SHA-256 sidecar are present. Next run labelled action and lyric timing benchmarks before changing model selection.
+
+## Creative expansion checkpoint A (development; not released)
+
+- Added eight static creative looks to `src/creative_tools.cpp` via the existing native registry, expanding the registry from 22 to 30. The existing manual effect browser, saved effect presets, and Director manifest consume this registry. No separate export path or new dependency.
+- Added individual render, preset round-trip and preview/export parity checks in `tests/creative_render_test.cpp`; retained the original stacked-effects test separately. Updated both FX and third-party catalogs. Local Linux FFmpeg 7.1.5 accepted the candidate filter expressions; Windows C++ build, pinned FFmpeg integration, and actual RTX preview validation are still pending. This checkpoint is not a stable release.
+- Next: inspect Windows workflow results; fix any integration failure before a release PR. Continue with adjustable effects, title styles, editable project templates and separately validated plugin adapters. No model weights, private assets, or credentials included.

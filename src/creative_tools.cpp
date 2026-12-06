@@ -75,6 +75,14 @@ const QList<CreativeTool>& creativeTools()
         {"style.negative", "Negative", "Stylization", "", 0, 0, 0, "negate"},
         {"style.mirror", "Horizontal mirror", "Stylization", "", 0, 0, 0, "hflip"},
         {"style.flip", "Vertical flip", "Stylization", "", 0, 0, 0, "vflip"},
+        {"color.monochrome", "Classic monochrome", "Color", "", 0, 0, 0, "hue=s=0"},
+        {"color.sepia", "Sepia tone", "Color", "", 0, 0, 0, "lutyuv=u=104:v=147"},
+        {"color.warm", "Warm amber grade", "Color", "", 0, 0, 0, "lutyuv=u='clip(val-12,16,240)':v='clip(val+10,16,240)'"},
+        {"color.cool", "Cool blue grade", "Color", "", 0, 0, 0, "lutyuv=u='clip(val+12,16,240)':v='clip(val-8,16,240)'"},
+        {"color.highkey", "High-key soft grade", "Color", "", 0, 0, 0, "lutyuv=y='clip(16+219*pow(clip((val-16)/219,0,1),0.7),16,235)'"},
+        {"color.lowkey", "Low-key dark grade", "Color", "", 0, 0, 0, "lutyuv=y='clip(16+219*pow(clip((val-16)/219,0,1),1.5),16,235)'"},
+        {"style.posterize", "Graphic posterize", "Stylization", "", 0, 0, 0, "lutyuv=y='16+round((val-16)/31)*31':u='128+round((val-128)/32)*32':v='128+round((val-128)/32)*32'"},
+        {"style.solarize", "Solarize highlights", "Stylization", "", 0, 0, 0, "lutyuv=y='if(gte(val,126),251-val,val)'"},
     };
     return tools;
 }

@@ -1197,9 +1197,39 @@ int main(int argc, char** argv)
         return 46;
     auto edited = base;
     QString detail;
+    // Test the new mutually exclusive looks on their own, rather than forcing them
+    // into the legacy stack (e.g. monochrome followed by sepia and solarize).
+    const QSet<QString> expandedLooks{"color.monochrome", "color.sepia", "color.warm", "color.cool", "color.highkey", "color.lowkey", "style.posterize", "style.solarize"};
+    for (const auto& id : expandedLooks) {
+        auto look = base;
+        if (!executeCreativeAction(look, QJsonObject{{"tool", id}}, detail)
+            || look.creativeEffects.size() != 1 || look.creativeEffects.first().id != id
+            || !validCreativeEffect(look.creativeEffects.first())) {
+            std::fprintf(stderr, "Creative look validation failed: %s\n", qPrintable(id));
+            return 62;
+        }
+        auto presetRoundTrip = base;
+        if (!applyCreativePreset(presetRoundTrip, creativePreset(look), detail) || presetRoundTrip != look)
+            return 63;
+        ExportSettings lookSettings{320, 180, 30, 20, false};
+        const auto fullPath = path(id + "-full.mp4");
+        const auto previewPath = path(id + "-preview.mp4");
+        if (!render({look}, fullPath, lookSettings))
+            return 64;
+        lookSettings.rangeStartMs = 500;
+        lookSettings.rangeDurationMs = 250;
+        if (!render({look}, previewPath, lookSettings))
+            return 65;
+        const auto whole = frame(fullPath, path(id + "-full.png"), "0.5");
+        const auto partial = frame(previewPath, path(id + "-preview.png"));
+        if (whole.isNull() || partial.isNull() || error(whole, partial) > 5.0) {
+            std::fprintf(stderr, "Creative look preview/export mismatch: %s\n", qPrintable(id));
+            return 66;
+        }
+    }
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
     for (const auto& tool : creativeTools())
-        if (!executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
+        if (!expandedLooks.contains(tool.id) && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;
