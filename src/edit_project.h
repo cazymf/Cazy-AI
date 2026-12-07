@@ -28,6 +28,7 @@ struct EditProject {
     QJsonObject templateStyle;
     QJsonObject templateRender;
 
+    qint64 firstEventMs() const;
     qint64 durationMs() const;
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }
     bool operator==(const EditProject&) const = default;

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.17 - Quality Lab render bounds
+
+- Full timeline exports begin at the first timeline event and preserve the spacing between edits.
+
 ## v0.4.16 - Stable updater recovery
 
 - Check stable release metadata through GitHub release assets if the GitHub API is unavailable. Installer size and SHA-256 verification still apply.

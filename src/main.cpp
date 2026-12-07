@@ -665,7 +665,7 @@ public:
             return false;
         auto* scope = sameLab->findChild<QComboBox*>("qualityLabTimelineScope");
         if (!scope || !sameLab->fullTimelineScope()
-            || qualityTimelineRange(true) != QPair<qint64, qint64>{0, project.durationMs()}) return false;
+            || qualityTimelineRange(true) != QPair<qint64, qint64>{1000, 10000}) return false;
         scope->setCurrentIndex(1);
         if (sameLab->fullTimelineScope() || qualityTimelineRange(false) != QPair<qint64, qint64>{copilotContext.rangeStartMs, copilotContext.rangeEndMs}) return false;
         scope->setCurrentIndex(0);
@@ -6811,7 +6811,7 @@ private:
 
     QPair<qint64, qint64> qualityTimelineRange(bool fullTimeline = false) const
     {
-        if (fullTimeline) return {0, project.durationMs()};
+        if (fullTimeline) return {project.firstEventMs(), project.durationMs()};
         const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
         if (copilotContext.rangeStartMs >= 0 && markedEnd > markedStart)
@@ -6823,9 +6823,8 @@ private:
             last = qMax(last, project.clips[index].timelineEndMs());
         }
         if (last <= first) {
-            first = project.durationMs();
+            first = project.firstEventMs();
             last = project.durationMs();
-            for (const auto& clip : project.clips) first = qMin(first, clip.timelineStartMs);
         }
         return {first, last};
     }
