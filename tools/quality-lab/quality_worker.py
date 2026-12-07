@@ -4,6 +4,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -180,6 +181,23 @@ def main():
                 return (executable, usable, note) if usable else (str(cached_legacy), False, note)
 
             quality._select_nvenc_ffmpeg = select_with_local_fallback
+    # The bundled LGPL FFmpeg lacks libx264. Auto H.264 can use OpenH264
+    # when GPU encoding is unavailable; explicit codec requests remain unchanged.
+    if opts.encoder == "Auto / NVIDIA NVENC":
+        executable = engine.get_ffmpeg()
+        listing = subprocess.run([executable, "-hide_banner", "-encoders"],
+                                 capture_output=True, text=True, timeout=15, check=True).stdout
+        if "libx264" not in listing and "libopenh264" in listing:
+            original_encode = quality._encode_options
+            def compatible_encode(options, software=False):
+                if software and options.encoder == "Auto / NVIDIA NVENC":
+                    width, height, fps = quality.output_specs(info, options)
+                    bitrate = max(256, round(18000 * width * height / (1920 * 1080) * fps / 30
+                                             * {"Maximum": 1.5, "High": 1, "Balanced": .7}[options.quality]))
+                    emit("status", text="CPU fallback: OpenH264 (bundled LGPL encoder).")
+                    return ["-c:v", "libopenh264", "-b:v", f"{bitrate}k"]
+                return original_encode(options, software)
+            quality._encode_options = compatible_encode
     with tempfile.TemporaryDirectory(prefix="cazy-lab-", dir=scratch) as working:
         intermediate = Path(working) / "quality.mp4"
         estimate = engine.ExportTimeEstimate(time.monotonic())

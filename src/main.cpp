@@ -676,6 +676,52 @@ public:
         return project == fixture;
     }
 
+    bool verifyQualityTimelineExport()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        const auto source = scratch.filePath("raw.mp4");
+        const auto output = scratch.filePath("edited.mp4");
+        QProcess generator;
+        generator.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-y", "-f", "lavfi",
+            "-i", "color=c=red:s=320x180:r=30:d=1.2", "-c:v", "libopenh264", source});
+        if (!generator.waitForFinished(15000) || generator.exitCode() != 0) return false;
+        EditClip video;
+        video.path = source;
+        video.endMs = video.sourceDurationMs = 1200;
+        video.transform.scale = .6;
+        EditClip title;
+        title.title = "CAZY";
+        title.titleSize = 180;
+        title.track = 1;
+        title.endMs = 1200;
+        EditProject fixture;
+        fixture.canvas = {180, 320, 30, CanvasMode::Fit};
+        fixture.media = {source};
+        fixture.clips = {video, title};
+        open(fixture, {});
+        selectClip(0);
+        openQualityLab();
+        if (!qualityLab->verifyEditorTimelineRender(output)) return false;
+        QProcess decode;
+        const auto png = scratch.filePath("frame.png");
+        decode.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-y", "-ss", "0.5", "-i", output,
+            "-frames:v", "1", png});
+        if (!decode.waitForFinished(15000) || decode.exitCode() != 0) return false;
+        const QImage frame(png);
+        if (frame.size() != QSize(180, 320)) return false;
+        int white = 0, red = 0;
+        for (int y = 140; y < 180; ++y)
+            for (int x = 36; x < 144; ++x) {
+                const auto c = frame.pixelColor(x,y);
+                if (c.red() > 180 && c.green() > 180 && c.blue() > 180) ++white;
+                if (c.red() > 120 && c.green() < 80 && c.blue() < 80) ++red;
+            }
+        const auto edge = frame.pixelColor(10, 160);
+        const auto black = edge.red() < 45 && edge.green() < 45 && edge.blue() < 45;
+        return white > 20 && red > 100 && black;
+    }
+
     bool verifyPreviewProxy()
     {
         QTemporaryDir scratch;
@@ -8329,6 +8375,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().contains("--quality-timeline-export-test")) {
+        Studio studio(false);
+        return studio.verifyQualityTimelineExport() ? 0 : 29;
     }
     if (app.arguments().contains("--preview-proxy-test")) {
         Studio studio(false);

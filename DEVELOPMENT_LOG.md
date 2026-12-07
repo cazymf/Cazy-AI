@@ -637,3 +637,7 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 
 - User reported raw footage output after canvas/title edits. Existing native route already composes a timeline master, so the precise failure on the user's PC is not confirmed. Hardened the native route: explicit full timeline (default), marked range, selected clip scope; no silent selection-based cropping; preserve canvas by default; master identity, size, dimensions and duration checked at worker handoff; reject original-source load in editor mode. Output trim is controlled by the timeline scope rather than stale presets. Prior temporary master deletion is restricted to owned masters.
 - Exposed a numeric 5–400% foreground zoom directly in the preview controls; enables existing framing mode and commits the same transform as drag/wheel. Canvas dialog enables framing in all canvas modes. Added scope smoke assertion. Full Windows build and end-to-end render validation pending; actual original-footage report not yet reproduced.
+
+## v0.4.14 release candidate
+
+- Added a Windows end-to-end Quality Lab test using a synthetic landscape red video, portrait canvas, scaled foreground and editable title, with a deliberately conflicting Quality Lab resolution and trim. Checks final decoded dimensions, visible white title, red foreground and black side area. Actual user's project still unavailable. Added Auto H.264 OpenH264 fallback for the bundled LGPL media tools and native High master software fallback. Windows CI required before merging.

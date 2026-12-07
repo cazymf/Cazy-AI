@@ -4,6 +4,7 @@
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QDebug>
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QDir>
@@ -483,6 +484,34 @@ void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
 {
     editorEffects = std::move(provider);
     useEditorEffects->setVisible(bool(editorEffects) && !timelineInput);
+}
+
+bool QualityLab::verifyEditorTimelineRender(const QString& output)
+{
+    if (!timelineProvider || isBusy()) return false;
+    persist = false;
+    // Deliberately load a conflicting resolution/trim recipe to test the
+    // editor canvas and whole-timeline contract at the actual worker boundary.
+    setSettings({{"preset", "Clean"}, {"resolution", "4K Landscape"}, {"fps", 0},
+        {"frame_method", "Native / Duplicate"}, {"upscale", "Lanczos"}, {"fit", "Fill / crop"},
+        {"denoise", 0}, {"sharpen", 0}, {"motion_blur", 0}, {"motion_blur_mode", "Temporal mix"},
+        {"contrast", 100}, {"saturation", 100}, {"encoder", "Auto / NVIDIA NVENC"},
+        {"restoration_model", "Off"}, {"customScratch", ""}, {"start", .6}, {"duration", .1}});
+    start("render", output);
+    QElapsedTimer timeout;
+    timeout.start();
+    QEventLoop loop;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!isBusy() || timeout.elapsed() > 90000) loop.quit();
+    });
+    poll.start(50);
+    if (isBusy()) loop.exec();
+    if (isBusy() || !timelineSucceeded || !QFileInfo(output).isFile()) {
+        qWarning().noquote() << status->text();
+        return false;
+    }
+    return progress->value() == 100;
 }
 
 bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)

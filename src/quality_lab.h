@@ -32,6 +32,7 @@ public:
     bool busy() const { return isBusy(); }
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
+    bool verifyEditorTimelineRender(const QString& output);
     bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
         bool restore = false);
 

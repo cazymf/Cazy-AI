@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.14 - Edited timeline export and canvas zoom
+
+- Export the entire edited timeline by default, or explicitly choose a marked range or selected clip time span.
+- Preserve project canvas by default and verify the composed master file and dimensions before Quality Lab processing. Timeline trim is not silently overridden by a recipe.
+- Adjust selected video or title zoom from the preview toolbar (5–400%); drag or scroll with Edit framing in all canvas modes.
+- Allow Auto H.264 to fall back to the bundled software encoder when hardware and libx264 are unavailable.
+
 ## v0.4.13 - Title generator and Director context fixes
 
 - Right-click a title event to open the four-tab title generator: Edit, Placement, Properties and Effects. Edit text, typography, position, scale, colors, opacity, shadow, glow and shear with a draggable preview.

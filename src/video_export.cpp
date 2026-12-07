@@ -1596,7 +1596,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             render();
             return;
         }
-        const int lastEncoder = !settings.studioEncodeProfile.isEmpty() && !settings.preview ? 1 : 3;
+        // LGPL media tools may lack libx264; use the existing native H.264
+        // software encoders for a High timeline master rather than abandoning it.
+        const int lastEncoder = !settings.studioEncodeProfile.isEmpty() && !settings.preview
+            && settings.studioEncodeProfile != "High" ? 1 : 3;
         if (step == Step::Assemble && !settings.preview && !settings.studioEncodeProfile.isEmpty() && encoderIndex < lastEncoder) {
             ++encoderIndex;
             assemble();
