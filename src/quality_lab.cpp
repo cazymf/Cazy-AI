@@ -440,7 +440,6 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
 
 QualityLab::~QualityLab()
 {
-    if (!ownedTimelineMaster.isEmpty()) QFile::remove(ownedTimelineMaster);
     if (isBusy()) {
         worker.write("cancel\n");
         worker.waitForBytesWritten(500);
@@ -451,6 +450,7 @@ QualityLab::~QualityLab()
             worker.waitForFinished(1500);
         }
     }
+    if (!ownedTimelineMaster.isEmpty()) QFile::remove(ownedTimelineMaster);
 }
 
 int QualityLab::timelineScope() const
@@ -629,8 +629,9 @@ void QualityLab::chooseDestination(bool sample)
         status->setText("Choose a source video first.");
         return;
     }
+    const auto baseName = timelineProvider ? QString("Edited timeline") : QFileInfo(source).completeBaseName();
     auto target = QFileDialog::getSaveFileName(this, "Save Quality Lab render", QDir(cazyExportsDirectory()).filePath(
-        QFileInfo(source).completeBaseName() + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
+        baseName + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
     if (!target.isEmpty())
         start("render", target.endsWith(".mp4", Qt::CaseInsensitive) ? target : target + ".mp4", sample);
 }
