@@ -75,6 +75,14 @@ const QList<CreativeTool>& creativeTools()
         {"style.negative", "Negative", "Stylization", "", 0, 0, 0, "negate"},
         {"style.mirror", "Horizontal mirror", "Stylization", "", 0, 0, 0, "hflip"},
         {"style.flip", "Vertical flip", "Stylization", "", 0, 0, 0, "vflip"},
+        {"color.monochrome", "Classic monochrome", "Color", "", 0, 0, 0, "hue=s=0"},
+        {"color.sepia", "Sepia tone", "Color", "", 0, 0, 0, "lutyuv=u=104:v=147"},
+        {"color.warm", "Warm amber grade", "Color", "", 0, 0, 0, "lutyuv=u='clip(val-12,16,240)':v='clip(val+10,16,240)'"},
+        {"color.cool", "Cool blue grade", "Color", "", 0, 0, 0, "lutyuv=u='clip(val+12,16,240)':v='clip(val-8,16,240)'"},
+        {"color.highkey", "High-key soft grade", "Color", "", 0, 0, 0, "lutyuv=y='clip(16+219*pow(clip((val-16)/219,0,1),0.7),16,235)'"},
+        {"color.lowkey", "Low-key dark grade", "Color", "", 0, 0, 0, "lutyuv=y='clip(16+219*pow(clip((val-16)/219,0,1),1.5),16,235)'"},
+        {"style.posterize", "Graphic posterize", "Stylization", "", 0, 0, 0, "lutyuv=y='16+round((val-16)/31)*31':u='128+round((val-128)/32)*32':v='128+round((val-128)/32)*32'"},
+        {"style.solarize", "Solarize highlights", "Stylization", "", 0, 0, 0, "lutyuv=y='if(gte(val,126),251-val,val)'"},
     };
     return tools;
 }
@@ -314,6 +322,45 @@ bool setVelocityAction(EditProject& project, int target, const QJsonObject& sett
         keys.append({source, point.value("rate").toDouble(0)});
     }
     return setVelocity(project, target, keys, clip.timelineStartMs, error);
+}
+
+bool addTextOverlay(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
+{
+    const auto source = project.clips.at(target);
+    const auto text = settings.value("text").toString();
+    const auto position = settings.value("position").toString("center");
+    if (source.track < 0 || source.isTitle() || source.path.isEmpty() || text.trimmed().isEmpty()
+        || text.size() > 4096 || (position != "top" && position != "center" && position != "bottom")
+        || (settings.contains("position") && !settings.value("position").isString())
+        || settings.size() != (settings.contains("position") ? 2 : 1)
+        || source.durationMs() < 1 || source.timelineStartMs < 0
+        || source.timelineEndMs() > EditProject::maxTimelineMs) {
+        error = "Select a video or image clip and provide nonempty overlay text (up to 4,096 characters).";
+        return false;
+    }
+    const auto start = source.timelineStartMs;
+    const auto end = source.timelineEndMs();
+    auto track = project.videoTracks - 1;
+    const auto occupied = std::any_of(project.clips.cbegin(), project.clips.cend(), [track, start, end](const EditClip& clip) {
+        return clip.track == track && clip.timelineStartMs < end && clip.timelineEndMs() > start;
+    });
+    if (occupied || track <= source.track) {
+        if (project.videoTracks >= EditProject::maxTracks) {
+            error = "Free the top video track over the selected clip before adding an overlay.";
+            return false;
+        }
+        track = project.videoTracks++;
+    }
+    EditClip title;
+    title.title = text;
+    title.track = track;
+    title.timelineStartMs = start;
+    title.endMs = end - start;
+    title.transform.y = position == "top" ? -.30 : position == "bottom" ? .30 : 0;
+    title.titleStyle.outlineWidth = 2;
+    selection = int(project.clips.size());
+    project.clips.append(std::move(title));
+    return true;
 }
 
 bool placeLyrics(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
@@ -749,6 +796,12 @@ QJsonObject creativeManifest()
         {"description", "Set a continuous velocity curve using 2 to 24 ordered absolute source timestamps and speed multipliers. An empty array resets the curve."},
         {"category", "Timeline"}, {"parameters", QJsonArray{QJsonObject{{"name", "points"}, {"type", "array"},
             {"required", true}}}}, {"undo", true}, {"keyframes", false}});
+    tools.append(QJsonObject{{"id", "text.add"}, {"category", "Text"},
+        {"description", "Add an editable text overlay above the selected video or still image for its full timeline duration. Position is top, center or bottom."},
+        {"parameters", QJsonArray{
+            QJsonObject{{"name", "text"}, {"type", "string"}, {"minLength", 1}, {"maxLength", 4096}, {"required", true}},
+            QJsonObject{{"name", "position"}, {"type", "enum"}, {"choices", QJsonArray{"top", "center", "bottom"}}, {"default", "center"}}}},
+        {"undo", true}, {"keyframes", false}});
     tools.append(QJsonObject{{"id", "text.placeLyrics"},
         {"description", "Create editable lyric title clips on the top video track from ordered word timestamps already obtained through transcription or a timed reference."},
         {"category", "Text"}, {"parameters", QJsonArray{
@@ -1087,6 +1140,7 @@ bool applyCreativeBatch(EditProject& project, int& selection, const QJsonArray& 
         const auto success = id == "transition.library" ? applyTransition(next, active, index, parameters.toObject(), error)
             : id == "clip.keepRanges" ? keepTimelineRanges(next, active, index, parameters.toObject(), error)
             : id == "clip.velocity" ? setVelocityAction(next, index, parameters.toObject(), error)
+            : id == "text.add" ? addTextOverlay(next, active, index, parameters.toObject(), error)
             : id == "text.placeLyrics" ? placeLyrics(next, active, index, parameters.toObject(), error)
             : id == "text.style" ? styleTitle(next, index, parameters.toObject(), error)
             : tool == tools.cend()

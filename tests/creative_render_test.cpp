@@ -1170,6 +1170,70 @@ int main(int argc, char** argv)
                 != tool.defaultValue) || !correction.clips.first().creativeEffects.isEmpty())
             return 40;
     }
+    // Regression: literal overlay commands bypass the model even on dense timelines.
+    EditProject dense;
+    dense.clips = {base};
+    for (int i = 1; i < 250; ++i) {
+        auto clip = base;
+        clip.timelineStartMs = i * 2000;
+        dense.clips.append(clip);
+    }
+    CopilotContext overlayContext;
+    overlayContext.playheadMs = 240000;
+    auto overlayActions = directCopilotCommand(
+        QStringLiteral("add a text on top of the clip says \"hutao back in 2022\""), overlayContext);
+    QString overlayError;
+    const auto selectedSource = dense.clips.at(120);
+    const auto packed = localPlanningContext(dense, 120, overlayContext);
+    const auto packedObject = QJsonDocument::fromJson(packed).object();
+    bool selectedVisible = false;
+    for (const auto& entry : packedObject.value("timeline").toArray())
+        selectedVisible |= entry.toObject().value("clipIndex").toInt(-1) == 120;
+    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible
+        || !packedObject.value("timelineIsPartial").toBool())
+        return 67;
+    if (!validateCopilotPlan(dense, 120, overlayActions, overlayError))
+        return 68;
+    int titleSelection = 120;
+    if (!applyCreativeBatch(dense, titleSelection, overlayActions, overlayError)
+        || dense.clips.size() != 251 || titleSelection != 250
+        || dense.clips.at(120) != selectedSource)
+        return 69;
+    const auto title = dense.clips.last();
+    if (!title.isTitle() || title.title != "hutao back in 2022"
+        || title.timelineStartMs != selectedSource.timelineStartMs
+        || title.durationMs() != selectedSource.durationMs() || title.track <= selectedSource.track
+        || title.transform.y >= 0)
+        return 70;
+    auto preserved = directCopilotCommand(QStringLiteral("Add text \"Hu Tao  2022!\""), {});
+    if (preserved.isEmpty() || preserved.first().toObject().value("parameters").toObject().value("text") != "Hu Tao  2022!")
+        return 71;
+    // Native title generator appearance is persisted and shares the export rasterizer.
+    auto styledTitle = title;
+    styledTitle.title = "CAZY";
+    styledTitle.titleStyle.bold = false;
+    styledTitle.titleStyle.italic = true;
+    styledTitle.titleStyle.alignment = 0;
+    styledTitle.titleStyle.textAlpha = 180;
+    styledTitle.titleStyle.background = "#123456";
+    styledTitle.titleStyle.backgroundAlpha = 90;
+    styledTitle.titleStyle.leading = 1.25;
+    styledTitle.titleStyle.shadowAlpha = 160;
+    styledTitle.titleStyle.shadowX = 12;
+    styledTitle.titleStyle.shadowFeather = 8;
+    styledTitle.titleStyle.shearX = .2;
+    EditProject titleRoundTrip;
+    titleRoundTrip.clips = {styledTitle};
+    titleRoundTrip.videoTracks = dense.videoTracks;
+    EditProject reloadedTitle;
+    if (!titleRoundTrip.save(path("generator.cazyai"), overlayError)
+        || !EditProject::load(path("generator.cazyai"), reloadedTitle, overlayError)
+        || titleRoundTrip != reloadedTitle)
+        return 72;
+    const auto generatorRaster = titleRasterPreview(styledTitle, 320, 180);
+    if (generatorRaster.isNull() || generatorRaster.pixelColor(319,179).alpha() != 90
+        || generatorRaster == titleRasterPreview(title, 320, 180))
+        return 73;
     QString correctionError;
     QJsonArray alias{QJsonObject{{"tool", "color.vignette"},
         {"parameters", QJsonObject{{"intensity", 0.65}}}}};
@@ -1197,9 +1261,39 @@ int main(int argc, char** argv)
         return 46;
     auto edited = base;
     QString detail;
+    // Test the new mutually exclusive looks on their own, rather than forcing them
+    // into the legacy stack (e.g. monochrome followed by sepia and solarize).
+    const QSet<QString> expandedLooks{"color.monochrome", "color.sepia", "color.warm", "color.cool", "color.highkey", "color.lowkey", "style.posterize", "style.solarize"};
+    for (const auto& id : expandedLooks) {
+        auto look = base;
+        if (!executeCreativeAction(look, QJsonObject{{"tool", id}}, detail)
+            || look.creativeEffects.size() != 1 || look.creativeEffects.first().id != id
+            || !validCreativeEffect(look.creativeEffects.first())) {
+            std::fprintf(stderr, "Creative look validation failed: %s\n", qPrintable(id));
+            return 62;
+        }
+        auto presetRoundTrip = base;
+        if (!applyCreativePreset(presetRoundTrip, creativePreset(look), detail) || presetRoundTrip != look)
+            return 63;
+        ExportSettings lookSettings{320, 180, 30, 20, false};
+        const auto fullPath = path(id + "-full.mp4");
+        const auto previewPath = path(id + "-preview.mp4");
+        if (!render({look}, fullPath, lookSettings))
+            return 64;
+        lookSettings.rangeStartMs = 500;
+        lookSettings.rangeDurationMs = 250;
+        if (!render({look}, previewPath, lookSettings))
+            return 65;
+        const auto whole = frame(fullPath, path(id + "-full.png"), "0.5");
+        const auto partial = frame(previewPath, path(id + "-preview.png"));
+        if (whole.isNull() || partial.isNull() || error(whole, partial) > 5.0) {
+            std::fprintf(stderr, "Creative look preview/export mismatch: %s\n", qPrintable(id));
+            return 66;
+        }
+    }
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
     for (const auto& tool : creativeTools())
-        if (!executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
+        if (!expandedLooks.contains(tool.id) && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;

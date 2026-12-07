@@ -68,6 +68,19 @@ struct TitleStyle {
     int letterSpacing = 0;
     int revealMs = 0;
 
+    bool bold = true;
+    bool italic = false;
+    int alignment = 1; // 0 left, 1 center, 2 right
+    int textAlpha = 255;
+    QString background = "#000000";
+    int backgroundAlpha = 0;
+    double leading = 1.0;
+    int shadowAlpha = 0;
+    QString shadowColor = "#000000";
+    int shadowX = 5;
+    int shadowY = 5;
+    int shadowFeather = 0;
+    double shearX = 0;
     bool operator==(const TitleStyle&) const = default;
 };
 

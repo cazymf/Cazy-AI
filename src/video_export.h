@@ -3,6 +3,7 @@
 #include "edit_clip.h"
 
 #include <QHash>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QList>
@@ -30,6 +31,9 @@ struct ExportSettings {
     bool preview = false;
     QString studioEncodeProfile; // Explicit Studio HQ output profile; empty retains native defaults.
 };
+
+// Same title rasterizer used by the shared preview/export pipeline.
+QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs = 1200);
 
 class VideoExport final : public QObject {
     Q_OBJECT

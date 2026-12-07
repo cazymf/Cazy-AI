@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 #include <QGlyphRun>
 #include <QTextBoundaryFinder>
 #include <QTextLayout>
@@ -157,19 +158,20 @@ QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFo
     qsizetype offset = 0;
     for (const auto& paragraph : clip.title.split('\n')) {
         if (paragraph.isEmpty()) {
-            height += painter.fontMetrics().height();
+            height += painter.fontMetrics().height() * clip.titleStyle.leading;
             ++offset;
             continue;
         }
         QTextLayout layout(paragraph, font, painter.device());
-        QTextOption options(Qt::AlignHCenter);
+        QTextOption options(clip.titleStyle.alignment == 0 ? Qt::AlignLeft :
+            clip.titleStyle.alignment == 2 ? Qt::AlignRight : Qt::AlignHCenter);
         options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         layout.setTextOption(options);
         layout.beginLayout();
         for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
             line.setLineWidth(rect.width());
             line.setPosition(QPointF(0, height));
-            height += line.height();
+            height += line.height() * clip.titleStyle.leading;
         }
         layout.endLayout();
         const auto runs = layout.glyphRuns(-1, -1, QTextLayout::RetrieveGlyphIndexes
@@ -193,17 +195,22 @@ QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFo
     return shape;
 }
 
-bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path, double localMs = 0)
+QImage rasterTitle(const EditClip& clip, const ExportSettings& settings, double localMs)
 {
     QImage frame(settings.width, settings.height, QImage::Format_ARGB32_Premultiplied);
     if (frame.isNull())
-        return false;
-    frame.fill(Qt::transparent);
+        return {};
+    auto background = QColor(clip.titleStyle.background);
+    background.setAlpha(clip.titleStyle.backgroundAlpha);
+    frame.fill(background);
     {
         QPainter painter(&frame);
-        painter.setPen(QColor(clip.titleColor));
+        auto textColor = QColor(clip.titleColor);
+        textColor.setAlpha(clip.titleStyle.textAlpha);
+        painter.setPen(textColor);
         QFont font = painter.font();
-        font.setWeight(QFont::DemiBold);
+        font.setWeight(clip.titleStyle.bold ? QFont::DemiBold : QFont::Normal);
+        font.setItalic(clip.titleStyle.italic);
         const auto scale = settings.height / 1080.0;
         font.setPixelSize(qMax(1, qRound(clip.titleSize * scale)));
         const auto& style = clip.titleStyle;
@@ -215,12 +222,34 @@ bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QSt
         painter.setRenderHint(QPainter::TextAntialiasing);
         const auto margin = qRound(settings.width * .045);
         const auto rect = frame.rect().adjusted(margin, 0, -margin, 0);
-        if (style.gradientEnd.isEmpty() && style.glowRadius == 0 && style.outlineWidth == 0 && style.revealMs == 0) {
-            painter.drawText(rect, Qt::AlignCenter | Qt::TextWordWrap, clip.title);
+        if (style.gradientEnd.isEmpty() && style.glowRadius == 0 && style.outlineWidth == 0 && style.revealMs == 0
+            && style.leading == 1 && style.shadowAlpha == 0 && style.shearX == 0) {
+            const auto align = style.alignment == 0 ? Qt::AlignLeft : style.alignment == 2 ? Qt::AlignRight : Qt::AlignHCenter;
+            painter.drawText(rect, align | Qt::AlignVCenter | Qt::TextWordWrap, clip.title);
         } else {
             painter.setRenderHint(QPainter::Antialiasing);
             const auto revealDuration = qMin(double(style.revealMs), clip.durationMs() * .75);
-            const auto shape = styledTitleShape(clip, painter, font, rect, localMs, revealDuration);
+            auto shape = styledTitleShape(clip, painter, font, rect, localMs, revealDuration);
+            if (style.shearX != 0) {
+                QTransform shear;
+                shear.translate(rect.center().x(), rect.center().y());
+                shear.shear(style.shearX, 0);
+                shear.translate(-rect.center().x(), -rect.center().y());
+                shape = shear.map(shape);
+            }
+            if (style.shadowAlpha > 0) {
+                auto shadow = shape.translated(style.shadowX * scale, style.shadowY * scale);
+                auto tint = QColor(style.shadowColor);
+                tint.setAlpha(style.shadowAlpha);
+                if (style.shadowFeather > 0) {
+                    auto edge = tint;
+                    edge.setAlpha(qRound(style.shadowAlpha * .20));
+                    for (int i = 4; i > 0; --i)
+                        painter.strokePath(shadow, QPen(edge, style.shadowFeather * scale * i / 2.0,
+                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                }
+                painter.fillPath(shadow, tint);
+            }
             auto glow = QColor(style.glowColor);
             if (style.glowRadius > 0) {
                 constexpr int rings = 8;
@@ -234,19 +263,26 @@ bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QSt
             if (style.outlineWidth > 0)
                 painter.strokePath(shape, QPen(QColor(style.outlineColor), 2 * style.outlineWidth * scale,
                     Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            const auto fill = QColor(clip.titleColor);
+            const auto fill = textColor;
             if (style.gradientEnd.isEmpty()) {
                 painter.fillPath(shape, fill);
             } else {
                 QLinearGradient gradient(0, rect.center().y() - .5 * font.pixelSize(),
                     0, rect.center().y() + .5 * font.pixelSize());
                 gradient.setColorAt(0, fill);
-                gradient.setColorAt(1, QColor(style.gradientEnd));
+                auto endColor = QColor(style.gradientEnd);
+                endColor.setAlpha(style.textAlpha);
+                gradient.setColorAt(1, endColor);
                 painter.fillPath(shape, gradient);
             }
         }
     }
-    return frame.save(path, "PNG");
+    return frame;
+}
+
+bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path, double localMs = 0)
+{
+    return rasterTitle(clip, settings, localMs).save(path, "PNG");
 }
 
 QStringList colorFilters(const EditClip& clip)
@@ -440,6 +476,14 @@ QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
     default: return {"-c:v", "h264_mf", "-b:v", bitRate};
     }
 }
+}
+
+QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs)
+{
+    ExportSettings settings;
+    settings.width = width;
+    settings.height = height;
+    return rasterTitle(clip, settings, localMs);
 }
 
 VideoExport::VideoExport(QObject* parent) : QObject(parent)

@@ -112,7 +112,11 @@ QJsonObject encodeClip(const EditClip& clip)
     if (titleStyle != TitleStyle{})
         result.insert("titleStyle", QJsonObject{{"family", titleStyle.family}, {"gradientEnd", titleStyle.gradientEnd},
             {"glowColor", titleStyle.glowColor}, {"outlineColor", titleStyle.outlineColor}, {"glowRadius", titleStyle.glowRadius},
-            {"outlineWidth", titleStyle.outlineWidth}, {"letterSpacing", titleStyle.letterSpacing}, {"revealMs", titleStyle.revealMs}});
+            {"outlineWidth", titleStyle.outlineWidth}, {"letterSpacing", titleStyle.letterSpacing}, {"revealMs", titleStyle.revealMs},
+            {"bold", titleStyle.bold}, {"italic", titleStyle.italic}, {"alignment", titleStyle.alignment},
+            {"textAlpha", titleStyle.textAlpha}, {"background", titleStyle.background}, {"backgroundAlpha", titleStyle.backgroundAlpha},
+            {"leading", titleStyle.leading}, {"shadowAlpha", titleStyle.shadowAlpha}, {"shadowColor", titleStyle.shadowColor},
+            {"shadowX", titleStyle.shadowX}, {"shadowY", titleStyle.shadowY}, {"shadowFeather", titleStyle.shadowFeather}, {"shearX", titleStyle.shearX}});
     QJsonObject fadeAnchors;
     const auto recordFade = [&fadeAnchors](const QString& key, const ClipFade& fade) {
         if (fade.spanMs > 0)
@@ -306,6 +310,20 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         clip.titleStyle = {style.value("family").toString(), style.value("gradientEnd").toString(),
             style.value("glowColor").toString(), style.value("outlineColor").toString(), style.value("glowRadius").toInt(-1),
             style.value("outlineWidth").toInt(-1), style.value("letterSpacing").toInt(100), style.value("revealMs").toInt(-1)};
+        auto& title = clip.titleStyle;
+        title.bold = style.value("bold").toBool(true);
+        title.italic = style.value("italic").toBool(false);
+        title.alignment = style.value("alignment").toInt(1);
+        title.textAlpha = style.value("textAlpha").toInt(255);
+        title.background = style.value("background").toString("#000000");
+        title.backgroundAlpha = style.value("backgroundAlpha").toInt(0);
+        title.leading = style.value("leading").toDouble(1);
+        title.shadowAlpha = style.value("shadowAlpha").toInt(0);
+        title.shadowColor = style.value("shadowColor").toString("#000000");
+        title.shadowX = style.value("shadowX").toInt(5);
+        title.shadowY = style.value("shadowY").toInt(5);
+        title.shadowFeather = style.value("shadowFeather").toInt(0);
+        title.shearX = style.value("shearX").toDouble(0);
     }
     return clip;
 }
@@ -327,7 +345,13 @@ bool validClip(const EditClip& c, const EditProject& project)
         || (!style.gradientEnd.isEmpty() && !titleColorPattern.match(style.gradientEnd).hasMatch())
         || !titleColorPattern.match(style.glowColor).hasMatch() || !titleColorPattern.match(style.outlineColor).hasMatch()
         || style.glowRadius < 0 || style.glowRadius > 48 || style.outlineWidth < 0 || style.outlineWidth > 24
-        || style.letterSpacing < -8 || style.letterSpacing > 48 || style.revealMs < 0 || style.revealMs > 1200))
+        || style.letterSpacing < -8 || style.letterSpacing > 48 || style.revealMs < 0 || style.revealMs > 1200
+        || !between(style.alignment, 0, 2) || !between(style.textAlpha, 0, 255)
+        || !titleColorPattern.match(style.background).hasMatch() || !between(style.backgroundAlpha, 0, 255)
+        || !between(style.leading, .5, 3) || !between(style.shadowAlpha, 0, 255)
+        || !titleColorPattern.match(style.shadowColor).hasMatch() || !between(style.shadowX, -100, 100)
+        || !between(style.shadowY, -100, 100) || !between(style.shadowFeather, 0, 48)
+        || !between(style.shearX, -1, 1)))
         return false;
     if (!validVelocityKeys(c.velocity) || c.velocityShutter < 0 || c.velocityShutter > 360
         || ((c.motionInterpolation || c.velocityShutter) && (c.isTitle() || c.track < 0))

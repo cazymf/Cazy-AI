@@ -74,3 +74,7 @@ Reuses installed Qt 6.8.3 Widgets mouse events, painting, timers and scrollbars 
 ### v0.4.11 proxy, audio and transcript timing
 
 Reuses bundled FFmpeg scale and volume evaluation with OpenH264 and Qt 6.8 audio-buffer output. The preview render planner reuses its existing window budget. Transcript matching reuses the installed Demucs/Whisper workflow and word timestamp output. No dependency, license or model additions. References: https://ffmpeg.org/ffmpeg-filters.html, https://doc.qt.io/qt-6/qaudiobufferoutput.html, https://github.com/ggml-org/whisper.cpp/blob/master/examples/cli/README.md.
+
+### Creative expansion look pack A
+
+Reuses the existing pinned LGPL FFmpeg CLI and its documented [`hue`](https://ffmpeg.org/ffmpeg-filters.html#hue) and [`lut, lutrgb, lutyuv`](https://ffmpeg.org/ffmpeg-filters.html#lut_002c-lutrgb_002c-lutyuv) filters. Original fixed-strength color expressions use nominal limited-range YUV levels. No external code, shader, binary, or new license is added. Candidate expressions were exercised using Linux FFmpeg 7.1.5; pinned Windows build, image parity and performance remain unverified until CI and hardware checks.

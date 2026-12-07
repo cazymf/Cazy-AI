@@ -274,7 +274,10 @@ void PreviewMonitor::setFraming(const EditClip& clip, const ClipTransform& trans
     QSizeF content = canvasSize;
     if (clip.isTitle()) {
         auto font = image->font();
-        font.setWeight(QFont::DemiBold);
+        font.setWeight(clip.titleStyle.bold ? QFont::DemiBold : QFont::Normal);
+        font.setItalic(clip.titleStyle.italic);
+        if (!clip.titleStyle.family.isEmpty()) font.setFamily(clip.titleStyle.family);
+        font.setLetterSpacing(QFont::AbsoluteSpacing, clip.titleStyle.letterSpacing * canvas.height / 1080.0);
         font.setPixelSize(qMax(1, qRound(clip.titleSize * canvas.height / 1080.0)));
         const qreal margin = qRound(canvas.width * .045);
         content = QFontMetricsF(font).boundingRect(QRectF(margin, 0, canvas.width - 2 * margin, canvas.height),

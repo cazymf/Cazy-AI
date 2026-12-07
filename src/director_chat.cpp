@@ -45,6 +45,8 @@ QString describeDirectorActions(const QJsonArray& actions)
                 : "Ramp speed onto the nearest detected beat";
         if (id == "transition.library")
             line = "Apply " + options.value("style").toString() + " transition";
+        if (id == "text.add")
+            line = "Add editable text: " + options.value("text").toString().left(120);
         if (id == "text.placeLyrics")
             line = QString("Add %1 editable lyric titles").arg(options.value("words").toArray().size());
         if (id == "text.placeLyrics" && options.value("referenceStyle").isObject())

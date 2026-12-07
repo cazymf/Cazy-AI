@@ -38,6 +38,10 @@
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QComboBox>
+#include <QColorDialog>
+#include <QPainter>
+#include <QPixmap>
+#include "video_export.h"
 #include <QClipboard>
 #include <QCheckBox>
 #include <QDesktopServices>
@@ -117,6 +121,29 @@
 #endif
 
 namespace {
+class TitlePlacementPreview : public QLabel {
+public:
+    using QLabel::QLabel;
+    std::function<void(double, double)> moved;
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) { last = event->position(); dragging = true; event->accept(); }
+        else QLabel::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!dragging || !moved) return;
+        const auto delta = event->position() - last;
+        last = event->position();
+        moved(delta.x() / qMax(1, width()), delta.y() / qMax(1, height()));
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        dragging = false;
+        QLabel::mouseReleaseEvent(event);
+    }
+private:
+    QPointF last;
+    bool dragging = false;
+};
 QString timeText(qint64 ms)
 {
     return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
@@ -1872,6 +1899,8 @@ private:
             if (!hasSelection() || project.clips.at(selected).track < 0)
                 return;
             QMenu menu(this);
+            if (project.clips.at(selected).isTitle())
+                menu.addAction("Edit title generator…", this, &Studio::editTitleTypography);
             menu.addAction("Reset selected clip framing", this, [this] {
                 framingButton->setChecked(true);
                 if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
@@ -1930,7 +1959,7 @@ private:
             {CatalogKind::Text, "outline", "Bold outline", "Titles"}});
         auto* titleActions = new QHBoxLayout;
         auto* addTitleButton = new QPushButton("Add title…");
-        auto* editTypographyButton = new QPushButton("Edit typography…");
+        auto* editTypographyButton = new QPushButton("Edit title…");
         titleActions->addWidget(addTitleButton);
         titleActions->addWidget(editTypographyButton);
         static_cast<QVBoxLayout*>(typography->layout())->addLayout(titleActions);
@@ -2223,6 +2252,10 @@ private:
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
         connect(timeline, &TimelineView::clipDoubleClicked, this, &Studio::selectClipPlaybackRange);
+        connect(timeline, &TimelineView::editTitleRequested, this, [this](int index) {
+            selectClip(index);
+            editTitleTypography();
+        });
         timeline->setAcceptDrops(true);
         timeline->viewport()->setAcceptDrops(true);
         connect(timeline, &TimelineView::effectDropped, this, &Studio::applyCatalogItem);
@@ -2680,7 +2713,7 @@ private:
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
-        edit->addAction("Title typography…", this, &Studio::editTitleTypography);
+        edit->addAction("Edit title / typography…", this, &Studio::editTitleTypography);
         edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
@@ -4704,69 +4737,196 @@ private:
             statusBar()->showMessage("Select a title or lyric word on the timeline.", 5000);
             return;
         }
-        const auto& clip = project.clips.at(selected);
-        const auto& style = clip.titleStyle;
+        const int index = selected;
+        const auto original = project.clips.at(index);
+        const auto& style = original.titleStyle;
+        const auto local = qBound<qint64>(0, playhead - original.timelineStartMs, qMax<qint64>(0, original.durationMs() - 1));
+        const auto initial = transformAt(original, local);
         QDialog dialog(this);
-        dialog.setWindowTitle("Title typography");
-        auto* form = new QFormLayout(&dialog);
-        auto* font = new QFontComboBox(&dialog);
-        if (!style.family.isEmpty())
-            font->setCurrentFont(QFont(style.family));
-        const auto initialFont = font->currentFont().family();
-        form->addRow("Font", font);
-        const auto addColor = [&](const QString& label, const QString& value) {
+        dialog.setWindowTitle("Title generator");
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* tabs = new QTabWidget(&dialog);
+        layout->addWidget(tabs);
+        const auto page = [&](const QString& name) {
+            auto* widget = new QWidget(tabs);
+            auto* form = new QFormLayout(widget);
+            tabs->addTab(widget, name);
+            return form;
+        };
+        auto* edit = page("Edit");
+        auto* placement = page("Placement");
+        auto* props = page("Properties");
+        auto* effects = page("Effects");
+        const auto integer = [&](QFormLayout* form, const QString& name, int value, int lo, int hi) {
+            auto* field = new QSpinBox(&dialog);
+            field->setRange(lo, hi); field->setValue(value); form->addRow(name, field); return field;
+        };
+        const auto decimal = [&](QFormLayout* form, const QString& name, double value, double lo, double hi, double step) {
+            auto* field = new QDoubleSpinBox(&dialog);
+            field->setDecimals(3); field->setRange(lo, hi); field->setSingleStep(step); field->setValue(value);
+            form->addRow(name, field); return field;
+        };
+        const auto color = [&](QFormLayout* form, const QString& name, const QString& value, bool optional = false) {
             auto* field = new QLineEdit(value, &dialog);
             field->setMaxLength(7);
-            field->setPlaceholderText(label == "Gradient end" ? "Optional #RRGGBB" : "#RRGGBB");
-            form->addRow(label, field);
-            return field;
+            field->setPlaceholderText(optional ? "Optional #RRGGBB" : "#RRGGBB");
+            auto* row = new QWidget(&dialog);
+            auto* h = new QHBoxLayout(row); h->setContentsMargins(0,0,0,0);
+            auto* pick = new QPushButton("Pick…", row); h->addWidget(field); h->addWidget(pick);
+            connect(pick, &QPushButton::clicked, &dialog, [&, field] {
+                auto chosen = QColorDialog::getColor(QColor(field->text()).isValid() ? QColor(field->text()) : QColor(Qt::white), &dialog);
+                if (chosen.isValid()) field->setText(chosen.name());
+            });
+            form->addRow(name, row); return field;
         };
-        auto* color = addColor("Text color", clip.titleColor);
-        auto* gradient = addColor("Gradient end", style.gradientEnd);
-        auto* glowColor = addColor("Glow color", style.glowColor);
-        auto* outlineColor = addColor("Outline color", style.outlineColor);
-        const auto addNumber = [&](const QString& label, int value, int minimum, int maximum, const QString& suffix) {
-            auto* input = new QSpinBox(&dialog);
-            input->setRange(minimum, maximum);
-            input->setValue(value);
-            input->setSuffix(suffix);
-            form->addRow(label, input);
-            return input;
-        };
-        auto* glow = addNumber("Glow radius", style.glowRadius, 0, 48, " px");
-        auto* outline = addNumber("Outline width", style.outlineWidth, 0, 24, " px");
-        auto* spacing = addNumber("Letter spacing", style.letterSpacing, -8, 48, " px");
-        auto* reveal = addNumber("Character reveal", style.revealMs, 0, 1200, " ms");
+        auto* text = new QPlainTextEdit(original.title, &dialog);
+        text->setObjectName("generatorText"); text->setMinimumHeight(100);
+        edit->addRow("Text", text);
+        auto* font = new QFontComboBox(&dialog);
+        if (!style.family.isEmpty()) font->setCurrentFont(QFont(style.family));
+        const auto initialFont = font->currentFont().family();
+        edit->addRow("Font", font);
+        auto* size = integer(edit, "Size (1080p px)", original.titleSize, 8, 300);
+        auto* bold = new QCheckBox("Bold / semibold", &dialog); bold->setChecked(style.bold); edit->addRow(bold);
+        auto* italic = new QCheckBox("Italic", &dialog); italic->setChecked(style.italic); edit->addRow(italic);
+        auto* alignment = new QComboBox(&dialog); alignment->addItems({"Left", "Center", "Right"});
+        alignment->setCurrentIndex(style.alignment); edit->addRow("Alignment", alignment);
+        auto* x = decimal(placement, "X (canvas widths)", initial.x, -2, 2, .01);
+        auto* y = decimal(placement, "Y (canvas heights)", initial.y, -2, 2, .01);
+        auto* scale = decimal(placement, "Scale", initial.scale, .05, 4, .05);
+        auto* rotation = decimal(placement, "Rotation (degrees)", initial.rotation, -360, 360, 1);
+        auto* anchor = new QComboBox(&dialog);
+        anchor->addItems({"Free placement", "Center", "Top center", "Bottom center", "Left center", "Right center"});
+        placement->addRow("Quick placement", anchor);
+        connect(anchor, &QComboBox::activated, &dialog, [=](int choice) {
+            if (!choice) return;
+            x->setValue(choice == 4 ? -.30 : choice == 5 ? .30 : 0);
+            y->setValue(choice == 2 ? -.30 : choice == 3 ? .30 : 0);
+        });
+        placement->addRow(new QLabel("Drag the preview below to move the title. Center = X 0, Y 0.", &dialog));
+        if (!original.keyframes.isEmpty())
+            placement->addRow(new QLabel("Placement edits insert or update a transform keyframe at the playhead.", &dialog));
+        auto* fill = color(props, "Text color", original.titleColor);
+        auto* alpha = integer(props, "Text alpha", style.textAlpha, 0, 255);
+        auto* bg = color(props, "Background color", style.background);
+        auto* bgAlpha = integer(props, "Background alpha", style.backgroundAlpha, 0, 255);
+        auto* spacing = integer(props, "Tracking (px)", style.letterSpacing, -8, 48);
+        auto* leading = decimal(props, "Leading", style.leading, .5, 3, .05);
+        auto* gradient = color(props, "Gradient end", style.gradientEnd, true);
+        auto* outlineColor = color(effects, "Outline color", style.outlineColor);
+        auto* outline = integer(effects, "Outline width", style.outlineWidth, 0, 24);
+        auto* glowColor = color(effects, "Glow color", style.glowColor);
+        auto* glow = integer(effects, "Glow radius", style.glowRadius, 0, 48);
+        auto* shadowColor = color(effects, "Shadow color", style.shadowColor);
+        auto* shadow = integer(effects, "Shadow alpha", style.shadowAlpha, 0, 255);
+        auto* shadowX = integer(effects, "Shadow X (px)", style.shadowX, -100, 100);
+        auto* shadowY = integer(effects, "Shadow Y (px)", style.shadowY, -100, 100);
+        auto* feather = integer(effects, "Shadow feather", style.shadowFeather, 0, 48);
+        auto* shear = decimal(effects, "Horizontal shear", style.shearX, -1, 1, .05);
+        auto* reveal = integer(effects, "Character reveal (ms)", style.revealMs, 0, 1200);
         auto* animation = new QComboBox(&dialog);
-        animation->addItem("Keep current");
-        animation->addItem("Clear animation", "none");
-        animation->addItem("Fade", "fade");
-        animation->addItem("Pop", "pop");
-        animation->addItem("Rise", "rise");
-        form->addRow("Title transition", animation);
-        auto* wholeTrack = new QCheckBox("Apply to all titles on this track", &dialog);
-        form->addRow(wholeTrack);
+        animation->addItem("Keep current"); animation->addItem("Clear animation", "none");
+        animation->addItem("Fade", "fade"); animation->addItem("Pop", "pop"); animation->addItem("Rise", "rise");
+        effects->addRow("Title transition", animation);
+        auto* wholeTrack = new QCheckBox("Apply appearance (not text or position) to all titles on this track", &dialog);
+        layout->addWidget(wholeTrack);
+        auto* preview = new TitlePlacementPreview(&dialog);
+        const auto canvas = QSize(project.canvas.width, project.canvas.height).scaled(520, 240, Qt::KeepAspectRatio);
+        preview->setFixedSize(canvas);
+        preview->setCursor(Qt::SizeAllCursor);
+        layout->addWidget(preview, 0, Qt::AlignHCenter);
+        const auto getTitle = [&] {
+            auto clip = original;
+            clip.title = text->toPlainText();
+            clip.titleColor = fill->text().trimmed(); clip.titleSize = size->value();
+            auto& s = clip.titleStyle;
+            const auto family = font->currentFont().family();
+            if (family != initialFont || !style.family.isEmpty()) s.family = family;
+            s.bold = bold->isChecked(); s.italic = italic->isChecked(); s.alignment = alignment->currentIndex();
+            s.textAlpha = alpha->value(); s.background = bg->text().trimmed(); s.backgroundAlpha = bgAlpha->value();
+            s.letterSpacing = spacing->value(); s.leading = leading->value(); s.gradientEnd = gradient->text().trimmed();
+            s.outlineColor = outlineColor->text().trimmed(); s.outlineWidth = outline->value();
+            s.glowColor = glowColor->text().trimmed(); s.glowRadius = glow->value();
+            s.shadowColor = shadowColor->text().trimmed(); s.shadowAlpha = shadow->value();
+            s.shadowX = shadowX->value(); s.shadowY = shadowY->value(); s.shadowFeather = feather->value();
+            s.shearX = shear->value(); s.revealMs = reveal->value();
+            auto position = initial;
+            position.x = x->value(); position.y = y->value(); position.scale = scale->value(); position.rotation = rotation->value();
+            return std::make_pair(clip, position);
+        };
+        const auto refresh = [&] {
+            const auto [clip, pos] = getTitle();
+            QPixmap image(canvas);
+            QPainter p(&image);
+            for (int yy = 0; yy < canvas.height(); yy += 12)
+                for (int xx = 0; xx < canvas.width(); xx += 12)
+                    p.fillRect(xx, yy, 12, 12, ((xx / 12 + yy / 12) % 2) ? QColor(80,80,80) : QColor(115,115,115));
+            const auto raster = titleRasterPreview(clip, canvas.width(), canvas.height());
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.translate(canvas.width() * (.5 + pos.x), canvas.height() * (.5 + pos.y));
+            p.rotate(pos.rotation); p.scale(pos.scale, pos.scale); p.setOpacity(pos.opacity);
+            p.drawImage(QPointF(-canvas.width() * .5, -canvas.height() * .5), raster);
+            p.restore();
+            p.setPen(QPen(QColor(210,210,210), 1, Qt::DashLine));
+            p.drawRect(QRectF(canvas.width()*.05, canvas.height()*.05, canvas.width()*.90, canvas.height()*.90));
+            p.end();
+            preview->setPixmap(image);
+        };
+        preview->moved = [&](double dx, double dy) { x->setValue(x->value()+dx); y->setValue(y->value()+dy); };
+        for (auto* field : {fill,bg,gradient,outlineColor,glowColor,shadowColor})
+            connect(field, &QLineEdit::textChanged, &dialog, refresh);
+        for (auto* field : {size,alpha,bgAlpha,spacing,outline,glow,shadow,shadowX,shadowY,feather,reveal})
+            connect(field, &QSpinBox::valueChanged, &dialog, refresh);
+        for (auto* field : {x,y,scale,rotation,leading,shear})
+            connect(field, &QDoubleSpinBox::valueChanged, &dialog, refresh);
+        connect(text, &QPlainTextEdit::textChanged, &dialog, refresh);
+        connect(font, &QFontComboBox::currentFontChanged, &dialog, refresh);
+        connect(bold, &QCheckBox::toggled, &dialog, refresh);
+        connect(italic, &QCheckBox::toggled, &dialog, refresh);
+        connect(alignment, &QComboBox::currentIndexChanged, &dialog, refresh);
+        refresh();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        form->addRow(buttons);
+        layout->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            QJsonObject settings{{"color", color->text().trimmed()}, {"gradientEnd", gradient->text().trimmed()},
-                {"glowColor", glowColor->text().trimmed()}, {"outlineColor", outlineColor->text().trimmed()},
-                {"glowRadius", glow->value()}, {"outlineWidth", outline->value()}, {"letterSpacing", spacing->value()},
-                {"revealMs", reveal->value()}, {"wholeTrack", wholeTrack->isChecked()}};
-            if (const auto family = font->currentFont().family(); family != initialFont || !style.family.isEmpty())
-                settings.insert("font", family);
-            if (animation->currentIndex() > 0)
-                settings.insert("animation", animation->currentData().toString());
-            auto next = project;
-            int selection = selected;
-            QString error;
-            if (!applyCreativeBatch(next, selection, {QJsonObject{{"tool", "text.style"}, {"parameters", settings}}}, error)) {
-                QMessageBox::warning(&dialog, "Title typography", error);
+            auto [clip, pos] = getTitle();
+            static const QRegularExpression hex("^#[0-9a-fA-F]{6}$");
+            const auto& s = clip.titleStyle;
+            if (clip.title.trimmed().isEmpty() || clip.title.size() > 4096 || !hex.match(clip.titleColor).hasMatch()
+                || !hex.match(s.background).hasMatch() || !hex.match(s.outlineColor).hasMatch()
+                || !hex.match(s.glowColor).hasMatch() || !hex.match(s.shadowColor).hasMatch()
+                || (!s.gradientEnd.isEmpty() && !hex.match(s.gradientEnd).hasMatch())) {
+                QMessageBox::warning(&dialog, "Title generator", "Enter nonempty text (up to 4096 characters) and valid #RRGGBB colors.");
                 return;
             }
-            if (next != project)
-                commit("Change title typography", std::move(next), selection);
+            if (pos != initial) {
+                if (clip.keyframes.isEmpty()) clip.transform = pos;
+                else {
+                    const auto key = std::lower_bound(clip.keyframes.begin(), clip.keyframes.end(), local,
+                        [](const TransformKeyframe& k, qint64 time) { return k.timeMs < time; });
+                    if (key != clip.keyframes.end() && key->timeMs == local) key->transform = pos;
+                    else clip.keyframes.insert(key, {local, pos});
+                }
+            }
+            auto next = project;
+            next.clips[index] = clip;
+            if (wholeTrack->isChecked()) {
+                for (int i = 0; i < next.clips.size(); ++i) {
+                    auto& other = next.clips[i];
+                    if (i == index || !other.isTitle() || other.track != clip.track) continue;
+                    other.titleColor = clip.titleColor; other.titleSize = clip.titleSize; other.titleStyle = clip.titleStyle;
+                }
+            }
+            int selection = index;
+            if (animation->currentIndex() > 0) {
+                QString error;
+                QJsonObject settings{{"animation", animation->currentData().toString()}, {"wholeTrack", wholeTrack->isChecked()}};
+                if (!applyCreativeBatch(next, selection, {QJsonObject{{"tool","text.style"},{"parameters",settings}}}, error)) {
+                    QMessageBox::warning(&dialog, "Title generator", error); return;
+                }
+            }
+            if (next != project) commit("Edit title generator", std::move(next), selection);
             dialog.accept();
         });
         dialog.exec();

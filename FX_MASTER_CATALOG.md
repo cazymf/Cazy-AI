@@ -452,3 +452,7 @@ Existing video/title and audio fade fields now have draggable timeline handles a
 ### v0.4.11 audio envelopes and preview budgeting
 
 Clip automation uses gain points keyed to source time and existing FFmpeg volume filtering before track effects. Bounded preview windows lower the concurrent graph cost of non-normal blend events. Export retains original media and the existing final rendering path. Range export regression measures the expected gain dip across a render-window offset.
+
+## Creative expansion — look pack A (development, unverified on Windows)
+
+Eight fixed-strength looks are registered in the shared native creative action registry: monochrome, sepia, warm amber, cool blue, high-key, low-key, posterize and solarize. They use existing `hue` and `lutyuv` filters and are exposed to the effect browser and Director manifest. They are static presets, not keyframeable parameters. The test suite includes individual application, preset round-trip, and shared render-window comparison. Windows CI is pending; no new plugin host or templates are included in this checkpoint.

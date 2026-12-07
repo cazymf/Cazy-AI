@@ -47,6 +47,14 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "text.style"}, {"parameters", QJsonObject{{"animation", "pop"}, {"wholeTrack", true}}}}};
     if (command == "animate each character" || command == "add a typewriter reveal")
         return {QJsonObject{{"tool", "text.style"}, {"parameters", QJsonObject{{"revealMs", 600}}}}};
+    // Keep quoted text verbatim; normalizing the entire command would alter case and spacing.
+    static const QRegularExpression overlay(
+        R"rx(^(?:add|create|insert|put)\s+(?:a\s+)?(?:text(?:\s+overlay)?|title|caption)\s*(?:(?:on\s+top\s+of|above|on|over|to)\s+(?:the\s+|this\s+|selected\s+|the\s+selected\s+)?clip\s*)?(?:(?:that\s+)?(?:says?|saying|reading|with\s+text)\s*)?["“]([^"”]{1,4096})["”]\s*[.!?]?$)rx",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto titleRequest = overlay.match(instruction.trimmed());
+    if (titleRequest.hasMatch())
+        return {QJsonObject{{"tool", "text.add"}, {"parameters", QJsonObject{
+            {"text", titleRequest.captured(1)}, {"position", command.contains("on top of") || command.contains("above") ? "top" : "center"}}}}};
     static const QRegularExpression fontChange(
         R"(^(?:change|set) (?:the )?font to ([^\r\n]{1,128}?)(?: and animate each word)?[.!?]?$)",
         QRegularExpression::CaseInsensitiveOption);
@@ -102,6 +110,20 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         emit failed("Enter an instruction of up to 4,000 characters for a project with clips.");
         return;
     }
+    const auto serialized = localPlanningContext(project, selection, editor);
+    if (serialized.isEmpty()) {
+        emit failed("The tool catalog exceeds the local planning budget. Use a direct editing command.");
+        return;
+    }
+    auto ports = cazyOllamaPorts();
+    if (editor.port != 0 && ports.contains(editor.port))
+        ports = {editor.port};
+    emit activity("Checking the local model...");
+    discover(ports, serialized, instruction, editor.model);
+}
+
+QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor)
+{
     QJsonArray timeline;
     for (int index = 0; index < project.clips.size(); ++index) {
         const auto& clip = project.clips[index];
@@ -152,16 +174,65 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         context.insert("referenceFiles", references);
     if (!editor.conversation.isEmpty())
         context.insert("recentConversation", editor.conversation);
-    const auto serialized = QJsonDocument(context).toJson(QJsonDocument::Compact);
-    if (serialized.size() > 24'000) {
-        emit failed("This timeline exceeds the current local planning context limit.");
-        return;
+    constexpr qsizetype budget = 24'000;
+    const auto encode = [&] { return QJsonDocument(context).toJson(QJsonDocument::Compact); };
+    auto serialized = encode();
+    if (serialized.size() <= budget)
+        return serialized;
+
+    // Remove duplicated UI-only tool metadata, not the validated action schema.
+    auto registry = creativeManifest();
+    auto tools = registry.value("tools").toArray();
+    for (qsizetype i = 0; i < tools.size(); ++i) {
+        auto tool = tools.at(i).toObject();
+        for (const auto* key : {"input", "output", "renderer", "undo", "category"})
+            tool.remove(key);
+        tools.replace(i, tool);
     }
-    auto ports = cazyOllamaPorts();
-    if (editor.port != 0 && ports.contains(editor.port))
-        ports = {editor.port};
-    emit activity("Checking the local modelÃ¢â‚¬Â¦");
-    discover(ports, serialized, instruction, editor.model);
+    registry.insert("tools", tools);
+    context.insert("registry", registry);
+    serialized = encode();
+    if (serialized.size() <= budget)
+        return serialized;
+
+    // Preserve original global clip indexes, prioritizing selection, marked range
+    // and playhead proximity. Explicitly tell the model that unseen clips exist.
+    QList<int> order;
+    for (int i = 0; i < project.clips.size(); ++i)
+        order.append(i);
+    const auto distance = [&](int i) -> qint64 {
+        if (i == selection) return -2;
+        const auto& clip = project.clips.at(i);
+        if (editor.rangeStartMs >= 0 && editor.rangeEndMs > editor.rangeStartMs
+            && clip.timelineStartMs < editor.rangeEndMs && clip.timelineEndMs() > editor.rangeStartMs)
+            return -1;
+        return qMax<qint64>(0, qMax(clip.timelineStartMs - editor.playheadMs, editor.playheadMs - clip.timelineEndMs()));
+    };
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return distance(a) < distance(b); });
+    context.insert("totalClipCount", timeline.size());
+    context.insert("timelineIsPartial", true);
+    context.insert("timeline", QJsonArray{});
+    if (encode().size() > budget) {
+        context.remove("recentConversation");
+        context.remove("projectAssets");
+    }
+    if (encode().size() > budget)
+        return {};
+    QJsonArray visible;
+    for (const auto index : order) {
+        auto candidate = visible;
+        candidate.append(timeline.at(index));
+        context.insert("timeline", candidate);
+        if (encode().size() > budget) {
+            context.insert("timeline", visible);
+            // Never silently omit the selected clip.
+            if (index == selection) return {};
+            continue;
+        }
+        visible = std::move(candidate);
+    }
+    context.insert("timeline", visible);
+    return encode();
 }
 
 void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& context, const QString& instruction, const QString& requestedModel)
@@ -213,7 +284,7 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
 {
     static const auto format = creativeActionSchema();
     const auto system = QStringLiteral("Plan edits using only the supplied registry. Return an actions array. "
-        "Use the current sequential clip indexes. Only perform requested edits. An empty array means no supported edit. "
+        "Use the supplied original clip indexes, never array positions. If timelineIsPartial is true, only plan edits for visible clips; do not claim whole-project coverage. Only perform requested edits. An empty array means no supported edit. "
         "Use the selected clip by default. Use clipIndex for an explicit clip or targetTimelineMs with optional targetTrack. "
         "Resolve here to playheadMs and this section to selectedRange. Never invent a range, beat, frame, or offset. "
         "Use history.undo or history.redo alone, without a clip target. Use parameter names and units from the registry. "
