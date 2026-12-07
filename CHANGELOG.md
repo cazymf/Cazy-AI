@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.16 - Stable updater recovery
+
+- Check stable release metadata through GitHub release assets if the GitHub API is unavailable. Installer size and SHA-256 verification still apply.
+
 ## v0.4.15 - Update recovery
 
 - Fall back to the latest stable release if the experimental release list cannot be fetched or parsed. Preserve installer SHA-256 and size verification.

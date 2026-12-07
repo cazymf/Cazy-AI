@@ -60,13 +60,13 @@ void Updater::check(bool interactive) {
     checkReleaseEndpoint(experimental);
 }
 
-void Updater::checkReleaseEndpoint(bool experimental, bool fallback) {
+void Updater::checkReleaseEndpoint(bool experimental) {
     const auto endpoint = experimental ? "/releases?per_page=30" : "/releases/latest";
     auto req=request(QUrl(QStringLiteral("https://api.github.com/repos/" CAZY_RELEASE_REPO) + endpoint));
     req.setRawHeader("Accept","application/vnd.github+json");
     req.setRawHeader("X-GitHub-Api-Version","2022-11-28");
     auto* reply=network.get(req);
-    connect(reply,&QNetworkReply::finished,this,[this,reply,experimental,fallback] {
+    connect(reply,&QNetworkReply::finished,this,[this,reply,experimental] {
         const auto data=reply->readAll();
         const auto err=reply->error();
         const auto detail=reply->errorString();
@@ -77,56 +77,87 @@ void Updater::checkReleaseEndpoint(bool experimental, bool fallback) {
         const bool valid=err==QNetworkReply::NoError && parse.error==QJsonParseError::NoError
             && (experimental ? doc.isArray() : doc.isObject());
         if(!valid) {
-            if(experimental) {
-                emit status("Experimental release list unavailable; checking stable release...");
-                checkReleaseEndpoint(false,true);
-                return;
-            }
             auto reason=err!=QNetworkReply::NoError ? detail : QString("Invalid GitHub release response");
             if(http>0) reason += QString(" (HTTP %1)").arg(http);
             if(remaining=="0" || http==429) reason += " — GitHub API rate limit reached.";
-            error("Update check unavailable: "+reason+"\nUse Help > Open GitHub releases to download the installer manually.",interactiveCheck);
+            emit status("GitHub API unavailable; checking the stable release download...");
+            checkStableManifest(reason, experimental);
             return;
         }
-        static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)(?:-experimental\\.([1-9][0-9]*))?$");
-        const auto version = [](const QRegularExpressionMatch& match) {
-            const auto base = QVersionNumber::fromString(match.captured(1)).segments();
-            auto parts = base;
-            parts.append(match.captured(2).isEmpty() ? std::numeric_limits<int>::max() : match.captured(2).toInt());
-            return QVersionNumber(parts);
-        };
-        auto latest = version(semver.match(QStringLiteral("v" CAZY_DISPLAY_VERSION)));
-        QJsonObject release;
-        for (const auto& item : experimental ? doc.array() : QJsonArray{doc.object()}) {
-            const auto candidate = item.toObject();
-            const auto match = semver.match(candidate.value("tag_name").toString());
-            if (!match.hasMatch() || candidate.value("draft").toBool()
-                || candidate.value("prerelease").toBool() != !match.captured(2).isEmpty())
-                continue;
-            if (CAZY_EXPERIMENTAL && match.captured(2).isEmpty() && match.captured(1) == QStringLiteral(CAZY_VERSION))
-                continue;
-            const auto candidateVersion = version(match);
-            if (candidateVersion > latest) {
-                latest = candidateVersion;
-                release = candidate;
-            }
-        }
-        if (release.isEmpty()) { active=false; emit status(fallback ? "No newer stable release; experimental channel could not be checked" : "No newer release on the selected channel"); return; }
-        const auto tag = release.value("tag_name").toString();
-        const QString installerName = release.value("prerelease").toBool() ? "CazyAI-Experimental-Setup.exe" : "CazyAI-Setup.exe";
-        const QString expected=QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")+tag+"/"+installerName;
-        for(const auto& value:release.value("assets").toArray()) {
-            auto a=value.toObject(); if(a.value("name").toString()!=installerName) continue;
-            auto digest=a.value("digest").toString();
-            static const QRegularExpression sha("^sha256:([0-9a-fA-F]{64})$");
-            auto dm=sha.match(digest);
-            auto size=a.value("size").toInteger();
-            if(a.value("browser_download_url").toString()!=expected || !dm.hasMatch() || size<=0) continue;
-            assetUrl=QUrl(expected); expectedHash=QByteArray::fromHex(dm.captured(1).toLatin1()); expectedSize=size; break;
-        }
-        if(assetUrl.isEmpty()) { error("Release has no verifiable Windows installer",interactiveCheck); return; }
-        active=false; emit status("Update available: "+tag); emit updateAvailable(tag);
+        acceptReleases(experimental ? doc.array() : QJsonArray{doc.object()}, false);
     });
+}
+
+void Updater::checkStableManifest(const QString& apiError, bool experimental) {
+    const QUrl url(QStringLiteral("https://github.com/" CAZY_RELEASE_REPO
+                                  "/releases/latest/download/CazyAI-Update.json"));
+    auto* reply = network.get(request(url));
+    // The manifest is generated by the stable release workflow and should fit in 4 KiB.
+    constexpr qint64 manifestLimit = 4096;
+    connect(reply, &QNetworkReply::readyRead, this, [reply] {
+        if (reply->bytesAvailable() > manifestLimit)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, apiError, experimental] {
+        const auto data = reply->read(manifestLimit + 1);
+        const auto doc = QJsonDocument::fromJson(data);
+        const int http = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto networkError = reply->errorString();
+        const bool valid = reply->error() == QNetworkReply::NoError && data.size() <= manifestLimit
+            && doc.isObject() && doc.object().value("assets").isArray()
+            && QRegularExpression("^v[0-9]+\\.[0-9]+\\.[0-9]+$").match(doc.object().value("tag_name").toString()).hasMatch()
+            && !doc.object().value("draft").toBool() && !doc.object().value("prerelease").toBool();
+        reply->deleteLater();
+        if (!valid) {
+            const auto detail = http >= 400 ? QString("HTTP %1").arg(http)
+                : http == 200 ? QString("invalid metadata") : networkError;
+            error("Update check unavailable: " + apiError + "\nStable release metadata unavailable: " + detail
+                  + "\nUse Help > Open GitHub releases to download the installer manually.", interactiveCheck);
+            return;
+        }
+        acceptReleases(QJsonArray{doc.object()}, experimental);
+    });
+}
+
+void Updater::acceptReleases(const QJsonArray& releases, bool fallback) {
+    static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)(?:-experimental\\.([1-9][0-9]*))?$");
+    const auto version = [](const QRegularExpressionMatch& match) {
+        const auto base = QVersionNumber::fromString(match.captured(1)).segments();
+        auto parts = base;
+        parts.append(match.captured(2).isEmpty() ? std::numeric_limits<int>::max() : match.captured(2).toInt());
+        return QVersionNumber(parts);
+    };
+    auto latest = version(semver.match(QStringLiteral("v" CAZY_DISPLAY_VERSION)));
+    QJsonObject release;
+    for (const auto& item : releases) {
+        const auto candidate = item.toObject();
+        const auto match = semver.match(candidate.value("tag_name").toString());
+        if (!match.hasMatch() || candidate.value("draft").toBool()
+            || candidate.value("prerelease").toBool() != !match.captured(2).isEmpty())
+            continue;
+        if (CAZY_EXPERIMENTAL && match.captured(2).isEmpty() && match.captured(1) == QStringLiteral(CAZY_VERSION))
+            continue;
+        const auto candidateVersion = version(match);
+        if (candidateVersion > latest) {
+            latest = candidateVersion;
+            release = candidate;
+        }
+    }
+    if (release.isEmpty()) { active=false; emit status(fallback ? "No newer stable release; experimental channel could not be checked" : "No newer release on the selected channel"); return; }
+    const auto tag = release.value("tag_name").toString();
+    const QString installerName = release.value("prerelease").toBool() ? "CazyAI-Experimental-Setup.exe" : "CazyAI-Setup.exe";
+    const QString expected=QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")+tag+"/"+installerName;
+    for(const auto& value:release.value("assets").toArray()) {
+        auto a=value.toObject(); if(a.value("name").toString()!=installerName) continue;
+        auto digest=a.value("digest").toString();
+        static const QRegularExpression sha("^sha256:([0-9a-fA-F]{64})$");
+        auto dm=sha.match(digest);
+        auto size=a.value("size").toInteger();
+        if(a.value("browser_download_url").toString()!=expected || !dm.hasMatch() || size<=0) continue;
+        assetUrl=QUrl(expected); expectedHash=QByteArray::fromHex(dm.captured(1).toLatin1()); expectedSize=size; break;
+    }
+    if(assetUrl.isEmpty()) { error("Release has no verifiable Windows installer",interactiveCheck); return; }
+    active=false; emit status("Update available: "+tag); emit updateAvailable(tag);
 }
 void Updater::download() {
     if(isDevelopmentPreview() || active || assetUrl.isEmpty() || expectedHash.size()!=32) return;
