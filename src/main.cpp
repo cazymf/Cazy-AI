@@ -2252,6 +2252,10 @@ private:
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
         connect(timeline, &TimelineView::clipDoubleClicked, this, &Studio::selectClipPlaybackRange);
+        connect(timeline, &TimelineView::editTitleRequested, this, [this](int index) {
+            selectClip(index);
+            editTitleTypography();
+        });
         timeline->setAcceptDrops(true);
         timeline->viewport()->setAcceptDrops(true);
         connect(timeline, &TimelineView::effectDropped, this, &Studio::applyCatalogItem);

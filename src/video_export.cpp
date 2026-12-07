@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 #include <QGlyphRun>
 #include <QTextBoundaryFinder>
 #include <QTextLayout>

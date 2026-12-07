@@ -739,6 +739,17 @@ void TimelineView::selectTrack(int track)
 void TimelineView::contextMenuEvent(QContextMenuEvent* event)
 {
     const auto* row = rowAt(event->pos().y(), false);
+    if (row && event->pos().x() >= gutterWidth) {
+        const int index = clipAt(*row, event->pos());
+        if (index >= 0 && blocks.at(index).title) {
+            QMenu menu(this);
+            auto* edit = menu.addAction(tr("Edit title generator…"));
+            if (menu.exec(event->globalPos()) == edit)
+                emit editTitleRequested(index);
+            event->accept();
+            return;
+        }
+    }
     if (!row || event->pos().x() >= gutterWidth) {
         QAbstractScrollArea::contextMenuEvent(event);
         return;
