@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.13 - Title generator and Director context fixes
+
+- Right-click a title event to open the four-tab title generator: Edit, Placement, Properties and Effects. Edit text, typography, position, scale, colors, opacity, shadow, glow and shear with a draggable preview.
+- Add quoted text overlays directly through Director without invoking the local model. Large model-planned projects prioritize the selected clip and nearby events while preserving original clip indexes.
+- Add eight fixed-strength color and stylization looks to the shared creative registry.
+
 ## v0.4.12 - Reviewed Director drafts
 
 - Director proposals for model edits, lyric placement, visual keep ranges and velocity changes now show the resulting event count and duration. Apply commits the reviewed project in one undo step.

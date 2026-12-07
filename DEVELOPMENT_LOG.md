@@ -628,3 +628,7 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 
 - Consolidated title text, font, size, bold/italic, alignment, XY placement, scale, rotation, colors/alpha, tracking, leading, gradient, outline, glow, shadow, shear and reveal/transition controls into Edit, Placement, Properties and Effects tabs. Shared title raster provides checkerboard placement preview with drag positioning. Edits are committed atomically, preserve existing transform animation unless placement/transition is explicitly edited, and persist new appearance fields with backward-compatible defaults.
 - Existing Edit framing continues to support placement on the actual video. New dialog can be opened from Text resources, Edit menu, title-event right-click or preview right-click. Existing timeline double-click behavior is retained. Outline feather, kerning threshold, rich text per-character styling, other deformation modes and dedicated animation timeline remain open. Added project round-trip and raster smoke assertions; Windows CI and hardware validation pending.
+
+## v0.4.13 release candidate
+
+- Set version and changelog for native title generator, Director context and literal overlay fixes, and eight creative looks. Development builds for the look pack and Director fix passed (47679355617 and 47741244953); full title generator and release-candidate Windows validation still pending. Do not publish until the release PR build and smoke tests pass.
