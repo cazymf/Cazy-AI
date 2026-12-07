@@ -1170,6 +1170,44 @@ int main(int argc, char** argv)
                 != tool.defaultValue) || !correction.clips.first().creativeEffects.isEmpty())
             return 40;
     }
+    // Regression: literal overlay commands bypass the model even on dense timelines.
+    EditProject dense;
+    dense.clips = {base};
+    for (int i = 1; i < 250; ++i) {
+        auto clip = base;
+        clip.timelineStartMs = i * 2000;
+        dense.clips.append(clip);
+    }
+    CopilotContext overlayContext;
+    overlayContext.playheadMs = 240000;
+    auto overlayActions = directCopilotCommand(
+        QStringLiteral("add a text on top of the clip says \"hutao back in 2022\""), overlayContext);
+    QString overlayError;
+    const auto selectedSource = dense.clips.at(120);
+    const auto packed = localPlanningContext(dense, 120, overlayContext);
+    const auto packedObject = QJsonDocument::fromJson(packed).object();
+    bool selectedVisible = false;
+    for (const auto& entry : packedObject.value("timeline").toArray())
+        selectedVisible |= entry.toObject().value("clipIndex").toInt(-1) == 120;
+    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible
+        || !packedObject.value("timelineIsPartial").toBool())
+        return 67;
+    if (!validateCopilotPlan(dense, 120, overlayActions, overlayError))
+        return 68;
+    int titleSelection = 120;
+    if (!applyCreativeBatch(dense, titleSelection, overlayActions, overlayError)
+        || dense.clips.size() != 251 || titleSelection != 250
+        || dense.clips.at(120) != selectedSource)
+        return 69;
+    const auto title = dense.clips.last();
+    if (!title.isTitle() || title.title != "hutao back in 2022"
+        || title.timelineStartMs != selectedSource.timelineStartMs
+        || title.durationMs() != selectedSource.durationMs() || title.track <= selectedSource.track
+        || title.transform.y >= 0)
+        return 70;
+    auto preserved = directCopilotCommand(QStringLiteral("Add text \"Hu Tao  2022!\""), {});
+    if (preserved.isEmpty() || preserved.first().toObject().value("parameters").toObject().value("text") != "Hu Tao  2022!")
+        return 71;
     QString correctionError;
     QJsonArray alias{QJsonObject{{"tool", "color.vignette"},
         {"parameters", QJsonObject{{"intensity", 0.65}}}}};

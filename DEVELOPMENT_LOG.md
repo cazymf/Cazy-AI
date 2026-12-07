@@ -615,5 +615,11 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 ## Creative expansion checkpoint A (development; not released)
 
 - Added eight static creative looks to `src/creative_tools.cpp` via the existing native registry, expanding the registry from 22 to 30. The existing manual effect browser, saved effect presets, and Director manifest consume this registry. No separate export path or new dependency.
-- Added individual render, preset round-trip and preview/export parity checks in `tests/creative_render_test.cpp`; retained the original stacked-effects test separately. Updated both FX and third-party catalogs. Local Linux FFmpeg 7.1.5 accepted the candidate filter expressions; Windows C++ build, pinned FFmpeg integration, and actual RTX preview validation are still pending. This checkpoint is not a stable release.
+- Added individual render, preset round-trip and preview/export parity checks in `tests/creative_render_test.cpp`; retained the original stacked-effects test separately. Updated both FX and third-party catalogs. Filter expressions and Windows C++ integration still require verified execution; actual RTX preview validation is pending. This checkpoint is not a stable release.
 - Next: inspect Windows workflow results; fix any integration failure before a release PR. Continue with adjustable effects, title styles, editable project templates and separately validated plugin adapters. No model weights, private assets, or credentials included.
+
+## Director text and context-limit fix (development)
+
+- Added a native `text.add` action for editable overlays above the selected clip, with literal quoted-text parsing before any Ollama call. The overlay spans the selected clip; explicit 'on top of'/'above' defaults to upper-frame placement. New title track is allocated only if needed. Existing action undo and validation paths are reused.
+- Added bounded planning context: compact duplicated catalog metadata first, then prioritize selected/range/nearby clips while preserving original indexes and marking partial timelines. Whole-project understanding is not claimed for partial context. The 24 KB budget and full action schema remain unchanged.
+- Added regression cases for the exact reported prompt, case/spacing preservation, a 250-clip project, original target indexes and overlay geometry. Windows build and render verification pending. No stable publication yet.
