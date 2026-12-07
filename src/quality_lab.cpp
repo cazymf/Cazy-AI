@@ -83,6 +83,14 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     media->setWordWrap(true);
     media->setTextFormat(Qt::PlainText);
     options->addWidget(media);
+    timelineScope = new QComboBox(controls);
+    timelineScope->setObjectName("qualityLabTimelineScope");
+    timelineScope->addItems({"Export entire edited timeline", "Export marked range / selected events"});
+    timelineScope->hide();
+    options->addWidget(timelineScope);
+    connect(timelineScope, &QComboBox::currentIndexChanged, this, [this] {
+        if (describeTimeline) media->setText(describeTimeline());
+    });
     auto* container = new QWidget(controls);
     auto* form = new QFormLayout(container);
     auto* scroll = new QScrollArea(controls);
@@ -432,6 +440,7 @@ QualityLab::~QualityLab()
             worker.waitForFinished(1500);
         }
     }
+    if (!ownedTimelineMaster.isEmpty()) QFile::remove(ownedTimelineMaster);
 }
 
 void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QString()> describe)
@@ -440,11 +449,21 @@ void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QS
     timelineProvider = std::move(provider);
     describeTimeline = std::move(describe);
     timelineInput = true;
+    if (source != ownedTimelineMaster) source.clear();
+    timelineScope->show();
+    setSettings({{"start", 0.}, {"duration", 0.}});
+    fields.value("start")->setEnabled(false);
+    fields.value("duration")->setEnabled(false);
     if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
     useEditorEffects->hide();
     useTimelineTrim->hide();
     media->setText(describeTimeline());
     status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
+}
+
+bool QualityLab::fullTimelineScope() const
+{
+    return timelineScope->currentIndex() == 0;
 }
 
 void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
@@ -616,7 +635,13 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             preparingTimeline = false;
             controls->setEnabled(true);
             if (!ok) { status->setText(result); return; }
-            if (timelineInput && !source.isEmpty()) QFile::remove(source);
+            if (!QFileInfo(result).isFile()) {
+                status->setText("The edited timeline master was not generated. Export stopped.");
+                return;
+            }
+            if (!ownedTimelineMaster.isEmpty() && ownedTimelineMaster != result)
+                QFile::remove(ownedTimelineMaster);
+            ownedTimelineMaster = result;
             source = result;
             timelineInput = true;
             useEditorEffects->setChecked(false);
@@ -662,6 +687,11 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     }
     auto values = forcedRecipe.isEmpty() ? settings() : forcedRecipe;
+    // The timeline provider already resolved the requested range; never trim it a second time.
+    if (timelineProvider && preparedInput) {
+        values.insert("start", 0.);
+        values.insert("duration", 0.);
+    }
     const auto config = cazyStorageConfig();
     if (values.value("restoration_model") == QStringLiteral("RealBasicVSR")
         && values.value("restoration_repo").toString().isEmpty() && values.value("restoration_python").toString().isEmpty()

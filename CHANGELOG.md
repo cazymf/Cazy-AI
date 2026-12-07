@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.14 - Explicit timeline export scope and canvas framing
+
+- Quality Lab defaults to the full edited timeline, with an explicit option for marked ranges or selected events. Prevent double trimming and never delete an original source when replacing a generated timeline master.
+- Make canvas move and zoom controls discoverable and keep framing active when selecting another video or title outside the playhead.
+- Extend timeline export scope smoke coverage.
+
 ## v0.4.13 - Title generator and Director context fixes
 
 - Right-click a title event to open the four-tab title generator: Edit, Placement, Properties and Effects. Edit text, typography, position, scale, colors, opacity, shadow, glow and shear with a draggable preview.

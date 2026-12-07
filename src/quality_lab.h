@@ -13,6 +13,7 @@
 #include <functional>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -27,6 +28,7 @@ public:
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
+    bool fullTimelineScope() const;
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
     bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
@@ -52,6 +54,8 @@ private:
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
     QString source;
+    QString ownedTimelineMaster;
+    QComboBox* timelineScope = nullptr;
     QString lastOutput;
     bool hasRecipe = false;
     bool timelineInput = false;

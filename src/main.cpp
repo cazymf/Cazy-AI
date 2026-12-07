@@ -663,6 +663,12 @@ public:
         auto* sameLab = qualityLab;
         if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget())
             return false;
+        auto* scope = sameLab->findChild<QComboBox*>("qualityLabTimelineScope");
+        if (!scope || !sameLab->fullTimelineScope()
+            || qualityTimelineRange(true) != QPair<qint64, qint64>{0, project.durationMs()}) return false;
+        scope->setCurrentIndex(1);
+        if (sameLab->fullTimelineScope() || qualityTimelineRange(false) != QPair<qint64, qint64>{copilotContext.rangeStartMs, copilotContext.rangeEndMs}) return false;
+        scope->setCurrentIndex(0);
         sameLab->hide();
         exportButton->click();
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
@@ -1752,9 +1758,9 @@ private:
         auto* controls = new QHBoxLayout;
         monitor = new PreviewMonitor;
         previewTitle = new QLabel("Timeline preview");
-        framingButton = new QPushButton("Edit framing");
+        framingButton = new QPushButton("Move / Zoom clip");
         framingButton->setCheckable(true);
-        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner to resize.");
+        framingButton->setToolTip("Select a video or title, then drag to move, scroll to zoom, or drag a corner to resize it in the canvas.");
         play = new QPushButton("Play");
         play->setMinimumWidth(74);
         slider = new QSlider(Qt::Horizontal);
@@ -1901,6 +1907,14 @@ private:
             QMenu menu(this);
             if (project.clips.at(selected).isTitle())
                 menu.addAction("Edit title generator…", this, &Studio::editTitleTypography);
+            menu.addAction("Move / zoom selected clip", this, [this] {
+                framingButton->setChecked(true);
+                if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
+                    || playhead >= project.clips.at(selected).timelineEndMs())
+                    seek(project.clips.at(selected).timelineStartMs);
+                else if (playback) seek(playhead);
+                refreshFraming();
+            });
             menu.addAction("Reset selected clip framing", this, [this] {
                 framingButton->setChecked(true);
                 if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
@@ -5654,7 +5668,8 @@ private:
         timeline->setSelectedClip(index);
         timeline->setSelectedClips(multiSelection);
         inspector->setClip(clip, clip.sourceDurationMs);
-        if (followSelection && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
+        if ((followSelection || (framingButton->isChecked() && clip.track >= 0))
+            && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
             seek(clip.timelineStartMs);
         else
             updateControls();
@@ -6786,8 +6801,9 @@ private:
         }
     }
 
-    QPair<qint64, qint64> qualityTimelineRange() const
+    QPair<qint64, qint64> qualityTimelineRange(bool fullTimeline = false) const
     {
+        if (fullTimeline) return {0, project.durationMs()};
         const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
         if (copilotContext.rangeStartMs >= 0 && markedEnd > markedStart)
@@ -6826,7 +6842,7 @@ private:
             settings.studioMotion = project.studioMotion;
             settings.studioEncodeProfile = "High";
             settings.quality = 12;
-            const auto [first, last] = qualityTimelineRange();
+            const auto [first, last] = qualityTimelineRange(qualityLab->fullTimelineScope());
             settings.rangeStartMs = first;
             settings.rangeDurationMs = last - first;
             const auto storage = cazyStorageConfig();
@@ -6858,7 +6874,7 @@ private:
             dialog->show();
             job->start(project.clips, path, settings);
         }, [this] {
-            const auto [first, last] = qualityTimelineRange();
+            const auto [first, last] = qualityTimelineRange(qualityLab->fullTimelineScope());
             if (last <= first) return tr("Edited timeline is empty");
             return tr("Edited timeline  |  %1 to %2  |  %3 duration  |  %4 x %5, %6 fps")
                 .arg(timeText(first), timeText(last), timeText(last - first))
