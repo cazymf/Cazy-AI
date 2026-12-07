@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.18 - In-app update downloads
+
+- Help > Check for updates downloads available updates inside CAI and asks before closing the editor to install.
+
 ## v0.4.17 - Quality Lab render bounds
 
 - Full timeline exports begin at the first timeline event and preserve the spacing between edits.

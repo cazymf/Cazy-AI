@@ -53,7 +53,10 @@ void Updater::check(bool interactive) {
             emit status("This development copy updates from the development branch.");
         return;
     }
-    if(active) return;
+    if (active) {
+        if (interactive) interactiveCheck = true;
+        return;
+    }
     active=true; interactiveCheck=interactive; assetUrl=QUrl(); expectedHash.clear(); downloadedPath.clear();
     emit status("Checking GitHub releases...");
     const bool experimental = QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool();
@@ -112,7 +115,7 @@ void Updater::checkStableManifest(const QString& apiError, bool experimental) {
             const auto detail = http >= 400 ? QString("HTTP %1").arg(http)
                 : http == 200 ? QString("invalid metadata") : networkError;
             error("Update check unavailable: " + apiError + "\nStable release metadata unavailable: " + detail
-                  + "\nUse Help > Open GitHub releases to download the installer manually.", interactiveCheck);
+                  + "\nUse Help > Check for updates to retry.", interactiveCheck);
             return;
         }
         acceptReleases(QJsonArray{doc.object()}, experimental);
@@ -157,7 +160,12 @@ void Updater::acceptReleases(const QJsonArray& releases, bool fallback) {
         assetUrl=QUrl(expected); expectedHash=QByteArray::fromHex(dm.captured(1).toLatin1()); expectedSize=size; break;
     }
     if(assetUrl.isEmpty()) { error("Release has no verifiable Windows installer",interactiveCheck); return; }
-    active=false; emit status("Update available: "+tag); emit updateAvailable(tag);
+    active=false;
+    emit status("Update available: "+tag);
+    if (interactiveCheck)
+        download();
+    else
+        emit updateAvailable(tag);
 }
 void Updater::download() {
     if(isDevelopmentPreview() || active || assetUrl.isEmpty() || expectedHash.size()!=32) return;

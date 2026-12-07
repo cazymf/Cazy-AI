@@ -2884,9 +2884,6 @@ private:
             QSettings().setValue("updates/experimental", enabled);
         });
         help->addAction("Check for updates", this, [this] { updater.check(true); });
-        help->addAction("Open GitHub releases", this, [] {
-            QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases")));
-        });
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
@@ -4353,13 +4350,8 @@ private:
                 statusBar()->showMessage(QString("Downloading update · %1%").arg(100 * bytes / total));
         });
         connect(&updater, &Updater::failed, this, [this](const QString& message, bool interactive) {
-            if (interactive) {
-                QMessageBox dialog(QMessageBox::Warning, "Update", message, QMessageBox::Ok, this);
-                auto* releases = dialog.addButton("Open releases", QMessageBox::ActionRole);
-                dialog.exec();
-                if (dialog.clickedButton() == releases)
-                    QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases")));
-            }
+            if (interactive)
+                QMessageBox::warning(this, "Update", message);
         });
         connect(&updater, &Updater::ready, this, [this] {
             if (exporter.isRunning() || neuralExportActive || manualRenderer.isRunning()) {
