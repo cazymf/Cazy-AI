@@ -1208,6 +1208,32 @@ int main(int argc, char** argv)
     auto preserved = directCopilotCommand(QStringLiteral("Add text \"Hu Tao  2022!\""), {});
     if (preserved.isEmpty() || preserved.first().toObject().value("parameters").toObject().value("text") != "Hu Tao  2022!")
         return 71;
+    // Native title generator appearance is persisted and shares the export rasterizer.
+    auto styledTitle = title;
+    styledTitle.title = "CAZY";
+    styledTitle.titleStyle.bold = false;
+    styledTitle.titleStyle.italic = true;
+    styledTitle.titleStyle.alignment = 0;
+    styledTitle.titleStyle.textAlpha = 180;
+    styledTitle.titleStyle.background = "#123456";
+    styledTitle.titleStyle.backgroundAlpha = 90;
+    styledTitle.titleStyle.leading = 1.25;
+    styledTitle.titleStyle.shadowAlpha = 160;
+    styledTitle.titleStyle.shadowX = 12;
+    styledTitle.titleStyle.shadowFeather = 8;
+    styledTitle.titleStyle.shearX = .2;
+    EditProject titleRoundTrip;
+    titleRoundTrip.clips = {styledTitle};
+    titleRoundTrip.videoTracks = dense.videoTracks;
+    EditProject reloadedTitle;
+    if (!titleRoundTrip.save(path("generator.cazyai"), overlayError)
+        || !EditProject::load(path("generator.cazyai"), reloadedTitle, overlayError)
+        || titleRoundTrip != reloadedTitle)
+        return 72;
+    const auto generatorRaster = titleRasterPreview(styledTitle, 320, 180);
+    if (generatorRaster.isNull() || generatorRaster.pixelColor(319,179).alpha() != 90
+        || generatorRaster == titleRasterPreview(title, 320, 180))
+        return 73;
     QString correctionError;
     QJsonArray alias{QJsonObject{{"tool", "color.vignette"},
         {"parameters", QJsonObject{{"intensity", 0.65}}}}};
