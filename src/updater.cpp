@@ -57,16 +57,37 @@ void Updater::check(bool interactive) {
     active=true; interactiveCheck=interactive; assetUrl=QUrl(); expectedHash.clear(); downloadedPath.clear();
     emit status("Checking GitHub releases...");
     const bool experimental = QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool();
-    const auto endpoint = experimental ? "/releases?per_page=100" : "/releases/latest";
+    checkReleaseEndpoint(experimental);
+}
+
+void Updater::checkReleaseEndpoint(bool experimental, bool fallback) {
+    const auto endpoint = experimental ? "/releases?per_page=30" : "/releases/latest";
     auto req=request(QUrl(QStringLiteral("https://api.github.com/repos/" CAZY_RELEASE_REPO) + endpoint));
     req.setRawHeader("Accept","application/vnd.github+json");
     req.setRawHeader("X-GitHub-Api-Version","2022-11-28");
     auto* reply=network.get(req);
-    connect(reply,&QNetworkReply::finished,this,[this,reply,experimental] {
-        const auto data=reply->readAll(); const auto err=reply->error(); const auto detail=reply->errorString(); reply->deleteLater();
-        if(err!=QNetworkReply::NoError) { error("Update check unavailable: "+detail,interactiveCheck); return; }
+    connect(reply,&QNetworkReply::finished,this,[this,reply,experimental,fallback] {
+        const auto data=reply->readAll();
+        const auto err=reply->error();
+        const auto detail=reply->errorString();
+        const int http=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto remaining=reply->rawHeader("X-RateLimit-Remaining");
+        reply->deleteLater();
         QJsonParseError parse; const auto doc=QJsonDocument::fromJson(data,&parse);
-        if(parse.error!=QJsonParseError::NoError || (experimental ? !doc.isArray() : !doc.isObject())) { error("Invalid GitHub release response",interactiveCheck); return; }
+        const bool valid=err==QNetworkReply::NoError && parse.error==QJsonParseError::NoError
+            && (experimental ? doc.isArray() : doc.isObject());
+        if(!valid) {
+            if(experimental) {
+                emit status("Experimental release list unavailable; checking stable release...");
+                checkReleaseEndpoint(false,true);
+                return;
+            }
+            auto reason=err!=QNetworkReply::NoError ? detail : QString("Invalid GitHub release response");
+            if(http>0) reason += QString(" (HTTP %1)").arg(http);
+            if(remaining=="0" || http==429) reason += " — GitHub API rate limit reached.";
+            error("Update check unavailable: "+reason+"\nUse Help > Open GitHub releases to download the installer manually.",interactiveCheck);
+            return;
+        }
         static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)(?:-experimental\\.([1-9][0-9]*))?$");
         const auto version = [](const QRegularExpressionMatch& match) {
             const auto base = QVersionNumber::fromString(match.captured(1)).segments();
@@ -90,7 +111,7 @@ void Updater::check(bool interactive) {
                 release = candidate;
             }
         }
-        if (release.isEmpty()) { active=false; emit status("No newer release on the selected channel"); return; }
+        if (release.isEmpty()) { active=false; emit status(fallback ? "No newer stable release; experimental channel could not be checked" : "No newer release on the selected channel"); return; }
         const auto tag = release.value("tag_name").toString();
         const QString installerName = release.value("prerelease").toBool() ? "CazyAI-Experimental-Setup.exe" : "CazyAI-Setup.exe";
         const QString expected=QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")+tag+"/"+installerName;

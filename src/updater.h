@@ -33,4 +33,5 @@ private:
     QCryptographicHash hash{QCryptographicHash::Sha256};
     QNetworkRequest request(const QUrl& url) const;
     void error(const QString& message, bool interactive=true);
+    void checkReleaseEndpoint(bool experimental, bool fallback = false);
 };

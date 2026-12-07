@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.15 - Update recovery
+
+- Fall back to the latest stable release if the experimental release list cannot be fetched or parsed. Preserve installer SHA-256 and size verification.
+- Include HTTP status and API rate-limit context in update errors, with a direct releases-page action in the error dialog and Help menu.
+
 ## v0.4.14 - Explicit timeline export scope and canvas framing
 
 - Quality Lab defaults to the full edited timeline, with an explicit option for marked ranges or selected events. Prevent double trimming and never delete an original source when replacing a generated timeline master.
