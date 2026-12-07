@@ -87,8 +87,21 @@ def main():
     info = engine.probe(str(source))
     if info.kind != "video" or info.width <= 0 or info.height <= 0:
         raise ValueError("Quality Lab needs a readable video source.")
+    contract = request.get("timelineMaster") or {}
+    if contract:
+        expected = Path(contract["path"]).resolve(strict=True)
+        if source != expected or source.stat().st_size != contract["bytes"]:
+            raise ValueError("Edited timeline master changed; refusing original footage or stale input.")
+        if (info.width, info.height) != (contract["width"], contract["height"]):
+            raise ValueError("Edited timeline master does not match the project canvas.")
+        if abs(info.duration - contract["durationMs"] / 1000) > max(.25, 3 / max(1, info.fps)):
+            raise ValueError("Edited timeline master duration does not match the requested range.")
     opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
     merged = {**quality.encode_settings(opts), **values}
+    if contract:
+        merged.update(start=0, duration=0)
+        if request.get("preserveCanvas"):
+            merged.update(resolution="Source", fit="Fit / black bars")
     merged["scratch_dir"] = str(scratch)
     opts = quality.decode_settings(merged)
     opts.start = float(merged.get("start", 0))

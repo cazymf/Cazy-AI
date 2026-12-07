@@ -661,7 +661,8 @@ public:
         // All primary export entrances open the same full Quality Lab, without a settings modal.
         exportProject();
         auto* sameLab = qualityLab;
-        if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget())
+        if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget()
+            || sameLab->timelineScope() != 0 || qualityTimelineRange(0) != QPair<qint64, qint64>{0, 10000})
             return false;
         sameLab->hide();
         exportButton->click();
@@ -1754,7 +1755,27 @@ private:
         previewTitle = new QLabel("Timeline preview");
         framingButton = new QPushButton("Edit framing");
         framingButton->setCheckable(true);
-        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner to resize.");
+        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner or scroll to resize.");
+        canvasZoom = new QDoubleSpinBox(body);
+        canvasZoom->setObjectName("canvasForegroundZoom");
+        canvasZoom->setRange(5, 400);
+        canvasZoom->setDecimals(1);
+        canvasZoom->setSuffix("%");
+        canvasZoom->setSingleStep(5);
+        canvasZoom->setKeyboardTracking(false);
+        canvasZoom->setToolTip("Scale the selected video or title within the canvas.");
+        canvasZoom->setValue(100);
+        connect(canvasZoom, &QDoubleSpinBox::editingFinished, this, [this] {
+            if (!hasSelection() || project.clips.at(selected).track < 0) return;
+            const auto zoom = canvasZoom->value() / 100.0;
+            const auto& clip = project.clips.at(selected);
+            if (sourceMode || playback || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
+                seek(clip.timelineStartMs);
+            framingButton->setChecked(true);
+            auto transform = transformAt(project.clips.at(selected), playhead - project.clips.at(selected).timelineStartMs);
+            transform.scale = zoom;
+            applyFraming(transform);
+        });
         play = new QPushButton("Play");
         play->setMinimumWidth(74);
         slider = new QSlider(Qt::Horizontal);
@@ -1778,6 +1799,8 @@ private:
         controls->addWidget(play);
         frameButton(1);
         controls->addWidget(framingButton);
+        controls->addWidget(new QLabel("Zoom:"));
+        controls->addWidget(canvasZoom);
         auto* canvasButton = new QPushButton("Canvas / Auto Fill…");
         canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
         controls->addWidget(canvasButton);
@@ -6137,7 +6160,8 @@ private:
             else
                 clip.keyframes.insert(key, {local, transform});
         }
-        commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
+        if (next != project)
+            commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
     }
 
     void updateControls()
@@ -6157,7 +6181,14 @@ private:
         duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning() && !neuralExportActive);
-        framingButton->setEnabled(hasSelection() && project.clips[selected].track >= 0);
+        const bool canFrame = hasSelection() && project.clips[selected].track >= 0;
+        framingButton->setEnabled(canFrame);
+        canvasZoom->setEnabled(canFrame);
+        if (canFrame && !canvasZoom->hasFocus()) {
+            const QSignalBlocker blocker(canvasZoom);
+            const auto& clip = project.clips.at(selected);
+            canvasZoom->setValue(transformAt(clip, qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs())).scale * 100);
+        }
         refreshFraming();
         updateTime();
     }
@@ -6778,7 +6809,7 @@ private:
                     key.transform.scale = qBound(.05, key.transform.scale * ratio, 4.);
             }
         }
-        const bool editFrame = next.canvas.mode == CanvasMode::Blurred && foregroundIndex >= 0;
+        const bool editFrame = foregroundIndex >= 0;
         commit("Change project canvas", std::move(next), foregroundIndex >= 0 ? foregroundIndex : selected);
         if (editFrame) {
             framingButton->setChecked(true);
@@ -6786,23 +6817,21 @@ private:
         }
     }
 
-    QPair<qint64, qint64> qualityTimelineRange() const
+    QPair<qint64, qint64> qualityTimelineRange(int scope = 1) const
     {
+        if (scope == 0) return {0, project.durationMs()};
         const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
-        if (copilotContext.rangeStartMs >= 0 && markedEnd > markedStart)
-            return {markedStart, markedEnd};
+        if (scope == 1)
+            return copilotContext.rangeStartMs >= 0 && markedEnd > markedStart
+                ? QPair<qint64, qint64>{markedStart, markedEnd} : QPair<qint64, qint64>{0, 0};
         qint64 first = project.durationMs(), last = 0;
         for (int index : selectedClipIndices()) {
             if (index < 0 || index >= project.clips.size()) continue;
             first = qMin(first, project.clips[index].timelineStartMs);
             last = qMax(last, project.clips[index].timelineEndMs());
         }
-        if (last <= first) {
-            first = project.durationMs();
-            last = project.durationMs();
-            for (const auto& clip : project.clips) first = qMin(first, clip.timelineStartMs);
-        }
+        if (last <= first) return {0, 0};
         return {first, last};
     }
 
@@ -6826,7 +6855,8 @@ private:
             settings.studioMotion = project.studioMotion;
             settings.studioEncodeProfile = "High";
             settings.quality = 12;
-            const auto [first, last] = qualityTimelineRange();
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            if (last <= first) { done(false, "Choose a nonempty timeline export range."); return; }
             settings.rangeStartMs = first;
             settings.rangeDurationMs = last - first;
             const auto storage = cazyStorageConfig();
@@ -6858,11 +6888,15 @@ private:
             dialog->show();
             job->start(project.clips, path, settings);
         }, [this] {
-            const auto [first, last] = qualityTimelineRange();
-            if (last <= first) return tr("Edited timeline is empty");
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            if (last <= first) return tr("Edited timeline export range is empty");
             return tr("Edited timeline  |  %1 to %2  |  %3 duration  |  %4 x %5, %6 fps")
                 .arg(timeText(first), timeText(last), timeText(last - first))
                 .arg(project.canvas.width).arg(project.canvas.height).arg(project.canvas.fps);
+        }, [this] {
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            return QJsonObject{{"width", project.canvas.width}, {"height", project.canvas.height},
+                {"durationMs", last - first}};
         });
         qualityLab->show();
         qualityLab->raise();
@@ -8089,6 +8123,7 @@ private:
     QPushButton* append = nullptr;
     QPushButton* play = nullptr;
     QPushButton* framingButton = nullptr;
+    QDoubleSpinBox* canvasZoom = nullptr;
     QPushButton* cut = nullptr;
     QPushButton* duplicate = nullptr;
     QPushButton* remove = nullptr;

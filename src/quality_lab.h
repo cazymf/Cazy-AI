@@ -13,6 +13,7 @@
 #include <functional>
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -22,7 +23,9 @@ public:
     explicit QualityLab(QWidget* parent = nullptr);
     ~QualityLab() override;
     using TimelineProvider = std::function<void(std::function<void(bool, const QString&)>)>;
-    void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe);
+    void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
+        std::function<QJsonObject()> expectedMaster);
+    int timelineScope() const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
@@ -59,6 +62,11 @@ private:
     bool preparedInput = false;
     TimelineProvider timelineProvider;
     std::function<QString()> describeTimeline;
+    std::function<QJsonObject()> expectedTimelineMaster;
+    QJsonObject masterContract;
+    QString ownedTimelineMaster;
+    QComboBox* scope = nullptr;
+    QCheckBox* preserveCanvas = nullptr;
     bool persist = true;
     std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;
