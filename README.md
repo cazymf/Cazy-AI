@@ -30,3 +30,7 @@ See the [changelog](CHANGELOG.md), [roadmap](ROADMAP.md) and [manual editing che
 Use Visual Studio 2022 C++ Build Tools, the Windows SDK, Qt 6.8.3 MSVC 2022 x64 with Qt Multimedia, CMake 3.24+, and Ninja. Configure a Release build, then run `cmake --build build` and `ctest --test-dir build --output-on-failure`.
 
 The [Windows release workflow](.github/workflows/windows-release.yml) bundles Qt and the Microsoft runtime, builds the Inno Setup 6.7.4 installer, and tests fresh installation, in-place update, and installed MP4 encoding before publication. For portable local development, use `./scripts/stage-ffmpeg.ps1 -StagePath <stage-directory> -QtRootPath <qt-directory>` to acquire the same pinned export tools in a staging directory.
+
+## CAZY AI 3D Studio
+
+Open **3D Studio** for local video motion capture, multi-character rig assignments, interactive review, 3D export and transparent timeline overlays. [Workspace guide](docs/3D_STUDIO.md)

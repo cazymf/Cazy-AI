@@ -30,7 +30,7 @@ jobs:
       - name: Validate bundled Studio Python tools
         shell: pwsh
         run: |
-          python -m compileall -q tools/quality-lab third_party/cazy-studio-quality
+          python -m compileall -q tools/motion-studio tools/quality-lab third_party/cazy-studio-quality
           if ($LASTEXITCODE) { throw 'Studio Python syntax verification failed' }
       - name: Configure and compile
         id: compile
@@ -69,6 +69,7 @@ jobs:
           Copy-Item (Join-Path $crt.FullName '*.dll') stage/
           Copy-Item THIRD_PARTY.md stage/
           New-Item -ItemType Directory -Force stage/licenses | Out-Null
+          Copy-Item build/licenses/*.txt stage/licenses/
           Copy-Item licenses/GL-Transitions.txt stage/licenses/
           Copy-Item third_party/gl-transitions/LICENSE stage/licenses/GL-Transitions-Upstream.txt
           $runtimeFiles = @('Qt6Core.dll', 'Qt6Multimedia.dll', 'Qt6MultimediaWidgets.dll', 'platforms/qwindows.dll',

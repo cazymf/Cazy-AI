@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-cai-viewer'; img-src 'self' blob: data:; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="viewer.css">
+<script type="importmap" nonce="cai-viewer">
+{"imports":{"three":"/viewer/vendor/build/three.module.min.js"}}
+</script>
+<script type="module" src="viewer.js"></script>
+<title>CAZY AI 3D Viewport</title>
+</head>
+<body>
+<div id="message" role="status">Loading animated scene…</div>
+<button id="reset" type="button" hidden>Reset view</button>
+</body>
+</html>

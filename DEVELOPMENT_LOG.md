@@ -641,3 +641,7 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 ## v0.4.14 release candidate
 
 - Added a Windows end-to-end Quality Lab test using a synthetic landscape red video, portrait canvas, scaled foreground and editable title, with a deliberately conflicting Quality Lab resolution and trim. Checks final decoded dimensions, visible white title, red foreground and black side area. Actual user's project still unavailable. Added Auto H.264 OpenH264 fallback for the bundled LGPL media tools and native High master software fallback. Windows CI required before merging.
+
+## v0.4.19 candidate - CAZY AI 3D Studio
+
+Added the dedicated reference-to-rig workspace, local pose capture, per-track assignments and timestamped ID correction. Blender retargets and exports the shared scene, the embedded preview uses WebView2 and Three.js, and the editor can add the transparent render in one undoable edit. Windows local build and 21 editor tests passed. The permissioned two-performer integration test passed with actual changing bone rotations, one shared GLB animation, FBX, alpha encoding and CAI timeline compositing. A separate VRM import produced both GLB and FBX. The first backend runs pose inference on CPU, with moving cameras, close occlusion, physically locked contacts and larger casts still needing validation. See the [workspace guide](docs/3D_STUDIO.md) and [benchmark](docs/3D_STUDIO_RESEARCH.md). Verify the Windows PR, then the tagged stable installer, checksum and updater manifest.

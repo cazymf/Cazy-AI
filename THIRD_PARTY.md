@@ -41,3 +41,9 @@ Cazy AI uses the FFmpeg and FFprobe command-line programs from the November 30, 
 ## Windows packaging
 
 The Microsoft Visual C++ runtime is redistributed under the applicable [Microsoft Visual Studio redistribution terms](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files). [Inno Setup](https://jrsoftware.org/isinfo.php) builds the Windows installer.
+
+## 3D Studio dependencies
+
+- [MediaPipe and the Heavy pose model](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker) are downloaded during first-run setup. The CAI installer contains no model weights.
+- [Three.js](https://github.com/mrdoob/three.js/tree/r181) (MIT) is embedded for local preview. The [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3537.50) supplies the static loader. Their notices ship under licenses/. The WebView2 Runtime is a separate system dependency.
+- [Blender](https://www.blender.org/about/license/) runs separately and is not redistributed by CAI. See the [engineering record](docs/3D_STUDIO_RESEARCH.md) for exact interpreter dependencies and test assets.

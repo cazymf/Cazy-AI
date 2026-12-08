@@ -21,6 +21,7 @@
 #include "model_inventory.h"
 #include "preview_monitor.h"
 #include "quality_lab.h"
+#include "motion_studio.h"
 #include "render_complete_dialog.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
@@ -662,7 +663,7 @@ public:
         exportProject();
         auto* sameLab = qualityLab;
         if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget()
-            || sameLab->timelineScope() != 0 || qualityTimelineRange(0) != QPair<qint64, qint64>{0, 10000})
+            || sameLab->timelineScope() != 0 || qualityTimelineRange(0) != QPair<qint64, qint64>{1000, 10000})
             return false;
         auto* scope = sameLab->findChild<QComboBox*>("qualityTimelineScope");
         if (!scope) return false;
@@ -679,6 +680,58 @@ public:
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
         return project == fixture;
+    }
+
+    bool verifyMotionStudio(const QString& animatedGlb, const QString& transparentMov, const QString& composite)
+    {
+        auto* action = menuBar()->findChild<QAction*>("motionStudioWorkspace");
+        if (!action) return false;
+        action->trigger();
+        auto* studio = motionStudio;
+        if (!studio || !studio->isVisible()) return false;
+        studio->hide();
+        action->trigger();
+        if (!studio->isVisible() || motionStudio != studio) return false;
+        if (animatedGlb.isEmpty()) return true;
+        if (!studio->verifyViewport(animatedGlb)) return false;
+        if (transparentMov.isEmpty() || composite.isEmpty()) return false;
+        QTemporaryDir fixture;
+        if (!fixture.isValid()) return false;
+        QImage blue(320, 180, QImage::Format_RGB32);
+        blue.fill(QColor(10, 75, 210));
+        const auto still = fixture.filePath("background.png");
+        if (!blue.save(still)) return false;
+        EditClip background;
+        background.track = 0;
+        background.path = still;
+        background.endMs = 1500;
+        project.clips = {background};
+        project.videoTracks = 2;
+        targetTrack = 1;
+        emit studio->sendToTimeline(transparentMov, 5000);
+        if (project.clips.size() != 2 || project.clips.last().path != transparentMov
+            || project.clips.last().track != 1 || !project.media.contains(transparentMov)) return false;
+        history.undo();
+        if (project.clips.size() != 1) return false;
+        history.redo();
+        if (project.clips.size() != 2 || project.clips.last().path != transparentMov) return false;
+        ExportSettings settings;
+        settings.width = 320;
+        settings.height = 180;
+        settings.preferHardware = false;
+        settings.rangeDurationMs = 1500;
+        QEventLoop loop;
+        VideoExport renderer;
+        bool rendered = false;
+        connect(&renderer, &VideoExport::finished, &loop, [&](bool success, const QString& detail) {
+            rendered = success;
+            if (!success) qWarning("Motion composite failed: %s", qPrintable(detail));
+            loop.quit();
+        });
+        QTimer::singleShot(18000, &loop, &QEventLoop::quit);
+        renderer.start(project.clips, composite, settings);
+        if (renderer.isRunning()) loop.exec();
+        return rendered && QFileInfo(composite).size() > 0;
     }
 
     bool verifyQualityTimelineExport()
@@ -2841,6 +2894,16 @@ private:
         effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
+        auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
+            if (!motionStudio) {
+                motionStudio = new MotionStudio(this);
+                connect(motionStudio, &MotionStudio::sendToTimeline, this, &Studio::addMotionRender);
+            }
+            motionStudio->show();
+            motionStudio->raise();
+            motionStudio->activateWindow();
+        });
+        motionAction->setObjectName("motionStudioWorkspace");
         auto* qualityMenu = menuBar()->addMenu("&Quality Lab");
         qualityMenu->setObjectName("qualityLabMenu");
         auto* qualityAction = qualityMenu->addAction("Export / Render…", this, &Studio::openQualityLab);
@@ -4436,6 +4499,27 @@ private:
         connect(&tracking, &MotionTracking::progressChanged, this, [this](int percent) {
             statusBar()->showMessage(QString("Tracking motion · %1%").arg(percent));
         });
+    }
+
+    void addMotionRender(const QString& path, qint64 duration)
+    {
+        if (duration <= 0 || playhead + duration > EditProject::maxTimelineMs || !QFileInfo(path).isFile()) {
+            statusBar()->showMessage("Could not place the saved 3D render at the current playhead.", 8000);
+            return;
+        }
+        EditClip clip;
+        clip.path = path;
+        clip.endMs = clip.sourceDurationMs = duration;
+        clip.timelineStartMs = playhead;
+        clip.track = qMax(0, targetTrack);
+        auto next = project;
+        if (!next.media.contains(path)) next.media.append(path);
+        next.clips.append(clip);
+        commit("Add 3D Studio render", std::move(next), int(project.clips.size()));
+        queueArchiveAssets({clip});
+        motionStudio->hide();
+        raise();
+        activateWindow();
     }
 
     void importMedia()
@@ -6879,7 +6963,7 @@ private:
 
     QPair<qint64, qint64> qualityTimelineRange(int scope = 1) const
     {
-        if (scope == 0) return {0, project.durationMs()};
+        if (scope == 0) return {project.firstEventMs(), project.durationMs()};
         const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
         if (scope == 1)
@@ -8120,6 +8204,7 @@ private:
     QLabel* transferLabel = nullptr;
     QUndoStack history;
     QualityLab* qualityLab = nullptr;
+    MotionStudio* motionStudio = nullptr;
     DirectorChat* director = nullptr;
     QDockWidget* directorDock = nullptr;
     LocalEditPlanner* directorPlanner = nullptr;
@@ -8389,6 +8474,12 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().value(1) == "--motion-studio-test") {
+        Studio studio(false);
+        studio.show();
+        return studio.verifyMotionStudio(app.arguments().value(2), app.arguments().value(3),
+            app.arguments().value(4)) ? 0 : 30;
     }
     if (app.arguments().contains("--quality-timeline-export-test")) {
         Studio studio(false);

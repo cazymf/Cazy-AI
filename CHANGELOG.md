@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.19 - CAZY AI 3D Studio preview
+
+- Import a video into a dedicated animation workspace, review detected performers and assign rigged characters.
+- Generate one synchronized 3D scene, correct track IDs, preview it interactively and export animated GLB, Blender, FBX or transparent MOV.
+- Send transparent renders directly to the CAI timeline. Initial capture is for visible full bodies in a single shot. See the [workspace guide](docs/3D_STUDIO.md).
+
 ## v0.4.18 - In-app update downloads
 
 - Help > Check for updates downloads available updates inside CAI and asks before closing the editor to install.

@@ -78,3 +78,7 @@ Reuses bundled FFmpeg scale and volume evaluation with OpenH264 and Qt 6.8 audio
 ### Creative expansion look pack A
 
 Reuses the existing pinned LGPL FFmpeg CLI and its documented [`hue`](https://ffmpeg.org/ffmpeg-filters.html#hue) and [`lut, lutrgb, lutyuv`](https://ffmpeg.org/ffmpeg-filters.html#lut_002c-lutrgb_002c-lutyuv) filters. Original fixed-strength color expressions use nominal limited-range YUV levels. No external code, shader, binary, or new license is added. Candidate expressions were exercised using Linux FFmpeg 7.1.5; pinned Windows build, image parity and performance remain unverified until CI and hardware checks.
+
+## 3D Studio
+
+Local MediaPipe body capture and Blender retargeting drive a Three.js viewport and transparent render. Tested dependencies and alternatives are in the [3D Studio research record](docs/3D_STUDIO_RESEARCH.md).

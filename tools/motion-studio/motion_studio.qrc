@@ -1,0 +1,13 @@
+<RCC>
+  <qresource prefix="/motion-studio">
+    <file>capture.py</file>
+    <file>retarget.py</file>
+    <file>setup_runtime.py</file>
+    <file>requirements.txt</file>
+  </qresource>
+  <qresource prefix="/motion-viewer">
+    <file alias="index.html">viewer/index.html</file>
+    <file alias="viewer.css">viewer/viewer.css</file>
+    <file alias="viewer.js">viewer/viewer.js</file>
+  </qresource>
+</RCC>
