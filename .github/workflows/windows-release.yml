@@ -180,6 +180,10 @@ jobs:
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { Write-Host "Release $tag already exists; not overwriting."; exit 0 }
           $updateNotes = "Upgrade in Cazy AI through **Help → Check for updates**. Setup reuses verified media tools or downloads them directly from the upstream FFmpeg Builds release. See [third-party notices](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/THIRD_PARTY.md)."
+          if ($tag -eq 'v0.4.19') {
+            $motionStudio = "Open **3D Studio** for local multi-performer capture, rig assignment and correction, interactive 3D review, animated scene export and transparent timeline overlays. The first release supports single-shot body motion. Read the [3D Studio guide](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/3D_STUDIO.md) for Python and Blender setup and capture limitations."
+            $updateNotes = "$motionStudio`n`n$updateNotes"
+          }
           if ($tag -eq 'v0.3.0') {
             $highlights = @'
           - Edit overlapping video and audio tracks with snapping, edge trimming, ripple delete, and undo or redo.

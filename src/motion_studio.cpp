@@ -74,7 +74,7 @@ MotionStudio::MotionStudio(QWidget* parent)
     body->setContentsMargins(0, 0, 0, 0);
     auto* top = new QHBoxLayout;
     body->addLayout(top);
-    auto* import = new QPushButton("Import reference videoâ€¦");
+    auto* import = new QPushButton("Import reference video…");
     auto* setupButton = new QPushButton("Set up local capture");
     analyzeButton = new QPushButton("Detect performers");
     top->addWidget(import);
@@ -192,7 +192,7 @@ MotionStudio::MotionStudio(QWidget* parent)
     tracks->verticalHeader()->hide();
     tracks->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     body->addWidget(tracks, 2);
-    auto* addModel = new QPushButton("Import rigged modelâ€¦");
+    auto* addModel = new QPushButton("Import rigged model…");
     body->addWidget(addModel, 0, Qt::AlignLeft);
     connect(addModel, &QPushButton::clicked, this, [this] {
         const auto files = QFileDialog::getOpenFileNames(this, "Import rigged models", {},
@@ -246,8 +246,8 @@ MotionStudio::MotionStudio(QWidget* parent)
     saveFbx = new QPushButton("Export FBX...");
     detectorBudget->addWidget(saveFbx);
     connect(saveFbx, &QPushButton::clicked, this, [this] { exportFile("Scene.fbx", "Autodesk FBX (*.fbx)"); });
-    auto* chooseBlender = new QPushButton("Locate Blenderâ€¦");
-    auto* chooseMap = new QPushButton("Load bone map JSONâ€¦");
+    auto* chooseBlender = new QPushButton("Locate Blender…");
+    auto* chooseMap = new QPushButton("Load bone map JSON…");
     boneMap = new QLineEdit;
     boneMap->setPlaceholderText("Optional map keyed by performer ID");
     paths->addWidget(chooseBlender);
@@ -271,9 +271,9 @@ MotionStudio::MotionStudio(QWidget* parent)
     body->addLayout(actions);
     generateButton = new QPushButton("Generate animation");
     openScene = new QPushButton("Open interactive scene");
-    exportScene = new QPushButton("Export animated GLBâ€¦");
-    exportVideo = new QPushButton("Export transparent MOVâ€¦");
-    sendVideo = new QPushButton("Send to CAI timelineâ€¦");
+    exportScene = new QPushButton("Export animated GLB…");
+    exportVideo = new QPushButton("Export transparent MOV…");
+    sendVideo = new QPushButton("Send to CAI timeline…");
     for (auto* button : {generateButton, openScene, exportScene, exportVideo, sendVideo})
         actions->addWidget(button);
     connect(generateButton, &QPushButton::clicked, this, &MotionStudio::generate);
@@ -366,7 +366,7 @@ void MotionStudio::pickVideo()
     tracks->setRowCount(0);
     firstId->clear();
     secondId->clear();
-    summary->setText(QFileInfo(path).fileName() + " Â· Ready to detect performers");
+    summary->setText(QFileInfo(path).fileName() + " · Ready to detect performers");
     updateControls();
     if (QFileInfo(QDir(runtime()).filePath("ready-v1")).isFile()) analyze();
     else statusLabel->setText("Set up local capture once to start detecting performers.");
@@ -437,7 +437,7 @@ void MotionStudio::readCapture()
         performer->setData(Qt::UserRole, id);
         tracks->setItem(row, 0, performer);
         const auto seek = [this, first] { referencePlayer->setPosition(first); };
-        auto* coverage = new QPushButton(QString("%1â€“%2 s Â· %3 poses").arg(first / 1000., 0, 'f', 1)
+        auto* coverage = new QPushButton(QString("%1–%2 s · %3 poses").arg(first / 1000., 0, 'f', 1)
             .arg(last / 1000., 0, 'f', 1).arg(samples.size()));
         connect(coverage, &QPushButton::clicked, this, seek);
         tracks->setCellWidget(row, 1, coverage);
@@ -457,7 +457,7 @@ void MotionStudio::readCapture()
     tracks->resizeColumnToContents(0);
     tracks->resizeColumnToContents(1);
     if (secondId->count() > 1) secondId->setCurrentIndex(1);
-    summary->setText(QString("%1 usable tracks Â· up to %2 detected together").arg(list.size())
+    summary->setText(QString("%1 usable tracks · up to %2 detected together").arg(list.size())
         .arg(result.value("max_simultaneous").toInt()));
     statusLabel->setText(list.isEmpty() ? "No usable poses found. Try a clearer, full-body reference."
                                        : "Assign a model to each track you want to animate.");
@@ -470,7 +470,7 @@ void MotionStudio::addSwap()
     if (a <= 0 || b <= 0 || a == b) return;
     const auto ms = referencePlayer->position();
     swaps.append(QJsonObject{{"a", a}, {"b", b}, {"ms", ms}});
-    statusLabel->setText(QString("Swap %1 and %2 from %3 s Â· %4 corrections")
+    statusLabel->setText(QString("Swap %1 and %2 from %3 s · %4 corrections")
         .arg(a).arg(b).arg(ms / 1000., 0, 'f', 2).arg(swaps.size()));
 }
 
