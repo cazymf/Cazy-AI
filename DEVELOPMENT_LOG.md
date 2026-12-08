@@ -651,3 +651,13 @@ A local visual check of the new window caught encoded punctuation in the first c
 In an extra stress check, a wide clip made by duplicating the licensed footage side by side did not yield four sustained IDs. The detector found at most two poses in a frame. Group scenes with several small performers need further validation.
 
 Before publication, an additional Blender FBX round-trip exposed a multiple-skin import issue. Grouped the exported FBX roots under one scene node so Blender retains both bindings on re-import, and extended the fixture test to check bound meshes and changing bones in both actors. Restart the stable workflow from the corrected source after Windows checks pass.
+
+## v0.4.19 published
+
+Published the stable installer from merge commit 3de8ada after both Windows PR checks and the stable build, installer and full renderer smoke passed. Verified the public installer size and SHA-256 against GitHub's asset metadata, the checksum sidecar and both stable updater manifest URLs. The v0.4.18 updater implementation downloaded and hash-verified the same installer using an isolated cache. Its original relocated installation passed startup. [Release](https://github.com/cazymf/Cazy-AI/releases/tag/v0.4.19) [CI and publish run](https://github.com/cazymf/Cazy-AI/actions/runs/47975672862)
+
+The final licensed test and a VRM-plus-GLB test retained both skinned meshes and animated bones when the generated FBX was re-imported in Blender. The final two-performer run used 15.46 seconds for CPU capture, 6.29 seconds for Blender retargeting, FBX and rendering, and 0.41 seconds for alpha encoding. A separate render sampled Blender at 289.4 MiB peak observed dedicated GPU memory across three Windows counter samples. This is a lower-bound observation for the lightweight sample. The installed MediaPipe Windows wheel explicitly disabled its GPU delegate. Next evaluate a GPU-capable capture backend, moving-camera and occlusion recovery, and stronger wide-shot recall before extending the verified cast.
+
+## v0.4.20 - Large view for Project Media
+
+Added a maximized import browser with image and Windows Shell thumbnails, source preview, playback and seeking. Closing the browser returns the selection to Project Media. Files without a thumbnail use a generic file icon. Changed the editor entry point, import browser and Windows build configuration. All 22 local Windows tests passed, including opening the large view from Project Media, displaying a decoded thumbnail, switching images and preserving the project. Next run the Windows release checks and verify the updater package.
