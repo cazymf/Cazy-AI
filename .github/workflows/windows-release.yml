@@ -190,5 +190,16 @@ jobs:
           }
           $notesFile = Join-Path $env:RUNNER_TEMP 'cazy-release-notes.md'
           $updateNotes | Set-Content -LiteralPath $notesFile -Encoding utf8
-          gh release create $tag dist/CazyAI-Setup.exe dist/CazyAI-Setup.exe.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Cazy AI $tag" --notes-file $notesFile --generate-notes --latest
+          $installer = Get-Item -LiteralPath dist/CazyAI-Setup.exe
+          $digest = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{
+            tag_name = $tag
+            assets = @(@{
+              name = $installer.Name
+              browser_download_url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($installer.Name)"
+              digest = "sha256:$digest"
+              size = $installer.Length
+            })
+          } | ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath dist/CazyAI-Update.json -Encoding utf8
+          gh release create $tag dist/CazyAI-Setup.exe dist/CazyAI-Setup.exe.sha256 dist/CazyAI-Update.json --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Cazy AI $tag" --notes-file $notesFile --generate-notes --latest
           if ($LASTEXITCODE) { throw 'Release publication failed' }

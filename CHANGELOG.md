@@ -1,11 +1,27 @@
 # Changelog
 
-## v0.4.14 - Edited timeline export and canvas zoom
+## v0.4.18 - In-app update downloads
 
-- Export the entire edited timeline by default, or explicitly choose a marked range or selected clip time span.
-- Preserve project canvas by default and verify the composed master file and dimensions before Quality Lab processing. Timeline trim is not silently overridden by a recipe.
-- Adjust selected video or title zoom from the preview toolbar (5–400%); drag or scroll with Edit framing in all canvas modes.
-- Allow Auto H.264 to fall back to the bundled software encoder when hardware and libx264 are unavailable.
+- Help > Check for updates downloads available updates inside CAI and asks before closing the editor to install.
+
+## v0.4.17 - Quality Lab render bounds
+
+- Full timeline exports begin at the first timeline event and preserve the spacing between edits.
+
+## v0.4.16 - Stable updater recovery
+
+- Check stable release metadata through GitHub release assets if the GitHub API is unavailable. Installer size and SHA-256 verification still apply.
+
+## v0.4.15 - Update recovery
+
+- Fall back to the latest stable release if the experimental release list cannot be fetched or parsed. Preserve installer SHA-256 and size verification.
+- Include HTTP status and API rate-limit context in update errors, with a direct releases-page action in the error dialog and Help menu.
+
+## v0.4.14 - Explicit timeline export scope and canvas framing
+
+- Quality Lab defaults to the full edited timeline, with an explicit option for marked ranges or selected events. Prevent double trimming and never delete an original source when replacing a generated timeline master.
+- Make canvas move and zoom controls discoverable and keep framing active when selecting another video or title outside the playhead.
+- Extend timeline export scope smoke coverage.
 
 ## v0.4.13 - Title generator and Director context fixes
 

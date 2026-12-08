@@ -1067,10 +1067,12 @@ int main(int argc, char** argv)
     slowMaster.startMs = 100;
     slowMaster.endMs = 500;
     slowMaster.speed = .25;
-    slowMaster.timelineStartMs = 500;
+    slowMaster.timelineStartMs = 12000;
+    EditProject delayedProject;
+    delayedProject.clips = {slowMaster};
     ExportSettings masterSettings{320, 180, 30, 12, false};
-    masterSettings.rangeStartMs = slowMaster.timelineStartMs;
-    masterSettings.rangeDurationMs = slowMaster.durationMs();
+    masterSettings.rangeStartMs = delayedProject.firstEventMs();
+    masterSettings.rangeDurationMs = delayedProject.durationMs() - masterSettings.rangeStartMs;
     const auto masterVideo = path("slow-timeline-master.mp4");
     if (!render({slowMaster}, masterVideo, masterSettings)) return 105;
     QProcess masterProbe;
@@ -1081,6 +1083,16 @@ int main(int argc, char** argv)
     const double masterDuration = masterProbe.readAllStandardOutput().trimmed().toDouble(&durationOk);
     if (!durationOk || qAbs(masterDuration - 1.6) > .12) {
         std::fprintf(stderr, "Slow-motion master duration mismatch: %.3f seconds\n", masterDuration);
+        return 107;
+    }
+
+    QProcess firstFrame;
+    firstFrame.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", masterVideo,
+        "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"});
+    if (!firstFrame.waitForFinished(15000) || firstFrame.exitCode() != 0) return 107;
+    const auto pixel = firstFrame.readAllStandardOutput();
+    if (pixel.size() != 1 || static_cast<unsigned char>(pixel[0]) < 32) {
+        std::fprintf(stderr, "Expected visible test pattern on the first frame of the delayed timeline export.\n");
         return 107;
     }
 

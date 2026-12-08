@@ -430,6 +430,15 @@ bool validClip(const EditClip& c, const EditProject& project)
 }
 }
 
+qint64 EditProject::firstEventMs() const
+{
+    if (clips.isEmpty()) return 0;
+    auto first = clips.first().timelineStartMs;
+    for (const auto& clip : clips)
+        first = qMin(first, clip.timelineStartMs);
+    return first;
+}
+
 qint64 EditProject::durationMs() const
 {
     qint64 length = 0;

@@ -664,6 +664,11 @@ public:
         if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget()
             || sameLab->timelineScope() != 0 || qualityTimelineRange(0) != QPair<qint64, qint64>{0, 10000})
             return false;
+        auto* scope = sameLab->findChild<QComboBox*>("qualityTimelineScope");
+        if (!scope) return false;
+        scope->setCurrentIndex(1);
+        if (qualityTimelineRange(1) != QPair<qint64, qint64>{copilotContext.rangeStartMs, copilotContext.rangeEndMs}) return false;
+        scope->setCurrentIndex(0);
         sameLab->hide();
         exportButton->click();
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
@@ -1799,7 +1804,7 @@ private:
         auto* controls = new QHBoxLayout;
         monitor = new PreviewMonitor;
         previewTitle = new QLabel("Timeline preview");
-        framingButton = new QPushButton("Edit framing");
+        framingButton = new QPushButton("Move / Zoom clip");
         framingButton->setCheckable(true);
         framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner or scroll to resize.");
         canvasZoom = new QDoubleSpinBox(body);
@@ -1970,6 +1975,14 @@ private:
             QMenu menu(this);
             if (project.clips.at(selected).isTitle())
                 menu.addAction("Edit title generator…", this, &Studio::editTitleTypography);
+            menu.addAction("Move / zoom selected clip", this, [this] {
+                framingButton->setChecked(true);
+                if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
+                    || playhead >= project.clips.at(selected).timelineEndMs())
+                    seek(project.clips.at(selected).timelineStartMs);
+                else if (playback) seek(playhead);
+                refreshFraming();
+            });
             menu.addAction("Reset selected clip framing", this, [this] {
                 framingButton->setChecked(true);
                 if (sourceMode || playhead < project.clips.at(selected).timelineStartMs
@@ -5723,7 +5736,8 @@ private:
         timeline->setSelectedClip(index);
         timeline->setSelectedClips(multiSelection);
         inspector->setClip(clip, clip.sourceDurationMs);
-        if (followSelection && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
+        if ((followSelection || (framingButton->isChecked() && clip.track >= 0))
+            && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
             seek(clip.timelineStartMs);
         else
             updateControls();
