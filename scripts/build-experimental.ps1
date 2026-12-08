@@ -33,6 +33,7 @@ Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File | Copy-Item -Dest
 Copy-Item -LiteralPath (Join-Path $repo 'THIRD_PARTY.md') -Destination $stage
 & (Join-Path $PSScriptRoot 'stage-ffmpeg.ps1') -StagePath $stage -ArchivePath $FFmpegArchive -QtRootPath $QtRoot -LicenseSourcePath $LicenseSource
 $licenses = Join-Path $stage 'licenses'
+Get-ChildItem -LiteralPath (Join-Path $build 'licenses') -Filter '*.txt' | Copy-Item -Destination $licenses
 Copy-Item -LiteralPath (Join-Path $repo 'licenses/GL-Transitions.txt') -Destination $licenses
 Copy-Item -LiteralPath (Join-Path $repo 'third_party/gl-transitions/LICENSE') -Destination (Join-Path $licenses 'GL-Transitions-Upstream.txt')
 

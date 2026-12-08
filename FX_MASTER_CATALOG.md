@@ -456,3 +456,7 @@ Clip automation uses gain points keyed to source time and existing FFmpeg volume
 ## Creative expansion — look pack A (development, unverified on Windows)
 
 Eight fixed-strength looks are registered in the shared native creative action registry: monochrome, sepia, warm amber, cool blue, high-key, low-key, posterize and solarize. They use existing `hue` and `lutyuv` filters and are exposed to the effect browser and Director manifest. They are static presets, not keyframeable parameters. The test suite includes individual application, preset round-trip, and shared render-window comparison. Windows CI is pending; no new plugin host or templates are included in this checkpoint.
+
+## 3D Studio
+
+The separate workspace generates an animated rig scene and transparent video. CAI composites the MOV through its existing alpha layer path. [3D Studio guide](docs/3D_STUDIO.md)

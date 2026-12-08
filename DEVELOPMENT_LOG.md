@@ -632,3 +632,20 @@ User is testing v0.4.3 and gathering bugs and feature ideas. Record feedback now
 ## v0.4.13 release candidate
 
 - Set version and changelog for native title generator, Director context and literal overlay fixes, and eight creative looks. Development builds for the look pack and Director fix passed (47679355617 and 47741244953); full title generator and release-candidate Windows validation still pending. Do not publish until the release PR build and smoke tests pass.
+
+## Quality Lab timeline input and canvas zoom (development)
+
+- User reported raw footage output after canvas/title edits. Existing native route already composes a timeline master, so the precise failure on the user's PC is not confirmed. Hardened the native route: explicit full timeline (default), marked range, selected clip scope; no silent selection-based cropping; preserve canvas by default; master identity, size, dimensions and duration checked at worker handoff; reject original-source load in editor mode. Output trim is controlled by the timeline scope rather than stale presets. Prior temporary master deletion is restricted to owned masters.
+- Exposed a numeric 5–400% foreground zoom directly in the preview controls; enables existing framing mode and commits the same transform as drag/wheel. Canvas dialog enables framing in all canvas modes. Added scope smoke assertion. Full Windows build and end-to-end render validation pending; actual original-footage report not yet reproduced.
+
+## v0.4.14 release candidate
+
+- Added a Windows end-to-end Quality Lab test using a synthetic landscape red video, portrait canvas, scaled foreground and editable title, with a deliberately conflicting Quality Lab resolution and trim. Checks final decoded dimensions, visible white title, red foreground and black side area. Actual user's project still unavailable. Added Auto H.264 OpenH264 fallback for the bundled LGPL media tools and native High master software fallback. Windows CI required before merging.
+
+## v0.4.19 candidate - CAZY AI 3D Studio
+
+Added the dedicated reference-to-rig workspace, local pose capture, per-track assignments and timestamped ID correction. Blender retargets and exports the shared scene, the embedded preview uses WebView2 and Three.js, and the editor can add the transparent render in one undoable edit. Windows local build and 21 editor tests passed. The permissioned two-performer integration test passed with actual changing bone rotations, one shared GLB animation, FBX, alpha encoding and CAI timeline compositing. A separate VRM import produced both GLB and FBX. The first backend runs pose inference on CPU, with moving cameras, close occlusion, physically locked contacts and larger casts still needing validation. See the [workspace guide](docs/3D_STUDIO.md) and [benchmark](docs/3D_STUDIO_RESEARCH.md). Verify the Windows PR, then the tagged stable installer, checksum and updater manifest.
+
+A local visual check of the new window caught encoded punctuation in the first candidate. Corrected the labels and added workspace setup information to the GitHub release description. The installed v0.4.18 also passed its original startup smoke. The existing edited-timeline export regression passed separately on the v0.4.19 local build.
+
+In an extra stress check, a wide clip made by duplicating the licensed footage side by side did not yield four sustained IDs. The detector found at most two poses in a frame. Group scenes with several small performers need further validation.

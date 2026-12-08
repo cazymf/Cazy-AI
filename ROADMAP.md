@@ -133,3 +133,7 @@ Session proxies, per-clip audio gain envelopes, preview/live audio meters and re
 ### Director roadmap
 
 Reviewed project drafts and outcome counts are implemented. Next benchmark character/action grounding and lyric onset errors on labelled footage, followed by reference-style scoring and preference learning.
+
+## 3D Studio preview
+
+Body capture, multi-character rig assignment and timed ID correction are implemented. Next evaluate moving cameras, occlusion, stylized footage and performance beyond two performers. Compare world-space reconstruction and foot IK on permissioned contact footage. [Engineering record](docs/3D_STUDIO_RESEARCH.md)

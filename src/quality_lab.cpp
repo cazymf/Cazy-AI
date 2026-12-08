@@ -4,6 +4,7 @@
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QDebug>
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QDir>
@@ -83,14 +84,18 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     media->setWordWrap(true);
     media->setTextFormat(Qt::PlainText);
     options->addWidget(media);
-    timelineScope = new QComboBox(controls);
-    timelineScope->setObjectName("qualityLabTimelineScope");
-    timelineScope->addItems({"Export entire edited timeline", "Export marked range / selected events"});
-    timelineScope->hide();
-    options->addWidget(timelineScope);
-    connect(timelineScope, &QComboBox::currentIndexChanged, this, [this] {
+    scope = new QComboBox(controls);
+    scope->setObjectName("qualityTimelineScope");
+    scope->addItems({"Entire edited timeline", "Marked timeline range", "Selected clip time span"});
+    scope->hide();
+    options->addWidget(scope);
+    connect(scope, &QComboBox::currentIndexChanged, this, [this] {
         if (describeTimeline) media->setText(describeTimeline());
     });
+    preserveCanvas = new QCheckBox("Preserve edited canvas (no second crop or resize)", controls);
+    preserveCanvas->setChecked(true);
+    preserveCanvas->hide();
+    options->addWidget(preserveCanvas);
     auto* container = new QWidget(controls);
     auto* form = new QFormLayout(container);
     auto* scroll = new QScrollArea(controls);
@@ -164,6 +169,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     path("Scratch folder (optional)", "customScratch", true);
     number("Start", "start");
     number("Duration (0 = rest of source)", "duration");
+    connect(preserveCanvas, &QCheckBox::toggled, this, [this](bool keep) {
+        if (!timelineProvider) return;
+        fields.value("resolution")->setEnabled(!keep);
+        fields.value("fit")->setEnabled(!keep);
+        if (keep) setSettings({{"resolution", "Source"}});
+    });
 
     auto* actions = new QHBoxLayout;
     auto* savePreset = new QPushButton("Save preset…", controls);
@@ -443,17 +454,25 @@ QualityLab::~QualityLab()
     if (!ownedTimelineMaster.isEmpty()) QFile::remove(ownedTimelineMaster);
 }
 
-void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QString()> describe)
+int QualityLab::timelineScope() const
+{
+    return scope->currentIndex();
+}
+
+void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
+    std::function<QJsonObject()> expectedMaster)
 {
     if (isBusy()) return;
     timelineProvider = std::move(provider);
     describeTimeline = std::move(describe);
+    expectedTimelineMaster = std::move(expectedMaster);
     timelineInput = true;
-    if (source != ownedTimelineMaster) source.clear();
-    timelineScope->show();
-    setSettings({{"start", 0.}, {"duration", 0.}});
-    fields.value("start")->setEnabled(false);
-    fields.value("duration")->setEnabled(false);
+    scope->show();
+    preserveCanvas->show();
+    preserveCanvas->setChecked(true);
+    setSettings({{"resolution", "Source"}, {"start", 0}, {"duration", 0}});
+    for (const auto* key : {"start", "duration", "resolution", "fit"})
+        if (auto* field = fields.value(key)) field->setEnabled(false);
     if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
     useEditorEffects->hide();
     useTimelineTrim->hide();
@@ -461,15 +480,38 @@ void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QS
     status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
 }
 
-bool QualityLab::fullTimelineScope() const
-{
-    return timelineScope->currentIndex() == 0;
-}
-
 void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
 {
     editorEffects = std::move(provider);
     useEditorEffects->setVisible(bool(editorEffects) && !timelineInput);
+}
+
+bool QualityLab::verifyEditorTimelineRender(const QString& output)
+{
+    if (!timelineProvider || isBusy()) return false;
+    persist = false;
+    // Deliberately load a conflicting resolution/trim recipe to test the
+    // editor canvas and whole-timeline contract at the actual worker boundary.
+    setSettings({{"preset", "Clean"}, {"resolution", "4K Landscape"}, {"fps", 0},
+        {"frame_method", "Native / Duplicate"}, {"upscale", "Lanczos"}, {"fit", "Fill / crop"},
+        {"denoise", 0}, {"sharpen", 0}, {"motion_blur", 0}, {"motion_blur_mode", "Temporal mix"},
+        {"contrast", 100}, {"saturation", 100}, {"encoder", "Auto / NVIDIA NVENC"},
+        {"restoration_model", "Off"}, {"customScratch", ""}, {"start", .6}, {"duration", .1}});
+    start("render", output);
+    QElapsedTimer timeout;
+    timeout.start();
+    QEventLoop loop;
+    QTimer poll;
+    connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!isBusy() || timeout.elapsed() > 90000) loop.quit();
+    });
+    poll.start(50);
+    if (isBusy()) loop.exec();
+    if (isBusy() || !timelineSucceeded || !QFileInfo(output).isFile()) {
+        qWarning().noquote() << status->text();
+        return false;
+    }
+    return progress->value() == 100;
 }
 
 bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)
@@ -564,7 +606,7 @@ void QualityLab::loadSource(const QString& path, double startSeconds, double dur
 
 void QualityLab::loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited)
 {
-    if (isBusy() || path.isEmpty())
+    if (isBusy() || path.isEmpty() || (timelineProvider && !edited))
         return;
     timelineInput = edited;
     useEditorEffects->setChecked(false);
@@ -616,8 +658,9 @@ void QualityLab::chooseDestination(bool sample)
         status->setText("Choose a source video first.");
         return;
     }
+    const auto baseName = timelineProvider ? QString("Edited timeline") : QFileInfo(source).completeBaseName();
     auto target = QFileDialog::getSaveFileName(this, "Save Quality Lab render", QDir(cazyExportsDirectory()).filePath(
-        QFileInfo(source).completeBaseName() + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
+        baseName + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
     if (!target.isEmpty())
         start("render", target.endsWith(".mp4", Qt::CaseInsensitive) ? target : target + ".mp4", sample);
 }
@@ -627,6 +670,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     if (isBusy())
         return;
     if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
+        masterContract = expectedTimelineMaster ? expectedTimelineMaster() : QJsonObject{};
         preparingTimeline = true;
         media->setText(describeTimeline());
         controls->setEnabled(false);
@@ -635,14 +679,17 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             preparingTimeline = false;
             controls->setEnabled(true);
             if (!ok) { status->setText(result); return; }
-            if (!QFileInfo(result).isFile()) {
-                status->setText("The edited timeline master was not generated. Export stopped.");
+            const QFileInfo master(result);
+            if (!master.isFile() || master.size() < 1 || masterContract.isEmpty()) {
+                status->setText("Edited timeline master is missing or invalid. No original footage fallback.");
                 return;
             }
-            if (!ownedTimelineMaster.isEmpty() && ownedTimelineMaster != result)
-                QFile::remove(ownedTimelineMaster);
+            if (!ownedTimelineMaster.isEmpty() && ownedTimelineMaster != result) QFile::remove(ownedTimelineMaster);
             ownedTimelineMaster = result;
             source = result;
+            masterContract.insert("path", master.canonicalFilePath());
+            masterContract.insert("bytes", master.size());
+            media->setText("EDITED TIMELINE MASTER · " + describeTimeline());
             timelineInput = true;
             useEditorEffects->setChecked(false);
             useEditorEffects->hide();
@@ -687,10 +734,18 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     }
     auto values = forcedRecipe.isEmpty() ? settings() : forcedRecipe;
-    // The timeline provider already resolved the requested range; never trim it a second time.
-    if (timelineProvider && preparedInput) {
-        values.insert("start", 0.);
-        values.insert("duration", 0.);
+    const bool editorJob = bool(timelineProvider) && mode != "setup" && mode != "preflight";
+    if (editorJob) {
+        if (!preparedInput || ownedTimelineMaster != source || masterContract.isEmpty()) {
+            status->setText("Edited timeline master required. Export stopped.");
+            return;
+        }
+        values.insert("start", 0);
+        values.insert("duration", 0);
+        if (preserveCanvas->isChecked()) {
+            values.insert("resolution", "Source");
+            values.insert("fit", "Fit / black bars");
+        }
     }
     const auto config = cazyStorageConfig();
     if (values.value("restoration_model") == QStringLiteral("RealBasicVSR")
@@ -718,7 +773,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     }
     const auto compatibilityTool = legacyFFmpeg();
     const auto effects = !timelineInput && editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
-    const QJsonObject request{{"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
+    const QJsonObject request{{"timelineMaster", editorJob ? masterContract : QJsonObject{}},
+        {"preserveCanvas", editorJob && preserveCanvas->isChecked()}, {"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
         {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
@@ -767,6 +823,7 @@ void QualityLab::handleResult(const QJsonObject& response)
         auto recipe = response.value("settings").toObject();
         recipe.remove("start");
         recipe.remove("duration");
+        if (timelineProvider && preserveCanvas->isChecked()) recipe.insert("resolution", "Source");
         setSettings(recipe);
         hasRecipe = true;
         media->setText((timelineInput ? QString("EDITED TIMELINE SNAPSHOT — speed and effects included · ")

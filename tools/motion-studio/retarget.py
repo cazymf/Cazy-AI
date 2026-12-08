@@ -1,0 +1,352 @@
+"""Create a synchronized, editable Blender scene from CAI body tracks."""
+import json
+import math
+from pathlib import Path
+import shutil
+import statistics
+import struct
+import tempfile
+import sys
+
+import bpy
+from mathutils import Matrix, Vector
+
+ALIASES = {
+    "hips": "hips pelvis center rootpelvis", "spine": "spine spine01 lowerbody",
+    "chest": "spine1 spine02 chest upperchest upperbody", "neck": "neck neck01",
+    "head": "head",
+}
+LIMBS = {}
+for side, short, indices in (("left", "l", (11, 13, 15, 19, 23, 25, 27, 31)),
+                             ("right", "r", (12, 14, 16, 20, 24, 26, 28, 32))):
+    for part, names, pair in (
+        ("upperarm", ("arm", "upperarm"), indices[:2]),
+        ("forearm", ("forearm", "lowerarm", "elbow"), indices[1:3]),
+        ("hand", ("hand", "wrist"), indices[2:4]),
+        ("thigh", ("upleg", "upperleg", "thigh"), indices[4:6]),
+        ("shin", ("leg", "lowerleg", "shin", "calf"), indices[5:7]),
+        ("foot", ("foot", "ankle"), indices[6:8]),
+    ):
+        role = side + part
+        ALIASES[role] = " ".join(alias for name in names for alias in (side + name, name + short, short + name))
+        LIMBS[role] = pair
+
+CHILDREN = {"hips": ("spine", "chest"), "spine": ("chest", "neck"), "chest": ("neck", "head"),
+            "neck": ("head",)}
+for side in ("left", "right"):
+    for parent, child in (("upperarm", "forearm"), ("forearm", "hand"),
+                          ("thigh", "shin"), ("shin", "foot")):
+        CHILDREN[side + parent] = (side + child,)
+
+
+def normalize(name):
+    name = "".join(c for c in name.lower().rsplit(":", 1)[-1] if c.isalnum())
+    for prefix in ("mixamorig", "jbip", "bip001", "bip01", "def", "valvebiped"):
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def import_vrm(path):
+    # Use the VRM humanoid node names and Blender's binary glTF importer.
+    with path.open("rb") as stream:
+        header = stream.read(20)
+        if len(header) != 20:
+            raise ValueError(f"{path.name}: incomplete VRM container.")
+        magic, version, _, json_size, chunk_type = struct.unpack("<4sIII4s", header)
+        if magic != b"glTF" or version != 2 or chunk_type != b"JSON" or json_size > 32 * 1024 * 1024:
+            raise ValueError(f"{path.name}: unsupported VRM container.")
+        document = json.loads(stream.read(json_size))
+    extensions = document.get("extensions", {})
+    if "VRMC_vrm" in extensions:
+        human = extensions["VRMC_vrm"]["humanoid"]["humanBones"]
+    elif "VRM" in extensions:
+        human = {entry["bone"]: entry for entry in extensions["VRM"]["humanoid"]["humanBones"]}
+    else:
+        raise ValueError(f"{path.name}: no VRM humanoid mapping.")
+    role_names = {"upperleg": "thigh", "lowerleg": "shin", "lowerarm": "forearm"}
+    mapping = {}
+    for label, entry in human.items():
+        role = label.lower()
+        for side in ("left", "right"):
+            if role.startswith(side):
+                role = side + role_names.get(role[len(side):], role[len(side):])
+        node = document["nodes"][entry["node"]]
+        if role in ALIASES and node.get("name"):
+            mapping[role] = node["name"]
+    with tempfile.TemporaryDirectory(prefix="cai-vrm-") as folder:
+        source = Path(folder) / "Model.glb"
+        shutil.copyfile(path, source)
+        bpy.ops.import_scene.gltf(filepath=str(source))
+    return mapping
+
+
+def load_model(path, overrides, name):
+    previous = set(bpy.data.objects)
+    suffix = path.suffix.lower()
+    declared = {}
+    if suffix == ".vrm":
+        declared = import_vrm(path)
+    elif suffix in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=str(path))
+    elif suffix == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=str(path))
+    else:
+        raise ValueError(f"{path.name}: convert to rigged GLB or FBX before importing.")
+    imported = set(bpy.data.objects) - previous
+    rigs = [obj for obj in imported if obj.type == "ARMATURE"]
+    if len(rigs) != 1:
+        raise ValueError(f"{path.name}: expected one humanoid armature, found {len(rigs)}.")
+    rig = rigs[0]
+    if not any(obj.type == "MESH" and any(mod.type == "ARMATURE" and mod.object == rig
+               for mod in obj.modifiers) for obj in imported):
+        raise ValueError(f"{path.name}: no skinned mesh is bound to its armature.")
+    normalized = {normalize(bone.name): bone for bone in rig.pose.bones}
+    mapped = {}
+    for role, aliases in ALIASES.items():
+        if role in overrides:
+            bone = rig.pose.bones.get(overrides[role])
+            if bone is None:
+                raise ValueError(f"{path.name}: bone {overrides[role]} for {role} does not exist.")
+        else:
+            bone = rig.pose.bones.get(declared.get(role, "")) or next(
+                (normalized[a] for a in aliases.split() if a in normalized), None)
+        if bone:
+            mapped[role] = bone
+    required = {"hips", *[side + part for side in ("left", "right")
+                          for part in ("upperarm", "forearm", "thigh", "shin")]}
+    if missing := required - mapped.keys():
+        raise ValueError(f'{path.name}: map missing bones in Advanced: {", ".join(sorted(missing))}')
+    if len(set(mapped.values())) != len(mapped):
+        raise ValueError(f"{path.name}: each role needs its own bone.")
+    root = bpy.data.objects.new(name, None)
+    bpy.context.scene.collection.objects.link(root)
+    for obj in imported:
+        obj.animation_data_clear()
+        if obj.parent not in imported:
+            matrix = obj.matrix_world.copy()
+            obj.parent = root
+            obj.matrix_world = matrix
+    for bone in rig.pose.bones:
+        bone.matrix_basis = Matrix.Identity(4)
+    for obj in imported:
+        if obj.type != "MESH":
+            continue
+        for material in obj.data.materials:
+            if material and material.use_nodes:
+                shader = next((node for node in material.node_tree.nodes
+                               if node.type == "BSDF_PRINCIPLED"), None)
+                if shader:
+                    base_color = shader.inputs["Base Color"]
+                    material.diffuse_color = base_color.default_value
+                    if base_color.is_linked and base_color.links[0].from_node.type == "TEX_IMAGE":
+                        material.node_tree.nodes.active = base_color.links[0].from_node
+    bpy.context.view_layer.update()
+    return root, rig, mapped
+
+
+def basis(lateral, vertical):
+    side = lateral.normalized()
+    forward = side.cross(vertical).normalized()
+    if forward.length < .1 or side.length < .1:
+        return None
+    up = forward.cross(side)
+    return Matrix((side, up, forward)).transposed().to_quaternion()
+
+
+def rotate_world(rig, bone, desired):
+    armature_q = rig.matrix_world.to_quaternion()
+    parent = bone.parent
+    rest = bone.bone.matrix_local.to_quaternion()
+    local_to_armature = parent.matrix.to_quaternion() @ parent.bone.matrix_local.to_quaternion().inverted() @ rest if parent else rest
+    bone.rotation_quaternion = (armature_q @ local_to_armature).inverted() @ desired
+    bpy.context.view_layer.update()
+
+
+def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_torso):
+    samples = {}
+    for identity in assignment["tracks"]:
+        for sample in captures[identity]:
+            if sample["ms"] in samples:
+                raise ValueError("Merged tracks overlap. Use a timed ID swap or non-overlapping fragments.")
+            samples[sample["ms"]] = sample
+    if not samples:
+        raise ValueError("A selected performer has no observations after correction.")
+    root, rig, mapped = load_model(Path(assignment["model"]), assignment.get("mapping", {}),
+                                   f'Performer {assignment["tracks"][0]}')
+    root["cai_track_ids"] = ",".join(map(str, assignment["tracks"]))
+    active = sorted(mapped.items(), key=lambda item: len(item[1].parent_recursive))
+    inverse = {bone.name: role for role, bone in mapped.items()}
+    rest_orientation = {role: (rig.matrix_world @ bone.bone.matrix_local).to_quaternion()
+                        for role, bone in active}
+    rest_head = {role: rig.matrix_world @ bone.bone.head_local for role, bone in active}
+    hip = rest_head["hips"]
+    rest_body = basis(rest_head["rightthigh"] - rest_head["leftthigh"],
+                      (rest_head["rightupperarm"] + rest_head["leftupperarm"]) / 2 - hip)
+    if not rest_body:
+        raise ValueError("Could not establish an upright humanoid rest pose.")
+    rest_floor = min((rig.matrix_world @ bone.bone.tail_local).z for bone in rig.pose.bones
+                     if inverse.get(bone.name, "").endswith(("shin", "foot")))
+    origin = -(hip.x - root.location.x), -(hip.y - root.location.y)
+    times = sorted(samples)
+    prior = {}
+    root_pos = None
+    feet_history = {}
+    for ms in times:
+        sample = samples[ms]
+        frame = 1 + ms * scene.render.fps / 1000
+        points = [Vector((x, z, -y)) for x, y, z, _ in sample["world"]]
+        seen = [p[3] >= .45 for p in sample["world"]]
+        pelvis = (points[23] + points[24]) / 2
+        shoulder = (points[11] + points[12]) / 2
+        pelvis_basis = basis(points[24] - points[23], shoulder - pelvis)
+        shoulder_basis = basis(points[12] - points[11], shoulder - pelvis)
+        xy = [Vector((x * aspect, y)) for x, y in sample["image"]]
+        image_hip = (xy[23] + xy[24]) / 2
+        torso_size = ((xy[11] + xy[12]) / 2 - image_hip).length
+        x = (image_hip.x - aspect / 2) * shot_scale
+        depth = max(-1.5, min(2.5, (shot_torso / max(.035, torso_size) - 1) * 1.75))
+        root.location = (origin[0] + x, origin[1] + depth, -rest_floor)
+        for role, bone in active:
+            bone.rotation_mode = "QUATERNION"
+            if role in ("hips", "spine", "chest"):
+                orientation = pelvis_basis if role == "hips" else shoulder_basis
+                if orientation:
+                    rotate_world(rig, bone, orientation @ rest_body.inverted() @ rest_orientation[role])
+            elif role in LIMBS:
+                a, b = LIMBS[role]
+                direction = points[b] - points[a]
+                child = next((rest_head[r] for r in CHILDREN.get(role, ()) if r in rest_head), None)
+                if child is None:
+                    child = rig.matrix_world @ bone.bone.tail_local
+                if seen[a] and seen[b] and direction.length > .025:
+                    rest_direction = child - rest_head[role]
+                    if rest_direction.length > .001:
+                        desired = rest_direction.rotation_difference(direction) @ rest_orientation[role]
+                        rotate_world(rig, bone, desired)
+            elif role in ("neck", "head") and all(seen[i] for i in (0, 7, 8)):
+                ears = (points[7] + points[8]) / 2
+                face = basis(points[8] - points[7], ears - shoulder)
+                if face:
+                    rotate_world(rig, bone, face @ rest_body.inverted() @ rest_orientation[role])
+            q = bone.rotation_quaternion.copy()
+            if role in prior:
+                q.make_compatible(prior[role])
+                q = prior[role].slerp(q, .72)
+            bone.rotation_quaternion = q
+            prior[role] = q.copy()
+            bone.keyframe_insert("rotation_quaternion", frame=frame, group=bone.name)
+            bpy.context.view_layer.update()
+        # Use a confidently visible, near-stationary low foot as a floor/contact cue.
+        # Correct root height only, since one root offset cannot lock both legs.
+        candidates = []
+        for side, ankle, toe in (("left", 27, 31), ("right", 28, 32)):
+            bone = mapped.get(side + "foot") or mapped.get(side + "shin")
+            if not (seen[ankle] and seen[toe]):
+                continue
+            current = xy[ankle]
+            previous = feet_history.get(side)
+            feet_history[side] = (ms, current)
+            if previous and 0 < ms - previous[0] < 180 and (current - previous[1]).length < .018:
+                candidates.append((rig.matrix_world @ (bone.tail if side + "foot" not in mapped else bone.head)).z)
+        if candidates:
+            root.location.z -= min(.6, max(-.35, min(candidates)))
+        if root_pos is not None:
+            root.location = root_pos.lerp(root.location, .65)
+        root_pos = root.location.copy()
+        root.keyframe_insert("location", frame=frame)
+    # All actors use the same shot clock. Hide missing coverage in the Blender render.
+    cuts = [0, *times, duration]
+    intervals = [(a, b) for a, b in zip(cuts, cuts[1:]) if b - a > 350]
+    root["cai_unobserved_intervals_ms"] = json.dumps(intervals)
+    # A skinned glTF has no animated visibility channel. Key the character's
+    # group scale on both sides of an uncovered interval for all formats.
+    for a, b in intervals:
+        first_missing = 1 if a == 0 else math.ceil(1 + (a + 150) * scene.render.fps / 1000)
+        next_visible = min(scene.frame_end + 1, math.ceil(1 + b * scene.render.fps / 1000))
+        if first_missing > 1:
+            root.scale = (1, 1, 1)
+            root.keyframe_insert("scale", frame=first_missing - 1)
+        root.scale = (.00001, .00001, .00001)
+        root.keyframe_insert("scale", frame=first_missing)
+        root.keyframe_insert("scale", frame=max(first_missing, next_visible - 1))
+        root.scale = (1, 1, 1)
+        root.keyframe_insert("scale", frame=next_visible)
+    return root
+
+
+def main(job_path):
+    job = json.loads(job_path.read_text(encoding="utf-8-sig"))
+    capture = json.loads(Path(job["capture"]).read_text(encoding="utf-8"))
+    if capture["schema"] != 1:
+        raise ValueError("Unsupported capture format.")
+    captures = {track["id"]: track["samples"] for track in capture["tracks"]}
+    for correction in job.get("swaps", []):
+        a, b, cut = correction["a"], correction["b"], correction["ms"]
+        first = captures[a]
+        second = captures[b]
+        captures[a] = [s for s in first if s["ms"] < cut] + [s for s in second if s["ms"] >= cut]
+        captures[b] = [s for s in second if s["ms"] < cut] + [s for s in first if s["ms"] >= cut]
+    if not job["assignments"]:
+        raise ValueError("Assign at least one rigged model.")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps = 30
+    duration = capture["duration_ms"]
+    scene.frame_end = max(1, math.ceil(duration * scene.render.fps / 1000))
+    aspect = capture["aspect"]
+    assigned = [sample for entry in job["assignments"] for identity in entry["tracks"] for sample in captures[identity]]
+    if not assigned:
+        raise ValueError("No captured poses for the assigned tracks.")
+    torso_sizes = []
+    for sample in assigned:
+        xy = [Vector((x * aspect, y)) for x, y in sample["image"]]
+        torso_sizes.append(((xy[11] + xy[12] - xy[23] - xy[24]) / 2).length)
+    torso = statistics.median(torso_sizes)
+    roots = [animate(scene, assignment, captures, duration, aspect, .50 / max(.05, torso), torso)
+             for assignment in job["assignments"]]
+    scene.frame_set(1)
+    width = max(4, max(abs(root.location.x) for root in roots) * 2 + 2)
+    camera_data = bpy.data.cameras.new("Review camera")
+    camera = bpy.data.objects.new("Review camera", camera_data)
+    scene.collection.objects.link(camera)
+    camera.location = (0, -10, 2.4)
+    camera.rotation_euler = (Vector((0, 0, 1.05)) - camera.location).to_track_quat("-Z", "Y").to_euler()
+    camera_data.type = "ORTHO"
+    camera_data.ortho_scale = width
+    scene.camera = camera
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.display.shading.light = "STUDIO"
+    scene.display.shading.color_type = "TEXTURE"
+    scene.render.film_transparent = True
+    scene.render.resolution_x = 960
+    scene.render.resolution_y = 540
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    output = Path(job["output"])
+    for obj in bpy.context.selected_objects:
+        obj.select_set(False)
+    for root in roots:
+        root.select_set(True)
+        for obj in root.children_recursive:
+            obj.select_set(True)
+    bpy.ops.file.pack_all()
+    bpy.ops.export_scene.gltf(filepath=str(output / "Scene.glb"), export_format="GLB",
+                             use_selection=True, export_animation_mode="ACTIVE_ACTIONS",
+                             export_nla_strips_merged_animation_name="CAZY AI Scene", export_frame_range=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(output / "Scene.blend"))
+    if job.get("fbx", False):
+        bpy.ops.export_scene.fbx(filepath=str(output / "Scene.fbx"), use_selection=True,
+                                 object_types={"EMPTY", "ARMATURE", "MESH"}, add_leaf_bones=False,
+                                 bake_anim_use_nla_strips=False, bake_anim_use_all_actions=False,
+                                 bake_anim_simplify_factor=0, path_mode="COPY", embed_textures=True)
+    if job.get("render", True):
+        (output / "frames").mkdir(exist_ok=True)
+        scene.render.filepath = str(output / "frames" / "frame-")
+        bpy.ops.render.render(animation=True)
+    print("CAI scene generated", flush=True)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[sys.argv.index("--") + 1]))

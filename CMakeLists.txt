@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.4.18 LANGUAGES CXX)
+project(CazyAI VERSION 0.4.19 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -18,6 +18,7 @@ set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/ca
 qt_add_executable(CazyAI WIN32
   src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
+  tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h
   src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
   src/catalog_grid.cpp src/catalog_grid.h
@@ -38,11 +39,15 @@ qt_add_executable(CazyAI WIN32
 )
 target_include_directories(CazyAI PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Concurrent)
+if(WIN32)
+  include(cmake/MotionViewport.cmake)
+endif()
 if(MSVC)
   target_compile_options(CazyAI PRIVATE /W4 /utf-8)
 endif()
 enable_testing()
 add_test(NAME startup COMMAND CazyAI --smoke-test)
+add_test(NAME motion-studio-workspace COMMAND CazyAI --motion-studio-test)
 add_test(NAME timeline-range-and-export COMMAND CazyAI --timeline-gestures-test)
 add_test(NAME preview-proxy COMMAND CazyAI --preview-proxy-test)
 set_tests_properties(preview-proxy PROPERTIES TIMEOUT 35)

@@ -1,0 +1,5 @@
+body { margin: 0; background: #161b26; color: #dbe6fa; font: 13px system-ui; overflow: hidden; }
+canvas { display: block; }
+#message, #reset { position: absolute; padding: 8px 12px; border-radius: 6px; z-index: 1; }
+#message { top: 12px; left: 12px; background: #212b3b; pointer-events: none; }
+#reset { top: 12px; right: 12px; color: inherit; background: #212b3b; border: 1px solid #445875; cursor: pointer; }

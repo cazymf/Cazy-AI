@@ -23,14 +23,16 @@ public:
     explicit QualityLab(QWidget* parent = nullptr);
     ~QualityLab() override;
     using TimelineProvider = std::function<void(std::function<void(bool, const QString&)>)>;
-    void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe);
+    void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
+        std::function<QJsonObject()> expectedMaster);
+    int timelineScope() const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
-    bool fullTimelineScope() const;
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
+    bool verifyEditorTimelineRender(const QString& output);
     bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
         bool restore = false);
 
@@ -54,8 +56,6 @@ private:
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
     QString source;
-    QString ownedTimelineMaster;
-    QComboBox* timelineScope = nullptr;
     QString lastOutput;
     bool hasRecipe = false;
     bool timelineInput = false;
@@ -63,6 +63,11 @@ private:
     bool preparedInput = false;
     TimelineProvider timelineProvider;
     std::function<QString()> describeTimeline;
+    std::function<QJsonObject()> expectedTimelineMaster;
+    QJsonObject masterContract;
+    QString ownedTimelineMaster;
+    QComboBox* scope = nullptr;
+    QCheckBox* preserveCanvas = nullptr;
     bool persist = true;
     std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;

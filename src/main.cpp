@@ -21,6 +21,7 @@
 #include "model_inventory.h"
 #include "preview_monitor.h"
 #include "quality_lab.h"
+#include "motion_studio.h"
 #include "render_complete_dialog.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
@@ -661,13 +662,13 @@ public:
         // All primary export entrances open the same full Quality Lab, without a settings modal.
         exportProject();
         auto* sameLab = qualityLab;
-        if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget())
+        if (!sameLab || !sameLab->isVisible() || QApplication::activeModalWidget()
+            || sameLab->timelineScope() != 0 || qualityTimelineRange(0) != QPair<qint64, qint64>{1000, 10000})
             return false;
-        auto* scope = sameLab->findChild<QComboBox*>("qualityLabTimelineScope");
-        if (!scope || !sameLab->fullTimelineScope()
-            || qualityTimelineRange(true) != QPair<qint64, qint64>{1000, 10000}) return false;
+        auto* scope = sameLab->findChild<QComboBox*>("qualityTimelineScope");
+        if (!scope) return false;
         scope->setCurrentIndex(1);
-        if (sameLab->fullTimelineScope() || qualityTimelineRange(false) != QPair<qint64, qint64>{copilotContext.rangeStartMs, copilotContext.rangeEndMs}) return false;
+        if (qualityTimelineRange(1) != QPair<qint64, qint64>{copilotContext.rangeStartMs, copilotContext.rangeEndMs}) return false;
         scope->setCurrentIndex(0);
         sameLab->hide();
         exportButton->click();
@@ -679,6 +680,104 @@ public:
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
         return project == fixture;
+    }
+
+    bool verifyMotionStudio(const QString& animatedGlb, const QString& transparentMov, const QString& composite)
+    {
+        auto* action = menuBar()->findChild<QAction*>("motionStudioWorkspace");
+        if (!action) return false;
+        action->trigger();
+        auto* studio = motionStudio;
+        if (!studio || !studio->isVisible()) return false;
+        studio->hide();
+        action->trigger();
+        if (!studio->isVisible() || motionStudio != studio) return false;
+        if (animatedGlb.isEmpty()) return true;
+        if (!studio->verifyViewport(animatedGlb)) return false;
+        if (transparentMov.isEmpty() || composite.isEmpty()) return false;
+        QTemporaryDir fixture;
+        if (!fixture.isValid()) return false;
+        QImage blue(320, 180, QImage::Format_RGB32);
+        blue.fill(QColor(10, 75, 210));
+        const auto still = fixture.filePath("background.png");
+        if (!blue.save(still)) return false;
+        EditClip background;
+        background.track = 0;
+        background.path = still;
+        background.endMs = 1500;
+        project.clips = {background};
+        project.videoTracks = 2;
+        targetTrack = 1;
+        emit studio->sendToTimeline(transparentMov, 5000);
+        if (project.clips.size() != 2 || project.clips.last().path != transparentMov
+            || project.clips.last().track != 1 || !project.media.contains(transparentMov)) return false;
+        history.undo();
+        if (project.clips.size() != 1) return false;
+        history.redo();
+        if (project.clips.size() != 2 || project.clips.last().path != transparentMov) return false;
+        ExportSettings settings;
+        settings.width = 320;
+        settings.height = 180;
+        settings.preferHardware = false;
+        settings.rangeDurationMs = 1500;
+        QEventLoop loop;
+        VideoExport renderer;
+        bool rendered = false;
+        connect(&renderer, &VideoExport::finished, &loop, [&](bool success, const QString& detail) {
+            rendered = success;
+            if (!success) qWarning("Motion composite failed: %s", qPrintable(detail));
+            loop.quit();
+        });
+        QTimer::singleShot(18000, &loop, &QEventLoop::quit);
+        renderer.start(project.clips, composite, settings);
+        if (renderer.isRunning()) loop.exec();
+        return rendered && QFileInfo(composite).size() > 0;
+    }
+
+    bool verifyQualityTimelineExport()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        const auto source = scratch.filePath("raw.mp4");
+        const auto output = scratch.filePath("edited.mp4");
+        QProcess generator;
+        generator.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-y", "-f", "lavfi",
+            "-i", "color=c=red:s=320x180:r=30:d=1.2", "-c:v", "libopenh264", source});
+        if (!generator.waitForFinished(15000) || generator.exitCode() != 0) return false;
+        EditClip video;
+        video.path = source;
+        video.endMs = video.sourceDurationMs = 1200;
+        video.transform.scale = .6;
+        EditClip title;
+        title.title = "CAZY";
+        title.titleSize = 180;
+        title.track = 1;
+        title.endMs = 1200;
+        EditProject fixture;
+        fixture.canvas = {180, 320, 30, CanvasMode::Fit};
+        fixture.media = {source};
+        fixture.clips = {video, title};
+        open(fixture, {});
+        selectClip(0);
+        openQualityLab();
+        if (!qualityLab->verifyEditorTimelineRender(output)) return false;
+        QProcess decode;
+        const auto png = scratch.filePath("frame.png");
+        decode.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-y", "-ss", "0.5", "-i", output,
+            "-frames:v", "1", png});
+        if (!decode.waitForFinished(15000) || decode.exitCode() != 0) return false;
+        const QImage frame(png);
+        if (frame.size() != QSize(180, 320)) return false;
+        int white = 0, red = 0;
+        for (int y = 140; y < 180; ++y)
+            for (int x = 36; x < 144; ++x) {
+                const auto c = frame.pixelColor(x,y);
+                if (c.red() > 180 && c.green() > 180 && c.blue() > 180) ++white;
+                if (c.red() > 120 && c.green() < 80 && c.blue() < 80) ++red;
+            }
+        const auto edge = frame.pixelColor(10, 160);
+        const auto black = edge.red() < 45 && edge.green() < 45 && edge.blue() < 45;
+        return white > 20 && red > 100 && black;
     }
 
     bool verifyPreviewProxy()
@@ -1760,7 +1859,27 @@ private:
         previewTitle = new QLabel("Timeline preview");
         framingButton = new QPushButton("Move / Zoom clip");
         framingButton->setCheckable(true);
-        framingButton->setToolTip("Select a video or title, then drag to move, scroll to zoom, or drag a corner to resize it in the canvas.");
+        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner or scroll to resize.");
+        canvasZoom = new QDoubleSpinBox(body);
+        canvasZoom->setObjectName("canvasForegroundZoom");
+        canvasZoom->setRange(5, 400);
+        canvasZoom->setDecimals(1);
+        canvasZoom->setSuffix("%");
+        canvasZoom->setSingleStep(5);
+        canvasZoom->setKeyboardTracking(false);
+        canvasZoom->setToolTip("Scale the selected video or title within the canvas.");
+        canvasZoom->setValue(100);
+        connect(canvasZoom, &QDoubleSpinBox::editingFinished, this, [this] {
+            if (!hasSelection() || project.clips.at(selected).track < 0) return;
+            const auto zoom = canvasZoom->value() / 100.0;
+            const auto& clip = project.clips.at(selected);
+            if (sourceMode || playback || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
+                seek(clip.timelineStartMs);
+            framingButton->setChecked(true);
+            auto transform = transformAt(project.clips.at(selected), playhead - project.clips.at(selected).timelineStartMs);
+            transform.scale = zoom;
+            applyFraming(transform);
+        });
         play = new QPushButton("Play");
         play->setMinimumWidth(74);
         slider = new QSlider(Qt::Horizontal);
@@ -1784,6 +1903,8 @@ private:
         controls->addWidget(play);
         frameButton(1);
         controls->addWidget(framingButton);
+        controls->addWidget(new QLabel("Zoom:"));
+        controls->addWidget(canvasZoom);
         auto* canvasButton = new QPushButton("Canvas / Auto Fill…");
         canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
         controls->addWidget(canvasButton);
@@ -2773,6 +2894,16 @@ private:
         effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
+        auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
+            if (!motionStudio) {
+                motionStudio = new MotionStudio(this);
+                connect(motionStudio, &MotionStudio::sendToTimeline, this, &Studio::addMotionRender);
+            }
+            motionStudio->show();
+            motionStudio->raise();
+            motionStudio->activateWindow();
+        });
+        motionAction->setObjectName("motionStudioWorkspace");
         auto* qualityMenu = menuBar()->addMenu("&Quality Lab");
         qualityMenu->setObjectName("qualityLabMenu");
         auto* qualityAction = qualityMenu->addAction("Export / Render…", this, &Studio::openQualityLab);
@@ -4368,6 +4499,27 @@ private:
         connect(&tracking, &MotionTracking::progressChanged, this, [this](int percent) {
             statusBar()->showMessage(QString("Tracking motion · %1%").arg(percent));
         });
+    }
+
+    void addMotionRender(const QString& path, qint64 duration)
+    {
+        if (duration <= 0 || playhead + duration > EditProject::maxTimelineMs || !QFileInfo(path).isFile()) {
+            statusBar()->showMessage("Could not place the saved 3D render at the current playhead.", 8000);
+            return;
+        }
+        EditClip clip;
+        clip.path = path;
+        clip.endMs = clip.sourceDurationMs = duration;
+        clip.timelineStartMs = playhead;
+        clip.track = qMax(0, targetTrack);
+        auto next = project;
+        if (!next.media.contains(path)) next.media.append(path);
+        next.clips.append(clip);
+        commit("Add 3D Studio render", std::move(next), int(project.clips.size()));
+        queueArchiveAssets({clip});
+        motionStudio->hide();
+        raise();
+        activateWindow();
     }
 
     void importMedia()
@@ -6152,7 +6304,8 @@ private:
             else
                 clip.keyframes.insert(key, {local, transform});
         }
-        commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
+        if (next != project)
+            commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
     }
 
     void updateControls()
@@ -6172,7 +6325,14 @@ private:
         duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning() && !neuralExportActive);
-        framingButton->setEnabled(hasSelection() && project.clips[selected].track >= 0);
+        const bool canFrame = hasSelection() && project.clips[selected].track >= 0;
+        framingButton->setEnabled(canFrame);
+        canvasZoom->setEnabled(canFrame);
+        if (canFrame && !canvasZoom->hasFocus()) {
+            const QSignalBlocker blocker(canvasZoom);
+            const auto& clip = project.clips.at(selected);
+            canvasZoom->setValue(transformAt(clip, qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs())).scale * 100);
+        }
         refreshFraming();
         updateTime();
     }
@@ -6793,7 +6953,7 @@ private:
                     key.transform.scale = qBound(.05, key.transform.scale * ratio, 4.);
             }
         }
-        const bool editFrame = next.canvas.mode == CanvasMode::Blurred && foregroundIndex >= 0;
+        const bool editFrame = foregroundIndex >= 0;
         commit("Change project canvas", std::move(next), foregroundIndex >= 0 ? foregroundIndex : selected);
         if (editFrame) {
             framingButton->setChecked(true);
@@ -6801,23 +6961,21 @@ private:
         }
     }
 
-    QPair<qint64, qint64> qualityTimelineRange(bool fullTimeline = false) const
+    QPair<qint64, qint64> qualityTimelineRange(int scope = 1) const
     {
-        if (fullTimeline) return {project.firstEventMs(), project.durationMs()};
+        if (scope == 0) return {project.firstEventMs(), project.durationMs()};
         const auto markedStart = qMax<qint64>(0, copilotContext.rangeStartMs);
         const auto markedEnd = qMin(project.durationMs(), copilotContext.rangeEndMs);
-        if (copilotContext.rangeStartMs >= 0 && markedEnd > markedStart)
-            return {markedStart, markedEnd};
+        if (scope == 1)
+            return copilotContext.rangeStartMs >= 0 && markedEnd > markedStart
+                ? QPair<qint64, qint64>{markedStart, markedEnd} : QPair<qint64, qint64>{0, 0};
         qint64 first = project.durationMs(), last = 0;
         for (int index : selectedClipIndices()) {
             if (index < 0 || index >= project.clips.size()) continue;
             first = qMin(first, project.clips[index].timelineStartMs);
             last = qMax(last, project.clips[index].timelineEndMs());
         }
-        if (last <= first) {
-            first = project.firstEventMs();
-            last = project.durationMs();
-        }
+        if (last <= first) return {0, 0};
         return {first, last};
     }
 
@@ -6841,7 +6999,8 @@ private:
             settings.studioMotion = project.studioMotion;
             settings.studioEncodeProfile = "High";
             settings.quality = 12;
-            const auto [first, last] = qualityTimelineRange(qualityLab->fullTimelineScope());
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            if (last <= first) { done(false, "Choose a nonempty timeline export range."); return; }
             settings.rangeStartMs = first;
             settings.rangeDurationMs = last - first;
             const auto storage = cazyStorageConfig();
@@ -6873,11 +7032,15 @@ private:
             dialog->show();
             job->start(project.clips, path, settings);
         }, [this] {
-            const auto [first, last] = qualityTimelineRange(qualityLab->fullTimelineScope());
-            if (last <= first) return tr("Edited timeline is empty");
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            if (last <= first) return tr("Edited timeline export range is empty");
             return tr("Edited timeline  |  %1 to %2  |  %3 duration  |  %4 x %5, %6 fps")
                 .arg(timeText(first), timeText(last), timeText(last - first))
                 .arg(project.canvas.width).arg(project.canvas.height).arg(project.canvas.fps);
+        }, [this] {
+            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            return QJsonObject{{"width", project.canvas.width}, {"height", project.canvas.height},
+                {"durationMs", last - first}};
         });
         qualityLab->show();
         qualityLab->raise();
@@ -8041,6 +8204,7 @@ private:
     QLabel* transferLabel = nullptr;
     QUndoStack history;
     QualityLab* qualityLab = nullptr;
+    MotionStudio* motionStudio = nullptr;
     DirectorChat* director = nullptr;
     QDockWidget* directorDock = nullptr;
     LocalEditPlanner* directorPlanner = nullptr;
@@ -8104,6 +8268,7 @@ private:
     QPushButton* append = nullptr;
     QPushButton* play = nullptr;
     QPushButton* framingButton = nullptr;
+    QDoubleSpinBox* canvasZoom = nullptr;
     QPushButton* cut = nullptr;
     QPushButton* duplicate = nullptr;
     QPushButton* remove = nullptr;
@@ -8309,6 +8474,16 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().value(1) == "--motion-studio-test") {
+        Studio studio(false);
+        studio.show();
+        return studio.verifyMotionStudio(app.arguments().value(2), app.arguments().value(3),
+            app.arguments().value(4)) ? 0 : 30;
+    }
+    if (app.arguments().contains("--quality-timeline-export-test")) {
+        Studio studio(false);
+        return studio.verifyQualityTimelineExport() ? 0 : 29;
     }
     if (app.arguments().contains("--preview-proxy-test")) {
         Studio studio(false);
