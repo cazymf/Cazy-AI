@@ -337,6 +337,14 @@ def main(job_path):
                              export_nla_strips_merged_animation_name="CAZY AI Scene", export_frame_range=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(output / "Scene.blend"))
     if job.get("fbx", False):
+        # Keep the armatures together under one FBX node. Blender's importer
+        # reparents skinned meshes during traversal, which can skip a sibling
+        # armature if both are exported at the same level as detached meshes.
+        group = bpy.data.objects.new("CAZY AI Scene", None)
+        scene.collection.objects.link(group)
+        group.select_set(True)
+        for root in roots:
+            root.parent = group
         bpy.ops.export_scene.fbx(filepath=str(output / "Scene.fbx"), use_selection=True,
                                  object_types={"EMPTY", "ARMATURE", "MESH"}, add_leaf_bones=False,
                                  bake_anim_use_nla_strips=False, bake_anim_use_all_actions=False,

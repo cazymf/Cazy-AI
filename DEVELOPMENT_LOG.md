@@ -649,3 +649,5 @@ Added the dedicated reference-to-rig workspace, local pose capture, per-track as
 A local visual check of the new window caught encoded punctuation in the first candidate. Corrected the labels and added workspace setup information to the GitHub release description. The installed v0.4.18 also passed its original startup smoke. The existing edited-timeline export regression passed separately on the v0.4.19 local build.
 
 In an extra stress check, a wide clip made by duplicating the licensed footage side by side did not yield four sustained IDs. The detector found at most two poses in a frame. Group scenes with several small performers need further validation.
+
+Before publication, an additional Blender FBX round-trip exposed a multiple-skin import issue. Grouped the exported FBX roots under one scene node so Blender retains both bindings on re-import, and extended the fixture test to check bound meshes and changing bones in both actors. Restart the stable workflow from the corrected source after Windows checks pass.

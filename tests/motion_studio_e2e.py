@@ -88,6 +88,8 @@ def main(args):
     channel_count = glb_animation(scene)
     assert (folder / "Scene.blend").stat().st_size > 0
     assert (folder / "Scene.fbx").read_bytes().startswith(b"Kaydara FBX Binary")
+    run(args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
+        "--python", REPO / "tests" / "motion_studio_fixture.py", "--", folder / "Scene.fbx", "--verify-fbx")
     for number in (12, 75, 130):
         rgba = cv2.imread(str(folder / "frames" / f"frame-{number:04}.png"), cv2.IMREAD_UNCHANGED)
         assert rgba is not None and rgba.shape[2] == 4 and rgba[:, :, 3].min() == 0 and rgba[:, :, 3].max() == 255
