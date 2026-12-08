@@ -8,6 +8,7 @@
 #include <QScreen>
 #include <QOpenGLWidget>
 #include "catalog_grid.h"
+#include "import_browser.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "director_chat.h"
@@ -436,6 +437,44 @@ public:
             return false;
         return executeDirectCopilot("Undo", {}) && project == fixture
             && executeDirectCopilot("Redo", {}) && project.clips.size() == 3;
+    }
+
+    bool verifyLargeImports()
+    {
+        QTemporaryDir files;
+        if (!files.isValid()) return false;
+        for (const auto color : {Qt::red, Qt::blue}) {
+            QImage image(480, 240, QImage::Format_RGB32);
+            image.fill(color);
+            const auto path = files.filePath(QString::number(int(color)) + ".png");
+            if (!image.save(path)) return false;
+            project.media.append(path);
+        }
+        refresh(true);
+        library->setCurrentRow(0);
+        const auto before = project;
+        bool checked = false;
+        QTimer inspect;
+        connect(&inspect, &QTimer::timeout, this, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* tiles = dialog->findChild<QListWidget*>();
+            if (!tiles || tiles->count() != 2) { dialog->reject(); return; }
+            const auto thumbnail = tiles->item(1)->icon().pixmap(120, 72).toImage();
+            if (thumbnail.isNull() || thumbnail.pixelColor(thumbnail.rect().center()) != QColor(Qt::blue)) return;
+            tiles->setCurrentRow(1);
+            checked = dialog->isMaximized() && tiles->iconSize().width() >= 200;
+            dialog->accept();
+        });
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, [this] {
+            if (auto* dialog = findChild<QDialog*>(QString(), Qt::FindDirectChildrenOnly)) dialog->reject();
+        });
+        inspect.start(50);
+        timeout.start(5000);
+        findChild<QPushButton*>("browseImports")->click();
+        return checked && library->currentRow() == 1 && project == before;
     }
 
     bool verifyVisualCatalog()
@@ -2066,7 +2105,23 @@ private:
         library = new QListWidget;
         library->setTextElideMode(Qt::ElideMiddle);
         append = new QPushButton("Add at playhead");
-        layout->addWidget(add);
+        auto* browse = new QPushButton("Large view");
+        browse->setObjectName("browseImports");
+        auto* buttons = new QHBoxLayout;
+        buttons->addWidget(add, 1);
+        buttons->addWidget(browse);
+        layout->addLayout(buttons);
+        connect(browse, &QPushButton::clicked, this, [this] {
+            if (project.media.isEmpty()) {
+                statusBar()->showMessage("Import media to open large view.", 4000);
+                return;
+            }
+            stopPlayback();
+            monitor->pause();
+            const auto row = browseImports(this, project.media, library->currentRow());
+            if (row >= 0 && row < library->count())
+                library->setCurrentRow(row);
+        });
         layout->addWidget(library, 1);
         layout->addWidget(append);
         auto* resources = new QTabWidget;
@@ -8454,6 +8509,10 @@ int main(int argc, char** argv)
         studio.show();
         QApplication::processEvents();
         return studio.verifyFramingEdits() ? 0 : 7;
+    }
+    if (app.arguments().contains("--large-imports-test")) {
+        Studio studio(false);
+        return studio.verifyLargeImports() ? 0 : 1;
     }
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);
