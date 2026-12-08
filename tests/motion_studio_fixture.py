@@ -6,7 +6,6 @@ import bpy
 from mathutils import Vector
 
 OUTPUT = Path(sys.argv[sys.argv.index("--") + 1])
-OUTPUT.mkdir(parents=True, exist_ok=True)
 
 BASE = {
     "Hips": ((0, 0, .9), (0, 0, 1.07), ""),
@@ -70,5 +69,23 @@ def make(name, scale, color):
     bpy.ops.export_scene.gltf(filepath=str(OUTPUT / (name + ".glb")), export_format="GLB")
 
 
-make("Coral", 1.0, (.9, .18, .14, 1))
-make("Cobalt", .92, (.1, .35, .9, 1))
+if sys.argv[-1] == "--verify-fbx":
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.fbx(filepath=str(OUTPUT))
+    rigs = [obj for obj in bpy.data.objects if obj.type == "ARMATURE"]
+    assert len(rigs) == 2
+    for rig in rigs:
+        bound_meshes = [obj for obj in bpy.data.objects if obj.type == "MESH"
+                        and any(mod.type == "ARMATURE" and mod.object == rig for mod in obj.modifiers)]
+        assert bound_meshes, f"{rig.name} lost its mesh skin on round-trip"
+        scene = bpy.context.scene
+        scene.frame_set(12)
+        before = {bone.name: bone.matrix_basis.to_quaternion().copy() for bone in rig.pose.bones}
+        scene.frame_set(84)
+        changing_bones = [bone for bone in rig.pose.bones
+                          if bone.matrix_basis.to_quaternion().rotation_difference(before[bone.name]).angle > .04]
+        assert len(changing_bones) >= 6, f"{rig.name} lost its bone animation on round-trip"
+else:
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    make("Coral", 1.0, (.9, .18, .14, 1))
+    make("Cobalt", .92, (.1, .35, .9, 1))
