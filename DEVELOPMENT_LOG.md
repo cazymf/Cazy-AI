@@ -661,3 +661,9 @@ The final licensed test and a VRM-plus-GLB test retained both skinned meshes and
 ## v0.4.20 - Large view for Project Media
 
 Added a maximized import browser with image and Windows Shell thumbnails, source preview, playback and seeking. Closing the browser returns the selection to Project Media. Files without a thumbnail use a generic file icon. Changed the editor entry point, import browser and Windows build configuration. All 22 local Windows tests passed, including opening the large view from Project Media, displaying a decoded thumbnail, switching images and preserving the project. Next run the Windows release checks and verify the updater package.
+
+## v0.4.20 publication and v0.4.21 group scaling
+
+Verified the published v0.4.20 Large view installer through the stable updater, including its manifest, checksum and downloaded installer.
+
+Updated Project Canvas to apply the chosen foreground size across selected video and image clips, with a mixed-value state that preserves individual sizes until a value is chosen. Resizing in the preview applies the same absolute scale to each selected visual clip at the corresponding clip-local time. For animated clips a preview edit updates or inserts a scale key at that time. The inspector propagates base scale edits to selected visual clips while retaining their individual placement. Group edits preserve selection and use one undo step. Added a native regression test for Select All, partial selections, mixed sizes, audio, titles, animated overlays, group preview/inspector resizing and undo/redo. All 23 Windows tests passed locally. Next verify the stable updater release.
