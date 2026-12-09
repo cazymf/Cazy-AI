@@ -248,7 +248,13 @@ public:
             auto next = project;
             next.clips[selected] = clip;
             preserveClipFades(project.clips[selected], next.clips[selected]);
-            commit("Clip settings", std::move(next), selected);
+            if (clip.track >= 0 && !qFuzzyCompare(project.clips.at(selected).transform.scale, clip.transform.scale)) {
+                for (const int index : multiSelection) {
+                    if (index != selected && index >= 0 && index < next.clips.size() && next.clips.at(index).track >= 0)
+                        resizeForeground(next.clips[index], clip.transform.scale);
+                }
+            }
+            commit("Clip settings", std::move(next), selected, multiSelection);
         });
         buildDirector();
         buildMenus();
@@ -1407,6 +1413,78 @@ public:
         return false;
     }
 
+    bool verifyCanvasSelection()
+    {
+        EditClip video;
+        video.path = "fixture.mp4";
+        video.endMs = video.sourceDurationMs = 2000;
+        EditClip overlay = video;
+        overlay.track = 1;
+        overlay.transform.scale = 2.;
+        overlay.keyframes = {{0, overlay.transform}, {1250, overlay.transform}};
+        overlay.keyframes.last().transform.scale = 1.;
+        EditClip audio = video;
+        audio.track = -1;
+        EditClip title = overlay;
+        title.path.clear();
+        title.title = "Title";
+        EditProject fixture;
+        fixture.clips = {video, overlay, audio, title};
+        open(fixture, {});
+        selectClip(2);
+        selectAllClips();
+        const auto group = multiSelection;
+        if (group.size() != 4) return false;
+        const auto apply = [this](int percent) {
+            QTimer::singleShot(0, this, [this, percent] {
+                auto* dialog = findChild<QDialog*>(QString(), Qt::FindDirectChildrenOnly);
+                if (!dialog) return;
+                if (percent) dialog->findChild<QSpinBox*>("projectForegroundSize")->setValue(percent);
+                dialog->accept();
+            });
+            configureCanvas();
+        };
+        apply(0);
+        if (project != fixture) return false;
+        apply(150);
+        const auto edited = project;
+        if (edited.clips[0].transform.scale != 1.5 || edited.clips[1].transform.scale != 1.5
+            || edited.clips[1].keyframes.last().transform.scale != .75
+            || edited.clips[2] != audio || edited.clips[3] != title || multiSelection != group) return false;
+        history.undo();
+        if (project != fixture || multiSelection != group) return false;
+        history.redo();
+        if (project != edited || multiSelection != group) return false;
+        multiSelection = {1, 2};
+        focusClip(1, false);
+        apply(125);
+        if (project.clips[0] != edited.clips[0] || project.clips[1].transform.scale != 1.25
+            || project.clips[2] != audio || project.clips[3] != title) return false;
+        selectAllClips();
+        modifyClipSelection(0, Qt::NoModifier);
+        playhead = 500;
+        sourceMode = false;
+        framingButton->setChecked(true);
+        const auto beforeZoom = project;
+        canvasZoom->setValue(230);
+        canvasZoom->editingFinished();
+        for (int i : {0, 1, 3})
+            if (!qFuzzyCompare(transformAt(project.clips[i], 500).scale, 2.3)) return false;
+        if (project.clips[2] != audio || multiSelection != group) return false;
+        history.undo();
+        if (project != beforeZoom || multiSelection != group) return false;
+        auto resized = project.clips[0].transform;
+        resized.scale = 1.85;
+        emit monitor->framingEdited(resized);
+        for (int i : {0, 1, 3})
+            if (!qFuzzyCompare(transformAt(project.clips[i], 500).scale, 1.85)) return false;
+        auto inspectorEdit = project.clips[0];
+        inspectorEdit.transform.scale = 1.7;
+        emit inspector->settingsApplied(inspectorEdit);
+        return project.clips[0].transform.scale == 1.7 && project.clips[1].transform.scale == 1.7
+            && project.clips[3].transform.scale == 1.7 && project.clips[2] == audio && multiSelection == group;
+    }
+
     bool verifyFramingEdits()
     {
         EditProject fixture;
@@ -1906,7 +1984,7 @@ private:
         canvasZoom->setSuffix("%");
         canvasZoom->setSingleStep(5);
         canvasZoom->setKeyboardTracking(false);
-        canvasZoom->setToolTip("Scale the selected video or title within the canvas.");
+        canvasZoom->setToolTip("Set the same scale on all selected visual clips.");
         canvasZoom->setValue(100);
         connect(canvasZoom, &QDoubleSpinBox::editingFinished, this, [this] {
             if (!hasSelection() || project.clips.at(selected).track < 0) return;
@@ -6349,6 +6427,30 @@ private:
         const auto local = playhead - clip.timelineStartMs;
         if (clip.track < 0 || local < 0 || local >= clip.durationMs())
             return;
+        const bool resized = !qFuzzyCompare(transformAt(clip, local).scale, transform.scale);
+        writeFramingAt(clip, local, transform);
+        if (resized) {
+            for (const int index : multiSelection) {
+                if (index == selected || index < 0 || index >= next.clips.size()) continue;
+                auto& other = next.clips[index];
+                if (other.track < 0) continue;
+                const auto time = qBound<qint64>(0, local, qMax<qint64>(0, other.durationMs() - 1));
+                auto placement = transformAt(other, time);
+                if (!qFuzzyCompare(placement.scale, transform.scale)) {
+                    placement.scale = transform.scale;
+                    writeFramingAt(other, time, placement);
+                }
+            }
+        }
+        if (next != project) {
+            const QString action = resized && multiSelection.size() > 1 ? "Resize selected clips"
+                : clip.isTitle() ? "Change text framing" : "Change foreground framing";
+            commit(action, std::move(next), selected, multiSelection);
+        }
+    }
+
+    static void writeFramingAt(EditClip& clip, qint64 local, const ClipTransform& transform)
+    {
         if (clip.keyframes.isEmpty()) {
             clip.transform = transform;
         } else {
@@ -6359,8 +6461,6 @@ private:
             else
                 clip.keyframes.insert(key, {local, transform});
         }
-        if (next != project)
-            commit(clip.isTitle() ? "Change text framing" : "Change foreground framing", std::move(next), selected);
     }
 
     void updateControls()
@@ -6830,6 +6930,26 @@ private:
         commit("Change Studio Vector Motion", std::move(next), selected);
     }
 
+    QList<int> canvasForegroundSelection() const
+    {
+        QList<int> targets;
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& clip = project.clips.at(i);
+            const bool included = multiSelection.isEmpty() ? i == selected : multiSelection.contains(i);
+            if (included && clip.track >= 0 && !clip.isTitle()) targets.append(i);
+        }
+        return targets;
+    }
+
+    static void resizeForeground(EditClip& clip, double size)
+    {
+        if (qFuzzyCompare(size, clip.transform.scale)) return;
+        const double ratio = size / clip.transform.scale;
+        clip.transform.scale = size;
+        for (auto& key : clip.keyframes)
+            key.transform.scale = qBound(.05, key.transform.scale * ratio, 4.);
+    }
+
     void configureCanvas()
     {
         static const QList<QSize> formats{{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160},
@@ -6890,18 +7010,34 @@ private:
         auto* foreground = new QSpinBox(&dialog);
         foreground->setRange(25, 400);
         foreground->setSuffix("%");
-        int foregroundIndex = hasSelection() && project.clips.at(selected).track >= 0 && !project.clips.at(selected).isTitle() ? selected : -1;
-        if (foregroundIndex < 0)
-            for (int i = 0; i < project.clips.size(); ++i)
-                if (project.clips.at(i).track == 0 && !project.clips.at(i).isTitle()
-                    && playhead >= project.clips.at(i).timelineStartMs && playhead < project.clips.at(i).timelineEndMs()) {
-                    foregroundIndex = i;
+        auto targets = canvasForegroundSelection();
+        if (targets.isEmpty() && multiSelection.isEmpty() && !hasSelection()) {
+            for (int i = 0; i < project.clips.size(); ++i) {
+                const auto& clip = project.clips.at(i);
+                if (clip.track == 0 && !clip.isTitle() && playhead >= clip.timelineStartMs && playhead < clip.timelineEndMs()) {
+                    targets.append(i);
                     break;
                 }
-        foreground->setValue(foregroundIndex >= 0 ? qRound(project.clips.at(foregroundIndex).transform.scale * 100) : 165);
-        foreground->setEnabled(foregroundIndex >= 0);
+            }
+        }
+        const auto reference = targets.contains(selected) ? selected : targets.value(0, -1);
+        const int initialSize = reference >= 0 ? qRound(project.clips.at(reference).transform.scale * 100) : 165;
+        const bool mixed = std::any_of(targets.begin(), targets.end(), [&](int i) {
+            return !qFuzzyCompare(project.clips.at(i).transform.scale, project.clips.at(reference).transform.scale);
+        });
+        constexpr int keepSizes = 24;
+        foreground->setObjectName("projectForegroundSize");
+        if (mixed) {
+            foreground->setMinimum(keepSizes);
+            foreground->setSpecialValueText("Mixed (keep sizes)");
+        }
+        foreground->setValue(mixed ? keepSizes : initialSize);
+        foreground->setEnabled(reference >= 0);
+        bool applySize = false;
+        connect(foreground, &QSpinBox::valueChanged, &dialog, [&](int) { applySize = true; });
         auto* quick = new QPushButton("TikTok • 1080 × 1920 / 60 FPS • Auto Fill", &dialog);
-        connect(quick, &QPushButton::clicked, &dialog, [=] {
+        connect(quick, &QPushButton::clicked, &dialog, [=, &applySize] {
+            applySize = true;
             size->setCurrentIndex(size->findData(QSize(1080, 1920)));
             width->setValue(1080);
             height->setValue(1920);
@@ -6940,8 +7076,9 @@ private:
         canvasForm->addRow("Canvas mode", fit);
         canvasForm->addRow("Background blur", blur);
         canvasForm->addRow("Background brightness (%)", brightness);
-        canvasForm->addRow("Foreground size — current clip", foreground);
-        connect(templates, &QComboBox::activated, &dialog, [=](int index) {
+        canvasForm->addRow(QString("Foreground size (%1 visual %2)").arg(targets.size())
+            .arg(targets.size() == 1 ? "clip" : "clips"), foreground);
+        connect(templates, &QComboBox::activated, &dialog, [=, &applySize](int index) {
             if (!index) return;
             QSettings store;
             const auto data = store.value("projectPropertiesTemplates/" + templates->currentData().toString()).toList();
@@ -6957,7 +7094,13 @@ private:
             fit->setCurrentIndex(qBound(0, data[2].toInt(), 2));
             blur->setValue(data[3].toInt());
             brightness->setValue(data[4].toInt());
-            foreground->setValue(data[5].toInt());
+            if (data[5].isValid() && !data[5].isNull()) {
+                foreground->setValue(data[5].toInt());
+                applySize = true;
+            } else {
+                foreground->setValue(mixed ? keepSizes : initialSize);
+                applySize = false;
+            }
         });
         connect(saveTemplate, &QPushButton::clicked, &dialog, [=, &dialog] {
             bool ok = false;
@@ -6974,7 +7117,7 @@ private:
                 return;
             }
             store.setValue(path, QVariantList{QSize(width->value(), height->value()), rate->value(), fit->currentIndex(),
-                blur->value(), brightness->value(), foreground->value()});
+                blur->value(), brightness->value(), foreground->value() == keepSizes ? QVariant{} : QVariant(foreground->value())});
             if (templates->findData(key) < 0) templates->addItem(name, key);
             templates->setCurrentIndex(templates->findData(key));
         });
@@ -6998,19 +7141,12 @@ private:
         const auto dimensions = QSize(width->value(), height->value());
         next.canvas = {dimensions.width(), dimensions.height(), rate->value(), CanvasMode(fit->currentIndex()),
             blur->value(), brightness->value()};
-        if (foregroundIndex >= 0) {
-            auto& clip = next.clips[foregroundIndex];
-            const double desired = foreground->value() / 100.0;
-            if (qAbs(desired - clip.transform.scale) > .005) {
-                const double ratio = desired / clip.transform.scale;
-                clip.transform.scale = desired;
-                for (auto& key : clip.keyframes)
-                    key.transform.scale = qBound(.05, key.transform.scale * ratio, 4.);
-            }
-        }
-        const bool editFrame = foregroundIndex >= 0;
-        commit("Change project canvas", std::move(next), foregroundIndex >= 0 ? foregroundIndex : selected);
-        if (editFrame) {
+        if (applySize && foreground->value() != keepSizes)
+            for (int index : targets)
+                resizeForeground(next.clips[index], foreground->value() / 100.);
+        const int focus = hasSelection() ? selected : reference;
+        commit("Change project canvas", std::move(next), focus, multiSelection);
+        if (reference >= 0) {
             framingButton->setChecked(true);
             refreshFraming();
         }
@@ -8509,6 +8645,10 @@ int main(int argc, char** argv)
         studio.show();
         QApplication::processEvents();
         return studio.verifyFramingEdits() ? 0 : 7;
+    }
+    if (app.arguments().contains("--canvas-selection-test")) {
+        Studio studio(false);
+        return studio.verifyCanvasSelection() ? 0 : 1;
     }
     if (app.arguments().contains("--large-imports-test")) {
         Studio studio(false);
