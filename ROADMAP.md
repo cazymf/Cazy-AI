@@ -137,3 +137,17 @@ Reviewed project drafts and outcome counts are implemented. Next benchmark chara
 ## 3D Studio preview
 
 Body capture, multi-character rig assignment and timed ID correction are implemented. Next evaluate moving cameras, occlusion, stylized footage and performance beyond two performers. Compare world-space reconstruction and foot IK on permissioned contact footage. [Engineering record](docs/3D_STUDIO_RESEARCH.md)
+
+
+## Native motion graphics and compositing
+
+The goal is to create and revise character motion, camera motion, impact effects and other compositions inside CAI with editable project data. The existing editor, renderer, transform graph and 3D Studio provide the starting point.
+
+1. **Animation curves:** Directly drag transform keys in the graph, then implement editable easing and tangent handles. Require identical preview and export curves, persistence, and preservation through trimming and splitting.
+2. **Layer hierarchy and nested compositions:** Introduce stable layer IDs, parent transforms, composition time and cycle detection. Verify save/reopen, undo, preview and nested export.
+3. **Shape layers and masks:** Editable vector paths, strokes, fills, path animation, mask keyframes and tracked masks. Verify alpha compositing and render parity.
+4. **3D scene editing:** Integrate the existing rigged 3D Studio scene with editable scene objects, cameras, lighting and skeletal keys. Keep imported assets and generated animations editable.
+5. **Procedural animation and particles:** Bounded deterministic expressions, seeded particle systems, editable emitters and time-remapping/motion blur.
+6. **AI-directed compositions:** Generate validated editable scene and animation data, review and revise specific layers, and verify a complete original fight composition from a saved CAI project.
+
+Each stage requires a real editable project fixture and matching rendered output before publication.
