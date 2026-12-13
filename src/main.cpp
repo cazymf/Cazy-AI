@@ -146,6 +146,40 @@ private:
     QPointF last;
     bool dragging = false;
 };
+class TransformGraphView final : public QGraphicsView {
+public:
+    using QGraphicsView::QGraphicsView;
+    std::function<int(QPointF)> pick;
+    std::function<void(int, QPointF)> drag;
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && pick) {
+            row = pick(mapToScene(event->position().toPoint()));
+            if (row >= 0) { viewport()->setCursor(Qt::ClosedHandCursor); event->accept(); return; }
+        }
+        QGraphicsView::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (row >= 0 && drag && (event->buttons() & Qt::LeftButton)) {
+            drag(row, mapToScene(event->position().toPoint()));
+            event->accept();
+            return;
+        }
+        QGraphicsView::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (row >= 0 && event->button() == Qt::LeftButton) {
+            viewport()->unsetCursor();
+            row = -1;
+            event->accept();
+            return;
+        }
+        QGraphicsView::mouseReleaseEvent(event);
+    }
+private:
+    int row = -1;
+};
+
 QString timeText(qint64 ms)
 {
     return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
@@ -860,7 +894,8 @@ public:
         fixture.clips = {title};
         open(fixture, {});
         selectClip(0);
-        QTimer::singleShot(0, this, [] {
+        bool dragged = false;
+        QTimer::singleShot(0, this, [&dragged] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
             auto* table = dialog->findChild<QTableWidget*>();
@@ -869,11 +904,20 @@ public:
                 dialog->reject();
                 return;
             }
-            table->item(1, 3)->setText("2.5");
+            auto* graph = static_cast<TransformGraphView*>(dialog->findChild<QGraphicsView*>("transformCurveEditor"));
+            if (!graph || !graph->pick || !graph->drag) { dialog->reject(); return; }
+            auto* property = dialog->findChild<QComboBox*>();
+            if (!property) { dialog->reject(); return; }
+            property->setCurrentIndex(2);
+            const QPointF point(440, 130 * (4. - 1.) / 3.95);
+            const auto row = graph->pick(point);
+            if (row != 1) { dialog->reject(); return; }
+            graph->drag(row, QPointF(440, 130 * (4. - 2.5) / 3.95));
+            dragged = qAbs(table->item(1, 3)->text().toDouble() - 2.5) < .000001;
             buttons->button(QDialogButtonBox::Ok)->click();
         });
         editTransformGraph();
-        if (transformAt(project.clips.front(), 500).scale != 1.75)
+        if (!dragged || qAbs(transformAt(project.clips.front(), 500).scale - 1.75) > .000001)
             return false;
         history.undo();
         return project == fixture;
@@ -7830,10 +7874,13 @@ private:
         for (const auto& field : properties) property->addItem(field.name);
         layout->addWidget(property);
         auto* scene = new QGraphicsScene(&dialog);
-        auto* graph = new QGraphicsView(scene, &dialog);
+        auto* graph = new TransformGraphView(scene, &dialog);
+        graph->setObjectName("transformCurveEditor");
+        graph->setToolTip("Drag a point to change time and value. Select a property above to edit it.");
         graph->setRenderHint(QPainter::Antialiasing);
         graph->setMinimumHeight(175);
         layout->addWidget(graph);
+        layout->addWidget(new QLabel("Drag a point to adjust its time and value. Choose a property above.", &dialog));
         auto* table = new QTableWidget(0, 6, &dialog);
         table->setHorizontalHeaderLabels({"Time (ms)", "X", "Y", "Scale", "Rotation", "Opacity"});
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -7868,9 +7915,9 @@ private:
                 if (keys[i - 1].timeMs == keys[i].timeMs) return std::nullopt;
             return keys;
         };
+        constexpr QRectF plot(0, 0, 660, 130);
         const auto draw = [&] {
             scene->clear();
-            constexpr QRectF plot(0, 0, 660, 130);
             scene->setSceneRect(plot.adjusted(-8, -8, 8, 8));
             scene->addRect(plot, QPen(QColor("#617084")));
             const auto keys = readKeys();
@@ -7893,6 +7940,42 @@ private:
             }
             scene->addLine(QLineF(previous, at(duration)), curve);
             graph->fitInView(scene->sceneRect(), Qt::KeepAspectRatio);
+        };
+        graph->pick = [&](QPointF point) {
+            if (!readKeys()) return -1;
+            const auto& field = properties[property->currentIndex()];
+            int closest = -1;
+            double distance = 12;
+            for (int row = 0; row < table->rowCount(); ++row) {
+                const auto time = table->item(row, 0)->text().toLongLong();
+                const auto value = table->item(row, property->currentIndex() + 1)->text().toDouble();
+                const QPointF key(plot.width() * time / qMax(1LL, duration),
+                    plot.height() * (field.max - value) / (field.max - field.min));
+                const auto gap = QLineF(graph->mapFromScene(point), graph->mapFromScene(key)).length();
+                if (gap < distance) { closest = row; distance = gap; }
+            }
+            if (closest >= 0) table->setCurrentCell(closest, property->currentIndex() + 1);
+            return closest;
+        };
+        graph->drag = [&](int row, QPointF point) {
+            if (row < 0 || row >= table->rowCount()) return;
+            const auto& field = properties[property->currentIndex()];
+            const auto oldTime = table->item(row, 0)->text().toLongLong();
+            qint64 earliest = 0, latest = duration;
+            for (int i = 0; i < table->rowCount(); ++i) {
+                if (i == row) continue;
+                const auto time = table->item(i, 0)->text().toLongLong();
+                if (time < oldTime) earliest = qMax(earliest, time + 1);
+                if (time > oldTime) latest = qMin(latest, time - 1);
+            }
+            const auto time = qBound(earliest, qRound64(point.x() * duration / plot.width()), latest);
+            const auto value = qBound(field.min, field.max - point.y() * (field.max - field.min) / plot.height(), field.max);
+            {
+                const QSignalBlocker blocker(table);
+                table->item(row, 0)->setText(QString::number(time));
+                table->item(row, property->currentIndex() + 1)->setText(QString::number(value, 'g', 12));
+            }
+            draw();
         };
         connect(property, &QComboBox::currentIndexChanged, &dialog, draw);
         connect(table, &QTableWidget::cellChanged, &dialog, draw);
