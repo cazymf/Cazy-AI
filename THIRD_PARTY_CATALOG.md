@@ -82,3 +82,7 @@ Reuses the existing pinned LGPL FFmpeg CLI and its documented [`hue`](https://ff
 ## 3D Studio
 
 Local MediaPipe body capture and Blender retargeting drive a Three.js viewport and transparent render. Tested dependencies and alternatives are in the [3D Studio research record](docs/3D_STUDIO_RESEARCH.md).
+
+## v0.5.0 Composition Studio
+
+Reuses Qt 6.8.3 QPainter/QImage, existing FFmpeg QTRLE alpha export, existing Blender 5.3 backend and local Ollama. No additional runtime shipped. Real Windows rendering and Blender scene verification passed. Future nested timeline interchange can evaluate OpenTimelineIO's stack and track model (Apache-2.0).

@@ -1,4 +1,5 @@
 #include "edit_project.h"
+#include "composition_engine.h"
 #include "creative_tools.h"
 #include "edit_commands.h"
 #include "studio_fx.h"
@@ -52,7 +53,8 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
             || effect.value() > TrackAudioEffect::Compressor)
             return false;
-    return validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion)
+    QString compositionError;
+    return (project.composition.isEmpty() || Composition::validate(project.composition, compositionError)) && validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion)
         && validTemplateStyle(project.templateStyle) && validTemplateRender(project.templateRender);
 }
 
@@ -66,7 +68,8 @@ QJsonObject encodeClip(const EditClip& clip)
 {
     QJsonArray frames;
     for (const auto& frame : clip.keyframes)
-        frames.append(QJsonObject{{"timeMs", frame.timeMs}, {"transform", encodeTransform(frame.transform)}});
+        frames.append(QJsonObject{{"timeMs", frame.timeMs}, {"transform", encodeTransform(frame.transform)},
+            {"ease", QJsonArray{frame.ease.first, frame.ease.second}}});
     QJsonObject result {
         {"path", clip.path}, {"inMs", clip.startMs}, {"outMs", clip.endMs},
         {"sourceMs", clip.sourceDurationMs}, {"timelineMs", clip.timelineStartMs}, {"track", clip.track},
@@ -225,7 +228,10 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     clip.transform = decodeTransform(data.value("transform").toObject());
     for (const auto& item : data.value("keyframes").toArray()) {
         const auto frame = item.toObject();
-        clip.keyframes.append({frame.value("timeMs").toInteger(-1), decodeTransform(frame.value("transform").toObject())});
+        const auto ease = frame.value("ease").toArray();
+        TransformEase curve;
+        if (ease.size() == 2) curve = {ease[0].toDouble(-1), ease[1].toDouble(-1)};
+        clip.keyframes.append({frame.value("timeMs").toInteger(-1), decodeTransform(frame.value("transform").toObject()), curve});
     }
     clip.cropLeft = number("cropLeft");
     clip.cropTop = number("cropTop");
@@ -422,7 +428,7 @@ bool validClip(const EditClip& c, const EditProject& project)
 
     qint64 previous = -1;
     for (const auto& key : c.keyframes) {
-        if (key.timeMs <= previous || key.timeMs > duration || !validTransform(key.transform))
+        if (key.timeMs <= previous || key.timeMs > duration || !validTransform(key.transform) || !between(key.ease.first, 0, 1) || !between(key.ease.second, 0, 1))
             return false;
         previous = key.timeMs;
     }
@@ -495,6 +501,7 @@ bool EditProject::save(const QString& path, QString& error) const
     }
     if (!studioFx.isEmpty())
         object.insert("studioFx", studioFx);
+    if (!composition.isEmpty()) object.insert("composition", composition);
     if (!studioMotion.isEmpty())
         object.insert("studioMotion", studioMotion);
     if (!templateStyle.isEmpty())
@@ -580,6 +587,8 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         if (!studioMotion.isUndefined() && !studioMotion.isObject())
             return false;
         loaded.studioMotion = studioMotion.toObject();
+        if (object.contains("composition") && !object.value("composition").isObject()) return false;
+        loaded.composition = object.value("composition").toObject();
         const auto templateStyle = object.value("templateStyle");
         const auto templateRender = object.value("templateRender");
         if ((!templateStyle.isUndefined() && !templateStyle.isObject())

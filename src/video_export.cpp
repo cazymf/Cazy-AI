@@ -118,8 +118,13 @@ QString ramp(const QList<TransformKeyframe>& keys, const QString& time, Getter g
         const auto elapsed = keys[last].timeMs - keys[first].timeMs;
         if (a == b || elapsed <= 0)
             return number(b);
-        return QStringLiteral("(%1+(%2)*clip((%3-(%4))/%5,0,1))")
-            .arg(number(a), number(b - a), time, number(keys[first].timeMs / 1000.0), number(elapsed / 1000.0));
+        const auto t = QStringLiteral("clip((%1-(%2))/%3,0,1)")
+            .arg(time, number(keys[first].timeMs / 1000.0), number(elapsed / 1000.0));
+        const auto ease = keys[first].ease;
+        if (ease == TransformEase{}) return QStringLiteral("(%1+(%2)*%3)").arg(number(a), number(b-a), t);
+        const auto progress = QStringLiteral("(%1*%2+%3*pow(%2,2)+%4*pow(%2,3))")
+            .arg(number(3*ease.first), t, number(3*ease.second-6*ease.first), number(1+3*ease.first-3*ease.second));
+        return QStringLiteral("(%1+(%2)*%3)").arg(number(a), number(b-a), progress);
     }
 
     return QStringLiteral("if(lt(%1,%2),%3,%4)")

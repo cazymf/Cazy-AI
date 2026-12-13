@@ -151,3 +151,7 @@ The goal is to create and revise character motion, camera motion, impact effects
 6. **AI-directed compositions:** Generate validated editable scene and animation data, review and revise specific layers, and verify a complete original fight composition from a saved CAI project.
 
 Each stage requires a real editable project fixture and matching rendered output before publication.
+
+### v0.5.0 composition checkpoint
+
+Integrated the initial 2D scene workspace, easing, layer hierarchy, shapes, masks, procedural particles, local AI generation and 3D scene edits. Remaining scope and validation are documented in DEVELOPMENT_LOG.md.

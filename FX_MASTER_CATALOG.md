@@ -460,3 +460,7 @@ Eight fixed-strength looks are registered in the shared native creative action r
 ## 3D Studio
 
 The separate workspace generates an animated rig scene and transparent video. CAI composites the MOV through its existing alpha layer path. [3D Studio guide](docs/3D_STUDIO.md)
+
+## v0.5.0 Composition Studio
+
+Native vector shapes, parent transforms, time keys, polygon masks, tint and opacity stacks, blend modes, seeded particles, sine oscillation and temporal supersampling are integrated. Alpha snapshot rendering and edited Blender camera, light and bone delivery verified. Automatic roto and full nested timeline rendering remain open.

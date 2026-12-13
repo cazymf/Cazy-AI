@@ -118,7 +118,7 @@ ClipTransform transformAt(const QList<TransformKeyframe>& keys, qint64 time, con
         return keys.constLast().transform;
 
     const auto lower = upper - 1;
-    const double fraction = (time - lower->timeMs) / double(upper->timeMs - lower->timeMs);
+    const double fraction = lower->ease.value((time - lower->timeMs) / double(upper->timeMs - lower->timeMs));
     const auto interpolate = [fraction](double a, double b) { return a + (b - a) * fraction; };
     const auto a = lower->transform;
     const auto b = upper->transform;

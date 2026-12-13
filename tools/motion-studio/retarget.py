@@ -9,7 +9,7 @@ import tempfile
 import sys
 
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Vector, Quaternion
 
 ALIASES = {
     "hips": "hips pelvis center rootpelvis", "spine": "spine spine01 lowerbody",
@@ -275,6 +275,79 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
     return root
 
 
+def apply_scene_edits(scene, camera, roots, edits):
+    """Apply reviewed editable camera and skeletal corrections to the generated scene."""
+    if not isinstance(edits, dict):
+        raise ValueError("Scene edits must be an object")
+    if set(edits) - {"camera", "lights", "bones"}:
+        raise ValueError("Unknown scene edit category")
+    def entries(name, limit):
+        values = edits.get(name, [])
+        if not isinstance(values, list) or len(values) > limit:
+            raise ValueError(f"{name}: expected up to {limit} keys")
+        return values
+    def vec(value, size):
+        if not isinstance(value, list) or len(value) != size or any(
+                not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > 10000 for v in value):
+            raise ValueError("Invalid scene vector")
+        return value
+    def frame(ms):
+        if not isinstance(ms, (int, float)) or not math.isfinite(ms) or ms < 0:
+            raise ValueError("Invalid key time")
+        result = round(ms * scene.render.fps / 1000) + 1
+        if result > scene.frame_end:
+            raise ValueError("Scene key time exceeds animation")
+        return result
+    def aim(obj, target):
+        direction = Vector(target) - obj.location
+        if direction.length < 1e-6:
+            raise ValueError("Camera/light target equals position")
+        obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+    for key in entries("camera", 256):
+        f = frame(key["ms"])
+        camera.location = vec(key["position"], 3)
+        aim(camera, vec(key["target"], 3))
+        zoom = key.get("zoom", camera.data.ortho_scale)
+        if not isinstance(zoom, (int, float)) or not .1 <= zoom <= 1000:
+            raise ValueError("Camera zoom outside .1..1000")
+        camera.data.ortho_scale = zoom
+        camera.keyframe_insert("location", frame=f)
+        camera.keyframe_insert("rotation_euler", frame=f)
+        camera.data.keyframe_insert("ortho_scale", frame=f)
+    lights = []
+    for entry in entries("lights", 16):
+        light = bpy.data.lights.new("Composition light", "AREA")
+        power = entry.get("power", 500)
+        if not isinstance(power, (int, float)) or not 0 <= power <= 100000:
+            raise ValueError("Light power outside allowed range")
+        light.energy = power
+        obj = bpy.data.objects.new("Composition light", light)
+        scene.collection.objects.link(obj)
+        obj.location = vec(entry["position"], 3)
+        aim(obj, vec(entry["target"], 3))
+        lights.append(obj)
+    if lights:
+        scene.render.engine = "CYCLES"
+        scene.cycles.samples = 16
+    for key in entries("bones", 2048):
+        identity = str(key["actor"])
+        root = next((r for r in roots if identity in r["cai_track_ids"].split(",")), None)
+        if root is None:
+            raise ValueError(f"No assigned actor {identity}")
+        rig = next((o for o in root.children_recursive if o.type == "ARMATURE"), None)
+        bone = rig.pose.bones.get(key["bone"]) if rig else None
+        if bone is None:
+            raise ValueError(f"Unknown bone {key['bone']} on actor {identity}")
+        rotation = Quaternion(vec(key["rotation"], 4))
+        if rotation.magnitude < 1e-6:
+            raise ValueError("Invalid zero quaternion")
+        bone.rotation_mode = "QUATERNION"
+        bone.rotation_quaternion = rotation.normalized()
+        bone.keyframe_insert("rotation_quaternion", frame=frame(key["ms"]))
+    scene.frame_set(1)
+    return lights
+
+
 def main(job_path):
     job = json.loads(job_path.read_text(encoding="utf-8-sig"))
     capture = json.loads(Path(job["capture"]).read_text(encoding="utf-8"))
@@ -324,6 +397,7 @@ def main(job_path):
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
+    lights = apply_scene_edits(scene, camera, roots, job.get("sceneEdits", {}))
     output = Path(job["output"])
     for obj in bpy.context.selected_objects:
         obj.select_set(False)
@@ -331,9 +405,12 @@ def main(job_path):
         root.select_set(True)
         for obj in root.children_recursive:
             obj.select_set(True)
+    if job.get("sceneEdits", {}).get("camera") or lights:
+        camera.select_set(True)
+        for light in lights: light.select_set(True)
     bpy.ops.file.pack_all()
     bpy.ops.export_scene.gltf(filepath=str(output / "Scene.glb"), export_format="GLB",
-                             use_selection=True, export_animation_mode="ACTIVE_ACTIONS",
+                             use_selection=True, export_cameras=True, export_lights=True, export_animation_mode="ACTIVE_ACTIONS",
                              export_nla_strips_merged_animation_name="CAZY AI Scene", export_frame_range=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(output / "Scene.blend"))
     if job.get("fbx", False):

@@ -19,9 +19,31 @@ struct ClipTransform {
     bool operator==(const ClipTransform&) const = default;
 };
 
+// Cubic Bezier value handles at fixed time positions 1/3 and 2/3.
+struct TransformEase {
+    double first = 1. / 3;
+    double second = 2. / 3;
+    double value(double t) const {
+        const auto u = 1. - t;
+        return t * (3 * u * u * first + 3 * u * t * second + t * t);
+    }
+    double derivative(double t) const {
+        const auto u = 1. - t;
+        return 3 * (u * u * first + 2 * u * t * (second - first) + t * t * (1 - second));
+    }
+    TransformEase portion(double a, double b) const {
+        const double delta = value(b) - value(a);
+        if (delta <= 1e-15) return {};
+        return {qBound(0., derivative(a) * (b-a) / (3*delta), 1.),
+                qBound(0., 1. - derivative(b) * (b-a) / (3*delta), 1.)};
+    }
+    bool operator==(const TransformEase&) const = default;
+};
+
 struct TransformKeyframe {
     qint64 timeMs = 0;
     ClipTransform transform;
+    TransformEase ease; // outgoing segment
     bool operator==(const TransformKeyframe&) const = default;
 };
 
