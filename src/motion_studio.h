@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
 
@@ -56,6 +57,7 @@ private:
     QStringList models;
     QString workerLog;
     QJsonArray swaps;
+    QJsonObject sceneEdits;
     QMediaPlayer* referencePlayer;
     QMediaPlayer* reviewPlayer;
     QSlider* position;

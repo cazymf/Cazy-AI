@@ -676,3 +676,12 @@ Started the native compositing roadmap. Audited the latest development checkpoin
 Added direct time/value dragging to the existing transform graph, with nearest-point selection, bounds and unique ordered key times. The existing numeric table remains available. Changes use the existing undoable project transaction and shared renderer. Verified key movement changes interpolated scale, then Undo restores the original project. Local MSVC build and all 23 CTest cases passed in 23.48 seconds. Easing/tangent controls, hierarchy, nested compositions, vector layers and related features are still separate milestones.
 
 Next verify v0.4.22 through the normal Windows build and stable updater.
+Published v0.4.22 after both PR Windows checks and the stable installer build passed. Verified installer (33,087,394 bytes), SHA-256 and both manifest URLs, and downloaded it through the existing updater in an isolated cache. Next implement and test segment easing.
+
+## v0.5.0 integrated motion graphics workspace
+
+Composition Studio stores editable shape, text, image and particle layers with parent IDs, nested timing, transforms, mask keys, effects and local AI generation. The same native renderer previews and exports transparent MOV snapshots. Graph easing preserves cubic interpolation through save and trim. 3D Studio adds camera, lighting and explicit bone key corrections to its existing Blender backend.
+
+Verified all 27 Windows tests. The original vector rig example exported 180 decoded ARGB frames at 1280x720 for six seconds in 2.57 seconds. Blender 5.3 reopened a two-performer scene with animated camera, orthographic zoom, area light and Hips quaternion correction; rendered a lit transparent frame. Local qwen3.5:2b produced validated editable JSON in 11.65 seconds, but returned a rectangle instead of a requested ring. DevCore chat 21 proposed indexing an outdated checkout and was rejected. QA chat 22 could not start because Ollama already had an active model; direct testing provided verification.
+
+Remaining work: visual roto/path and bone controls, automatic rotoscoping, general expressions, timeline-native nested compositions and integrated 3D scene editing. Current timeline clips are rendered snapshots of saved composition source. Next run stable release CI and updater verification.

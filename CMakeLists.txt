@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.4.22 LANGUAGES CXX)
+project(CazyAI VERSION 0.5.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -19,14 +19,14 @@ qt_add_executable(CazyAI WIN32
   src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h
-  src/main.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  src/main.cpp src/composition_editor.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
   src/catalog_grid.cpp src/catalog_grid.h src/import_browser.cpp src/import_browser.h
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
   src/creative_tools.cpp
   src/local_edit_planner.cpp src/local_edit_planner.h
-  src/edit_project.cpp src/studio_import.cpp src/studio_import.h
+  src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/studio_import.h
   src/motion_tracking.cpp src/motion_tracking.h
   src/preview_monitor.cpp src/preview_monitor.h
   src/sequence_preview.cpp src/sequence_preview.h
@@ -54,6 +54,12 @@ add_test(NAME motion-studio-workspace COMMAND CazyAI --motion-studio-test)
 add_test(NAME timeline-range-and-export COMMAND CazyAI --timeline-gestures-test)
 add_test(NAME preview-proxy COMMAND CazyAI --preview-proxy-test)
 set_tests_properties(preview-proxy PROPERTIES TIMEOUT 35)
+add_test(NAME composition-project COMMAND CazyAI --composition-project-test)
+set_tests_properties(composition-project PROPERTIES TIMEOUT 30)
+add_test(NAME composition-export COMMAND CazyAI --composition-export-test)
+set_tests_properties(composition-export PROPERTIES TIMEOUT 90)
+add_test(NAME composition COMMAND CazyAI --composition-test)
+add_test(NAME easing COMMAND CazyAI --easing-test)
 add_test(NAME transform-graph COMMAND CazyAI --transform-graph-test)
 add_test(NAME slide-and-ripple COMMAND CazyAI --slide-test)
 set_tests_properties(transform-graph slide-and-ripple PROPERTIES TIMEOUT 30)
@@ -80,7 +86,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
-  src/edit_commands.cpp src/edit_project.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
+  src/edit_commands.cpp src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h src/preview_monitor.cpp src/preview_monitor.h
   src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)

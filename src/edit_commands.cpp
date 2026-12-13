@@ -37,7 +37,7 @@ ClipTransform transformAt(const EditClip& clip, qint64 timeMs)
         return previous.transform;
     const auto& from = previous.transform;
     const auto& to = next->transform;
-    const double weight = double(timeMs - previous.timeMs) / double(next->timeMs - previous.timeMs);
+    const double weight = previous.ease.value(double(timeMs - previous.timeMs) / double(next->timeMs - previous.timeMs));
     return {std::lerp(from.x, to.x, weight), std::lerp(from.y, to.y, weight),
         std::lerp(from.scale, to.scale, weight), std::lerp(from.rotation, to.rotation, weight),
         std::lerp(from.opacity, to.opacity, weight)};
@@ -63,9 +63,19 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
         for (const auto& key : clip.keyframes) {
             const auto shifted = key.timeMs - offset;
             if (shifted > 0 && shifted < duration)
-                keys.append({shifted, key.transform});
+                keys.append({shifted, key.transform, key.ease});
         }
         keys.append({duration, transformAt(clip, offset + duration)});
+        for (int i = 0; i + 1 < keys.size(); ++i) {
+            const auto a = keys[i].timeMs + offset, b = keys[i+1].timeMs + offset;
+            const auto upper = std::upper_bound(clip.keyframes.cbegin(), clip.keyframes.cend(), a,
+                [](qint64 time, const TransformKeyframe& key) { return time < key.timeMs; });
+            if (upper == clip.keyframes.cbegin() || upper == clip.keyframes.cend()) continue;
+            const auto& lower = *(upper - 1);
+            const auto span = double(upper->timeMs - lower.timeMs);
+            keys[i].ease = lower.ease.portion(qBound(0., (a-lower.timeMs)/span, 1.),
+                qBound(0., (b-lower.timeMs)/span, 1.));
+        }
         clip.keyframes = std::move(keys);
     }
     for (auto& effect : clip.creativeEffects)

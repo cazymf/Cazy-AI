@@ -25,6 +25,7 @@ struct EditProject {
     QHash<int, TrackAudioEffect> trackAudioEffects;
     QJsonArray studioFx;
     QJsonObject studioMotion;
+    QJsonObject composition;
     QJsonObject templateStyle;
     QJsonObject templateRender;
 

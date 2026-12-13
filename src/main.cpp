@@ -8,6 +8,8 @@
 #include <QScreen>
 #include <QOpenGLWidget>
 #include "catalog_grid.h"
+#include "composition_editor.h"
+#include "composition_engine.h"
 #include "import_browser.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
@@ -42,6 +44,7 @@
 #include <QComboBox>
 #include <QColorDialog>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include "video_export.h"
 #include <QClipboard>
@@ -921,6 +924,53 @@ public:
             return false;
         history.undo();
         return project == fixture;
+    }
+
+    bool verifyCompositionProject()
+    {
+        const auto original=project;
+        QTimer::singleShot(0,this,[this]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* button=dialog->findChild<QPushButton*>("saveComposition");
+            if (button) button->click(); else dialog->reject();
+        });
+        auto* action=findChild<QAction*>("compositionWorkspace");
+        if(!action)return false;
+        action->trigger();
+        if(project.composition.isEmpty()||project==original)return false;
+        QTemporaryDir fixture;
+        QString error;
+        const auto path=fixture.filePath("composition.cazyai");
+        EditProject reopened;
+        const auto saved=project;
+        if(!project.save(path,error)||!EditProject::load(path,reopened,error)||reopened!=project)return false;
+        history.undo();
+        if(project!=original)return false;
+        history.redo();
+        return project==saved;
+    }
+
+    bool verifyEasingCurves()
+    {
+        EditClip clip;
+        clip.title = "Ease test";
+        clip.endMs = 1000;
+        ClipTransform end;
+        end.scale = 3;
+        clip.keyframes = {{0, {}, {0,1}}, {1000, end}};
+        if (qAbs(transformAt(clip,250).scale - 1.3125) > 1e-8) return false;
+        auto trimmed = clip;
+        trimClip(trimmed, 200, 850, 0);
+        for (qint64 t = 0; t <= 650; t+=25)
+            if (qAbs(transformAt(trimmed,t).scale - transformAt(clip,t+200).scale)>1e-8) return false;
+        EditProject project;
+        project.clips = {clip};
+        QTemporaryDir dir;
+        QString error;
+        const auto path = dir.filePath("ease.cazyai");
+        EditProject reopened;
+        return project.save(path,error) && EditProject::load(path,reopened,error) && reopened==project;
     }
 
     bool verifySlide()
@@ -3071,6 +3121,27 @@ private:
         effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
+        auto* compositionAction=menuBar()->addAction("Composition Studio", this, [this] {
+            stopPlayback();
+            auto scene=project.composition;
+            QString rendered;
+            if (!editComposition(this,scene,rendered)) return;
+            auto next=project;
+            next.composition=scene;
+            int index=selected;
+            if (!rendered.isEmpty()) {
+                EditClip clip;
+                clip.path=rendered;
+                clip.endMs=clip.sourceDurationMs=scene.value("duration").toInt(6000);
+                clip.timelineStartMs=playhead;
+                clip.track=qMax(0,targetTrack);
+                if (!next.media.contains(rendered)) next.media.append(rendered);
+                next.clips.append(clip);
+                index=int(next.clips.size()-1);
+            }
+            commit("Edit composition",std::move(next),index,multiSelection);
+        });
+        compositionAction->setObjectName("compositionWorkspace");
         auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
             if (!motionStudio) {
                 motionStudio = new MotionStudio(this);
@@ -7881,8 +7952,8 @@ private:
         graph->setMinimumHeight(175);
         layout->addWidget(graph);
         layout->addWidget(new QLabel("Drag a point to adjust its time and value. Choose a property above.", &dialog));
-        auto* table = new QTableWidget(0, 6, &dialog);
-        table->setHorizontalHeaderLabels({"Time (ms)", "X", "Y", "Scale", "Rotation", "Opacity"});
+        auto* table = new QTableWidget(0, 8, &dialog);
+        table->setHorizontalHeaderLabels({"Time (ms)", "X", "Y", "Scale", "Rotation", "Opacity", "Ease 1", "Ease 2"});
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         layout->addWidget(table);
         const auto addRow = [&](const TransformKeyframe& key) {
@@ -7892,6 +7963,8 @@ private:
             table->setItem(row, 0, new QTableWidgetItem(QString::number(key.timeMs)));
             for (int i = 0; i < 5; ++i)
                 table->setItem(row, i + 1, new QTableWidgetItem(QString::number(key.transform.*properties[i].value, 'g', 17)));
+            table->setItem(row, 6, new QTableWidgetItem(QString::number(key.ease.first, 'g', 17)));
+            table->setItem(row, 7, new QTableWidgetItem(QString::number(key.ease.second, 'g', 17)));
         };
         for (const auto& key : original.keyframes) addRow(key);
         const auto readKeys = [&]() -> std::optional<QList<TransformKeyframe>> {
@@ -7908,7 +7981,11 @@ private:
                         return std::nullopt;
                     transform.*field.value = value;
                 }
-                keys.append({time, transform});
+                const double easing1 = table->item(row, 6)->text().toDouble(&valid);
+                if (!valid || !std::isfinite(easing1) || easing1<0 || easing1>1) return std::nullopt;
+                const double easing2 = table->item(row, 7)->text().toDouble(&valid);
+                if (!valid || !std::isfinite(easing2) || easing2<0 || easing2>1) return std::nullopt;
+                keys.append({time, transform, {easing1,easing2}});
             }
             std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.timeMs < b.timeMs; });
             for (int i = 1; i < keys.size(); ++i)
@@ -7931,14 +8008,13 @@ private:
                     plot.height() * (field.max - v) / (field.max - field.min));
             };
             const QPen curve(QColor("#80d7c8"), 2);
-            auto previous = at(0);
+            QPainterPath path(at(0));
+            for (int i=1; i<=660; ++i) path.lineTo(at(duration*i/660));
+            scene->addPath(path, curve);
             for (const auto& key : *keys) {
                 const auto point = at(key.timeMs);
-                scene->addLine(QLineF(previous, point), curve);
-                scene->addEllipse(QRectF(point.x() - 3, point.y() - 3, 6, 6), curve);
-                previous = point;
+                scene->addEllipse(QRectF(point.x()-3, point.y()-3, 6, 6), curve);
             }
-            scene->addLine(QLineF(previous, at(duration)), curve);
             graph->fitInView(scene->sceneRect(), Qt::KeepAspectRatio);
         };
         graph->pick = [&](QPointF point) {
@@ -7985,6 +8061,21 @@ private:
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         actions->addWidget(add);
         actions->addWidget(removeKey);
+        auto* ease = new QComboBox(&dialog);
+        ease->addItems({"Choose ease", "Linear", "Ease in", "Ease out", "Ease in/out"});
+        actions->addWidget(ease);
+        connect(ease, &QComboBox::activated, &dialog, [&,ease](int index) {
+            if (index==0 || table->currentRow()<0) return;
+            const TransformEase curves[]={{}, {}, {0, 1./3}, {2./3, 1}, {0,1}};
+            const auto row = table->currentRow();
+            {
+                const QSignalBlocker blocker(table);
+                table->item(row,6)->setText(QString::number(curves[index].first,'g',17));
+                table->item(row,7)->setText(QString::number(curves[index].second,'g',17));
+            }
+            ease->setCurrentIndex(0);
+            draw();
+        });
         actions->addStretch();
         actions->addWidget(buttons);
         layout->addLayout(actions);
@@ -8770,6 +8861,27 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--preview-proxy-test")) {
         Studio studio(false);
         return studio.verifyPreviewProxy() ? 0 : 26;
+    }
+    if (app.arguments().value(1)=="--composition-validate") {
+        QFile input(app.arguments().value(2));
+        if (!input.open(QIODevice::ReadOnly)) return 1;
+        QString error;
+        const auto object=QJsonDocument::fromJson(input.readAll()).object();
+        if (!Composition::validate(object,error)) { qWarning().noquote()<<error; return 2; }
+        return Composition::render(object,1000).save(app.arguments().value(3))?0:3;
+    }
+    if (app.arguments().contains("--composition-project-test")) { Studio studio(false);return studio.verifyCompositionProject()?0:1; }
+    if (app.arguments().value(1)=="--composition-fight-export") return exportCompositionFile(Composition::fightExample(),app.arguments().value(2))?0:1;
+    if (app.arguments().value(1)=="--composition-example") {
+        QFile output(app.arguments().value(2));if(!output.open(QIODevice::WriteOnly))return 1;
+        output.write(QJsonDocument(Composition::fightExample()).toJson());
+        return Composition::render(Composition::fightExample(),1100).save(app.arguments().value(3))?0:2;
+    }
+    if (app.arguments().contains("--composition-export-test")) return verifyCompositionExport()?0:1;
+    if (app.arguments().contains("--composition-test")) return Composition::verify()?0:1;
+    if (app.arguments().contains("--easing-test")) {
+        Studio studio(false);
+        return studio.verifyEasingCurves() ? 0 : 1;
     }
     if (app.arguments().contains("--transform-graph-test")) {
         Studio studio(false);

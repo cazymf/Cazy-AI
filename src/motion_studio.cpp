@@ -17,6 +17,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -263,6 +264,20 @@ MotionStudio::MotionStudio(QWidget* parent)
     connect(chooseMap, &QPushButton::clicked, this, [this] {
         const auto path = QFileDialog::getOpenFileName(this, "Open bone map", {}, "JSON (*.json)");
         if (!path.isEmpty()) boneMap->setText(path);
+    });
+    auto* sceneControls = new QPushButton("Edit camera, lights and bone keys…");
+    advancedLayout->addWidget(sceneControls);
+    connect(sceneControls, &QPushButton::clicked, this, [this] {
+        bool ok=false;
+        const auto initial=sceneEdits.isEmpty()?QJsonObject{{"camera",QJsonArray{}},{"lights",QJsonArray{}},{"bones",QJsonArray{}}}:sceneEdits;
+        const auto text=QInputDialog::getMultiLineText(this,"Editable 3D scene",
+            "Camera keys: ms, position [x,y,z], target [x,y,z], zoom. Lights: position, target, power. Bone keys: actor (track ID), bone (actual name), ms, rotation [w,x,y,z]. Generate to apply.",
+            QString::fromUtf8(QJsonDocument(initial).toJson(QJsonDocument::Indented)),&ok);
+        if(!ok) return;
+        const auto doc=QJsonDocument::fromJson(text.toUtf8());
+        if(!doc.isObject()||text.size()>256000){QMessageBox::warning(this,"3D scene","Use a JSON object under 256 KB.");return;}
+        sceneEdits=doc.object();
+        statusLabel->setText("Scene edits saved for the next generation.");
     });
     advancedPanel->hide();
     connect(advanced, &QToolButton::toggled, advancedPanel, &QWidget::setVisible);
@@ -513,7 +528,7 @@ void MotionStudio::generate()
     }
     output = QDir(sceneDirectory).filePath(name);
     const auto jobFile = QDir(output).filePath("job.json");
-    if (!writeJson(jobFile, {{"capture", capturePath}, {"output", output}, {"assignments", assignments}, {"swaps", swaps}, {"fbx", makeFbx->isChecked()}})) {
+    if (!writeJson(jobFile, {{"capture", capturePath}, {"output", output}, {"assignments", assignments}, {"swaps", swaps}, {"fbx", makeFbx->isChecked()}, {"sceneEdits", sceneEdits}})) {
         statusLabel->setText("Could not write the scene job.");
         return;
     }
