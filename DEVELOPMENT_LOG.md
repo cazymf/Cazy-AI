@@ -676,3 +676,4 @@ Started the native compositing roadmap. Audited the latest development checkpoin
 Added direct time/value dragging to the existing transform graph, with nearest-point selection, bounds and unique ordered key times. The existing numeric table remains available. Changes use the existing undoable project transaction and shared renderer. Verified key movement changes interpolated scale, then Undo restores the original project. Local MSVC build and all 23 CTest cases passed in 23.48 seconds. Easing/tangent controls, hierarchy, nested compositions, vector layers and related features are still separate milestones.
 
 Next verify v0.4.22 through the normal Windows build and stable updater.
+Published v0.4.22 after both PR Windows checks and the stable installer build passed. Verified installer (33,087,394 bytes), SHA-256 and both manifest URLs, and downloaded it through the existing updater in an isolated cache. Next implement and test segment easing.
