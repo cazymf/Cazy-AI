@@ -19,10 +19,13 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLineF>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -40,6 +43,107 @@
 
 namespace
 {
+class PathPreview : public QLabel
+{
+  public:
+    using QLabel::QLabel;
+    QSize canvas{1280, 720};
+    QPolygonF vertices;
+    std::function<void(int, QPointF)> changed;
+    void setVertices(QPolygonF points)
+    {
+        vertices = std::move(points);
+        update();
+    }
+
+  protected:
+    QRectF stage() const
+    {
+        const auto size = pixmap().size();
+        return QRectF((width() - size.width()) / 2., (height() - size.height()) / 2., size.width(),
+                      size.height());
+    }
+    QPointF screen(QPointF point) const
+    {
+        const auto rect = stage();
+        return rect.topLeft() + QPointF(point.x() * rect.width() / canvas.width(),
+                                        point.y() * rect.height() / canvas.height());
+    }
+    QPointF world(QPointF point) const
+    {
+        const auto rect = stage();
+        return QPointF((point.x() - rect.left()) * canvas.width() / qMax(1., rect.width()),
+                       (point.y() - rect.top()) * canvas.height() / qMax(1., rect.height()));
+    }
+    void paintEvent(QPaintEvent *event) override
+    {
+        QLabel::paintEvent(event);
+        if (vertices.isEmpty())
+            return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QPolygonF outline;
+        for (auto point : vertices)
+            outline.append(screen(point));
+        p.setPen(QPen(QColor("#fbd267"), 2));
+        p.drawPolygon(outline);
+        p.setBrush(QColor("#fbd267"));
+        for (auto point : outline)
+            p.drawEllipse(point, 5, 5);
+    }
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton)
+        {
+            double best = 13;
+            for (int i = 0; i < vertices.size(); ++i)
+            {
+                const auto distance = QLineF(screen(vertices[i]), event->position()).length();
+                if (distance < best)
+                {
+                    best = distance;
+                    dragIndex = i;
+                }
+            }
+            if (dragIndex >= 0)
+            {
+                setCursor(Qt::ClosedHandCursor);
+                event->accept();
+                return;
+            }
+        }
+        QLabel::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (dragIndex >= 0 && event->buttons().testFlag(Qt::LeftButton))
+        {
+            vertices[dragIndex] = world(event->position());
+            update();
+            event->accept();
+            return;
+        }
+        QLabel::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (dragIndex >= 0 && event->button() == Qt::LeftButton)
+        {
+            const auto index = dragIndex;
+            dragIndex = -1;
+            unsetCursor();
+            if (changed)
+                changed(index, world(event->position()));
+            event->accept();
+            return;
+        }
+        QLabel::mouseReleaseEvent(event);
+    }
+
+  private:
+    int dragIndex = -1;
+};
+
 QString exportScene(QWidget *parent, const QJsonObject &scene, QString destination = {})
 {
     for (auto item : scene.value("layers").toArray())
@@ -146,6 +250,7 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     auto *left = new QVBoxLayout;
     row->addLayout(left, 1);
     auto *stack = new QListWidget;
+    stack->setObjectName("compositionLayers");
     left->addWidget(new QLabel("Layers"));
     left->addWidget(stack, 1);
     auto *addRow = new QHBoxLayout;
@@ -159,13 +264,20 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     left->addWidget(remove);
     auto *middle = new QVBoxLayout;
     row->addLayout(middle, 3);
-    auto *preview = new QLabel;
+    auto *preview = new PathPreview;
+    preview->setObjectName("compositionCanvas");
     preview->setMinimumSize(600, 340);
     preview->setAlignment(Qt::AlignCenter);
     preview->setStyleSheet("background:#182230;");
     middle->addWidget(preview, 1);
     auto *scrub = new QSlider(Qt::Horizontal);
     middle->addWidget(scrub);
+    auto *pathMode = new QComboBox;
+    pathMode->addItems({"Normal preview", "Edit polygon vertices", "Edit polygon mask"});
+    middle->addWidget(pathMode);
+    auto *createMask = new QPushButton("Create polygon mask");
+    createMask->setObjectName("createCompositionMask");
+    middle->addWidget(createMask);
     auto *clock = new QLabel;
     middle->addWidget(clock);
     auto *transport = new QPushButton("Play");
@@ -239,9 +351,23 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     timer.setInterval(33);
     auto redraw = [&]
     {
-        const auto image = Composition::render(draft, scrub->value(), QSize(640, 360));
+        preview->canvas = QSize(draft.value("width").toInt(1280), draft.value("height").toInt(720));
+        const auto resolution = preview->canvas.scaled(QSize(640, 360), Qt::KeepAspectRatio);
+        const auto image = Composition::render(draft, scrub->value(), resolution);
         preview->setPixmap(
             QPixmap::fromImage(image).scaled(preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        QPolygonF handles;
+        const auto layers = draft.value("layers").toArray();
+        const auto index = stack->currentRow();
+        if (pathMode->currentIndex() > 0 && index >= 0 && index < layers.size())
+        {
+            const auto layer = layers[index].toObject();
+            const auto sample = Composition::samplePath(draft, layer.value("id").toString(), scrub->value(),
+                                                        pathMode->currentIndex() == 2);
+            if (sample)
+                handles = sample->world.map(sample->points);
+        }
+        preview->setVertices(handles);
         clock->setText(QString("%1 / %2 s")
                            .arg(scrub->value() / 1000., 0, 'f', 2)
                            .arg(scrub->maximum() / 1000., 0, 'f', 2));
@@ -374,12 +500,11 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
                          updateDraftProperties(
                              [&](QJsonObject &layer)
                              {
-                                 const auto local =
-                                     qRound64((scrub->value() - layer.value("start").toDouble()) *
-                                                  layer.value("rate").toDouble(1) +
-                                              layer.value("offset").toDouble());
-                                 if (local < 0 || local > 180000)
+                                 const auto mapped = Composition::localTime(
+                                     draft, layer.value("id").toString(), scrub->value());
+                                 if (!mapped || *mapped < 0 || *mapped > 180000)
                                      return;
+                                 const auto local = qRound64(*mapped);
                                  auto key = layer.value("transform").toObject();
                                  key["time"] = local;
                                  key["ease1"] = 0;
@@ -404,7 +529,69 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
                                  layer["keys"] = keys;
                              });
                      });
-    QObject::connect(stack, &QListWidget::currentRowChanged, &dialog, showLayer);
+    QObject::connect(stack, &QListWidget::currentRowChanged, &dialog,
+                     [&](int index)
+                     {
+                         showLayer(index);
+                         redraw();
+                     });
+    QObject::connect(pathMode, &QComboBox::currentIndexChanged, &dialog,
+                     [&]
+                     {
+                         if (pathMode->currentIndex() > 0)
+                         {
+                             timer.stop();
+                             transport->setText("Play");
+                         }
+                         redraw();
+                     });
+    QObject::connect(createMask, &QPushButton::clicked, &dialog,
+                     [&]
+                     {
+                         if (!applyLayer())
+                             return;
+                         const auto layers = draft.value("layers").toArray();
+                         const auto index = stack->currentRow();
+                         if (index < 0 || index >= layers.size())
+                             return;
+                         const auto layer = layers[index].toObject();
+                         if (layer.value("mask") == "polygon")
+                         {
+                             pathMode->setCurrentIndex(2);
+                             return;
+                         }
+                         if (updateDraftProperties(
+                                 [&](QJsonObject &value)
+                                 {
+                                     const auto w = value.value("width").toDouble(100) / 2,
+                                                h = value.value("height").toDouble(100) / 2;
+                                     value["mask"] = "polygon";
+                                     value["maskPoints"] = QJsonArray{QJsonArray{-w, -h}, QJsonArray{w, -h},
+                                                                      QJsonArray{w, h}, QJsonArray{-w, h}};
+                                     value.remove("maskKeys");
+                                 }))
+                             pathMode->setCurrentIndex(2);
+                     });
+    preview->changed = [&](int point, QPointF position)
+    {
+        if (pathMode->currentIndex() == 0)
+            return;
+        const auto layers = draft.value("layers").toArray();
+        const auto row = stack->currentRow();
+        if (row < 0 || row >= layers.size())
+            return;
+        const auto id = layers[row].toObject().value("id").toString();
+        if (Composition::editPathPoint(draft, id, scrub->value(), pathMode->currentIndex() == 2, point,
+                                       position))
+        {
+            showLayer(row);
+            status->setText(pathMode->currentIndex() == 2 ? "Mask key saved at playhead."
+                                                          : "Polygon vertex updated.");
+        }
+        else
+            status->setText("Could not edit point at this time.");
+        redraw();
+    };
     QObject::connect(scrub, &QSlider::valueChanged, &dialog, [&] { redraw(); });
     QObject::connect(blurSamples, &QSpinBox::valueChanged, &dialog,
                      [&](int count)
@@ -429,6 +616,7 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
                          }
                          else
                          {
+                             pathMode->setCurrentIndex(0);
                              timer.start();
                              transport->setText("Pause");
                          }
