@@ -155,3 +155,5 @@ Each stage requires a real editable project fixture and matching rendered output
 ### v0.5.0 composition checkpoint
 
 Integrated the initial 2D scene workspace, easing, layer hierarchy, shapes, masks, procedural particles, local AI generation and 3D scene edits. Remaining scope and validation are documented in DEVELOPMENT_LOG.md.
+
+v0.5.1 adds direct polygon and manual roto mask vertex editing in Composition Studio, including parent-aware coordinates and key insertion. Automatic subject extraction and fully editable nested timeline rendering remain open.

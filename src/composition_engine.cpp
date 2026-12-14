@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QImageReader>
 #include <QJsonArray>
+#include <QLineF>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSet>
@@ -147,6 +148,21 @@ quint32 hash(quint32 x)
     return x ^ (x >> 16);
 }
 double randomUnit(quint32 n) { return hash(n) / 4294967295.; }
+QTransform layerTransform(const QJsonObject &layer, double time)
+{
+    const auto pose = poseAt(layer, time);
+    const auto procedural = layer.value("oscillation").toObject();
+    const double wave = number(procedural, "amplitude") *
+                        std::sin(time * .001 * 6.28318530718 * number(procedural, "frequency", 1));
+    const auto property = procedural.value("property").toString("rotation");
+    QTransform result;
+    result.translate(number(pose, "x") + (property == "x" ? wave : 0),
+                     number(pose, "y") + (property == "y" ? wave : 0));
+    result.rotate(number(pose, "rotation") + (property == "rotation" ? wave : 0));
+    const auto scale = qBound(.01, number(pose, "scale", 1) + (property == "scale" ? wave : 0), 20.);
+    result.scale(scale, scale);
+    return result;
+}
 void drawLayer(QPainter &p, const QJsonObject &layer, double time,
                const QHash<QString, QList<QJsonObject>> &children, int depth)
 {
@@ -154,19 +170,10 @@ void drawLayer(QPainter &p, const QJsonObject &layer, double time,
         return;
     time = remapTime(layer,
                      (time - number(layer, "start")) * number(layer, "rate", 1) + number(layer, "offset"));
-    auto pose = poseAt(layer, time);
-    const auto procedural = layer.value("oscillation").toObject();
-    const double wave = number(procedural, "amplitude") *
-                        std::sin(time * .001 * 6.28318530718 * number(procedural, "frequency", 1));
-    const auto property = procedural.value("property").toString("rotation");
-    const double initial = pose.value(property).toDouble(property == "scale" ? 1 : 0);
+    const auto pose = poseAt(layer, time);
     const auto type = layer.value("type").toString();
     p.save();
-    p.translate(number(pose, "x") + (property == "x" ? wave : 0),
-                number(pose, "y") + (property == "y" ? wave : 0));
-    p.rotate(number(pose, "rotation") + (property == "rotation" ? wave : 0));
-    const auto scale = qBound(.01, number(pose, "scale", 1) + (property == "scale" ? wave : 0), 20.);
-    p.scale(scale, scale);
+    p.setWorldTransform(layerTransform(layer, time), true);
     p.setOpacity(p.opacity() * number(pose, "opacity", 1));
     if (layer.value("mask").toString() != "")
         p.setClipPath(shape(layer, true, time), Qt::IntersectClip);
@@ -435,6 +442,142 @@ QImage render(const QJsonObject &scene, qint64 timeMs, QSize resolution)
         data[j] = uchar((sums[j] + count / 2) / count);
     return image;
 }
+struct LayerSample
+{
+    QJsonObject layer;
+    QTransform world;
+    double time;
+};
+static std::optional<LayerSample> sampleLayer(const QJsonObject &scene, const QString &layerId, qint64 timeMs)
+{
+    QHash<QString, QJsonObject> layers;
+    for (auto item : scene.value("layers").toArray())
+    {
+        auto layer = item.toObject();
+        layers.insert(idOf(layer), layer);
+    }
+    if (!layers.contains(layerId))
+        return {};
+    QList<QJsonObject> chain;
+    QString id = layerId;
+    QSet<QString> visited;
+    while (!id.isEmpty())
+    {
+        if (!layers.contains(id) || visited.contains(id) || chain.size() >= 16)
+            return {};
+        visited.insert(id);
+        auto layer = layers.value(id);
+        chain.prepend(layer);
+        id = layer.value("parent").toString();
+    }
+    double time = timeMs;
+    QTransform world;
+    for (const auto &layer : chain)
+    {
+        if (time < number(layer, "start") || time >= number(layer, "end", 1e12))
+            return {};
+        time = remapTime(layer, (time - number(layer, "start")) * number(layer, "rate", 1) +
+                                    number(layer, "offset"));
+        world = layerTransform(layer, time) * world;
+    }
+    return LayerSample{chain.last(), world, time};
+}
+std::optional<double> localTime(const QJsonObject &scene, const QString &layerId, qint64 timeMs)
+{
+    const auto sample = sampleLayer(scene, layerId, timeMs);
+    if (!sample)
+        return {};
+    return sample->time;
+}
+std::optional<PathSample> samplePath(const QJsonObject &scene, const QString &layerId, qint64 timeMs,
+                                     bool mask)
+{
+    const auto sample = sampleLayer(scene, layerId, timeMs);
+    if (!sample)
+        return {};
+    const auto &world = sample->world;
+    const auto time = sample->time;
+    const auto &layer = sample->layer;
+    if ((mask && layer.value("mask") != "polygon") || (!mask && layer.value("type") != "polygon"))
+        return {};
+    const auto points = mask ? animatedMask(layer, time) : layer.value("points").toArray();
+    QPolygonF vertices;
+    for (auto item : points)
+    {
+        auto xy = item.toArray();
+        if (xy.size() != 2)
+            return {};
+        vertices.append(QPointF(xy[0].toDouble(), xy[1].toDouble()));
+    }
+    return PathSample{vertices, world, time};
+}
+
+bool editPathPoint(QJsonObject &scene, const QString &layerId, qint64 timeMs, bool mask, int vertex,
+                   QPointF worldPoint)
+{
+    const auto sample = samplePath(scene, layerId, timeMs, mask);
+    if (!sample || vertex < 0 || vertex >= sample->points.size())
+        return false;
+    bool invertible = false;
+    const auto local = sample->world.inverted(&invertible).map(worldPoint);
+    if (!invertible || !std::isfinite(local.x()) || !std::isfinite(local.y()))
+        return false;
+    auto points = sample->points;
+    points[vertex] = QPointF(qBound(-10000., local.x(), 10000.), qBound(-10000., local.y(), 10000.));
+    QJsonArray values;
+    for (auto point : points)
+        values.append(QJsonArray{point.x(), point.y()});
+    auto layers = scene.value("layers").toArray();
+    for (int i = 0; i < layers.size(); ++i)
+    {
+        auto layer = layers[i].toObject();
+        if (idOf(layer) != layerId)
+            continue;
+        if (!mask)
+            layer["points"] = values;
+        else
+        {
+            const auto localMs = qRound64(sample->localMs);
+            if (localMs < 0 || localMs > 180000)
+                return false;
+            auto existing = layer.value("maskKeys").toArray();
+            if (existing.isEmpty())
+            {
+                layer["maskKeys"] =
+                    QJsonArray{QJsonObject{{"time", 0}, {"points", layer.value("maskPoints")}}};
+                existing = layer.value("maskKeys").toArray();
+            }
+            QJsonArray keys;
+            bool inserted = false;
+            const QJsonObject key{{"time", localMs}, {"points", values}};
+            for (auto item : existing)
+            {
+                auto current = item.toObject();
+                const auto time = current.value("time").toInteger();
+                if (!inserted && time >= localMs)
+                {
+                    keys.append(key);
+                    inserted = true;
+                }
+                if (time != localMs)
+                    keys.append(current);
+            }
+            if (!inserted)
+                keys.append(key);
+            layer["maskKeys"] = keys;
+        }
+        layers[i] = layer;
+        auto candidate = scene;
+        candidate["layers"] = layers;
+        QString error;
+        if (!validate(candidate, error))
+            return false;
+        scene = candidate;
+        return true;
+    }
+    return false;
+}
+
 QJsonObject example()
 {
     return {{"schema", 1},
@@ -643,6 +786,25 @@ bool verify()
     auto start = render(pixelFixture, 0), finish = render(pixelFixture, 450);
     if (start.pixelColor(25, 40).alpha() != 255 || start.pixelColor(35, 40).alpha() != 0 ||
         finish.pixelColor(55, 40).alpha() != 0 || finish.pixelColor(65, 40).alpha() != 255)
+        return false;
+    auto rotated = pixelFixture;
+    auto rotatedLayers = rotated.value("layers").toArray();
+    auto parent = rotatedLayers[0].toObject();
+    parent["transform"] = QJsonObject{{"x", 30}, {"y", 40}, {"rotation", 90}, {"scale", 2}};
+    rotatedLayers[0] = parent;
+    rotated["layers"] = rotatedLayers;
+    const auto rotatedSample = samplePath(rotated, "child", 0, true);
+    const auto rotatedImage = render(rotated, 0);
+    if (!rotatedSample || QLineF(rotatedSample->world.map(QPointF(-5, 0)), QPointF(30, 30)).length() > 1e-6 ||
+        rotatedImage.pixelColor(30, 30).alpha() != 255 || rotatedImage.pixelColor(30, 50).alpha() != 0)
+        return false;
+    const auto sample = samplePath(pixelFixture, "child", 450, true);
+    if (!sample || sample->localMs != 900 || sample->world.map(QPointF(0, 0)) != QPointF(60, 40))
+        return false;
+    if (!editPathPoint(pixelFixture, "child", 450, true, 1, QPointF(72, 28)))
+        return false;
+    auto edited = samplePath(pixelFixture, "child", 450, true);
+    if (!edited || QLineF(edited->world.map(edited->points[1]), QPointF(72, 28)).length() > 1e-6)
         return false;
     auto layers = scene["layers"].toArray();
     auto root = layers[0].toObject();

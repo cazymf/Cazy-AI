@@ -929,16 +929,35 @@ public:
     bool verifyCompositionProject()
     {
         const auto original=project;
-        QTimer::singleShot(0,this,[this]{
+        QTimer::singleShot(50,this,[this]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
+            auto* stack=dialog->findChild<QListWidget*>("compositionLayers");
+            auto* create=dialog->findChild<QPushButton*>("createCompositionMask");
+            auto* canvas=dialog->findChild<QLabel*>("compositionCanvas");
             auto* button=dialog->findChild<QPushButton*>("saveComposition");
+            if (!stack||!create||!canvas||!button) {dialog->reject();return;}
+            stack->setCurrentRow(1);
+            create->click();
+            QApplication::processEvents();
+            const auto pixmap=canvas->pixmap();
+            const QPointF start((canvas->width()-pixmap.width())/2.+612.*pixmap.width()/1280.,
+                (canvas->height()-pixmap.height())/2.+332.*pixmap.height()/720.);
+            const QPointF end=start+QPointF(15,0);
+            QMouseEvent press(QEvent::MouseButtonPress,start,canvas->mapToGlobal(start.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent move(QEvent::MouseMove,end,canvas->mapToGlobal(end.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease,end,canvas->mapToGlobal(end.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(canvas,&press);QApplication::sendEvent(canvas,&move);QApplication::sendEvent(canvas,&release);
             if (button) button->click(); else dialog->reject();
         });
         auto* action=findChild<QAction*>("compositionWorkspace");
         if(!action)return false;
         action->trigger();
         if(project.composition.isEmpty()||project==original)return false;
+        const auto ring=project.composition.value("layers").toArray().at(1).toObject();
+        if(ring.value("maskKeys").toArray().isEmpty())return false;
+        const auto sample=Composition::samplePath(project.composition,"ring",0,true);
+        if(!sample||qAbs(sample->points[0].x()+140)<1e-3)return false;
         QTemporaryDir fixture;
         QString error;
         const auto path=fixture.filePath("composition.cazyai");
