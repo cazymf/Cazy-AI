@@ -1,5 +1,11 @@
 # Development log
 
+## v0.5.2 — Playback and capture setup
+
+- Source probing uses a hidden process on Windows. Pause cancels pending playback immediately and schedules paused refresh through the existing scrub timer. The shortcut regression exercises four consecutive Play and Stop cycles.
+- Motion Studio installs into configured primary storage and recognizes an existing AppData runtime. The pinned pose runtime processed a local sample successfully.
+- Local MSVC Windows build and 27 tests including the OpenGL test passed. Verify the release build and installer before publishing to the updater.
+
 Updated December 5, 2026.
 
 ## Latest checkpoint - v0.4.6
@@ -691,3 +697,4 @@ Remaining work: visual roto/path and bone controls, automatic rotoscoping, gener
 v0.5.0 stable Windows build and updater verification passed. Installer 33,143,046 bytes, SHA-256 verified with both manifests and isolated updater download. Independent decode of the six-second original composition at 1.1 seconds matched the native preview RGBA byte-for-byte.
 
 Composition Studio now displays editable vertices for vector polygons and masks. Create polygon mask adds a starting contour, dragging a mask vertex saves a key in the layer's remapped local time, and existing keys remain editable. Shape vertices edit the vector path directly. The editor and renderer now share the layer transform; nested keyframe insertion also uses the correct local clock. Native pointer-event regression covers selecting a layer, creating a mask, dragging a point, saving/reopening and Undo/Redo. Additional deterministic pixels check transformed parents and animated masks. DevCore QA chat 23 qwen3.5:2b suggested coordinate mapping and persistence checks; independently implemented and verified the checks. No worker patch was applied.
+Published v0.5.1 after both Windows PR checks and the stable build passed. Verified installer size 33,152,905 bytes, SHA-256, both manifest URLs and existing updater download. First isolated download timed out, second fresh-cache attempt succeeded. All 27 local tests passed. Next address live nested timeline composition rendering.

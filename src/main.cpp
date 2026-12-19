@@ -210,6 +210,11 @@ SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageCo
         if (isStillImage(media) || !QFileInfo(media).isFile())
             continue;
         QProcess process;
+#ifdef Q_OS_WIN
+        process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+            args->flags |= CREATE_NO_WINDOW;
+        });
+#endif
         process.start(probe, {"-v", "error", "-select_streams", "V:0", "-show_entries",
             "stream=width,height,avg_frame_rate", "-of", "json", media});
         if (!process.waitForFinished(2500)) {
@@ -236,6 +241,11 @@ bool hasGameplayAudio(const QString& path)
     if (probe.isEmpty())
         return false;
     QProcess process;
+#ifdef Q_OS_WIN
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+#endif
     process.start(probe, {"-v", "error", "-protocol_whitelist", "file", "-show_entries",
         "stream=codec_type:stream_disposition=attached_pic", "-of", "json", path});
     if (!process.waitForFinished(5000)) {
@@ -1517,11 +1527,15 @@ public:
             if (previewSettings.longEdge != 0)
                 return false;
             seek(0);
-            togglePlayback();
-            if (!playback || play->text() != "Cancel playback")
-                return false;
-            togglePlayback();
-            return !playback && !monitor->transport()->isPlaying() && play->text() == "Play";
+            for (int i = 0; i < 4; ++i) {
+                togglePlayback();
+                if (!playback || scrub.isActive() || play->text() != "Cancel playback")
+                    return false;
+                togglePlayback();
+                if (playback || monitor->transport()->isPlaying() || !scrub.isActive() || play->text() != "Play")
+                    return false;
+            }
+            return true;
         }
         return false;
     }
@@ -6208,7 +6222,7 @@ private:
             stopPlayback();
             previewTitle->setText("Timeline preview paused");
             if (!keepDecodedPreview)
-                requestPreview(false);
+                scrub.start();
         } else if (!project.clips.isEmpty()) {
             scrub.stop();
             if ((loopingRange() || playSelectedRange) && (playhead < copilotContext.rangeStartMs || playhead >= previewPlaybackEnd())) {
