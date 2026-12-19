@@ -1,5 +1,11 @@
 # Development log
 
+## v0.5.2 — Playback and capture setup
+
+- Source probing uses a hidden process on Windows. Pause cancels pending playback immediately and schedules paused refresh through the existing scrub timer. The shortcut regression exercises four consecutive Play and Stop cycles.
+- Motion Studio installs into configured primary storage and recognizes an existing AppData runtime. The pinned pose runtime processed a local sample successfully.
+- Local MSVC Windows build and 27 tests including the OpenGL test passed. Verify the release build and installer before publishing to the updater.
+
 Updated December 5, 2026.
 
 ## Latest checkpoint - v0.4.6

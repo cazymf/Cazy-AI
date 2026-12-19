@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.2 — Preview playback
+
+- Hide the Windows console for timeline source probes.
+- Delay rebuilding a paused preview during rapid Play and Stop clicks.
+- Set up 3D Studio capture dependencies on the configured primary storage drive and keep existing runtimes usable.
+
 ## v0.4.19 - CAZY AI 3D Studio preview
 
 - Import a video into a dedicated animation workspace, review detected performers and assign rigged characters.

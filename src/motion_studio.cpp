@@ -358,7 +358,16 @@ MotionStudio::~MotionStudio()
 
 QString MotionStudio::runtime() const
 {
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("MotionStudio/v1");
+    const auto legacy = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+        .filePath("MotionStudio/v1");
+    const auto primary = cazyStorageConfig().primary;
+    if (primary.isEmpty() || !QFileInfo(primary).isWritable())
+        return legacy;
+    const auto local = QDir(primary).filePath("Dependencies/MotionStudio/v1");
+    if (QFileInfo(QDir(legacy).filePath("ready-v1")).isFile()
+        && !QFileInfo(QDir(local).filePath("ready-v1")).isFile())
+        return legacy;
+    return local;
 }
 
 QString MotionStudio::script(const QString& name) const
