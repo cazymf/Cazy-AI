@@ -5,7 +5,7 @@
 - Extended MotionStudio with a single mode picker, per-track MediaPipe masks, temporal plate reconstruction and OpenCV inpainting, Blender camera and hip registration, foreground controls, shared playback and audio-preserving MP4 timeline integration. See docs/3D_STUDIO.md.
 - Local QA worker qwen3.5:9b recommended timing, identity isolation, scratch storage and alpha checks. Inspected the composite and improved arm coverage with a five-frame mask union. The bottom control preserves a horizontal strip only. Visible remnants and occlusion errors remain possible.
 - 27 Windows checks and two local Python tests passed. Native replacement integration added the rendered clip to the timeline and undid it. The 1.5-second fixture decoded to 45 frames, with 1.5 s AAC and video starting at zero. Reviewed staged files for private paths, weights, recordings and secrets.
-- Next verify release installer and updater, then evaluate longer fixed shots.
+- PR #23 and stable build passed. Installer size (33,169,554 bytes) and SHA-256 verified against GitHub and updater. Installed v0.5.4 passed startup, shortcuts, proxies, manual preview, Motion Studio and replacement tests. The installed replacement MP4 matched the reviewed development output byte for byte. Next evaluate longer fixed shots.
 
 ## v0.5.3 - Preview performance
 
