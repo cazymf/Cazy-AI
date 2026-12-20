@@ -53,6 +53,7 @@
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
 #include <QStorageInfo>
+#include <atomic>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -336,6 +337,12 @@ public:
 
     ~Studio() override
     {
+        if (proxyStop) *proxyStop = true;
+        proxyTask.waitForFinished();
+        if (gpuQuery.state() != QProcess::NotRunning) {
+            gpuQuery.kill();
+            gpuQuery.waitForFinished();
+        }
         if (live) live->release();
         if (assetTransfer)
             assetTransfer->cancel();
@@ -878,7 +885,7 @@ public:
         if (!scratch.isValid()) return false;
         const auto source = scratch.filePath("proxy-input.mp4");
         QProcess fixture;
-        fixture.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1024x576:r=30:d=1",
+        fixture.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1024x576:r=90:d=1",
             "-c:v", "libopenh264", source});
         if (!fixture.waitForFinished(12000) || fixture.exitCode()) return false;
         EditClip clip;
@@ -894,6 +901,22 @@ public:
         if (proxy == source || !QFileInfo(proxy).isFile() || project != original
             || proxyMedia(source, false) != source) return false;
         usePreviewProxies->setChecked(false);
+        if (proxyMedia(source, true) != source) return false;
+        previewProxies.clear();
+        autoProxies->setChecked(true);
+        gpuProxies->setChecked(true);
+        scanProxy();
+        QEventLoop wait;
+        connect(&proxyTask, &QFutureWatcher<QString>::finished, &wait, &QEventLoop::quit);
+        QTimer::singleShot(15000, &wait, &QEventLoop::quit);
+        if (!proxyCandidate.isEmpty()) wait.exec();
+        const auto automatic = proxyMedia(source, true);
+        const auto format = readSourceFormat({automatic}, cazyStorageConfig());
+        if (automatic == source || format.size != QSize(960, 540) || qAbs(format.fps - 90) > 1
+            || project != original || proxyMedia(source, false) != source) return false;
+        QFile changed(source);
+        if (!changed.open(QIODevice::Append) || changed.write("x") != 1) return false;
+        changed.close();
         return proxyMedia(source, true) == source;
     }
 
@@ -3197,6 +3220,7 @@ private:
             ++revision;
             if (!sourceMode) seek(playhead);
         });
+        setupPreviewTools(player);
         auto* loopRange = player->addAction("Loop marked timeline range");
         loopRange->setCheckable(true);
         connect(loopRange, &QAction::toggled, this, [this](bool enabled) {
@@ -6281,6 +6305,7 @@ private:
         end = liveEnd;
         if (!live) {
             live = new LiveTimeline(monitor);
+            connect(live, &LiveTimeline::sampleReady, this, &Studio::countFrame);
             live->meterAudio = mixerMeterActive;
             connect(live, &LiveTimeline::audioPeakReady, this, [this](int track, float peak) {
                 livePeaks[track] = qMax(livePeaks.value(track), peak);
@@ -6326,6 +6351,192 @@ private:
         if (proxy.path.isEmpty() || !QFileInfo::exists(proxy.path)) return path;
         const QFileInfo source(resolveCazyAsset(path, cazyStorageConfig()));
         return source.size() == proxy.sourceSize && source.lastModified() == proxy.sourceModified ? proxy.path : path;
+    }
+
+    struct FrameStats {
+        qint64 previous = -1;
+        int frames = 0;
+        int gaps = 0;
+    };
+    QHash<int, FrameStats> frameSamples;
+    QLabel* performance = nullptr;
+    QElapsedTimer sampleWindow;
+    QString vram;
+    QProcess gpuQuery;
+
+    void countFrame(int stream, qint64 pts, qint64 duration)
+    {
+        if (!performance || performance->isHidden()) return;
+        auto& stat = frameSamples[stream];
+        ++stat.frames;
+        const auto delta = pts - stat.previous;
+        if (stat.previous >= 0 && duration > 0 && delta > duration && delta < 250000)
+            stat.gaps += qMax(0, qRound(double(delta) / duration) - 1);
+        stat.previous = pts;
+    }
+
+    void setupPerformance(QMenu* menu)
+    {
+        auto* action = menu->addAction("Show preview performance");
+        action->setCheckable(true);
+        performance = new QLabel(this);
+        performance->hide();
+        performance->setToolTip(tr("Busiest video stream per second. Gaps estimate missed frames from timestamps and can include seeks or variable frame rates. RAM counts filtered images. VRAM is system-wide on NVIDIA GPU 0."));
+        statusBar()->addPermanentWidget(performance);
+        auto* timer = new QTimer(this);
+        connect(monitor, &PreviewMonitor::sampleReady, this, [this](qint64 pts, qint64 duration) {
+            countFrame(-1, pts, duration);
+        });
+#ifdef Q_OS_WIN
+        gpuQuery.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a) { a->flags |= CREATE_NO_WINDOW; });
+        connect(&gpuQuery, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+            const auto line = QString::fromLatin1(gpuQuery.readAllStandardOutput()).trimmed();
+            vram = !code && status == QProcess::NormalExit && line.toInt() > 0 ? tr(" | VRAM %1 MiB").arg(line) : QString{};
+        });
+#endif
+        connect(timer, &QTimer::timeout, this, [this, tick = 0]() mutable {
+            FrameStats best;
+            for (const auto& s : std::as_const(frameSamples))
+                if (s.frames > best.frames) best = s;
+            frameSamples.clear();
+            const auto elapsed = qMax<qint64>(1, sampleWindow.restart());
+#ifdef Q_OS_WIN
+            const auto tool = QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/nvidia-smi.exe");
+            if ((tick++ % 4) == 0 && gpuQuery.state() == QProcess::NotRunning && QFileInfo::exists(tool))
+                gpuQuery.start(tool, {"-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"});
+#endif
+            performance->setText(tr("%1 FPS | ~%2 gaps | RAM %3 MiB | %4 hits")
+                .arg(qRound(best.frames * 1000. / elapsed)).arg(best.gaps)
+                .arg(monitor->cachedBytes() / 1048576).arg(monitor->cacheHits() + preview.reuseCount)
+                + vram + (proxyCandidate.isEmpty() ? QString{} : tr(" | Proxy")));
+        });
+        connect(action, &QAction::toggled, this, [this, timer](bool enabled) {
+            performance->setVisible(enabled);
+            frameSamples.clear();
+            sampleWindow.start();
+            if (enabled) timer->start(1000);
+            else timer->stop();
+        });
+    }
+
+    void setupPreviewTools(QMenu* menu)
+    {
+        autoProxies = menu->addAction("Auto proxies (2560+ long edge or over 60 FPS)");
+        autoProxies->setCheckable(true);
+        gpuProxies = menu->addAction("Prefer NVIDIA for automatic proxies");
+        gpuProxies->setCheckable(true);
+        gpuProxies->setChecked(persistent && QSettings().value("preview/gpuProxies", false).toBool());
+        gpuProxies->setEnabled(false);
+        connect(autoProxies, &QAction::toggled, gpuProxies, &QAction::setEnabled);
+        connect(gpuProxies, &QAction::toggled, this, [this](bool enabled) {
+            if (persistent) QSettings().setValue("preview/gpuProxies", enabled);
+        });
+        proxyScan.setInterval(2000);
+        connect(&proxyScan, &QTimer::timeout, this, &Studio::scanProxy);
+        connect(autoProxies, &QAction::toggled, this, [this](bool enabled) {
+            if (persistent) QSettings().setValue("preview/autoProxies", enabled);
+            if (enabled) {
+                usePreviewProxies->setChecked(true);
+                proxyChecked.clear();
+                proxyScan.start();
+            } else {
+                proxyScan.stop();
+                if (proxyStop) *proxyStop = true;
+            }
+        });
+        connect(usePreviewProxies, &QAction::toggled, this, [this](bool enabled) {
+            if (!enabled) autoProxies->setChecked(false);
+        });
+        connect(&proxyTask, &QFutureWatcher<QString>::finished, this, [this] {
+            const auto result = proxyTask.result();
+            const auto path = proxyCandidate;
+            proxyCandidate.clear();
+            const QFileInfo now(resolveCazyAsset(path, cazyStorageConfig()));
+            if (result.isEmpty()) return;
+            if (*proxyStop || !autoProxies->isChecked() || !project.media.contains(path)
+                || now.absoluteFilePath() != proxyOriginal.absoluteFilePath()
+                || now.size() != proxyOriginal.size() || now.lastModified() != proxyOriginal.lastModified()) {
+                QFile::remove(result);
+                return;
+            }
+            previewProxies.insert(path, {result, now.size(), now.lastModified()});
+            ++revision;
+            statusBar()->showMessage(tr("Preview proxy ready for %1").arg(now.fileName()), 4000);
+        });
+        autoProxies->setChecked(persistent && QSettings().value("preview/autoProxies", false).toBool());
+        warm = menu->addAction("Prepare effects preview while paused");
+        warm->setCheckable(true);
+        connect(warm, &QAction::toggled, this, [this](bool enabled) {
+            if (!enabled) preview.stopWarming();
+            if (persistent) QSettings().setValue("preview/warm", enabled);
+        });
+        warm->setChecked(persistent && QSettings().value("preview/warm", true).toBool());
+        setupPerformance(menu);
+    }
+
+    static QStringList proxyArgs(const QString& source, const QString& destination, bool gpu)
+    {
+        QStringList args{"-v", "error", "-nostdin", "-y"};
+        if (gpu) args << "-hwaccel" << "cuda" << "-hwaccel_output_format" << "cuda";
+        args += {"-i", source, "-map", "0:V:0", "-map", "0:a?", "-vf"};
+        const QString scale = "w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
+        if (gpu) args += {"scale_cuda=" + scale + ":format=nv12", "-c:v", "h264_nvenc", "-preset", "p3"};
+        else args += {"scale=" + scale, "-pix_fmt", "yuv420p", "-c:v", "libopenh264"};
+        args += {"-fps_mode", "passthrough", "-b:v", "2800k", "-g", "30", "-c:a", "copy", destination};
+        return args;
+    }
+
+    void scanProxy()
+    {
+        if (!autoProxies->isChecked() || !proxyCandidate.isEmpty() || playback || monitor->transport()->isPlaying()
+            || manualRenderer.isRunning() || exporter.isRunning() || neuralExportActive || !project.studioMotion.isEmpty()) return;
+        for (const auto& path : std::as_const(project.media)) {
+            if (path.isEmpty() || proxyChecked.contains(path)) continue;
+            proxyChecked.insert(path);
+            if (isStillImage(path) || proxyMedia(path, true) != path) continue;
+            if (!previewProxyDirectory)
+                previewProxyDirectory = std::make_unique<QTemporaryDir>(QDir(cazyCacheDirectory()).filePath("media-proxies-XXXXXX"));
+            if (!previewProxyDirectory->isValid()) return;
+            const auto output = previewProxyDirectory->filePath(QUuid::createUuid().toString(QUuid::Id128) + ".mkv");
+            const auto config = cazyStorageConfig();
+            proxyOriginal = QFileInfo(resolveCazyAsset(path, config));
+            if (!proxyOriginal.isFile()) return;
+            proxyCandidate = path;
+            proxyStop = std::make_shared<std::atomic_bool>(false);
+            proxyTask.setFuture(QtConcurrent::run([path, output, config, stop = proxyStop,
+                preferGpu = gpuProxies->isChecked(), source = proxyOriginal.absoluteFilePath()]() -> QString {
+                const auto info = readSourceFormat({path}, config);
+                if (info.size.isEmpty() || (qMax(info.size.width(), info.size.height()) < 2560 && info.fps <= 60.1)) return {};
+                const auto tool = VideoExport::ffmpegExecutable();
+                if (tool.isEmpty()) return {};
+                for (bool gpu : {true, false}) {
+                    if (gpu && !preferGpu) continue;
+                    QStorageInfo disk(QFileInfo(output).absolutePath());
+                    if (*stop || disk.bytesAvailable() < 2LL * 1024 * 1024 * 1024) break;
+                    QProcess encode;
+#ifdef Q_OS_WIN
+                    encode.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a) {
+                        a->flags |= CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+                    });
+#endif
+                    encode.start(tool, proxyArgs(source, output, gpu));
+                    if (!encode.waitForStarted()) break;
+                    while (!encode.waitForFinished(500) && encode.state() != QProcess::NotRunning) {
+                        disk.refresh();
+                        if (*stop || disk.bytesAvailable() < 2LL * 1024 * 1024 * 1024) {
+                            encode.kill();
+                            encode.waitForFinished();
+                            break;
+                        }
+                    }
+                    if (!*stop && encode.exitStatus() == QProcess::NormalExit && !encode.exitCode()
+                        && QFileInfo(output).size() > 0) return output;
+                }
+                QFile::remove(output);
+                return {};
+            }));
+            return;
+        }
     }
 
     void createPreviewProxy()
@@ -6376,11 +6587,7 @@ private:
         stopPlayback();
         proxyProgress.show();
         QTimer::singleShot(0, &wait, [&] {
-            process.start(ffmpeg, {"-v", "error", "-nostdin", "-i", source.absoluteFilePath(),
-                "-map", "0:v:0", "-map", "0:a?", "-vf",
-                "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-                "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-c:v", "libopenh264", "-b:v", "2800k",
-                "-g", "30", "-c:a", "copy", destination});
+            process.start(ffmpeg, proxyArgs(source.absoluteFilePath(), destination, false));
         });
         wait.exec();
         proxyProgress.hide();
@@ -6492,7 +6699,7 @@ private:
                 if (pausedFps >= 0)
                     options.maxFps = pausedFps;
             }
-            options.adaptive = playing && options.longEdge == -1;
+            options.adaptive = options.longEdge == -1;
             options.maximum = options.longEdge == -2;
             options.singleFrame = !playing && (options.maximum || pausedQuality == 0);
             if (options.singleFrame && pausedFps < 0)
@@ -6501,6 +6708,18 @@ private:
                 options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
             else if (options.maximum)
                 options.longEdge = 0;
+            // Keep original-only stills separate from proxy playback in the segment cache.
+            const bool hasProxies = usePreviewProxies->isChecked() && !options.maximum && project.studioMotion.isEmpty()
+                && !previewProxies.isEmpty() && std::any_of(project.clips.cbegin(), project.clips.cend(),
+                    [this](const EditClip& c) { return proxyMedia(c.path, true) != c.path; });
+            const bool proxies = playing && hasProxies;
+            preview.warmOnPause = warm->isChecked() && !hasProxies && pausedQuality == -3 && pausedFps < 0
+                && !loopingRange() && !playSelectedRange && manualPreviews.isEmpty() && !manualRenderer.isRunning()
+                && !exporter.isRunning() && !neuralExportActive;
+            if (proxies != lastProxyMode) {
+                lastProxyMode = proxies;
+                ++revision;
+            }
             if (options != effectivePreviewSettings || lastPreviewEnd != end) {
                 effectivePreviewSettings = options;
                 lastPreviewEnd = end;
@@ -8531,6 +8750,8 @@ private:
 
     void open(EditProject next, const QString& path)
     {
+        if (proxyStop) *proxyStop = true;
+        proxyChecked.clear();
         if (musicJob)
             musicJob->cancel();
         if (lyricsJob)
@@ -8587,6 +8808,15 @@ private:
         qint64 sourceSize = 0;
         QDateTime sourceModified;
     };
+    QAction* warm = nullptr;
+    QAction* gpuProxies = nullptr;
+    QAction* autoProxies = nullptr;
+    QTimer proxyScan;
+    QSet<QString> proxyChecked;
+    std::shared_ptr<std::atomic_bool> proxyStop;
+    QFutureWatcher<QString> proxyTask;
+    QString proxyCandidate;
+    QFileInfo proxyOriginal;
     QAction* usePreviewProxies = nullptr;
     QHash<QString, PreviewProxy> previewProxies;
     std::unique_ptr<QTemporaryDir> previewProxyDirectory;
@@ -8654,6 +8884,7 @@ private:
     qint64 trackedReferenceStart = 0;
     quint64 revision = 0;
     quint64 trackingRevision = 0;
+    bool lastProxyMode = false;
     QTimer scrub;
     QTimer previewResize;
     QListWidget* library = nullptr;

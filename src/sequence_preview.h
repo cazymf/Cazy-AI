@@ -31,6 +31,10 @@ public:
         const QHash<int, TrackAudioEffect>& trackAudioEffects = {}, const PreviewSettings& previewSettings = {},
         const QJsonArray& studioFx = {}, const QJsonObject& studioMotion = {});
     void cancel();
+    bool warmOnPause = false;
+    void stopWarming();
+    quint64 reuseCount = 0;
+    quint64 warmedCount = 0;
 
 signals:
     void rendering();
@@ -93,6 +97,8 @@ private:
     QTemporaryDir cacheDirectory;
     VideoExport renderer;
     QTimer prefetchDelay;
+    QTimer idleDelay;
+    std::optional<Request> idle;
     std::optional<quint64> latestRevision;
     std::optional<Request> waiting;
     std::optional<Request> playback;

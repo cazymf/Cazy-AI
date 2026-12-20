@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Preview performance v0.5.3
+
+Bounded filtered-frame caching, optional automatic CPU or NVIDIA proxies, paused effects preparation, adaptive sizing, stream diagnostics and subframe optical-flow blending. Next measure interactive latency on longer mixed projects and investigate precise presentation timestamps and a GPU compositor for additional effects.
+
 Cazy AI is a native C++ and Qt editing workstation for Windows. The goal is to produce a finished video through the editor and eventually let an AI director operate the same editing tools.
 
 Phases 1–3 advance together. Each editor milestone connects a timeline capability to its preview, effects, and export behavior. Phases 4–6 begin after the editing workstation is ready.

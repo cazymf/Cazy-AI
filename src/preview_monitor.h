@@ -2,6 +2,8 @@
 
 #include "edit_clip.h"
 
+#include <QCache>
+#include <QImage>
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QWidget>
@@ -17,6 +19,8 @@ class PreviewMonitor final : public QWidget {
 public:
     explicit PreviewMonitor(QWidget* parent = nullptr);
     QMediaPlayer* transport() { return &player; }
+    qsizetype cachedBytes() const { return images.totalCost(); }
+    quint64 cacheHits() const { return hits; }
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
     void showStill(QImage frame);
     void clear();
@@ -29,6 +33,7 @@ public:
     bool isLoading() const { return seekPending; }
 
 signals:
+    void sampleReady(qint64 timestamp, qint64 duration);
     void cueReady();
     void framingEdited(const ClipTransform& transform);
     void monitorResized();
@@ -41,6 +46,8 @@ private:
     void setLook(ClipLook effect);
     void showFrame(const QVideoFrame& frame);
 
+    QCache<QString, QImage> images{128 * 1024 * 1024};
+    quint64 hits = 0;
     QAudioOutput audio;
     QMediaPlayer player;
     QVideoWidget* video;

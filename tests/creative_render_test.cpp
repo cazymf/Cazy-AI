@@ -594,7 +594,37 @@ int main(int argc, char** argv)
             return 111;
         title.title = "Changed preview";
         const auto revised = request(500, 2);
-        return !revised.isEmpty() && revised != first && renders == 3 && !QFile::exists(second) ? 0 : 112;
+        if (revised.isEmpty() || revised == first || renders != 3 || QFile::exists(second)) return 112;
+        preview.warmOnPause = true;
+        readyPath.clear();
+        preview.request({title}, 6000, 1, 1000, false, 3, {}, {320, 180, 30});
+        timeout.start(7000);
+        wait.exec();
+        if (readyPath.isEmpty()) return 115;
+        const auto paused = readyPath;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &wait, [&] {
+            if (preview.warmedCount) wait.quit();
+        });
+        poll.start(50);
+        timeout.start(8000);
+        wait.exec();
+        poll.stop();
+        if (preview.warmedCount != 1 || readyPath != paused) return 116;
+        const auto warmed = request(1000, 3);
+        if (warmed.isEmpty() || warmed == paused || renders != 4) return 117;
+        PreviewMonitor monitor;
+        monitor.setFraming(title, {}, {320, 180, 30});
+        QImage pixels(960, 540, QImage::Format_RGB32);
+        pixels.fill(Qt::red);
+        for (int i = 0; i <= 70; ++i) {
+            QVideoFrame frame(pixels);
+            frame.setStartTime(qMin(i, 69) * 33333LL);
+            monitor.transport()->videoSink()->setVideoFrame(frame);
+        }
+        if (monitor.cachedBytes() <= 0 || monitor.cachedBytes() > 128 * 1024 * 1024 || !monitor.cacheHits()) return 118;
+        monitor.clear();
+        return monitor.cachedBytes() == 0 ? 0 : 119;
     }
     if (app.arguments().value(1) == "--reference-lyrics-regression")
         return verifyReferenceLyrics(output.path()) ? 0 : 110;
@@ -763,6 +793,18 @@ int main(int argc, char** argv)
     EditClip base;
     base.path = path("source.mp4");
     base.endMs = 1000;
+    {
+        auto motion = base;
+        motion.motionInterpolation = true;
+        motion.motionBlurFrames = 3;
+        const auto result = path("flow-blur.mp4");
+        if (!render({motion}, result, {320, 180, 30, 18, false})) return 120;
+        QProcess check;
+        check.start(VideoExport::ffprobeExecutable(), {"-v", "error", "-select_streams", "v:0",
+            "-count_frames", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", result});
+        if (!check.waitForFinished(10000) || check.exitCode() || check.readAllStandardOutput().trimmed() != "30")
+            return 121;
+    }
     {
         EditClip title;
         title.title = QString::fromUtf8("\xd9\x84\xd9\x82\xd8\xb7\xd8\xa9") + " Velocity";

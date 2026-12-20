@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## v0.5.3 preview review
+
+Reuses [Qt QCache](https://doc.qt.io/qt-6/qcache.html) and bundled FFmpeg. The optional Windows [NVIDIA path](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/ffmpeg-with-nvidia-gpu/index.html) uses CUDA decode, scale_cuda and h264_nvenc with OpenH264 software fallback. System nvidia-smi optionally reads GPU 0 usage. No new SDK, driver or media binaries distributed. Tested on RTX 4080. See docs/PREVIEW.md.
+
 ## Integrated and reused
 
 | Component | Version and license | Integration |

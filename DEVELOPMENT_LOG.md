@@ -1,10 +1,17 @@
 # Development log
 
+## v0.5.3 - Preview performance
+
+- Updated the monitor, live timeline, sequence renderer, proxy workflow and export filters. See docs/PREVIEW.md for controls and limits. Temporary proxies stay separate from project media and full exports.
+- Local QA worker qwen3.5:9b suggested cancellation, cache pressure and lifecycle checks. The worker assumed a disk frame cache. Transformed frames actually use RAM and the separate segment cache stores files.
+- MSVC desktop suite passed 27 checks including expanded proxy, preview-cache and creative-render tests. Checked source invalidation, a paused render reused by Play, frame eviction, cache clear and 30 decoded frames for a one-second optical-flow blend. Checked staged paths and diff for private material.
+- Next verify Windows CI and stable installer, then benchmark interactive latency on a real multi-layer edit.
+
 ## v0.5.2 — Playback and capture setup
 
 - Source probing uses a hidden process on Windows. Pause cancels pending playback immediately and schedules paused refresh through the existing scrub timer. The shortcut regression exercises four consecutive Play and Stop cycles.
 - Motion Studio installs into configured primary storage and recognizes an existing AppData runtime. The pinned pose runtime processed a local sample successfully.
-- Local MSVC Windows build and 27 tests including the OpenGL test passed. Verify the release build and installer before publishing to the updater.
+- Local MSVC Windows build and 27 tests including the OpenGL test passed. GitHub Windows pull request and stable workflows passed. The published installer matched the checksum and updater manifest. The installed v0.5.2 passed startup, editor shortcuts and 3D Studio checks.
 
 Updated December 5, 2026.
 
