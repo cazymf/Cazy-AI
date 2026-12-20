@@ -6,6 +6,9 @@
 #include "storage_paths.h"
 #include "video_export.h"
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <QAudioOutput>
 #include <QComboBox>
 #include <QCheckBox>
@@ -78,6 +81,10 @@ MotionStudio::MotionStudio(QWidget* parent)
     auto* import = new QPushButton("Import reference video…");
     auto* setupButton = new QPushButton("Set up local capture");
     analyzeButton = new QPushButton("Detect performers");
+    mode = new QComboBox;
+    mode->setObjectName("characterReplacementMode");
+    mode->addItems({"Motion copy / transparent", "Character Replacement (beta)"});
+    top->addWidget(mode);
     top->addWidget(import);
     top->addWidget(analyzeButton);
     top->addStretch();
@@ -86,6 +93,16 @@ MotionStudio::MotionStudio(QWidget* parent)
     connect(setupButton, &QPushButton::clicked, this, &MotionStudio::setup);
     connect(analyzeButton, &QPushButton::clicked, this, &MotionStudio::analyze);
 
+    auto* help = new QLabel("1  Import a fixed-camera clip     2  Assign one rig to a continuous track     3  Replace and review");
+    help->setWordWrap(true);
+    help->hide();
+    body->addWidget(help);
+    connect(mode, &QComboBox::currentIndexChanged, this, [this, help] {
+        help->setVisible(replacing());
+        generateButton->setText(replacing() ? "Replace character" : "Generate animation");
+        exportVideo->setText(replacing() ? "Export replacement MP4…" : "Export transparent MOV…");
+        if (!reference.isEmpty()) analyze();
+    });
     auto* screens = new QHBoxLayout;
     body->addLayout(screens, 3);
     auto* referenceColumn = new QVBoxLayout;
@@ -121,8 +138,9 @@ MotionStudio::MotionStudio(QWidget* parent)
         reviewStack->addWidget(viewport);
         connect(viewport, &MotionViewport::available, this, [this] {
             viewportReady = true;
-            reviewStack->setCurrentWidget(viewport);
-            showRender->setText("Show rendered video");
+            const bool composite = replacing() && !reviewPlayer->source().isEmpty();
+            reviewStack->setCurrentIndex(composite ? 1 : 2);
+            showRender->setText(composite ? "Show interactive 3D" : "Show rendered video");
             showRender->setVisible(!reviewPlayer->source().isEmpty());
         });
         connect(viewport, &MotionViewport::unavailable, this, [this](const QString& reason) {
@@ -204,6 +222,8 @@ MotionStudio::MotionStudio(QWidget* parent)
             for (int row = 0; row < tracks->rowCount(); ++row) {
                 auto* combo = qobject_cast<QComboBox*>(tracks->cellWidget(row, 2));
                 combo->addItem(QFileInfo(path).fileName(), path);
+                if (replacing() && tracks->rowCount() == 1 && files.size() == 1)
+                    combo->setCurrentIndex(combo->count() - 1);
             }
         }
     });
@@ -241,6 +261,26 @@ MotionStudio::MotionStudio(QWidget* parent)
     maxPoses->setValue(8);
     maxPoses->setToolTip("Increase for crowded scenes. Detect performers again to apply.");
     detectorBudget->addWidget(maxPoses);
+    padding = new QSpinBox;
+    padding->setRange(0, 100);
+    padding->setValue(24);
+    padding->setPrefix("Mask padding: ");
+    padding->setSuffix(" px");
+    padding->setToolTip("Increase if edges of the original performer remain. Generate again to apply.");
+    padding->hide();
+    connect(mode, &QComboBox::currentIndexChanged, padding, [this] { padding->setVisible(replacing()); });
+    auto* replacementOptions = new QHBoxLayout;
+    advancedLayout->addLayout(replacementOptions);
+    replacementOptions->addWidget(padding);
+    foreground = new QSpinBox;
+    foreground->setRange(0, 80);
+    foreground->setPrefix("Keep original bottom: ");
+    foreground->setSuffix("%");
+    foreground->setToolTip("Preserve a foreground crowd or railing along the bottom. Generate again to apply.");
+    foreground->hide();
+    connect(mode, &QComboBox::currentIndexChanged, foreground, [this] { foreground->setVisible(replacing()); });
+    replacementOptions->addWidget(foreground);
+    replacementOptions->addStretch();
     detectorBudget->addStretch();
     makeFbx = new QCheckBox("Also generate FBX");
     detectorBudget->addWidget(makeFbx);
@@ -297,8 +337,12 @@ MotionStudio::MotionStudio(QWidget* parent)
             statusLabel->setText("Could not open Blender.");
     });
     connect(exportScene, &QPushButton::clicked, this, [this] { exportFile("Scene.glb", "Animated glTF (*.glb)"); });
-    connect(exportVideo, &QPushButton::clicked, this, [this] { exportFile("Scene.mov", "Transparent video (*.mov)"); });
-    connect(sendVideo, &QPushButton::clicked, this, [this] { exportFile("Scene.mov", "Transparent video (*.mov)", true); });
+    const auto saveVideo = [this](bool send) {
+        if (replacing()) exportFile("Replacement.mp4", "Replacement video (*.mp4)", send);
+        else exportFile("Scene.mov", "Transparent video (*.mov)", send);
+    };
+    connect(exportVideo, &QPushButton::clicked, this, [saveVideo] { saveVideo(false); });
+    connect(sendVideo, &QPushButton::clicked, this, [saveVideo] { saveVideo(true); });
 
     auto* progress = new QHBoxLayout;
     layout->addLayout(progress);
@@ -335,9 +379,12 @@ MotionStudio::MotionStudio(QWidget* parent)
             updateControls();
         }
     });
+#ifdef Q_OS_WIN
+    worker.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) { args->flags |= CREATE_NO_WINDOW; });
+#endif
     worker.setProcessChannelMode(QProcess::MergedChannels);
     blender = findBlender();
-    for (const auto* name : {"capture.py", "retarget.py", "setup_runtime.py", "requirements.txt"}) {
+    for (const auto* name : {"capture.py", "replace.py", "retarget.py", "setup_runtime.py", "requirements.txt"}) {
         if (!workspace.isValid() || !QFile::copy(QString(":/motion-studio/") + name, script(name)))
             statusLabel->setText("Could not prepare the 3D Studio working directory.");
     }
@@ -373,6 +420,39 @@ QString MotionStudio::runtime() const
 QString MotionStudio::script(const QString& name) const
 {
     return workspace.filePath(name);
+}
+
+bool MotionStudio::verifyReplacement(const QString& video, const QString& rig, const QString& destination)
+{
+    if (!QFileInfo(video).isFile() || !QFileInfo(rig).isFile() || QFileInfo::exists(destination)
+        || !QFileInfo(QDir(runtime()).filePath("ready-v1")).isFile()) return false;
+    const auto wait = [this] {
+        QEventLoop loop;
+        QTimer poll;
+        connect(&poll, &QTimer::timeout, &loop, [&] { if (job == Job::Idle) loop.quit(); });
+        poll.start(50);
+        QTimer::singleShot(180000, &loop, &QEventLoop::quit);
+        loop.exec();
+        qInfo() << statusLabel->text() << workerLog.right(450);
+        return job == Job::Idle;
+    };
+    mode->setCurrentIndex(1);
+    foreground->setValue(35);
+    reference = video;
+    models.append(rig);
+    analyze();
+    if (!wait() || !tracks->rowCount()) return false;
+    qobject_cast<QComboBox*>(tracks->cellWidget(0, 2))->setCurrentIndex(1);
+    generateButton->click();
+    if (!wait() || !sendVideo->isEnabled() || reviewStack->currentIndex() != 1) return false;
+    if (!QFile::copy(QDir(output).filePath("Replacement.mp4"), destination)) return false;
+    emit sendToTimeline(destination, captureDuration);
+    return true;
+}
+
+bool MotionStudio::replacing() const
+{
+    return mode->currentIndex() == 1;
 }
 
 void MotionStudio::pickVideo()
@@ -428,9 +508,10 @@ void MotionStudio::analyze()
         return;
     }
     sceneDirectory = workspace.filePath(name);
-    launch(Job::Capture, root.filePath("python/Scripts/python.exe"),
-        {script("capture.py"), reference, root.filePath("pose.task"), QDir(sceneDirectory).filePath("capture.json"),
-         "--max-poses", QString::number(maxPoses->value())});
+    QStringList args{script("capture.py"), reference, root.filePath("pose.task"), QDir(sceneDirectory).filePath("capture.json"),
+        "--max-poses", QString::number(maxPoses->value())};
+    if (replacing()) args << "--masks";
+    launch(Job::Capture, root.filePath("python/Scripts/python.exe"), args);
 }
 
 void MotionStudio::readCapture()
@@ -447,6 +528,7 @@ void MotionStudio::readCapture()
         return;
     }
     capturePath = file.fileName();
+    captureDuration = result.value("duration_ms").toInteger();
     const auto list = result.value("tracks").toArray();
     tracks->setRowCount(list.size());
     for (int row = 0; row < list.size(); ++row) {
@@ -468,6 +550,7 @@ void MotionStudio::readCapture()
         auto* model = new QComboBox;
         model->addItem("Empty");
         for (const auto& path : models) model->addItem(QFileInfo(path).fileName(), path);
+        if (replacing() && list.size() == 1 && models.size() == 1) model->setCurrentIndex(1);
         tracks->setCellWidget(row, 2, model);
         auto* included = new QTableWidgetItem;
         included->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
@@ -526,6 +609,10 @@ void MotionStudio::generate()
         const auto id = tracks->item(row, 0)->data(Qt::UserRole).toInt();
         assignments.append(QJsonObject{{"tracks", QJsonArray{id}}, {"model", path}, {"mapping", maps.value(QString::number(id)).toObject()}});
     }
+    if (replacing() && (assignments.size() != 1 || !sceneEdits.value("camera").toArray().isEmpty())) {
+        statusLabel->setText("Replacement needs one assigned track and no custom camera keys.");
+        return;
+    }
     if (assignments.isEmpty()) {
         statusLabel->setText("Assign at least one model to an included performer.");
         return;
@@ -537,11 +624,19 @@ void MotionStudio::generate()
     }
     output = QDir(sceneDirectory).filePath(name);
     const auto jobFile = QDir(output).filePath("job.json");
-    if (!writeJson(jobFile, {{"capture", capturePath}, {"output", output}, {"assignments", assignments}, {"swaps", swaps}, {"fbx", makeFbx->isChecked()}, {"sceneEdits", sceneEdits}})) {
+    if (!writeJson(jobFile, {{"replace", replacing()}, {"padding", padding->value()}, {"foreground", foreground->value()}, {"reference", reference}, {"capture", capturePath}, {"output", output}, {"assignments", assignments}, {"swaps", swaps}, {"fbx", makeFbx->isChecked()}, {"sceneEdits", sceneEdits}})) {
         statusLabel->setText("Could not write the scene job.");
         return;
     }
     clearReview();
+    if (replacing())
+        launch(Job::Prepare, QDir(runtime()).filePath("python/Scripts/python.exe"), {script("replace.py"), jobFile});
+    else launchBlender();
+}
+
+void MotionStudio::launchBlender()
+{
+    const auto jobFile = QDir(output).filePath("job.json");
     launch(Job::Generate, blender, {"--background", "--factory-startup", "--disable-autoexec",
         "--python-exit-code", "1", "--python", script("retarget.py"), "--", jobFile});
 }
@@ -574,6 +669,8 @@ void MotionStudio::finished(int code, QProcess::ExitStatus exit)
         if (!reference.isEmpty()) analyze();
     } else if (completed == Job::Capture) {
         readCapture();
+    } else if (completed == Job::Prepare) {
+        launchBlender();
     } else if (completed == Job::Generate) {
 #ifdef Q_OS_WIN
         if (viewport) viewport->loadScene(QDir(workspace.path()).relativeFilePath(QDir(output).filePath("Scene.glb")));
@@ -583,17 +680,32 @@ void MotionStudio::finished(int code, QProcess::ExitStatus exit)
             statusLabel->setText("3D scene ready. FFmpeg is required for rendered review and timeline send.");
         } else {
             const QDir folder(output);
-            launch(Job::Encode, ffmpeg, {"-hide_banner", "-v", "error", "-y", "-framerate", "30",
+            if (replacing()) {
+                const auto graph = QString("[1:v]crop=iw:floor(ih*%1/100):0:0[model];"
+                    "[0:v][model]overlay=shortest=1:format=auto,format=yuv420p[out]").arg(100 - foreground->value());
+                launch(Job::Encode, ffmpeg, {"-hide_banner", "-v", "error", "-y", "-nostdin",
+                    "-framerate", "30", "-i", folder.filePath("background/frame-%04d.png"),
+                    "-framerate", "30", "-i", folder.filePath("frames/frame-%04d.png"), "-i", reference,
+                    "-filter_complex", graph,
+                    "-map", "[out]", "-map", "2:a:0?", "-c:a", "aac", "-b:a", "192k", "-c:v", "libopenh264",
+                    "-b:v", "12M", "-t", QString::number(captureDuration / 1000., 'f', 3), "-movflags", "+faststart",
+                    folder.filePath("Replacement.mp4")});
+            } else launch(Job::Encode, ffmpeg, {"-hide_banner", "-v", "error", "-y", "-framerate", "30",
                 "-i", folder.filePath("frames/frame-%04d.png"), "-an", "-c:v", "qtrle", "-pix_fmt", "argb",
                 folder.filePath("Scene.mov")});
         }
     } else if (completed == Job::Encode) {
-        reviewPlayer->setSource(QUrl::fromLocalFile(QDir(output).filePath("Scene.mov")));
+        reviewPlayer->setSource(QUrl::fromLocalFile(QDir(output).filePath(replacing() ? "Replacement.mp4" : "Scene.mov")));
         referencePlayer->setPosition(0);
-        if (!viewportReady) reviewStack->setCurrentIndex(1);
+        if (!viewportReady || replacing()) reviewStack->setCurrentIndex(1);
+        if (replacing()) showRender->setText("Show interactive 3D");
         showRender->setVisible(viewportReady);
         statusLabel->setText(viewportError.isEmpty() ? "Animation ready. Use the shared playback controls to review."
             : "Rendered review is ready. " + viewportError);
+        if (replacing()) {
+            statusLabel->setText("Replacement ready. Check edges, background and overlaps before exporting.");
+            QDir(QDir(output).filePath("background")).removeRecursively();
+        }
         QDir(QDir(output).filePath("frames")).removeRecursively();
     }
     updateControls();
@@ -625,7 +737,7 @@ void MotionStudio::updateControls()
     saveFbx->setEnabled(complete("Scene.fbx"));
     saveBlend->setEnabled(openScene->isEnabled());
     exportScene->setEnabled(complete("Scene.glb"));
-    exportVideo->setEnabled(complete("Scene.mov") && !reviewPlayer->source().isEmpty());
+    exportVideo->setEnabled(complete(replacing() ? "Replacement.mp4" : "Scene.mov") && !reviewPlayer->source().isEmpty());
     sendVideo->setEnabled(exportVideo->isEnabled());
 }
 
@@ -634,6 +746,10 @@ void MotionStudio::exportFile(const QString& filename, const QString& filter, bo
     const auto path = QFileDialog::getSaveFileName(this, send ? "Save video for the timeline" : "Export scene",
         QDir(cazyExportsDirectory()).filePath(filename), filter);
     if (path.isEmpty()) return;
+    if (QFileInfo(path) == QFileInfo(reference) || models.contains(path, Qt::CaseInsensitive)) {
+        statusLabel->setText("Choose a new filename to preserve the original source.");
+        return;
+    }
     QFile source(QDir(output).filePath(filename));
     QSaveFile destination(path);
     bool ok = source.open(QIODevice::ReadOnly) && destination.open(QIODevice::WriteOnly);
@@ -646,7 +762,7 @@ void MotionStudio::exportFile(const QString& filename, const QString& filter, bo
         return;
     }
     statusLabel->setText("Saved " + QFileInfo(path).fileName());
-    if (send) emit sendToTimeline(path, reviewPlayer->duration());
+    if (send) emit sendToTimeline(path, reviewPlayer->duration() > 0 ? reviewPlayer->duration() : captureDuration);
 }
 
 bool MotionStudio::verifyViewport(const QString& animatedGlb)

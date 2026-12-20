@@ -25,14 +25,21 @@ class MotionStudio : public QDialog {
 public:
     explicit MotionStudio(QWidget* parent);
     ~MotionStudio() override;
+    bool verifyReplacement(const QString& video, const QString& rig, const QString& destination);
     bool verifyViewport(const QString& animatedGlb);
 
 signals:
     void sendToTimeline(const QString& path, qint64 durationMs);
 
 private:
-    enum class Job { Idle, Setup, Capture, Generate, Encode };
+    enum class Job { Idle, Setup, Capture, Prepare, Generate, Encode };
     void pickVideo();
+    bool replacing() const;
+    void launchBlender();
+    QComboBox* mode;
+    QSpinBox* padding;
+    QSpinBox* foreground;
+    qint64 captureDuration = 0;
     void setup();
     void analyze();
     void readCapture();

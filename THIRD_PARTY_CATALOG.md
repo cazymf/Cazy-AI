@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Character Replacement v0.5.4
+
+Uses the installed MediaPipe Heavy [Pose Landmarker segmentation output](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python), NumPy and [OpenCV inpainting](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html) in the existing 3D Studio environment, external Blender and the existing [FFmpeg overlay filter](https://ffmpeg.org/ffmpeg-filters.html#overlay). No new redistributed weights, code libraries or media. No external inference API.
+
 ## v0.5.3 preview review
 
 Reuses [Qt QCache](https://doc.qt.io/qt-6/qcache.html) and bundled FFmpeg. The optional Windows [NVIDIA path](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/ffmpeg-with-nvidia-gpu/index.html) uses CUDA decode, scale_cuda and h264_nvenc with OpenH264 software fallback. System nvidia-smi optionally reads GPU 0 usage. No new SDK, driver or media binaries distributed. Tested on RTX 4080. See docs/PREVIEW.md.

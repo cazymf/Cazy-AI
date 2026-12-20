@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.4 - Character Replacement beta
+
+- Choose Character Replacement inside 3D Studio to replace one dancer in a fixed shot with a rigged model. Review the composite, save MP4 with source audio and send to the timeline.
+- Advanced includes mask padding, bottom foreground preservation and the existing timed ID corrections. Standard motion copy and transparent export remain available.
+
 ## v0.5.3 - Preview performance
 
 - Playback can prepare effects while paused, build temporary proxies automatically and display stream FPS, estimated frame gaps, filtered image memory, cache hits and NVIDIA VRAM where available.

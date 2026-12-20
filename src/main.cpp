@@ -781,6 +781,17 @@ public:
         return project == fixture;
     }
 
+    bool verifyReplacement(const QString& video, const QString& rig, const QString& destination)
+    {
+        auto* action = menuBar()->findChild<QAction*>("motionStudioWorkspace");
+        if (!action) return false;
+        action->trigger();
+        if (!motionStudio || !motionStudio->verifyReplacement(video, rig, destination)
+            || project.clips.size() != 1 || project.clips.first().path != destination) return false;
+        history.undo();
+        return project.clips.isEmpty();
+    }
+
     bool verifyMotionStudio(const QString& animatedGlb, const QString& transparentMov, const QString& composite)
     {
         auto* action = menuBar()->findChild<QAction*>("motionStudioWorkspace");
@@ -791,6 +802,10 @@ public:
         studio->hide();
         action->trigger();
         if (!studio->isVisible() || motionStudio != studio) return false;
+        auto* mode = studio->findChild<QComboBox*>("characterReplacementMode");
+        if (!mode || mode->count() != 2) return false;
+        mode->setCurrentIndex(1);
+        mode->setCurrentIndex(0);
         if (animatedGlb.isEmpty()) return true;
         if (!studio->verifyViewport(animatedGlb)) return false;
         if (transparentMov.isEmpty() || composite.isEmpty()) return false;
@@ -9111,6 +9126,11 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().value(1) == "--replacement-test") {
+        Studio studio(false);
+        return studio.verifyReplacement(app.arguments().value(2), app.arguments().value(3),
+            app.arguments().value(4)) ? 0 : 31;
     }
     if (app.arguments().value(1) == "--motion-studio-test") {
         Studio studio(false);

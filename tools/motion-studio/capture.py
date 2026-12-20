@@ -30,7 +30,7 @@ def associate(tracks, poses, frame, fps):
 def observations(result, image):
     height, width = image.shape[:2]
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    for image_pose, world_pose in zip(result.pose_landmarks, result.pose_world_landmarks):
+    for index, (image_pose, world_pose) in enumerate(zip(result.pose_landmarks, result.pose_world_landmarks)):
         points = np.array([[p.x, p.y, p.visibility] for p in image_pose])
         if not np.isfinite(points).all() or min(points[[11, 12, 23, 24], 2]) < .35:
             continue
@@ -55,19 +55,19 @@ def observations(result, image):
         cv2.fillConvexPoly(mask, polygon, 255)
         hist = cv2.calcHist([hsv], [0, 1, 2], mask, [12, 4, 4], [0, 180, 0, 256, 0, 256])
         cv2.normalize(hist, hist, alpha=1, norm_type=cv2.NORM_L1)
-        yield {"center": torso[2:].mean(0), "size": size, "color": hist, "crop": crop,
+        yield {"index": index, "center": torso[2:].mean(0), "size": size, "color": hist, "crop": crop,
                "image": points[:, :2].round(5).tolist(), "world": world}
 
 
-def analyze(video, model, output, max_poses):
+def analyze(video, model, output, max_poses, masks=False):
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     if not cap.isOpened() or not math.isfinite(fps) or fps <= 0:
         raise RuntimeError("Could not decode the reference video.")
     options = mp.tasks.vision.PoseLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
-        running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=max_poses)
-    stride = max(1, round(fps / 15))
+        running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=max_poses, output_segmentation_masks=masks)
+    stride = max(1, round(fps / (30 if masks else 15)))
     tracks = []
     frame = 0
     last_ms = -1
@@ -106,6 +106,16 @@ def analyze(video, model, output, max_poses):
                     track["color"] = .85 * track["color"] + .15 * pose["color"]
                 track.update(center=pose["center"], size=pose["size"], last=frame)
                 track["samples"].append({"ms": ms, "world": pose["world"], "image": pose["image"]})
+                if masks:
+                    if not result.segmentation_masks:
+                        raise RuntimeError("Pose model returned no segmentation masks.")
+                    mask = result.segmentation_masks[pose["index"]].numpy_view()
+                    name = f'mask-{track["id"]}-{ms}.png'
+                    ok, data = cv2.imencode(".png", (mask > .35).astype(np.uint8) * 255)
+                    if not ok:
+                        raise RuntimeError("Could not save the performer mask.")
+                    (output.parent / name).write_bytes(data.tobytes())
+                    track["samples"][-1]["mask"] = name
                 if not track["thumbnail_written"]:
                     crop = pose["crop"]
                     scale = min(1, 180 / max(crop.shape[:2]))
@@ -133,7 +143,8 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--max-poses", type=int, default=8)
+    parser.add_argument("--masks", action="store_true")
     args = parser.parse_args()
     if args.max_poses < 1:
         parser.error("--max-poses must be positive")
-    analyze(args.video, args.model, args.output, args.max_poses)
+    analyze(args.video, args.model, args.output, args.max_poses, args.masks)

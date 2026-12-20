@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Character Replacement beta - Tested on a short fixed shot
+
+A selected track's segmentation series drives a temporal background plate. A Blender orthographic render follows image hips and scales from median torso size. The original audio and composite are saved to MP4. This is a baked clip. Manual mask padding and bottom strip preservation do not provide depth ordering.
+
 ## Subframe optical-flow blur - Tested
 
 Native clip motion interpolation with frame blending samples at twice output FPS through 60 FPS in full renders, mixes 2N-1 samples and selects even frames. Reuses [FFmpeg minterpolate and tmix](https://ffmpeg.org/ffmpeg-filters.html#minterpolate). One-second 30 FPS fixture decoded to 30 frames. Separate Studio vector motion, animated transform blur and draft playback retain their existing paths. Occlusions and cuts can still produce artifacts.
