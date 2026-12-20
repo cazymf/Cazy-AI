@@ -1,11 +1,19 @@
 # Development log
 
+## v0.5.4 - Character Replacement beta
+
+- Extended MotionStudio with a single mode picker, per-track MediaPipe masks, temporal plate reconstruction and OpenCV inpainting, Blender camera and hip registration, foreground controls, shared playback and audio-preserving MP4 timeline integration. See docs/3D_STUDIO.md.
+- Local QA worker qwen3.5:9b recommended timing, identity isolation, scratch storage and alpha checks. Inspected the composite and improved arm coverage with a five-frame mask union. The bottom control preserves a horizontal strip only. Visible remnants and occlusion errors remain possible.
+- 27 Windows checks and two local Python tests passed. Native replacement integration added the rendered clip to the timeline and undid it. The 1.5-second fixture decoded to 45 frames, with 1.5 s AAC and video starting at zero. Reviewed staged files for private paths, weights, recordings and secrets.
+- Next verify release installer and updater, then evaluate longer fixed shots.
+
 ## v0.5.3 - Preview performance
 
 - Updated the monitor, live timeline, sequence renderer, proxy workflow and export filters. See docs/PREVIEW.md for controls and limits. Temporary proxies stay separate from project media and full exports.
 - Local QA worker qwen3.5:9b suggested cancellation, cache pressure and lifecycle checks. The worker assumed a disk frame cache. Transformed frames actually use RAM and the separate segment cache stores files.
 - MSVC desktop suite passed 27 checks including expanded proxy, preview-cache and creative-render tests. Checked source invalidation, a paused render reused by Play, frame eviction, cache clear and 30 decoded frames for a one-second optical-flow blend. Checked staged paths and diff for private material.
-- Next verify Windows CI and stable installer, then benchmark interactive latency on a real multi-layer edit.
+- Windows PR #22 and stable release checks passed. The v0.5.3 setup matched the GitHub and updater SHA-256 and size (33,161,053 bytes). Verified installed version, startup, playback shortcuts, proxy workflow, manual preview and Motion Studio.
+- A synthetic 1440p60 direct-playback comparison (three runs per version, offscreen) gave median first frames of 265 ms on v0.5.2 and 269 ms on v0.5.3. All seeks passed. Next benchmark interactive latency on a real multi-layer edit. Hardware proxy timings are in docs/PREVIEW.md.
 
 ## v0.5.2 — Playback and capture setup
 

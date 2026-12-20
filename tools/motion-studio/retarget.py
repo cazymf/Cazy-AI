@@ -188,6 +188,11 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
     rest_floor = min((rig.matrix_world @ bone.bone.tail_local).z for bone in rig.pose.bones
                      if inverse.get(bone.name, "").endswith(("shin", "foot")))
     origin = -(hip.x - root.location.x), -(hip.y - root.location.y)
+    if assignment.get("replace"):
+        # Match the orthographic vertical field to the imported rig's torso length.
+        rest_length = ((rest_head["rightupperarm"] + rest_head["leftupperarm"]) / 2 - hip).length
+        shot_scale = rest_length / max(.025, shot_torso)
+        root["replacement_height"] = shot_scale
     times = sorted(samples)
     prior = {}
     root_pos = None
@@ -253,6 +258,11 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
             root.location.z -= min(.6, max(-.35, min(candidates)))
         if root_pos is not None:
             root.location = root_pos.lerp(root.location, .65)
+        if assignment.get("replace"):
+            bpy.context.view_layer.update()
+            actual = rig.matrix_world @ mapped["hips"].head
+            root.location.x += x - actual.x
+            root.location.z += (0.5 - image_hip.y) * shot_scale - actual.z
         root_pos = root.location.copy()
         root.keyframe_insert("location", frame=frame)
     # All actors use the same shot clock. Hide missing coverage in the Blender render.
@@ -394,6 +404,11 @@ def main(job_path):
     scene.render.film_transparent = True
     scene.render.resolution_x = 960
     scene.render.resolution_y = 540
+    if job.get("replace"):
+        scene.render.resolution_x, scene.render.resolution_y = job["size"]
+        camera.location = (0, -20, 0)
+        camera.rotation_euler = (math.pi / 2, 0, 0)
+        camera_data.ortho_scale = roots[0]["replacement_height"] * max(1.0, aspect)
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"

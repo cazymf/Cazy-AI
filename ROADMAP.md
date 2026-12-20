@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Character Replacement beta v0.5.4
+
+Single-performer compositing for fixed shots is in 3D Studio. Next evaluate moving camera registration, editable occlusion masks and temporal reconstruction on longer clips. Body capture does not infer face, fingers or cloth physics.
+
 ## Preview performance v0.5.3
 
 Bounded filtered-frame caching, optional automatic CPU or NVIDIA proxies, paused effects preparation, adaptive sizing, stream diagnostics and subframe optical-flow blending. Next measure interactive latency on longer mixed projects and investigate precise presentation timestamps and a GPU compositor for additional effects.

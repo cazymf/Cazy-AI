@@ -2,6 +2,17 @@
 
 Open **3D Studio** in the CAI menu bar. On first use choose **Set up local capture**, which uses 64-bit Python 3.11 and the Windows Python launcher to create an isolated environment and download Google's Heavy pose model. Install Blender 4.5 or newer separately. **Advanced > Locate Blender** can select a portable installation. Reference video, models and all inference stay on the PC.
 
+## Character Replacement (beta)
+
+1. Choose **Character Replacement (beta)** at the top of 3D Studio. Import one short, constant-frame-rate shot from a fixed camera with the dancer visible throughout. Switching modes runs detection again and resets assignments and ID swaps.
+2. **Import rigged model** and assign it to one included track. Leave other tracks empty. Seek through coverage and use the timed ID swap in Advanced if needed.
+3. Choose **Replace character**. CAI estimates the hidden background from other frames, fills remaining holes, then renders the rig with Blender. Review the right-hand composite with the shared playhead. Increase **Mask padding** under Advanced if limbs remain visible. **Keep original bottom** preserves a horizontal strip in front of the character. Regenerate after changes.
+4. **Export replacement MP4** or **Send to CAI timeline**. This creates a flattened 30 FPS H.264 video with a 1280-pixel long edge and the first audio track if present. Save the Blender scene or GLB separately to retain editable motion. Use **Motion copy / transparent** for multiple performers or an isolated character.
+
+Camera motion, fast spins, crowds, long occlusions, loose clothing and stylized anatomy can cause visible seams or pose errors. More than 110 ms to the nearest observed pose stops processing. Use a shorter clip or correct IDs. No automatic foreground depth ordering, face, articulated fingers or cloth simulation. The tool stores masks and intermediate images in CAI temporary storage. Allow several GB for short shots and keep the input unchanged until finished.
+
+## Motion copy and transparent overlays
+
 1. Import one reference shot. CAI shows usable tracks with a thumbnail, ID and observed coverage. Exclude extras with **Include** and leave unused assignments empty.
 2. Import rigged GLB, glTF, FBX or VRM and select a character per included track. You can reuse a character. A model needs one upright humanoid armature bound to a mesh. Keep external buffers and textures next to a glTF file.
 3. Choose **Generate animation**. The reference and interactive 3D preview share playback and scrubbing. Drag to orbit and scroll to zoom. Toggle rendered review or open the scene in Blender if the interactive viewport is unavailable.
