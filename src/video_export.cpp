@@ -475,7 +475,7 @@ QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
                 * settings.fps / 30.0 * std::exp2((20 - settings.quality) / 12.0)));
     const auto bitRate = QString::number(bitrate) + QStringLiteral("k");
     switch (encoder) {
-    case 0: return {"-c:v", "h264_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", quality};
+    case 0: return {"-c:v", "h264_nvenc", "-preset", settings.preview ? "p3" : "p5", "-rc", "constqp", "-qp", quality};
     case 1: return {"-c:v", "libx264", "-preset", "fast", "-crf", quality};
     case 2: return {"-c:v", "libopenh264", "-b:v", bitRate};
     default: return {"-c:v", "h264_mf", "-b:v", bitRate};
@@ -1144,8 +1144,12 @@ void VideoExport::render()
             QStringList filters;
             const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
+            // Integrate intermediate motion samples over the same shutter span.
+            // Leave transform blur, Studio vector motion and fast previews on their own paths.
+            const bool subframes = !settings.preview && !hasMotion && !blurTransform && clip.motionInterpolation
+                && clip.motionBlurFrames > 1 && settings.fps <= 60;
             if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
-                filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps,
+                filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps * (subframes ? 2 : 1),
                     motionProcessingSize(streams.width, streams.height, settings));
             } else {
                 if (!streams.still)
@@ -1154,7 +1158,12 @@ void VideoExport::render()
                 filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             }
             if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
-                filters << QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames);
+                if (subframes) {
+                    filters << QStringLiteral("tmix=frames=%1").arg(2 * clip.motionBlurFrames - 1)
+                            << "select='not(mod(n,2))'" << QStringLiteral("fps=%1:start_time=0").arg(fps);
+                } else {
+                    filters << QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames);
+                }
             }
             filters << QStringLiteral("trim=start_frame=%1:end_frame=%2").arg(blurTransform ? 0 : layer.prerollFrames)
                            .arg(layer.frames + layer.prerollFrames);

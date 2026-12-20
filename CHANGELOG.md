@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.3 - Preview performance
+
+- Playback can prepare effects while paused, build temporary proxies automatically and display stream FPS, estimated frame gaps, filtered image memory, cache hits and NVIDIA VRAM where available.
+- Auto quality can step down to a 480-pixel long edge under load. Normal hardware preview encoding uses the faster NVENC p3 preset.
+- Optical flow with clip frame blending now uses intermediate samples for eligible full renders through 60 FPS. See [preview controls](docs/PREVIEW.md).
+
 ## v0.5.2 — Preview playback
 
 - Hide the Windows console for timeline source probes.

@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Subframe optical-flow blur - Tested
+
+Native clip motion interpolation with frame blending samples at twice output FPS through 60 FPS in full renders, mixes 2N-1 samples and selects even frames. Reuses [FFmpeg minterpolate and tmix](https://ffmpeg.org/ffmpeg-filters.html#minterpolate). One-second 30 FPS fixture decoded to 30 frames. Separate Studio vector motion, animated transform blur and draft playback retain their existing paths. Occlusions and cuts can still produce artifacts.
+
 Statuses are **Not started**, **In development**, **Implemented**, **Tested**, and **Blocked**. Parentheticals limit the coverage of a tested entry. A tested subset leaves the rest of that capability open. The registered effects have a shared FFmpeg render test using an ordered stack, save/reopen, and a preview-range comparison.
 
 ## Motion and camera

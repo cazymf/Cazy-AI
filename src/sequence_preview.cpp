@@ -60,6 +60,13 @@ int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPi
 SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     : QObject(parent), cacheDirectory(QDir(directory).filePath("cazy-preview-XXXXXX"))
 {
+    idleDelay.setSingleShot(true);
+    connect(&idleDelay, &QTimer::timeout, this, [this] {
+        if (!warmOnPause || !idle || job || waiting || playback || idle->revision != latestRevision
+            || recentIndex(*idle) >= 0) return;
+        const Range range{idle->position, qMin(firstPlaybackMs, idle->duration - idle->position), true, idle->revision};
+        start(*idle, range, true);
+    });
     prefetchDelay.setSingleShot(true);
     prefetchDelay.setInterval(140);
     connect(&prefetchDelay, &QTimer::timeout, this, &SequencePreview::startPrefetch);
@@ -101,13 +108,25 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     }
 
     prefetchDelay.stop();
+    idleDelay.stop();
+    idle.reset();
     waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, studioMotion,
         volume, position, duration, play, revision};
     drive();
 }
 
+void SequencePreview::stopWarming()
+{
+    warmOnPause = false;
+    idleDelay.stop();
+    if (idle && job && job->prefetch && !waiting && !playback) cancelJob();
+    idle.reset();
+}
+
 void SequencePreview::cancel()
 {
+    idleDelay.stop();
+    idle.reset();
     waiting.reset();
     playback.reset();
     prefetchDelay.stop();
@@ -133,17 +152,20 @@ void SequencePreview::drive()
         if (job && (!waiting->play || !job->prefetch || job->range.start != current->range.end()
                     || job->range.revision != waiting->revision))
             cancelJob();
+        ++reuseCount;
         present(*current);
         return;
     }
     if (prefetched && prefetched->range.contains(*waiting) && QFile::exists(prefetched->path)) {
         cancelJob();
+        ++reuseCount;
         present(std::exchange(prefetched, std::nullopt).value());
         return;
     }
     const auto index = recentIndex(*waiting);
     if (index >= 0) {
         cancelJob();
+        ++reuseCount;
         present(recent.takeAt(index));
         return;
     }
@@ -227,15 +249,23 @@ void SequencePreview::renderFinished(bool success, const QString& result)
     const bool foreground = currentRevision && waiting && completed.range.contains(*waiting);
     const bool upcoming = currentRevision && completed.prefetch && playback && current
         && playback->revision == completed.range.revision && current->range.end() == completed.range.start;
-    if (success && (foreground || upcoming)) {
+    const bool warmed = currentRevision && completed.prefetch && idle && !waiting
+        && completed.range.contains(*idle) && warmOnPause;
+    if (success && (foreground || upcoming || warmed)) {
         Cache cache{result, completed.range, completed.elapsed.elapsed()};
         if (completed.adaptive && cache.range.duration >= 1000) {
             if (cache.renderMs > cache.range.duration * .78)
-                adaptiveLongEdge = adaptiveLongEdge > 1280 ? 1280 : adaptiveLongEdge > 854 ? 854 : 640;
+                adaptiveLongEdge = adaptiveLongEdge > 1280 ? 1280 : adaptiveLongEdge > 854 ? 854
+                    : adaptiveLongEdge > 640 ? 640 : 480;
             else if (cache.renderMs < cache.range.duration * .35)
-                adaptiveLongEdge = adaptiveLongEdge < 854 ? 854 : adaptiveLongEdge < 1280 ? 1280 : 1920;
+                adaptiveLongEdge = adaptiveLongEdge < 640 ? 640 : adaptiveLongEdge < 854 ? 854
+                    : adaptiveLongEdge < 1280 ? 1280 : 1920;
         }
-        if (foreground) {
+        if (warmed) {
+            ++warmedCount;
+            remember(std::move(cache));
+            idle.reset();
+        } else if (foreground) {
             present(std::move(cache));
         } else {
             discardPrefetched();
@@ -307,6 +337,12 @@ void SequencePreview::present(Cache cache)
         playback = request;
     else
         playback.reset();
+    if (warmOnPause && !request.play && !cache.range.playable && !request.previewSettings.continuous
+        && !request.previewSettings.singleFrame && !request.previewSettings.maximum) {
+        idle = request;
+        idle->play = true;
+        idleDelay.start(1200);
+    }
     emit ready(cache.path, cache.range.start, cache.range.duration, request.position, request.play);
     cleanRetired();
     schedulePrefetch();

@@ -150,6 +150,8 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
         connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, this, [this,d,i](const QVideoFrame& frame) {
+                if (advancing && frame.isValid())
+                    emit sampleReady(i, frame.startTime(), frame.endTime() - frame.startTime());
                 if (!measure) return;
                 if (!requested && frame.isValid())
                     emit seekFrame(sequence.clips[i].timelineStartMs + frame.startTime()/1000 - sequence.clips[i].startMs);

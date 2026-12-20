@@ -182,6 +182,10 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     static_cast<ImagePreview*>(image)->finished = [this](const ClipTransform& transform) { emit framingEdited(transform); };
     video->setAspectRatioMode(Qt::KeepAspectRatio);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, &PreviewMonitor::showFrame);
+    connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame& frame) {
+        if (!external && !seekPending && player.isPlaying() && frame.isValid())
+            emit sampleReady(frame.startTime(), frame.endTime() - frame.startTime());
+    });
     player.setAudioOutput(&audio);
     player.setVideoOutput(video);
     connect(&player, &QMediaPlayer::mediaStatusChanged, this, [this] {
@@ -214,6 +218,7 @@ void PreviewMonitor::load(const QString& path, qint64 position, double speed, do
     player.setPlaybackRate(speed);
     audio.setVolume(float(volume));
     if (changeSource) {
+        images.clear();
         const auto previous = video->videoSink()->videoFrame();
         if (previous.isValid()) {
             auto still = previous.toImage();
@@ -253,6 +258,7 @@ void PreviewMonitor::clear()
     seekPending = false;
     playPending = false;
     holdingFrame = false;
+    images.clear();
     player.stop();
     player.setSource({});
     static_cast<ImagePreview*>(image)->setFrame({});
@@ -363,6 +369,15 @@ void PreviewMonitor::showFrame(const QVideoFrame& frame)
         || frame.rotation() == QtVideo::Rotation::Clockwise270;
     const QSize frameSize = portrait ? frame.size().transposed() : frame.size();
     const auto size = frameSize.scaled(frameSize.boundedTo(QSize(960, 540)), Qt::KeepAspectRatio);
+    // Cache only transformed CPU surfaces. Normal video stays on Qt's native sink.
+    const QString key = QString("%1:%2:%3:%4").arg(frame.startTime()).arg(int(look)).arg(size.width()).arg(size.height());
+    if (frame.startTime() >= 0) {
+        if (auto* saved = images.object(key)) {
+            ++hits;
+            static_cast<ImagePreview*>(image)->setFrame(*saved);
+            return;
+        }
+    }
     QImage filtered(size, QImage::Format_RGB32);
     filtered.fill(Qt::black);
     {
@@ -382,5 +397,7 @@ void PreviewMonitor::showFrame(const QVideoFrame& frame)
             }
         }
     }
+    if (frame.startTime() >= 0 && !filtered.isNull())
+        images.insert(key, new QImage(filtered), filtered.sizeInBytes());
     static_cast<ImagePreview*>(image)->setFrame(std::move(filtered));
 }

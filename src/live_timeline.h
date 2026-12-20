@@ -25,6 +25,7 @@ public:
 signals:
     void positionChanged(qint64 position);
     void ended();
+    void sampleReady(int stream, qint64 timestamp, qint64 duration);
     void seekFrame(qint64 timelineMs);
     void delivered(bool video, qint64 pts, qint64 clock);
     void failed(QString message);
