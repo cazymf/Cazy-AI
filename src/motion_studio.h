@@ -39,6 +39,11 @@ private:
     QComboBox* mode;
     QSpinBox* padding;
     QSpinBox* foreground;
+    QCheckBox* depth;
+    QCheckBox* cameraTracking;
+    QCheckBox* detail;
+    QLabel* report;
+    QLabel* firstPerformer;
     qint64 captureDuration = 0;
     void setup();
     void analyze();

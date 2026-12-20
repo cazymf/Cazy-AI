@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Character Replacement v0.5.5
+
+Reuses OpenCV and Google MediaPipe. Face and hand tasks are downloaded directly to the local runtime from Google under their upstream terms. No assumption of redistribution rights. The [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2) weights and [ONNX conversion](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d) are Apache 2.0. Uses the MIT [ONNX Runtime DirectML 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/) wheel on Windows, subject to included component notices. Setup verifies model hashes. No external weights, test photos or additional runtime binaries are distributed in the release.
+
 ## Character Replacement v0.5.4
 
 Uses the installed MediaPipe Heavy [Pose Landmarker segmentation output](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python), NumPy and [OpenCV inpainting](https://docs.opencv.org/4.x/df/d3d/tutorial_py_inpainting.html) in the existing 3D Studio environment, external Blender and the existing [FFmpeg overlay filter](https://ffmpeg.org/ffmpeg-filters.html#overlay). No new redistributed weights, code libraries or media. No external inference API.

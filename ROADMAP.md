@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Character Replacement v0.5.5
+
+Relative foreground depth, similarity camera registration, editable camera keys, shape keys and finger tracking for one assigned track. Next evaluate temporal consistency on longer footage and richer occlusion handling. Perspective camera reconstruction, metric depth and cloth remain open.
+
 ## Character Replacement beta v0.5.4
 
 Single-performer compositing for fixed shots is in 3D Studio. Next evaluate moving camera registration, editable occlusion masks and temporal reconstruction on longer clips. Body capture does not infer face, fingers or cloth physics.

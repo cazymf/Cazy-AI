@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.5 - Character Replacement tracking
+
+- See an early performer thumbnail, capture counts and rig coverage.
+- Automatically preserve estimated foreground regions, track pan, zoom and roll, and animate compatible facial controls and articulated fingers. Advanced switches let you disable each stage.
+- On an existing installation run Set up local capture once to add the new models.
+
 ## v0.5.4 - Character Replacement beta
 
 - Choose Character Replacement inside 3D Studio to replace one dancer in a fixed shot with a rigged model. Review the composite, save MP4 with source audio and send to the timeline.

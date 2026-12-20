@@ -1,5 +1,12 @@
 # Development log
 
+## v0.5.5 - Replacement depth, camera and detail
+
+- Updated MotionStudio, capture, vision, replacement, Blender retargeting and local runtime setup. The report distinguishes detector coverage from rig controls. See docs/3D_STUDIO.md and docs/3D_STUDIO_RESEARCH.md.
+- DevCore qwen3.5:9b QA suggested depth, camera, identity, missing-weight and rig tests. Corrected the initial silhouette exclusion after observing that pose masks included foreground heads. The new filter checks outside support for depth-connected components. It can still miss small or narrow occluders.
+- 27 Windows and six Python checks passed. The local moving-shot test produced a 45-frame MP4 with aligned 1.5 s audio, added to the timeline and undone. A separate detailed fixture verified a smile, articulated fingers and camera travel in a reopened Blender file. Staged changes exclude private assets, paths, weights and credentials.
+- Next verify the installer, updater metadata and installed app. Low-resolution hands and faces and changing backgrounds remain challenging.
+
 ## v0.5.4 - Character Replacement beta
 
 - Extended MotionStudio with a single mode picker, per-track MediaPipe masks, temporal plate reconstruction and OpenCV inpainting, Blender camera and hip registration, foreground controls, shared playback and audio-preserving MP4 timeline integration. See docs/3D_STUDIO.md.

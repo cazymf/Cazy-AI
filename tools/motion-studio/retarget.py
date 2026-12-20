@@ -31,6 +31,34 @@ for side, short, indices in (("left", "l", (11, 13, 15, 19, 23, 25, 27, 31)),
         ALIASES[role] = " ".join(alias for name in names for alias in (side + name, name + short, short + name))
         LIMBS[role] = pair
 
+FINGERS = {}
+for side, short in (("left", "l"), ("right", "r")):
+    for digit, first in (("thumb", 1), ("index", 5), ("middle", 9), ("ring", 13), ("little", 17)):
+        for j, segment in enumerate(("proximal", "intermediate", "distal")):
+            role = side + digit + segment
+            names = [role]
+            for word in (("little", "pinky") if digit == "little" else (digit,)):
+                names += [f"{side}hand{word}{j+1}", f"{side}{word}{j+1}",
+                          f"{word}0{j+1}{short}", f"f{word}0{j+1}{short}", f"{short}{word}{j+1}"]
+            ALIASES[role] = " ".join(names)
+            FINGERS[role] = (side, first+j)
+
+
+def face_channels(root, measurements):
+    existing = {normalize(k): k for entry in measurements.values() for k in entry.get("face", {})}
+    aliases = {"blink": ["eyeBlinkLeft", "eyeBlinkRight"], "まばたき": ["eyeBlinkLeft", "eyeBlinkRight"],
+               "mouthopen": ["jawOpen"], "aa": ["jawOpen"], "あ": ["jawOpen"],
+               "smile": ["mouthSmileLeft", "mouthSmileRight"], "happy": ["mouthSmileLeft", "mouthSmileRight"]}
+    for obj in root.children_recursive:
+        if obj.type != "MESH" or not obj.data.shape_keys:
+            continue
+        for key in list(obj.data.shape_keys.key_blocks)[1:]:
+            name = normalize(key.name)
+            keys = [existing[name]] if name in existing else aliases.get(name, [])
+            if any(normalize(k) in existing for k in keys):
+                yield key, keys
+
+
 CHILDREN = {"hips": ("spine", "chest"), "spine": ("chest", "neck"), "chest": ("neck", "head"),
             "neck": ("head",)}
 for side in ("left", "right"):
@@ -70,7 +98,10 @@ def import_vrm(path):
         role = label.lower()
         for side in ("left", "right"):
             if role.startswith(side):
-                role = side + role_names.get(role[len(side):], role[len(side):])
+                suffix = role[len(side):]
+                if "VRMC_vrm" in extensions:
+                    suffix = {"thumbmetacarpal": "thumbproximal", "thumbproximal": "thumbintermediate"}.get(suffix, suffix)
+                role = side + role_names.get(suffix, suffix)
         node = document["nodes"][entry["node"]]
         if role in ALIASES and node.get("name"):
             mapping[role] = node["name"]
@@ -163,7 +194,7 @@ def rotate_world(rig, bone, desired):
     bpy.context.view_layer.update()
 
 
-def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_torso):
+def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_torso, job):
     samples = {}
     for identity in assignment["tracks"]:
         for sample in captures[identity]:
@@ -175,7 +206,14 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
     root, rig, mapped = load_model(Path(assignment["model"]), assignment.get("mapping", {}),
                                    f'Performer {assignment["tracks"][0]}')
     root["cai_track_ids"] = ",".join(map(str, assignment["tracks"]))
-    active = sorted(mapped.items(), key=lambda item: len(item[1].parent_recursive))
+    details = job.get("details", {})
+    camera_keys = job.get("cameraKeys", [])
+    channels = list(face_channels(root, details))
+    active = sorted(((role, bone) for role, bone in mapped.items()
+                     if role not in FINGERS or any(FINGERS[role][0] in e for e in details.values())),
+                    key=lambda item: len(item[1].parent_recursive))
+    if job.get("detail"):
+        job.setdefault("report", []).append(f"Rig: {len(channels)} facial controls, {sum(role in FINGERS for role, _ in active)} finger bones")
     inverse = {bone.name: role for role, bone in mapped.items()}
     rest_orientation = {role: (rig.matrix_world @ bone.bone.matrix_local).to_quaternion()
                         for role, bone in active}
@@ -200,7 +238,15 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
     for ms in times:
         sample = samples[ms]
         frame = 1 + ms * scene.render.fps / 1000
-        points = [Vector((x, z, -y)) for x, y, z, _ in sample["world"]]
+        detail = details.get(str(ms), {})
+        for key, keys in channels:
+            values = detail.get("face", {})
+            value = sum(values.get(k, 0.) for k in keys) / len(keys)
+            key.value = min(1., max(0., value))
+            key.keyframe_insert("value", frame=frame)
+        ca, cb, tx, ty = camera_keys[min(round(frame-1), len(camera_keys)-1)] if camera_keys else (1, 0, 0, 0)
+        roll = Quaternion((0, 1, 0), math.atan2(cb, ca))
+        points = [roll @ Vector((x, z, -y)) for x, y, z, _ in sample["world"]]
         seen = [p[3] >= .45 for p in sample["world"]]
         pelvis = (points[23] + points[24]) / 2
         shoulder = (points[11] + points[12]) / 2
@@ -209,7 +255,10 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
         xy = [Vector((x * aspect, y)) for x, y in sample["image"]]
         image_hip = (xy[23] + xy[24]) / 2
         torso_size = ((xy[11] + xy[12]) / 2 - image_hip).length
-        x = (image_hip.x - aspect / 2) * shot_scale
+        u, v = image_hip.x - aspect / 2, image_hip.y - .5
+        x = (ca * u - cb * v + tx) * shot_scale
+        vertical = -(cb * u + ca * v + ty) * shot_scale
+        torso_size *= math.hypot(ca, cb)
         depth = max(-1.5, min(2.5, (shot_torso / max(.035, torso_size) - 1) * 1.75))
         root.location = (origin[0] + x, origin[1] + depth, -rest_floor)
         for role, bone in active:
@@ -218,6 +267,17 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
                 orientation = pelvis_basis if role == "hips" else shoulder_basis
                 if orientation:
                     rotate_world(rig, bone, orientation @ rest_body.inverted() @ rest_orientation[role])
+            elif role in FINGERS:
+                side, start = FINGERS[role]
+                hand = detail.get(side)
+                bone.rotation_quaternion = Quaternion()
+                if hand:
+                    delta = Vector(hand[start + 1]) - Vector(hand[start])
+                    direction = roll @ Vector((delta.x, delta.z, -delta.y))
+                    local = bone.bone.tail_local - bone.bone.head_local
+                    rest = rig.matrix_world.to_3x3() @ local
+                    if direction.length > .002 and rest.length > .0001:
+                        rotate_world(rig, bone, rest.rotation_difference(direction) @ rest_orientation[role])
             elif role in LIMBS:
                 a, b = LIMBS[role]
                 direction = points[b] - points[a]
@@ -262,7 +322,7 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
             bpy.context.view_layer.update()
             actual = rig.matrix_world @ mapped["hips"].head
             root.location.x += x - actual.x
-            root.location.z += (0.5 - image_hip.y) * shot_scale - actual.z
+            root.location.z += vertical - actual.z
         root_pos = root.location.copy()
         root.keyframe_insert("location", frame=frame)
     # All actors use the same shot clock. Hide missing coverage in the Blender render.
@@ -384,9 +444,13 @@ def main(job_path):
     torso_sizes = []
     for sample in assigned:
         xy = [Vector((x * aspect, y)) for x, y in sample["image"]]
-        torso_sizes.append(((xy[11] + xy[12] - xy[23] - xy[24]) / 2).length)
+        scale = 1.
+        if job.get("cameraKeys"):
+            key = job["cameraKeys"][min(round(sample["ms"] * .03), len(job["cameraKeys"])-1)]
+            scale = math.hypot(*key[:2])
+        torso_sizes.append(scale * ((xy[11] + xy[12] - xy[23] - xy[24]) / 2).length)
     torso = statistics.median(torso_sizes)
-    roots = [animate(scene, assignment, captures, duration, aspect, .50 / max(.05, torso), torso)
+    roots = [animate(scene, assignment, captures, duration, aspect, .50 / max(.05, torso), torso, job)
              for assignment in job["assignments"]]
     scene.frame_set(1)
     width = max(4, max(abs(root.location.x) for root in roots) * 2 + 2)
@@ -408,7 +472,17 @@ def main(job_path):
         scene.render.resolution_x, scene.render.resolution_y = job["size"]
         camera.location = (0, -20, 0)
         camera.rotation_euler = (math.pi / 2, 0, 0)
-        camera_data.ortho_scale = roots[0]["replacement_height"] * max(1.0, aspect)
+        height = roots[0]["replacement_height"]
+        camera_data.ortho_scale = height * max(1.0, aspect)
+        for f, (a, b, dx, dy) in enumerate(job.get("cameraKeys", []), 1):
+            camera.location = (dx * height, -20, -dy * height)
+            camera.rotation_mode = "QUATERNION"
+            camera.rotation_quaternion = Quaternion((0, 1, 0), math.atan2(b, a)) @ Quaternion((1, 0, 0), math.pi / 2)
+            camera_data.ortho_scale = height * max(1.0, aspect) * math.hypot(a, b)
+            camera.keyframe_insert("location", frame=f)
+            camera.keyframe_insert("rotation_quaternion", frame=f)
+            camera_data.keyframe_insert("ortho_scale", frame=f)
+        (Path(job["output"]) / "report.json").write_text(json.dumps(job.get("report", [])), encoding="utf-8")
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
@@ -420,7 +494,7 @@ def main(job_path):
         root.select_set(True)
         for obj in root.children_recursive:
             obj.select_set(True)
-    if job.get("sceneEdits", {}).get("camera") or lights:
+    if job.get("cameraKeys") or job.get("sceneEdits", {}).get("camera") or lights:
         camera.select_set(True)
         for light in lights: light.select_set(True)
     bpy.ops.file.pack_all()
