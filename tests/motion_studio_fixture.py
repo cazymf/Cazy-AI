@@ -26,6 +26,18 @@ for side, sign in (("Left", 1), ("Right", -1)):
         BASE[side + suffix] = ((start[0] * sign, *start[1:]), (end[0] * sign, *end[1:]), parent)
 
 
+if "--detail" in sys.argv:
+    for side, sign in (("Left", 1), ("Right", -1)):
+        for idx, digit in enumerate(("Thumb", "Index", "Middle", "Ring", "Pinky")):
+            parent = side + "Hand"
+            for i in range(3):
+                label = side + "Hand" + digit + str(i + 1)
+                y = (idx - 2) * .018
+                start = (.80 + .035 * i) * sign
+                BASE[label] = ((start, y, 1.42), (start + sign * .035, y, 1.42), parent)
+                parent = label
+
+
 def make(name, scale, color):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     arm = bpy.data.armatures.new(name)
@@ -44,6 +56,8 @@ def make(name, scale, color):
         side = axis.cross(Vector((0, 1, 0))).normalized()
         up = axis.cross(side)
         radius = (.11 if bone_name in ("Hips", "Chest", "Spine", "Head") else .043) * scale
+        if any(word in bone_name for word in ("Thumb", "Index", "Middle", "Ring", "Pinky")):
+            radius = .007 * scale
         i = len(vertices)
         for center in (bone.head, bone.tail):
             for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
@@ -57,6 +71,11 @@ def make(name, scale, color):
     model = bpy.data.objects.new(name + " body", geometry)
     bpy.context.collection.objects.link(model)
     model.parent = rig
+    if "--detail" in sys.argv:
+        model.shape_key_add(name="Basis")
+        for i, channel in enumerate(("jawOpen", "mouthSmileLeft", "eyeBlinkRight")):
+            shape = model.shape_key_add(name=channel)
+            shape.data[weights["Head"][i]].co.z -= .035
     skin = model.modifiers.new("Skin", "ARMATURE")
     skin.object = rig
     for bone_name, indices in weights.items():

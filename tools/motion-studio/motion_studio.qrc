@@ -2,6 +2,7 @@
   <qresource prefix="/motion-studio">
     <file>capture.py</file>
     <file>replace.py</file>
+    <file>vision.py</file>
     <file>retarget.py</file>
     <file>setup_runtime.py</file>
     <file>requirements.txt</file>

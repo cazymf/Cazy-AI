@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Character Replacement automatic detail - Tested on short fixtures
+
+Depth Anything V2 Small estimates nearer surfaces, FFmpeg composites an RGBA foreground, and OpenCV registers background features for an editable orthographic camera. MediaPipe face blendshapes and 21-point hand estimates drive available rig controls. Scope and evidence in docs/3D_STUDIO_RESEARCH.md.
+
 ## Character Replacement beta - Tested on a short fixed shot
 
 A selected track's segmentation series drives a temporal background plate. A Blender orthographic render follows image hips and scales from median torso size. The original audio and composite are saved to MP4. This is a baked clip. Manual mask padding and bottom strip preservation do not provide depth ordering.

@@ -73,6 +73,7 @@ def analyze(video, model, output, max_poses, masks=False):
     last_ms = -1
     max_simultaneous = 0
     started = time.perf_counter()
+    first_detection = True
     with mp.tasks.vision.PoseLandmarker.create_from_options(options) as detector:
         while cap.grab():
             frame += 1
@@ -92,6 +93,9 @@ def analyze(video, model, output, max_poses, masks=False):
             last_ms = ms
             result = detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ms)
             poses = list(observations(result, image))
+            if first_detection and poses:
+                print(f"Detected {len(poses)} candidate(s) after {time.perf_counter()-started:.2f}s. Verifying tracks…", flush=True)
+                first_detection = False
             max_simultaneous = max(max_simultaneous, len(poses))
             matches = associate(tracks, poses, frame, fps)
             for j, pose in enumerate(poses):
@@ -125,8 +129,10 @@ def analyze(video, model, output, max_poses, masks=False):
                     if ok:
                         (output.parent / name).write_bytes(encoded.tobytes())
                         track["thumbnail_written"] = True
-            if (frame - 1) % (stride * 15) == 0:
-                print(f"Analyzed {ms / 1000:.1f} seconds", flush=True)
+                        if track["id"] == 1 and masks:
+                            print("CAI_FIRST_PERFORMER", flush=True)
+            if frame > 1 and (frame - 1) % (stride * 15) == 0:
+                print(f"{len(poses)} in view | Analyzed {ms / 1000:.1f} seconds", flush=True)
     cap.release()
     if frame == 0:
         raise RuntimeError("The reference contained no decodable video frames.")
