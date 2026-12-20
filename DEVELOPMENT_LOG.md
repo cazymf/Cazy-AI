@@ -5,7 +5,8 @@
 - Updated the monitor, live timeline, sequence renderer, proxy workflow and export filters. See docs/PREVIEW.md for controls and limits. Temporary proxies stay separate from project media and full exports.
 - Local QA worker qwen3.5:9b suggested cancellation, cache pressure and lifecycle checks. The worker assumed a disk frame cache. Transformed frames actually use RAM and the separate segment cache stores files.
 - MSVC desktop suite passed 27 checks including expanded proxy, preview-cache and creative-render tests. Checked source invalidation, a paused render reused by Play, frame eviction, cache clear and 30 decoded frames for a one-second optical-flow blend. Checked staged paths and diff for private material.
-- Next verify Windows CI and stable installer, then benchmark interactive latency on a real multi-layer edit.
+- Windows PR #22 and stable release checks passed. The v0.5.3 setup matched the GitHub and updater SHA-256 and size (33,161,053 bytes). Verified installed version, startup, playback shortcuts, proxy workflow, manual preview and Motion Studio.
+- A synthetic 1440p60 direct-playback comparison (three runs per version, offscreen) gave median first frames of 265 ms on v0.5.2 and 269 ms on v0.5.3. All seeks passed. Next benchmark interactive latency on a real multi-layer edit. Hardware proxy timings are in docs/PREVIEW.md.
 
 ## v0.5.2 — Playback and capture setup
 
