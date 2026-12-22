@@ -720,3 +720,7 @@ v0.5.0 stable Windows build and updater verification passed. Installer 33,143,04
 
 Composition Studio now displays editable vertices for vector polygons and masks. Create polygon mask adds a starting contour, dragging a mask vertex saves a key in the layer's remapped local time, and existing keys remain editable. Shape vertices edit the vector path directly. The editor and renderer now share the layer transform; nested keyframe insertion also uses the correct local clock. Native pointer-event regression covers selecting a layer, creating a mask, dragging a point, saving/reopening and Undo/Redo. Additional deterministic pixels check transformed parents and animated masks. DevCore QA chat 23 qwen3.5:2b suggested coordinate mapping and persistence checks; independently implemented and verified the checks. No worker patch was applied.
 Published v0.5.1 after both Windows PR checks and the stable build passed. Verified installer size 33,152,905 bytes, SHA-256, both manifest URLs and existing updater download. First isolated download timed out, second fresh-cache attempt succeeded. All 27 local tests passed. Next address live nested timeline composition rendering.
+
+## 0.6.0 Montage Replicator
+
+Windows build passed all 27 existing CTest checks. Two new signal tests passed. The local Furina run used clean replacement plates and completed two native exports. The selected preview matched 14 of 14 detected reference cuts within two frames and had 13 additional detected cut points.

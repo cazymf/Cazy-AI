@@ -98,3 +98,7 @@ Local MediaPipe body capture and Blender retargeting drive a Three.js viewport a
 ## v0.5.0 Composition Studio
 
 Reuses Qt 6.8.3 QPainter/QImage, existing FFmpeg QTRLE alpha export, existing Blender 5.3 backend and local Ollama. No additional runtime shipped. Real Windows rendering and Blender scene verification passed. Future nested timeline interchange can evaluate OpenTimelineIO's stack and track model (Apache-2.0).
+
+## Montage analysis dependencies
+
+OpenCV and SciPy run in the existing Motion Studio environment. Optional OCR uses the pinned RapidOCR 1.4.4 wheel and its PP-OCRv4 models. See docs/montage-replicator.md for sources and runtime details.

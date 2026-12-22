@@ -1,6 +1,10 @@
 <RCC>
   <qresource prefix="/motion-studio">
     <file>capture.py</file>
+    <file>montage.py</file>
+    <file>dna_vision.py</file>
+    <file>dna_project.py</file>
+    <file>dna_signals.py</file>
     <file>replace.py</file>
     <file>vision.py</file>
     <file>retarget.py</file>
