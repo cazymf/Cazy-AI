@@ -3607,9 +3607,9 @@ private:
 #include "montage_integration.inc"
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
-        const auto command = prompt.toLower();
-        if ((command.contains("montage") || command.contains("reference edit")) &&
-            (command.contains("recreate") || command.contains("replicate") || command.contains("rebuild"))) {
+        const auto montageInstruction = prompt.toLower();
+        if ((montageInstruction.contains("montage") || montageInstruction.contains("reference edit")) &&
+            (montageInstruction.contains("recreate") || montageInstruction.contains("replicate") || montageInstruction.contains("rebuild"))) {
             showMontage();
             if (montageJob.isEmpty()) montage->seed(prompt, files);
             return;
