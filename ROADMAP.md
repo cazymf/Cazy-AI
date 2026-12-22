@@ -169,3 +169,7 @@ Each stage requires a real editable project fixture and matching rendered output
 Integrated the initial 2D scene workspace, easing, layer hierarchy, shapes, masks, procedural particles, local AI generation and 3D scene edits. Remaining scope and validation are documented in DEVELOPMENT_LOG.md.
 
 v0.5.1 adds direct polygon and manual roto mask vertex editing in Composition Studio, including parent-aware coordinates and key insertion. Automatic subject extraction and fully editable nested timeline rendering remain open.
+
+## Montage Replicator
+
+The workspace supports reference analysis, reusable Edit DNA, manual shot and title corrections, an editable timeline, and rendered comparisons. Further work includes separating baked motion from editor transforms and improving transition classification, semantic matching, and stylized text recognition.

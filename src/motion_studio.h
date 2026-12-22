@@ -23,6 +23,7 @@ class MotionStudio : public QDialog {
     Q_OBJECT
 
 public:
+    static QString runtime();
     explicit MotionStudio(QWidget* parent);
     ~MotionStudio() override;
     bool verifyReplacement(const QString& video, const QString& rig, const QString& destination);
@@ -55,7 +56,7 @@ private:
     void clearReview();
     void exportFile(const QString& filename, const QString& filter, bool send = false);
     void addSwap();
-    QString runtime() const;
+
     QString script(const QString& name) const;
 
     QTemporaryDir workspace;

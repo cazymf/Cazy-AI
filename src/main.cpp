@@ -25,6 +25,9 @@
 #include "preview_monitor.h"
 #include "quality_lab.h"
 #include "motion_studio.h"
+#include "montage_dialog.h"
+#include <QUuid>
+#include <QProcessEnvironment>
 #include "render_complete_dialog.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
@@ -47,6 +50,7 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include "video_export.h"
+
 #include <QClipboard>
 #include <QCheckBox>
 #include <QDesktopServices>
@@ -277,6 +281,7 @@ private:
 };
 }
 
+#include "montage_render.h"
 class Studio final : public QMainWindow {
 public:
     explicit Studio(bool persist = true) : persistent(persist), preview(cazyCacheDirectory()),
@@ -3213,6 +3218,7 @@ private:
             commit("Edit composition",std::move(next),index,multiSelection);
         });
         compositionAction->setObjectName("compositionWorkspace");
+        menuBar()->addAction("Montage Replicator", this, [this] { showMontage(); });
         auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
             if (!motionStudio) {
                 motionStudio = new MotionStudio(this);
@@ -3598,8 +3604,16 @@ private:
         addDirectorMessage("assistant", "Stopped the current Director request.");
     }
 
+#include "montage_integration.inc"
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
+        const auto montageInstruction = prompt.toLower();
+        if ((montageInstruction.contains("montage") || montageInstruction.contains("reference edit")) &&
+            (montageInstruction.contains("recreate") || montageInstruction.contains("replicate") || montageInstruction.contains("rebuild"))) {
+            showMontage();
+            if (montageJob.isEmpty()) montage->seed(prompt, files);
+            return;
+        }
         if (directorPlanner || directorVision || musicJob || lyricsJob || referenceJob)
             return;
         if (!directorProposal.isEmpty())
@@ -9076,6 +9090,8 @@ int main(int argc, char** argv)
     }
     app.setApplicationVersion(CAZY_DISPLAY_VERSION);
     applyDarkTheme(app);
+    if (app.arguments().size() == 5 && app.arguments()[1] == "--dna-render")
+        return renderMontagePreview(app.arguments());
     const bool smoke = app.arguments().contains("--smoke-test");
     if (smoke && !QSslSocket::supportsSsl())
         return 2;

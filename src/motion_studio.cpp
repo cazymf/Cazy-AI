@@ -435,7 +435,7 @@ MotionStudio::~MotionStudio()
     }
 }
 
-QString MotionStudio::runtime() const
+QString MotionStudio::runtime()
 {
     const auto legacy = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
         .filePath("MotionStudio/v1");

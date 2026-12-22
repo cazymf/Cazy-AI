@@ -5,7 +5,7 @@
 - Updated MotionStudio, capture, vision, replacement, Blender retargeting and local runtime setup. The report distinguishes detector coverage from rig controls. See docs/3D_STUDIO.md and docs/3D_STUDIO_RESEARCH.md.
 - DevCore qwen3.5:9b QA suggested depth, camera, identity, missing-weight and rig tests. Corrected the initial silhouette exclusion after observing that pose masks included foreground heads. The new filter checks outside support for depth-connected components. It can still miss small or narrow occluders.
 - 27 Windows and six Python checks passed. The local moving-shot test produced a 45-frame MP4 with aligned 1.5 s audio, added to the timeline and undone. A separate detailed fixture verified a smile, articulated fingers and camera travel in a reopened Blender file. Staged changes exclude private assets, paths, weights and credentials.
-- Next verify the installer, updater metadata and installed app. Low-resolution hands and faces and changing backgrounds remain challenging.
+- PR #24 and the stable workflow passed. Verified setup size (33,175,002 bytes), SHA-256 and updater metadata. Installed v0.5.5 passed startup, shortcuts, proxy, manual preview, Motion Studio and replacement checks. The installed moving-shot MP4 matched the reviewed output byte for byte. Next evaluate longer sequences with clearer hands. Low-resolution faces and changing backgrounds remain challenging.
 
 ## v0.5.4 - Character Replacement beta
 
@@ -720,3 +720,7 @@ v0.5.0 stable Windows build and updater verification passed. Installer 33,143,04
 
 Composition Studio now displays editable vertices for vector polygons and masks. Create polygon mask adds a starting contour, dragging a mask vertex saves a key in the layer's remapped local time, and existing keys remain editable. Shape vertices edit the vector path directly. The editor and renderer now share the layer transform; nested keyframe insertion also uses the correct local clock. Native pointer-event regression covers selecting a layer, creating a mask, dragging a point, saving/reopening and Undo/Redo. Additional deterministic pixels check transformed parents and animated masks. DevCore QA chat 23 qwen3.5:2b suggested coordinate mapping and persistence checks; independently implemented and verified the checks. No worker patch was applied.
 Published v0.5.1 after both Windows PR checks and the stable build passed. Verified installer size 33,152,905 bytes, SHA-256, both manifest URLs and existing updater download. First isolated download timed out, second fresh-cache attempt succeeded. All 27 local tests passed. Next address live nested timeline composition rendering.
+
+## 0.6.0 Montage Replicator
+
+Windows build passed all 27 existing CTest checks. Two new signal tests passed. The local Furina run used clean replacement plates and completed two native exports. The selected preview matched 14 of 14 detected reference cuts within two frames and had 13 additional detected cut points.
