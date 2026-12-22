@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.6.0 LANGUAGES CXX)
+project(CazyAI VERSION 0.7.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -19,6 +19,7 @@ qt_add_executable(CazyAI WIN32
   src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h src/montage_dialog.cpp src/montage_dialog.h
+  src/mmd_dialog.cpp src/mmd_dialog.h
   src/main.cpp src/composition_editor.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
   src/catalog_grid.cpp src/catalog_grid.h src/import_browser.cpp src/import_browser.h

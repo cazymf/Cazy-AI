@@ -1,6 +1,9 @@
 <RCC>
   <qresource prefix="/motion-studio">
     <file>capture.py</file>
+    <file>mmd_job.py</file>
+    <file>mmd_motion.py</file>
+    <file>mmd_scene.py</file>
     <file>montage.py</file>
     <file>dna_vision.py</file>
     <file>dna_project.py</file>

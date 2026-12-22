@@ -26,6 +26,7 @@
 #include "quality_lab.h"
 #include "motion_studio.h"
 #include "montage_dialog.h"
+#include "mmd_dialog.h"
 #include <QUuid>
 #include <QProcessEnvironment>
 #include "render_complete_dialog.h"
@@ -784,6 +785,34 @@ public:
         if (qualityLab != sameLab || !sameLab->isVisible()) return false;
         sameLab->hide();
         return project == fixture;
+    }
+
+    bool verifyMmdStudio(const QString& model, const QString& motion)
+    {
+        auto* action = menuBar()->findChild<QAction*>("mmdStudioWorkspace");
+        if (!action || !QFileInfo(model).isFile() || !QFileInfo(motion).isFile()) return false;
+        action->trigger();
+        if (!mmd || !mmd->isVisible()) return false;
+        QJsonObject request{{"model", model}, {"motion", motion}, {"frames", true},
+                            {"width", 640}, {"height", 360}, {"fps", 60}, {"duration", .5},
+                            {"transparent", true}, {"samples", 4}, {"physics", true}, {"toon", true}};
+        emit mmd->runRequested(request);
+        if (mmdJob.isEmpty()) return false;
+        const QString video = QDir(mmdJob).filePath("Performance.mov");
+        QEventLoop loop;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &loop, [&] {
+            if (mmdJob.isEmpty()) loop.quit();
+        });
+        timer.start(100);
+        QTimer::singleShot(240000, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (!mmdJob.isEmpty() || !QFileInfo(video).isFile()) return false;
+        emit mmd->importRequested(video);
+        if (project.clips.size() != 1 || project.clips.first().path != video ||
+            project.clips.first().durationMs() != 500) return false;
+        history.undo();
+        return project.clips.isEmpty();
     }
 
     bool verifyReplacement(const QString& video, const QString& rig, const QString& destination)
@@ -3218,6 +3247,8 @@ private:
             commit("Edit composition",std::move(next),index,multiSelection);
         });
         compositionAction->setObjectName("compositionWorkspace");
+        menuBar()->addAction("MMD Studio", this, &Studio::showMmdStudio)
+            ->setObjectName("mmdStudioWorkspace");
         menuBar()->addAction("Montage Replicator", this, [this] { showMontage(); });
         auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
             if (!motionStudio) {
@@ -4851,7 +4882,7 @@ private:
         next.clips.append(clip);
         commit("Add 3D Studio render", std::move(next), int(project.clips.size()));
         queueArchiveAssets({clip});
-        motionStudio->hide();
+        if (sender() == motionStudio && motionStudio) motionStudio->hide();
         raise();
         activateWindow();
     }
@@ -9142,6 +9173,10 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--migration-preview-test")) {
         Studio studio(false);
         return studio.verifyMigrationPreview() ? 0 : 18;
+    }
+    if (app.arguments().value(1) == "--mmd-studio-test") {
+        Studio studio(false);
+        return studio.verifyMmdStudio(app.arguments().value(2), app.arguments().value(3)) ? 0 : 32;
     }
     if (app.arguments().value(1) == "--replacement-test") {
         Studio studio(false);

@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## MMD Studio runtime
+
+[Blender MMD Tools v4.5.14](https://github.com/MMD-Blender/blender_mmd_tools/releases/tag/v4.5.14) declares GPL-3.0-or-later. The external Blender process loads the original release downloaded on demand, including its bundled OpenCC 0.1.7 wheel. The pinned SHA-256 is in mmd_job.py. Blender 5.3 Windows, the existing MediaPipe, NumPy, SciPy, OpenCV runtime and CAI FFmpeg were used for tests. No model, reference clip, dance motion or external add-on archive ships in the installer.
+
 ## Character Replacement v0.5.5
 
 Reuses OpenCV and Google MediaPipe. Face and hand tasks are downloaded directly to the local runtime from Google under their upstream terms. No assumption of redistribution rights. The [Depth Anything V2 Small](https://github.com/DepthAnything/Depth-Anything-V2) weights and [ONNX conversion](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d) are Apache 2.0. Uses the MIT [ONNX Runtime DirectML 1.24.4](https://pypi.org/project/onnxruntime-directml/1.24.4/) wheel on Windows, subject to included component notices. Setup verifies model hashes. No external weights, test photos or additional runtime binaries are distributed in the release.

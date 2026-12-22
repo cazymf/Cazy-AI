@@ -1,5 +1,9 @@
 # Development log
 
+## 0.7.0 MMD Studio
+
+Added the MMD workspace, shared studio worker lifecycle, full-rate capture option, VMD writer, Blender rig and physics worker, and render handoff. Montage previews inherit the Qt platform so deployed Windows installations can use their bundled platform plugin. All 27 local Windows tests and four motion tests passed. The interactive entry point test created a 30-frame 60 fps ProRes alpha video with a local PMX and VMD, inserted it and verified undo. A 494-frame GPU test exposed pose errors during a handstand and leg close-up. The solver now rejects unsupported inversions and records capture gaps. More work is needed for acrobatics and diverse rigs. See docs/MMD_STUDIO.md.
+
 ## v0.5.5 - Replacement depth, camera and detail
 
 - Updated MotionStudio, capture, vision, replacement, Blender retargeting and local runtime setup. The report distinguishes detector coverage from rig controls. See docs/3D_STUDIO.md and docs/3D_STUDIO_RESEARCH.md.
