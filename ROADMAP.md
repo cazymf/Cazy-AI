@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## MMD Studio 0.7.0
+
+Shipped workflow scope includes direct body VMD, single-performer capture, editable motion, model-supplied rigid body simulation, toon materials, camera framing, 60 fps and alpha rendering. Next validation targets are varied PMD stages, sustained hand tracking and acrobatic pose recovery.
+
 ## Character Replacement v0.5.5
 
 Relative foreground depth, similarity camera registration, editable camera keys, shape keys and finger tracking for one assigned track. Next evaluate temporal consistency on longer footage and richer occlusion handling. Perspective camera reconstruction, metric depth and cloth remain open.

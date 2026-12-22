@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## MMD Studio
+
+The MMD scene worker uses textured two-band shading, edge lighting, optional imported materials, a tracking camera or VMD camera, Cycles shutter blur, and rigid body baking. Transparent output uses ProRes 4444. Test fixture and limitations are described in docs/MMD_STUDIO.md.
+
 ## Character Replacement automatic detail - Tested on short fixtures
 
 Depth Anything V2 Small estimates nearer surfaces, FFmpeg composites an RGBA foreground, and OpenCV registers background features for an editable orthographic camera. MediaPipe face blendshapes and 21-point hand estimates drive available rig controls. Scope and evidence in docs/3D_STUDIO_RESEARCH.md.

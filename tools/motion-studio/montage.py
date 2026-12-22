@@ -71,7 +71,7 @@ def run(request_path):
         preview = str(folder / f"Preview {index + 1}.mp4")
         position = 65 + 33 * index / count
         report(position, f"Rendering review {index + 1} of {count}")
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+        env = os.environ.copy()
         process = subprocess.Popen([request["app"], "--dna-render", path, preview, "768" if quality else "512"],
                                    env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:

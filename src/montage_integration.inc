@@ -28,21 +28,65 @@
 
     void runMontage(QJsonObject request)
     {
-        if (!montageJob.isEmpty()) return;
+        runStudioWorker(montage, montageJob, "Montage", request,
+                        {"montage.py", "dna_vision.py", "dna_signals.py", "dna_project.py"});
+    }
+
+    MmdDialog* mmd = nullptr;
+    QString mmdJob;
+
+    void showMmdStudio()
+    {
+        if (!mmd) {
+            mmd = new MmdDialog(this);
+            connect(mmd, &MmdDialog::runRequested, this, [this](QJsonObject request) {
+                request["blender"] = MotionStudio::blenderPath();
+                request["runtime"] = MotionStudio::runtime();
+                request["solo"] = true;
+                runStudioWorker(mmd, mmdJob, "MMD Studio", request,
+                                {"mmd_job.py", "mmd_motion.py", "mmd_scene.py", "capture.py", "vision.py"});
+            });
+            connect(mmd, &MmdDialog::cancelRequested, this, [this] {
+                if (mmdJob.isEmpty()) return;
+                QFile flag(QDir(mmdJob).filePath("cancel"));
+                flag.open(QIODevice::WriteOnly);
+            });
+            connect(mmd, &MmdDialog::qualityRequested, this, [this](const QString& file) {
+                if (qualityLab && qualityLab->busy()) {
+                    QMessageBox::information(mmd, "Quality Lab", "Wait for the current export to finish.");
+                    return;
+                }
+                openQualityLab();
+                qualityLab->loadSource(file);
+            });
+            connect(mmd, &MmdDialog::importRequested, this, [this](const QString& file) {
+                addMotionRender(file, mmd->property("renderMs").toLongLong());
+                mmd->hide();
+            });
+        }
+        mmd->show();
+        mmd->raise();
+        mmd->activateWindow();
+    }
+
+    template<class Dialog>
+    void runStudioWorker(Dialog* dialog, QString& jobDirectory, const QString& workspaceName,
+                         QJsonObject request, const QStringList& scripts)
+    {
+        if (!jobDirectory.isEmpty()) return;
         const auto python = QDir(MotionStudio::runtime()).filePath("python/Scripts/python.exe");
         if (!QFileInfo(python).isFile()) {
-            montage->completed(false, "Install the local runtime from 3D Studio first.");
+            dialog->completed(false, "Install the local runtime from 3D Studio first.");
             return;
         }
-        QDir job(QDir(cazyProjectsDirectory()).filePath("Montage/" + QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        QDir job(QDir(cazyProjectsDirectory()).filePath(workspaceName + "/" + QUuid::createUuid().toString(QUuid::WithoutBraces)));
         if (!QDir().mkpath(job.path())) {
-            montage->completed(false, "Could not create the montage project folder.");
+            dialog->completed(false, "Could not create the project folder.");
             return;
         }
-        for (const QString& name : {QString("montage.py"), QString("dna_vision.py"),
-                                    QString("dna_signals.py"), QString("dna_project.py")}) {
+        for (const auto& name : scripts) {
             if (!QFile::copy(":/motion-studio/" + name, job.filePath(name))) {
-                montage->completed(false, "Could not prepare the montage worker.");
+                dialog->completed(false, "Could not prepare the worker.");
                 return;
             }
         }
@@ -51,19 +95,21 @@
         QFile input(job.filePath("request.json"));
         const auto bytes = QJsonDocument(request).toJson();
         if (!input.open(QIODevice::WriteOnly) || input.write(bytes) != bytes.size() || !input.flush()) {
-            montage->completed(false, "Could not save the montage request.");
+            dialog->completed(false, "Could not save the request.");
             return;
         }
         input.close();
-        montageJob = job.path();
-        auto* worker = new QProcess(montage);
+        jobDirectory = job.path();
+        auto* worker = new QProcess(dialog);
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert("PYTHONUTF8", "1");
         worker->setProcessEnvironment(environment);
-        const auto read = [this, worker] {
+        const auto read = [dialog, worker] {
             while (worker->canReadLine()) {
                 const auto event = QJsonDocument::fromJson(worker->readLine()).object();
-                if (!event.isEmpty()) montage->progress(event);
+                if (event.contains("durationMs") && event.contains("video"))
+                    dialog->setProperty("renderMs", event.value("durationMs").toInteger());
+                if (!event.isEmpty()) dialog->progress(event);
             }
         };
         connect(worker, &QProcess::readyReadStandardOutput, this, read);
@@ -71,22 +117,28 @@
         connect(worker, &QProcess::readyReadStandardError, this, [worker, errors] {
             *errors = (*errors + worker->readAllStandardError()).right(4096);
         });
-        connect(worker, &QProcess::finished, this, [this, worker, read, errors](int code, QProcess::ExitStatus status) {
+        connect(worker, &QProcess::finished, this, [dialog, worker, read, errors, &jobDirectory](int code, QProcess::ExitStatus status) {
             read();
-            montageJob.clear();
+            jobDirectory.clear();
             const bool ok = code == 0 && status == QProcess::NormalExit;
             const auto details = QString::fromUtf8(*errors + worker->readAllStandardError()).trimmed();
-            montage->completed(ok, ok ? QString("Montage job finished") :
-                                         (details.isEmpty() ? QString("Montage worker stopped") : details));
+            dialog->completed(ok, ok ? QString("Finished") :
+                                         (details.isEmpty() ? QString("Worker stopped") : details));
             worker->deleteLater();
         });
-        connect(worker, &QProcess::errorOccurred, this, [this, worker](QProcess::ProcessError error) {
+        connect(worker, &QProcess::errorOccurred, this, [dialog, worker, &jobDirectory](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
-            montageJob.clear();
-            montage->completed(false, worker->errorString());
+            jobDirectory.clear();
+            dialog->completed(false, worker->errorString());
             worker->deleteLater();
         });
-        worker->start(python, {"-B", "-u", job.filePath("montage.py"), input.fileName()});
+        connect(qApp, &QCoreApplication::aboutToQuit, worker, [worker, job] {
+            if (worker->state() == QProcess::NotRunning) return;
+            QFile flag(job.filePath("cancel"));
+            if (flag.open(QIODevice::WriteOnly)) flag.close();
+            worker->waitForFinished(1500);
+        });
+        worker->start(python, {"-B", "-u", job.filePath(scripts.first()), input.fileName()});
     }
 
     MontageDialog* montage = nullptr;

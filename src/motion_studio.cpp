@@ -435,6 +435,11 @@ MotionStudio::~MotionStudio()
     }
 }
 
+QString MotionStudio::blenderPath()
+{
+    return findBlender();
+}
+
 QString MotionStudio::runtime()
 {
     const auto legacy = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))

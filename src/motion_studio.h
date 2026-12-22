@@ -24,6 +24,7 @@ class MotionStudio : public QDialog {
 
 public:
     static QString runtime();
+    static QString blenderPath();
     explicit MotionStudio(QWidget* parent);
     ~MotionStudio() override;
     bool verifyReplacement(const QString& video, const QString& rig, const QString& destination);

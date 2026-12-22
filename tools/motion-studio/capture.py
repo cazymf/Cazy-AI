@@ -59,7 +59,7 @@ def observations(result, image):
                "image": points[:, :2].round(5).tolist(), "world": world}
 
 
-def analyze(video, model, output, max_poses, masks=False):
+def analyze(video, model, output, max_poses, masks=False, full_rate=False):
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     if not cap.isOpened() or not math.isfinite(fps) or fps <= 0:
@@ -67,7 +67,7 @@ def analyze(video, model, output, max_poses, masks=False):
     options = mp.tasks.vision.PoseLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
         running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=max_poses, output_segmentation_masks=masks)
-    stride = max(1, round(fps / (30 if masks else 15)))
+    stride = max(1, round(fps / (30 if masks or full_rate else 15)))
     tracks = []
     frame = 0
     last_ms = -1
@@ -150,7 +150,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--max-poses", type=int, default=8)
     parser.add_argument("--masks", action="store_true")
+    parser.add_argument("--full-rate", action="store_true")
     args = parser.parse_args()
     if args.max_poses < 1:
         parser.error("--max-poses must be positive")
-    analyze(args.video, args.model, args.output, args.max_poses, args.masks)
+    analyze(args.video, args.model, args.output, args.max_poses, args.masks, args.full_rate)
