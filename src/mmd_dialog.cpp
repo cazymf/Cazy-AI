@@ -164,13 +164,21 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     reviewStart = new QDoubleSpinBox;
     reviewStart->setRange(0, 86400);
     reviewStart->setSuffix(" s");
-    range->addRow("Review from", reviewStart);
+    range->addRow("Shot start", reviewStart);
     reviewLength = new QDoubleSpinBox;
     reviewLength->setRange(.1, 20);
     reviewLength->setValue(4);
     reviewLength->setSuffix(" s");
-    range->addRow("Review length", reviewLength);
+    range->addRow("Shot length", reviewLength);
+    reviewModel = new QComboBox;
+    reviewModel->addItem("RTMW lightweight", "lightweight");
+    reviewModel->addItem("RTMW large", "performance");
+    range->addRow("Pose review model", reviewModel);
     capture->addLayout(range);
+    captureRange = option(capture, "Capture only this shot range", false);
+    auto rangeNote = new QLabel("Pose review always uses the shot range.");
+    rangeNote->setWordWrap(true);
+    capture->addWidget(rangeNote);
     options->addWidget(captureOptions);
     left->addWidget(panel);
     left->addStretch();
@@ -282,7 +290,8 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
         log->setPlainText("Preparing local pose review…");
         setBusy(true);
         emit runRequested({{"reviewOnly", true}, {"reference", path},
-                           {"reviewStart", reviewStart->value()}, {"reviewLength", reviewLength->value()}});
+                           {"reviewStart", reviewStart->value()}, {"reviewLength", reviewLength->value()},
+                           {"reviewModel", reviewModel->currentData().toString()}});
     });
     sceneOnly = addButton(actions, "Build Blender scene");
     renderVideo = addButton(actions, "Render video");
@@ -374,6 +383,8 @@ void MmdDialog::submit(bool render)
         {"physics", physics->isChecked()}, {"toon", toon->isChecked()}, {"blur", blur->isChecked()},
         {"transparent", transparent->isChecked()}, {"samples", samples->value()},
         {"duration", duration->value()}, {"frames", render},
+        {"captureRange", useVideo && captureRange->isChecked()},
+        {"reviewStart", reviewStart->value()}, {"reviewLength", reviewLength->value()},
         {"feet", feet->isChecked()}, {"expression", expression->isChecked()},
         {"smooth", smooth->value() / 100.0}
     };
