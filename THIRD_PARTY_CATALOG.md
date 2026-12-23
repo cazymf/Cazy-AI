@@ -106,3 +106,7 @@ Reuses Qt 6.8.3 QPainter/QImage, existing FFmpeg QTRLE alpha export, existing Bl
 ## Montage analysis dependencies
 
 OpenCV and SciPy run in the existing Motion Studio environment. Optional OCR uses the pinned RapidOCR 1.4.4 wheel and its PP-OCRv4 models. See docs/montage-replicator.md for sources and runtime details.
+
+## Reference pose review
+
+RTMW 2D and HumanArt YOLOX use local ONNX weights through rtmlib 0.0.16. The optional review pack is placed beside the existing Motion Studio runtime. Weights and their redistributability remain under review. No weights ship in the CAI installer. MMD Tools Append 4.5.14 loaded in Blender 5.3 during a local compatibility check.

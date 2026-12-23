@@ -125,6 +125,10 @@ def build(request):
     root = request.parent
     job = json.loads(request.read_text(encoding="utf-8"))
     runtime = Path(job["runtime"])
+    if job.get("reviewOnly"):
+        from mmd_review import review
+        review(root, job, report)
+        return
     if not Path(job["blender"]).is_file():
         raise ValueError("Choose Blender in 3D Studio first.")
     if not Path(job["model"]).is_file():
