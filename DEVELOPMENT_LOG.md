@@ -736,3 +736,9 @@ Both Windows checks passed on PR 26. Stable release run 51185591545 succeeded. T
 ## 0.7.1 Reference pose review
 
 Added optional RTMW 2D review for ranges up to 20 seconds in MMD Studio. Results include an inspection sheet, timestamps and editable JSON data. Local test on a stylized 3.2-second excerpt found confident body candidates on 10 of 24 samples. Motion conversion remains on the existing capture path. Manual pose correction, Kimodo, and temporal tracking remain open.
+
+## 0.7.2 Shot-range capture
+
+MMD Studio can capture only the selected shot. It extracts a lossless video segment, preserves aligned reference audio, and shows a warning for sparse capture. Large RTMW is an optional inspection model alongside the lightweight pack. Larger-model confidence still needs visual review. It returned false positives on an empty frame during the local anime test.
+
+Local Windows suite passed all 27 tests. The end-to-end rig test rendered a 48-frame 60 fps shot with 0.800 seconds of AAC audio matching the video duration. Pose coverage was only 17 percent on the isolated anime shot. The original compressed source yielded no usable performer in that range, which the worker reported before rendering. TAPIR and BootsTAPIR stayed experimental after their seeded points lost visibility on the fast movement.

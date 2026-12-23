@@ -26,3 +26,5 @@ References include [MMD Tools 4.5.14](https://github.com/MMD-Blender/blender_mmd
 In MMD Studio, choose **Capture from video**, load a reference, then use **Review reference poses**. Advanced controls set the start and length of the range. CAI samples up to 24 frames and saves a contact sheet and per-joint scores. The colored skeletons are 2D candidates for inspection.
 
 This review requires an optional local pack. Place rtmlib 0.0.16 and tqdm in anime-review/packages within the Motion Studio runtime. Place the extracted HumanArt YOLOX Tiny and RTMW lightweight ONNX checkpoints in anime-review/models. The backend uses the existing OpenCV and ONNX Runtime providers and currently runs on CPU. Keep model files local.
+
+For reference capture, **Shot start** and **Shot length** also control motion input when **Capture only this shot range** is enabled. Capture uses the selected interval and its matching reference audio. Pose review can switch between the optional lightweight and large RTMW model packs. Check the sheet for false positives.

@@ -40,8 +40,8 @@ private:
 
     QWidget *controls;
     QLineEdit *model, *reference, *motion, *addon, *stage, *camera, *audio;
-    QComboBox *source, *resolution, *fps;
-    QCheckBox *physics, *toon, *blur, *transparent, *feet, *expression;
+    QComboBox *source, *resolution, *fps, *reviewModel;
+    QCheckBox *physics, *toon, *blur, *transparent, *feet, *expression, *captureRange;
     QSpinBox *samples;
     QDoubleSpinBox *duration, *reviewStart, *reviewLength;
     QSlider *smooth, *position;

@@ -121,6 +121,24 @@ def encode(root, job):
     return dest, round(seconds*1000)
 
 
+def prepare_capture_range(root, job):
+    import math
+
+    start = float(job.get("reviewStart", 0))
+    length = float(job.get("reviewLength", 4))
+    if not math.isfinite(start) or not math.isfinite(length) or start < 0 or not .1 <= length <= 20:
+        raise ValueError("Choose a valid shot start and a length between 0.1 and 20 seconds.")
+    target = root / "Capture Range.mkv"
+    report(2, f"Preparing shot from {start:.2f}s for up to {length:.2f}s")
+    run_step(root, "ShotRange", [job["ffmpeg"], "-nostdin", "-v", "error", "-ss", f"{start:.6f}",
+                                 "-i", job["reference"], "-t", f"{length:.6f}",
+                                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "ffv1",
+                                 "-level", 3, "-threads", 4, "-c:a", "pcm_s16le", target])
+    if not target.is_file() or target.stat().st_size < 1024:
+        raise ValueError("The selected shot contains no video. Check the start time.")
+    return target
+
+
 def build(request):
     root = request.parent
     job = json.loads(request.read_text(encoding="utf-8"))
@@ -139,6 +157,11 @@ def build(request):
     job["addon"] = str(addon)
     if not job.get("motion"):
         reference = job["reference"]
+        if job.get("captureRange"):
+            reference = str(prepare_capture_range(root, job))
+            job["reference"] = reference
+            # Keep the output duration tied to the frames actually decoded from the range.
+            job["duration"] = 0
         report(4, "Tracking the performance")
         capture = root / "capture.json"
         run_step(root, "Capture", [sys.executable, "-B", root / "capture.py", reference,
@@ -156,9 +179,15 @@ def build(request):
             report(31, f"Review {stats['gaps']} tracking gaps longer than 350 ms in Blender.")
         if job.get("expression"):
             report(32, f"Face detected on {stats['faceSamples']} samples, hands on {stats['handSamples']}.")
+        capture_data = json.loads(capture.read_text(encoding="utf-8"))
+        source_seconds = capture_data["duration_ms"] / 1000
+        expected = max(1, round(source_seconds * capture_data["fps"]))
+        coverage = min(100, round(100 * stats["samples"] / expected))
+        if coverage < 60:
+            report(33, f"Pose coverage {coverage}%. Missing motion may appear held or inaccurate. "
+                       "Inspect the Blender scene before final export.")
         if not job.get("duration"):
-            capture_data = json.loads(capture.read_text(encoding="utf-8"))
-            job["duration"] = capture_data["duration_ms"] / 1000
+            job["duration"] = source_seconds
     if not Path(job["motion"]).is_file():
         raise ValueError("Motion file missing.")
     if (root / "cancel").exists():

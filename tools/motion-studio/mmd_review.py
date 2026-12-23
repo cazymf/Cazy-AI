@@ -13,14 +13,18 @@ BODY = ((5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),
 def review(root, job, report):
     pack = Path(job["runtime"]) / "anime-review"
     models = sorted((pack / "models").glob("*.onnx"))
-    detector = next((p for p in models if p.name.startswith("yolox_tiny_")), None)
-    estimator = next((p for p in models if p.name.startswith("rtmw-dw-l-m_")), None)
+    performance = job.get("reviewModel") == "performance"
+    det_prefix = "yolox_m_" if performance else "yolox_tiny_"
+    pose_prefix = "rtmw-dw-x-l_" if performance else "rtmw-dw-l-m_"
+    det_size, pose_size = ((640, 640), (288, 384)) if performance else ((416, 416), (192, 256))
+    detector = next((p for p in models if p.name.startswith(det_prefix)), None)
+    estimator = next((p for p in models if p.name.startswith(pose_prefix)), None)
     if not detector or not estimator or not (pack / "packages" / "rtmlib").is_dir():
         raise RuntimeError("Install the optional RTMW review pack in the local Motion Studio runtime.")
     sys.path.insert(0, str(pack / "packages"))
     from rtmlib import Wholebody
-    model = Wholebody(det=str(detector), det_input_size=(416,416),
-                      pose=str(estimator), pose_input_size=(192,256), device="cpu")
+    model = Wholebody(det=str(detector), det_input_size=det_size,
+                      pose=str(estimator), pose_input_size=pose_size, device="cpu")
     video = cv2.VideoCapture(job["reference"])
     try:
         rate = video.get(cv2.CAP_PROP_FPS)
@@ -74,6 +78,6 @@ def review(root, job, report):
         path.write_bytes(buffer.tobytes())
         (root/"Pose Review.json").write_text(json.dumps(records,allow_nan=False),encoding="utf-8")
         hits=sum(bool(r["bodyCandidates"]) for r in records)
-        report(100,f"Confident body candidates on {hits} of {len(records)} samples", review=str(path))
+        report(100,f"Body candidates passed the score threshold on {hits} of {len(records)} samples", review=str(path))
     finally:
         video.release()
