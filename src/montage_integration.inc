@@ -44,7 +44,7 @@
                 request["runtime"] = MotionStudio::runtime();
                 request["solo"] = true;
                 runStudioWorker(mmd, mmdJob, "MMD Studio", request,
-                                {"mmd_job.py", "mmd_motion.py", "mmd_scene.py", "capture.py", "vision.py"});
+                                {"mmd_job.py", "mmd_motion.py", "mmd_scene.py", "mmd_review.py", "capture.py", "vision.py"});
             });
             connect(mmd, &MmdDialog::cancelRequested, this, [this] {
                 if (mmdJob.isEmpty()) return;

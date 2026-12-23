@@ -160,6 +160,17 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     capture->addWidget(smooth);
     feet = option(capture, "Stabilize planted feet");
     expression = option(capture, "Use facial and finger motion");
+    auto range = new QFormLayout;
+    reviewStart = new QDoubleSpinBox;
+    reviewStart->setRange(0, 86400);
+    reviewStart->setSuffix(" s");
+    range->addRow("Review from", reviewStart);
+    reviewLength = new QDoubleSpinBox;
+    reviewLength->setRange(.1, 20);
+    reviewLength->setValue(4);
+    reviewLength->setSuffix(" s");
+    range->addRow("Review length", reviewLength);
+    capture->addLayout(range);
     options->addWidget(captureOptions);
     left->addWidget(panel);
     left->addStretch();
@@ -217,6 +228,11 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
         emit qualityRequested(output.value("video").toString());
     });
     files->addWidget(quality, 2, 0, 1, 2);
+    openReview = new QPushButton("Open pose sheet");
+    files->addWidget(openReview, 3, 0, 1, 2);
+    connect(openReview, &QPushButton::clicked, this, [this] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(output.value("review").toString()));
+    });
     files->addWidget(folder, 0, 0);
     files->addWidget(edit, 0, 1);
     files->addWidget(saveMotion, 1, 0);
@@ -254,6 +270,20 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     root->addLayout(actions);
     cancel = addButton(actions, "Cancel job");
     actions->addStretch();
+    review = addButton(actions, "Review reference poses");
+    connect(review, &QPushButton::clicked, this, [this] {
+        const auto path = reference->text().trimmed();
+        if (!QFileInfo(path).isFile()) {
+            QMessageBox::information(this, "Pose review", "Choose a reference video first.");
+            return;
+        }
+        output = {};
+        player->pause();
+        log->setPlainText("Preparing local pose review…");
+        setBusy(true);
+        emit runRequested({{"reviewOnly", true}, {"reference", path},
+                           {"reviewStart", reviewStart->value()}, {"reviewLength", reviewLength->value()}});
+    });
     sceneOnly = addButton(actions, "Build Blender scene");
     renderVideo = addButton(actions, "Render video");
     connect(sceneOnly, &QPushButton::clicked, this, [this] { submit(false); });
@@ -267,6 +297,7 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
         form->setRowVisible(2, !useVideo);
         form->setRowVisible(3, useVideo);
         captureOptions->setVisible(useVideo);
+        review->setVisible(useVideo);
         audio->setPlaceholderText(useVideo ? "Use reference sound" : "Optional music");
         loadPreview(useVideo ? reference->text() : QString());
     };
@@ -304,6 +335,7 @@ void MmdDialog::showFiles()
 {
     send->setEnabled(QFileInfo(output.value("video").toString()).isFile());
     quality->setEnabled(send->isEnabled());
+    openReview->setEnabled(QFileInfo(output.value("review").toString()).isFile());
     edit->setEnabled(QFileInfo(output.value("scene").toString()).isFile());
     saveMotion->setEnabled(QFileInfo(output.value("vmd").toString()).isFile());
     folder->setEnabled(send->isEnabled() || edit->isEnabled() || saveMotion->isEnabled());
@@ -313,6 +345,7 @@ void MmdDialog::setBusy(bool busy)
 {
     controls->setEnabled(!busy);
     cancel->setEnabled(busy);
+    review->setEnabled(!busy);
     sceneOnly->setEnabled(!busy);
     renderVideo->setEnabled(!busy);
     showFiles();
@@ -357,7 +390,7 @@ void MmdDialog::progress(const QJsonObject& event)
     if (event.contains("progress")) bar->setValue(qBound(0, int(event.value("progress").toDouble()), 100));
     const auto message = event.value("message").toString();
     if (!message.isEmpty()) log->appendPlainText(message);
-    for (const QString key : {"scene", "video", "vmd"}) {
+    for (const QString key : {"scene", "video", "vmd", "review"}) {
         if (!event.value(key).toString().isEmpty()) output[key] = event.value(key);
     }
 }

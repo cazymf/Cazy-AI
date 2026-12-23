@@ -43,11 +43,11 @@ private:
     QComboBox *source, *resolution, *fps;
     QCheckBox *physics, *toon, *blur, *transparent, *feet, *expression;
     QSpinBox *samples;
-    QDoubleSpinBox *duration;
+    QDoubleSpinBox *duration, *reviewStart, *reviewLength;
     QSlider *smooth, *position;
     QMediaPlayer* player;
     QStackedWidget* monitor;
-    QPushButton *play, *sceneOnly, *renderVideo, *cancel, *send, *folder, *edit, *saveMotion, *quality;
+    QPushButton *play, *sceneOnly, *renderVideo, *cancel, *send, *folder, *edit, *saveMotion, *quality, *review, *openReview;
     QProgressBar* bar;
     QPlainTextEdit* log;
     QLabel* heading;

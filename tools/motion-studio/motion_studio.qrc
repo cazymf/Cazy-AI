@@ -2,6 +2,7 @@
   <qresource prefix="/motion-studio">
     <file>capture.py</file>
     <file>mmd_job.py</file>
+    <file>mmd_review.py</file>
     <file>mmd_motion.py</file>
     <file>mmd_scene.py</file>
     <file>montage.py</file>

@@ -177,3 +177,7 @@ v0.5.1 adds direct polygon and manual roto mask vertex editing in Composition St
 ## Montage Replicator
 
 The workspace supports reference analysis, reusable Edit DNA, manual shot and title corrections, an editable timeline, and rendered comparisons. Further work includes separating baked motion from editor transforms and improving transition classification, semantic matching, and stylized text recognition.
+
+## Anime action workflow
+
+The first stage is optional RTMW pose review in MMD Studio. Next steps are editable pose anchors, within-shot point tracking, contact constraints and optional motion in-betweening. The benchmark needs labeled joints and contact frames to evaluate those stages.

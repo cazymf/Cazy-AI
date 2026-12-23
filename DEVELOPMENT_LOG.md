@@ -732,3 +732,7 @@ Windows build passed all 27 existing CTest checks. Two new signal tests passed. 
 ### Installed release verification for 0.7.0
 
 Both Windows checks passed on PR 26. Stable release run 51185591545 succeeded. The published installer matched the updater manifest and checksum file. The installed 0.7.0 executable passed the hidden MMD integration test using a local Qt offscreen plugin. The test imported an authored VMD, baked 303 rigid bodies on a PMX model, rendered 30 ProRes 4444 frames at 60 fps, inserted the clip and verified undo. A separate authored body and camera VMD with an original PMX stage rendered 494 frames at 1440 by 1080. The saved CAI project reopened and produced a 494-frame timeline preview. Video capture remains experimental on inversions and occluded poses. PMD is still unverified. DevCore QA was offline, so local specialist implementation and direct checks supplied the results.
+
+## 0.7.1 Reference pose review
+
+Added optional RTMW 2D review for ranges up to 20 seconds in MMD Studio. Results include an inspection sheet, timestamps and editable JSON data. Local test on a stylized 3.2-second excerpt found confident body candidates on 10 of 24 samples. Motion conversion remains on the existing capture path. Manual pose correction, Kimodo, and temporal tracking remain open.

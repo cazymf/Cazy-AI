@@ -20,3 +20,9 @@ Use a continuous shot with the dancer's full body visible. Single-performer mode
 Run tests/mmd_motion_test.py with the Motion Studio Python runtime. The Windows app's --mmd-studio-test takes a local model and body VMD, builds a half-second transparent render through the workspace, inserts it on the timeline and verifies undo. The integration fixture stays local.
 
 References include [MMD Tools 4.5.14](https://github.com/MMD-Blender/blender_mmd_tools/releases/tag/v4.5.14), [Blender rigid body world](https://docs.blender.org/manual/en/latest/physics/rigid_body/world.html) and [FFmpeg ProRes](https://ffmpeg.org/ffmpeg-codecs.html#ProRes).
+
+## Optional reference pose review
+
+In MMD Studio, choose **Capture from video**, load a reference, then use **Review reference poses**. Advanced controls set the start and length of the range. CAI samples up to 24 frames and saves a contact sheet and per-joint scores. The colored skeletons are 2D candidates for inspection.
+
+This review requires an optional local pack. Place rtmlib 0.0.16 and tqdm in anime-review/packages within the Motion Studio runtime. Place the extracted HumanArt YOLOX Tiny and RTMW lightweight ONNX checkpoints in anime-review/models. The backend uses the existing OpenCV and ONNX Runtime providers and currently runs on CPU. Keep model files local.
