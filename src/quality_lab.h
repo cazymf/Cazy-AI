@@ -24,7 +24,7 @@ public:
     ~QualityLab() override;
     using TimelineProvider = std::function<void(std::function<void(bool, const QString&)>)>;
     void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
-        std::function<QJsonObject()> expectedMaster);
+        std::function<QJsonObject()> expectedMaster, std::function<int()> frameRate = {});
     int timelineScope() const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void setSourceGuard(std::function<bool(const QString&)> guard);
@@ -38,6 +38,7 @@ public:
         bool restore = false);
 
 private:
+    void changeEvent(QEvent* event) override;
     void loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited);
     void chooseSource();
     void chooseDestination(bool sample);
@@ -47,6 +48,7 @@ private:
     QJsonObject settings() const;
     void setSettings(const QJsonObject& values);
     void reconcileMotion(bool preferFluid);
+    void refreshRecipe();
     bool isBusy() const;
 
     QTemporaryDir workspace;
@@ -68,6 +70,8 @@ private:
     std::function<bool(const QString&)> sourceGuard;
     std::function<QString()> describeTimeline;
     std::function<QJsonObject()> expectedTimelineMaster;
+    std::function<int()> timelineRate;
+    double sourceRate = 0;
     QJsonObject masterContract;
     QString ownedTimelineMaster;
     QComboBox* scope = nullptr;
@@ -75,6 +79,11 @@ private:
     bool persist = true;
     std::function<QJsonArray()> editorEffects;
     QLabel* media = nullptr;
+    QLabel* recipeTitle = nullptr;
+    QHash<QString, QLabel*> recipeRows;
+    QLabel* recipeHint = nullptr;
+    QString frameRateIssue;
+    QWidget* sourceTrim = nullptr;
     QLabel* status = nullptr;
     QLabel* timing = nullptr;
     QTimer timingExpiry;

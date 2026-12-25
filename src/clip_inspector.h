@@ -13,6 +13,7 @@ class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTabWidget;
+class QToolButton;
 
 class ClipInspector final : public QWidget {
     Q_OBJECT
@@ -38,6 +39,9 @@ signals:
     void trackRequested();
 
 private:
+    class RampOverview;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void elideHeading();
     struct TransformFields {
         QDoubleSpinBox* x = nullptr;
         QDoubleSpinBox* y = nullptr;
@@ -59,6 +63,7 @@ private:
     void buildVisualTab();
     void buildMotionTab();
     void refreshClipMode();
+    void refreshTimingSummary();
     void refreshPlayhead();
     void refreshKeyframes(int index);
     void selectKeyframe(int index);
@@ -91,15 +96,24 @@ private:
     bool trackingAvailable = false;
 
     QLabel* heading = nullptr;
+    QLabel* durationLabel = nullptr;
+    QLabel* timingSummary = nullptr;
     QLabel* status = nullptr;
     QLabel* keyframePosition = nullptr;
+    QWidget* emptyState = nullptr;
+    QWidget* editor = nullptr;
     QTabWidget* tabs = nullptr;
     QPushButton* applyButton = nullptr;
     QPushButton* revertButton = nullptr;
     QPushButton* speedRampButton = nullptr;
+    RampOverview* rampOverview = nullptr;
     QPushButton* addKeyframeButton = nullptr;
     QPushButton* removeKeyframeButton = nullptr;
     QPushButton* trackButton = nullptr;
+    QWidget* keyframeNavigation = nullptr;
+    QToolButton* previousKey = nullptr;
+    QToolButton* nextKey = nullptr;
+    QFormLayout* timing = nullptr;
     QWidget* titleControls = nullptr;
     QWidget* maskControls = nullptr;
     QWidget* baseTransformControls = nullptr;

@@ -16,6 +16,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QStyledItemDelegate>
@@ -107,14 +108,58 @@ class CatalogGrid::TileDelegate final : public QStyledItemDelegate {
 public:
     explicit TileDelegate(CatalogGrid* grid) : QStyledItemDelegate(grid), owner(grid) {}
 
-protected:
-    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override
     {
-        QStyledItemDelegate::initStyleOption(option, index);
-        if (index.row() == owner->hoverRow && !owner->hoverIcon.isNull())
-            option->icon = owner->hoverIcon;
+        return owner->gridSize();
     }
 
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        const auto box = option.rect.adjusted(3,3,-3,-3);
+        if (box.width() < 40 || box.height() < 60) return;
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const bool hover = option.state.testFlag(QStyle::State_MouseOver);
+        const bool playing = index.model() == owner->model() && index.row() == owner->hoverRow && !owner->hoverIcon.isNull();
+        const auto poster = playing ? owner->hoverIcon : index.data(Qt::DecorationRole).value<QIcon>();
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(QColor(selected ? "#57E3BF" : hover ? "#586171" : "#2A3039"),1));
+        painter->setBrush(QColor(selected ? "#17312D" : hover ? "#282D36" : "#1C2028"));
+        painter->drawRoundedRect(QRectF(box).adjusted(.5,.5,-.5,-.5),6,6);
+        const auto picture = box.adjusted(4,4,-4,-42);
+        painter->save();
+        QPainterPath mask;
+        mask.addRoundedRect(QRectF(picture),4,4);
+        painter->setClipPath(mask,Qt::IntersectClip);
+        if (!index.data(Qt::UserRole+1).toBool() || index.data(Qt::UserRole+2).toBool()) {
+            painter->fillRect(picture,QColor("#12151B"));
+            painter->setPen(QColor("#A4AAB6"));
+            auto font = option.font;
+            font.setPixelSize(11);
+            painter->setFont(font);
+            painter->drawText(picture,Qt::AlignCenter | Qt::TextWordWrap,
+                index.data(Qt::UserRole+2).toBool() ? "Preview unavailable" : "Preparing preview…");
+        } else {
+            const auto image = poster.pixmap(QSize(sampleWidth,sampleHeight),1.0);
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            painter->drawPixmap(picture,image);
+        }
+        painter->restore();
+
+        const auto label = index.data().toString();
+        const auto lines = box.adjusted(8,box.height()-39,-8,-5);
+        painter->setFont(option.font);
+        painter->setPen(QColor("#F1F3F7"));
+        painter->drawText(lines,Qt::AlignTop|Qt::AlignLeft,
+            painter->fontMetrics().elidedText(label.section('\n',0,0),Qt::ElideRight,lines.width()));
+        auto detail = option.font;
+        detail.setPixelSize(11);
+        painter->setFont(detail);
+        painter->setPen(QColor(selected ? "#92ECD5" : "#A4AAB6"));
+        painter->drawText(lines,Qt::AlignBottom|Qt::AlignLeft,
+            painter->fontMetrics().elidedText(label.section('\n',1,1),Qt::ElideRight,lines.width()));
+        painter->restore();
+    }
 private:
     CatalogGrid* owner;
 };
@@ -129,8 +174,9 @@ CatalogGrid::CatalogGrid(QWidget* parent)
     setUniformItemSizes(true);
     setWrapping(true);
     setWordWrap(true);
-    setSpacing(5);
+    setSpacing(0);
     setTextElideMode(Qt::ElideRight);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setIconSize(QSize(138, 78));
     setGridSize(QSize(154, 128));
     setMinimumWidth(164);
@@ -283,11 +329,9 @@ void CatalogGrid::setTiles(const QList<CatalogTile>& next)
     failures.clear();
     clear();
     tiles = next;
-    QPixmap placeholder(138, 78);
-    placeholder.fill(QColor("#263246"));
     for (int i = 0; i < tiles.size(); ++i) {
         const auto& entry = tiles.at(i);
-        auto* row = new QListWidgetItem(QIcon(placeholder), entry.name + "\n" + entry.category, this);
+        auto* row = new QListWidgetItem(entry.name + "\n" + entry.category, this);
         row->setData(Qt::UserRole, i);
         auto hint = entry.name + " · " + entry.category;
         if (entry.kind == CatalogKind::Impact)
@@ -349,6 +393,13 @@ void CatalogGrid::resizeEvent(QResizeEvent* event)
 {
     stopHover();
     QListWidget::resizeEvent(event);
+    // Reserve the gutter even when the last row fits. Otherwise the
+    // scrollbar's own appearance can change the number and size of tiles.
+    const int available = qMax(1, maximumViewportSize().width() - verticalScrollBar()->sizeHint().width());
+    const int tileWidth = available / qMax(1,available/145);
+    const QSize cell(tileWidth,52 + qMax(1,qRound((tileWidth - 14)*9.0/16)));
+    if (gridSize() != cell)
+        setGridSize(cell);
     refresh();
 }
 
@@ -392,6 +443,7 @@ void CatalogGrid::present(QListWidgetItem* row, const QImage& image)
         row->setIcon(frameIcon(image, frames / 2));
     else
         row->setIcon(QPixmap::fromImage(image));
+    row->setData(Qt::UserRole + 2, image.isNull());
     row->setData(Qt::UserRole + 1, true);
     if (transition && !image.isNull() && viewport()->rect().contains(pointer) && itemAt(pointer) == row)
         hoverAt(pointer);

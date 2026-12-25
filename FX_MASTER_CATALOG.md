@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+- Effects and Transitions use responsive preview tiles. Search, categories, favorites, hover playback and drag to timeline still use the same preset IDs. Ctrl+Shift+P searches existing menu commands, including speed, effects, impact and scopes. The inspector, viewer, timeline and Quality Lab share the new editor theme. [Workspace guide and checks](docs/PRECISION_EDITING.md).
+
 - Paste attributes transfers selected layers and keyed settings to a group. Choose between retaining timing or fitting each clip, and appending or replacing effects. Windows tests cover saved results, atomic rejection, grouped history, alpha edges around radial passes, held color changes, easing and duration boundaries. See [usage and measurements](docs/PRECISION_EDITING.md).
 
 - Zoom Blur, Spin Blur and Light Rays use the current FFmpeg OpenCL path with fixed center and animatable strength. Require an OpenCL GPU for enabled layers. Windows tests cover 24/60 fps, transparency, separate centers, render windows, device errors and cancellation.

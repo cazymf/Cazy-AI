@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+The editor refresh uses Qt 6.8 Widgets, Multimedia and Concurrent plus the existing Windows Shell thumbnail provider and FFmpeg. The assets and drawn icons are original. [Qt layout and saved state](https://doc.qt.io/qt-6/qmainwindow.html), [color schemes](https://doc.qt.io/qt-6/qstylehints.html) and [device independent coordinates](https://doc.qt.io/qt-6/highdpi.html) informed platform checks. The cursor sample uses the bundled FFmpeg timestamp, pad, frame rate and scale filters. No new external icon packs, fonts, binaries or runtime licenses are required.
+
 Selective paste and the timeline index use existing Qt and C++ facilities. Matte handling and sparse color refresh use existing [FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html) and [encoder options](https://ffmpeg.org/ffmpeg.html). Validated the shipped CLI with Windows OpenH264 and NVENC. No additional components packaged.
 
 Zoom Blur, Spin Blur and Light Rays are original CAI OpenCL kernels executed by the pinned FFmpeg build via [program_opencl](https://ffmpeg.org/ffmpeg-filters.html#program_005fopencl). The graphics driver supplies the GPU runtime. Beat placement reuses the existing local Copilot Audio analysis service and its librosa environment. Verified both on Windows with the optional local dependencies. No driver, new third-party library, model, music or sample asset is distributed in this change. See [workflow sources and measurements](docs/PRECISION_EDITING.md).

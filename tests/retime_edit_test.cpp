@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -103,11 +104,103 @@ static int verifyTimelineIndex()
     return 0;
 }
 
+static int verifyRampSelection()
+{
+    EditProject p;
+    EditClip clip;
+    clip.path = "keys.mp4";
+    clip.startMs = 200;
+    clip.endMs = clip.sourceDurationMs = 1200;
+    clip.velocity = {{200, 1.}, {700, .2}, {1200, 1.}};
+    p.clips = {clip};
+    const auto tryDelete = [](SpeedRampDialog& dialog) {
+        auto* graph = dialog.findChild<QWidget*>("speedGraph");
+        if (!graph) return false;
+        QKeyEvent event(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+        QApplication::sendEvent(graph, &event);
+        return true;
+    };
+    // Opening between keys must not relocate or delete the nearest point.
+    SpeedRampDialog between(p, 0, 150, false);
+    auto* rate = between.findChild<QDoubleSpinBox*>("rampRate");
+    CHECK_EDIT(rate && !rate->isEnabled() && tryDelete(between) && between.resultProject() == p);
+    auto* add = between.findChild<QPushButton*>("rampKeyHere");
+    CHECK_EDIT(add);
+    add->click();
+    CHECK_EDIT(rate->isEnabled());
+    rate->setValue(35.);
+    auto keys = between.resultProject().clips[0].velocity;
+    CHECK_EDIT(keys.size() == 4 && keys[1].sourceMs == qRound64(clip.sourceForLocalTime(150)) && keys[1].rate == .35);
+    keys.removeAt(1);
+    CHECK_EDIT(keys == clip.velocity);
+    CHECK_EDIT(tryDelete(between) && between.resultProject() == p);
+    // A split can leave the nearest key outside this trim, invisible on the graph.
+    p.clips[0].startMs = 320;
+    SpeedRampDialog trimmed(p, 0, 0, false);
+    CHECK_EDIT(tryDelete(trimmed) && trimmed.resultProject() == p);
+    p.clips[0].sourceDurationMs = 1400;
+    p.clips[0].endMs = 950;
+    p.clips[0].velocity.append({1300, .7});
+    SpeedRampDialog exact(p, 0, qRound64(p.clips[0].localTimeForSource(700)), false);
+    CHECK_EDIT(tryDelete(exact));
+    auto expected = p.clips[0].velocity;
+    expected.removeAt(1);
+    CHECK_EDIT(exact.resultProject().clips[0].velocity == expected);
+    // After removing the only visible point, the next key is beyond the out point.
+    CHECK_EDIT(tryDelete(exact) && exact.resultProject().clips[0].velocity == expected);
+    return 0;
+}
+
+static int verifyRampSource(const QTemporaryDir& scratch)
+{
+    // Removing sample 7 makes the white sample at 250 ms last until 333 ms.
+    // Black neighbors make either directional error visible in the decoded pixels.
+    const auto file = scratch.filePath("source-clock.mkv");
+    QProcess generate;
+    generate.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-f", "lavfi", "-i",
+        "nullsrc=s=160x90:r=24:d=2,geq=lum='if(eq(N,0)+eq(N,6)+eq(N,47),235,16)':cb=128:cr=128,"
+        "setsar=2,select='not(eq(n,7))'", "-an", "-fps_mode", "passthrough", "-c:v", "ffv1", file});
+    CHECK_EDIT(generate.waitForFinished(10000) && generate.exitCode() == 0);
+    const auto coarse = scratch.filePath("source-clock.mp4");
+    generate.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-i", file, "-an",
+        "-fps_mode", "passthrough", "-c:v", "libopenh264", "-g", "1", "-video_track_timescale", "24", coarse});
+    CHECK_EDIT(generate.waitForFinished(10000) && generate.exitCode() == 0);
+    EditProject p;
+    EditClip clip;
+    clip.path = file;
+    clip.endMs = clip.sourceDurationMs = 2000;
+    p.clips = {clip};
+    struct Sample { int ms, fps; bool white; bool coarseTimebase = false; };
+    const Sample cases[] = {{0, 60, true}, {41, 60, true}, {42, 60, false}, {310, 60, true},
+        {340, 60, false}, {1999, 60, true}, {1999, 10, true}, {1957, 60, false, true}, {1959, 60, true, true}};
+    for (const auto& point : cases) {
+        p.canvas.fps = point.fps;
+        p.clips[0].path = point.coarseTimebase ? coarse : file;
+        SpeedRampDialog dialog(p, 0, point.ms, true);
+        auto* frame = dialog.findChild<QLabel*>("rampSource");
+        CHECK_EDIT(frame);
+        const auto pending = frame->text();
+        QElapsedTimer wait;
+        wait.start();
+        while (frame->pixmap().isNull() && frame->text() == pending && wait.elapsed() < 5000) {
+            QApplication::processEvents();
+            QThread::msleep(10);
+        }
+        const auto image = frame->pixmap().toImage();
+        CHECK_EDIT(image.width() == 208 && (point.coarseTimebase || qAbs(image.height() - 59) <= 1));
+        const int level = image.pixelColor(image.rect().center()).red();
+        CHECK_EDIT(point.white ? level > 230 : level < 25);
+    }
+    return 0;
+}
+
 int verifyRetimeEditing()
 {
     CHECK_EDIT(verifyTimelineIndex() == 0);
     QTemporaryDir scratch;
     CHECK_EDIT(scratch.isValid());
+    CHECK_EDIT(verifyRampSelection() == 0);
+    CHECK_EDIT(verifyRampSource(scratch) == 0);
     const auto file = scratch.filePath("fixture.mp4");
     QProcess generate;
     generate.start(VideoExport::ffmpegExecutable(), {"-y", "-v", "error", "-f", "lavfi", "-i",

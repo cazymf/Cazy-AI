@@ -1,18 +1,29 @@
 #include "import_browser.h"
+#include "edit_project.h"
+#include "editor_style.h"
+#include "media_types.h"
 #include "preview_monitor.h"
 #include "storage_paths.h"
 
+#include <QCache>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QImageReader>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 #ifdef Q_OS_WIN
@@ -79,6 +90,235 @@ QImage thumbnail(QString path)
     return {};
 #endif
 }
+
+enum MediaKind { All, Video, Image, Audio, Unused, Other };
+enum { KindRole = Qt::UserRole + 1, UsageRole };
+int mediaKind(const QString& path)
+{
+    static const QStringList audio{"wav","mp3","m4a","aac","flac","ogg","opus","wma","aiff"};
+    static const QStringList video{"mp4","mov","mkv","avi","m4v","webm","mts","m2ts","mpeg","mpg","wmv"};
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    return isStillImage(path) ? Image : audio.contains(suffix) ? Audio : video.contains(suffix) ? Video : Other;
+}
+
+// Request only painted entries. The worker never captures a QWidget or a
+// project. Scrolling, relinking or closing a project can retire any request.
+class MediaRows final : public QStyledItemDelegate {
+public:
+    explicit MediaRows(QListWidget* list) : QStyledItemDelegate(list), view(list)
+    {
+        pending.setSingleShot(true);
+        connect(&pending,&QTimer::timeout,this,&MediaRows::next);
+        connect(&job,&QFutureWatcher<QImage>::finished,this,[this] {
+            if (active.isValid() && version == generation) {
+                const auto frame = job.result();
+                const auto path = active.data(Qt::UserRole).toString();
+                cache.insert(path,new QPixmap(frame.isNull() ? QPixmap{} : QPixmap::fromImage(frame)));
+                view->viewport()->update(view->visualRect(active));
+            }
+            active = QPersistentModelIndex{};
+            decoding = false;
+            next();
+        });
+    }
+
+    void reset()
+    {
+        ++generation;
+        waiting.clear();
+        cache.clear();
+        view->viewport()->update();
+    }
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override
+    {
+        return {136,qMax(55,option.fontMetrics.height()*2+16)};
+    }
+    void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& idx) const override
+    {
+        const int kind = idx.data(KindRole).toInt();
+        const auto path = idx.data(Qt::UserRole).toString();
+        const auto* photo = cache.object(path);
+        if (!photo && kind != Audio && active != idx && !waiting.contains(idx)) {
+            if (waiting.size() >= 64) waiting.removeFirst();
+            waiting.append(idx);
+            if (!decoding && !pending.isActive()) pending.start(0);
+        }
+        p->save();
+        const bool selected = option.state.testFlag(QStyle::State_Selected);
+        const bool hover = option.state.testFlag(QStyle::State_MouseOver);
+        const auto row = option.rect.adjusted(3,2,-3,-2);
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(Qt::NoPen);
+        if (hover || selected) {
+            p->setBrush(QColor(selected ? "#1A3936" : "#20252E"));
+            p->drawRoundedRect(row,5,5);
+        }
+        const int width = row.width() > 223 ? 64 : 46;
+        const QRect target(row.left()+6,row.center().y()-18,width,36);
+        p->setBrush(QColor("#222832"));
+        p->drawRoundedRect(target,4,4);
+        if (photo && !photo->isNull()) {
+            p->save();
+            QPainterPath mask;
+            mask.addRoundedRect(target,4,4);
+            p->setClipPath(mask,Qt::IntersectClip);
+            p->setRenderHint(QPainter::SmoothPixmapTransform);
+            QRect fit(QPoint{},photo->size().scaled(target.size(),Qt::KeepAspectRatio));
+            fit.moveCenter(target.center());
+            p->drawPixmap(fit,*photo);
+            p->restore();
+        } else {
+            using S = EditorStyle::Symbol;
+            const auto glyph = kind == Audio ? S::Audio : kind == Image ? S::Image : kind == Video ? S::Video : S::Media;
+            EditorStyle::icon(glyph).paint(p,QRect(target.center().x()-9,target.center().y()-9,18,18));
+        }
+        auto text = row.adjusted(width+15,6,-6,-6);
+        p->setPen(QColor("#F1F3F7"));
+        const auto name = idx.data().toString();
+        p->drawText(text,Qt::AlignLeft|Qt::AlignTop,option.fontMetrics.elidedText(name,Qt::ElideMiddle,text.width()));
+        const auto count = idx.data(UsageRole).toInt();
+        auto metadataFont = option.font;
+        metadataFont.setPixelSize(11);
+        p->setFont(metadataFont);
+        p->setPen(QColor(selected ? "#9AEFD8" : "#A4AAB6"));
+        auto format = QFileInfo(name).suffix().toUpper();
+        if (format.isEmpty()) format = "Media";
+        const QString meta = format + (count ? QString("  ·  Used %1×").arg(count) : QString("  ·  Unused"));
+        p->drawText(text,Qt::AlignLeft|Qt::AlignBottom,p->fontMetrics().elidedText(meta,Qt::ElideRight,text.width()));
+        p->restore();
+    }
+
+private:
+    void next()
+    {
+        while (!waiting.isEmpty()) {
+            active = waiting.takeFirst();
+            if (!active.isValid() || view->isRowHidden(active.row())
+                || !view->visualRect(active).intersects(view->viewport()->rect()))
+                continue;
+            const auto path = active.data(Qt::UserRole).toString();
+            if (cache.contains(path)) continue;
+            decoding = true;
+            version = generation;
+            job.setFuture(QtConcurrent::run([path] {
+                return thumbnail(resolveCazyAsset(path,cazyStorageConfig()));
+            }));
+            return;
+        }
+        active = QPersistentModelIndex{};
+    }
+
+    QListWidget* view;
+    QFutureWatcher<QImage> job;
+    mutable QTimer pending;
+    mutable QList<QPersistentModelIndex> waiting;
+    QPersistentModelIndex active;
+    QCache<QString,QPixmap> cache{96};
+    quint64 generation = 0, version = 0;
+    bool decoding = false;
+};
+}
+
+ProjectMedia::ProjectMedia(QBoxLayout* layout)
+{
+    auto* filters = new QHBoxLayout;
+    search = new QLineEdit;
+    search->setObjectName("mediaSearch");
+    search->setClearButtonEnabled(true);
+    search->setPlaceholderText("Search media");
+    search->setAccessibleName("Find project media by name or path");
+    type = new QComboBox;
+    type->setObjectName("mediaType");
+    type->setAccessibleName("Filter project media");
+    type->addItems({"All","Video","Images","Audio","Unused","Other"});
+    filters->addWidget(search,1);
+    filters->addWidget(type);
+    layout->addLayout(filters);
+    setObjectName("projectMedia");
+    setAccessibleName("Project media");
+    setItemDelegate(new MediaRows(this));
+    setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setUniformItemSizes(true);
+    setMouseTracking(true);
+    connect(search,&QLineEdit::textChanged,this,&ProjectMedia::filter);
+    connect(type,&QComboBox::currentIndexChanged,this,&ProjectMedia::filter);
+}
+
+void ProjectMedia::clearFilters()
+{
+    if (type->currentIndex() == All && search->text().isEmpty()) return;
+    const QSignalBlocker blockSearch(search), blockType(type);
+    type->setCurrentIndex(All);
+    search->clear();
+    filter();
+}
+
+void ProjectMedia::invalidateThumbnails()
+{
+    static_cast<MediaRows*>(itemDelegate())->reset();
+}
+
+void ProjectMedia::sync(const EditProject& project, bool reset)
+{
+    const QSignalBlocker blocked(this);
+    const bool rebuild = reset || files != project.media;
+    if (reset) {
+        clearFilters();
+        invalidateThumbnails();
+    }
+    if (rebuild) {
+        const auto existing = currentItem() ? currentItem()->data(Qt::UserRole).toString() : QString{};
+        clear();
+        files = project.media;
+        for (const auto& path : std::as_const(files)) {
+            auto* row = new QListWidgetItem(QFileInfo(path).fileName(),this);
+            row->setData(Qt::UserRole,path);
+            row->setData(KindRole,mediaKind(path));
+            row->setToolTip(path);
+        }
+        if (!reset && !existing.isEmpty()) setCurrentRow(files.indexOf(existing));
+    }
+    QHash<QString,int> counts;
+    for (const auto& part : project.clips)
+        if (!part.path.isEmpty()) ++counts[part.path];
+    if (!rebuild && usage == counts) return;
+    usage = std::move(counts);
+    for (int i=0; i<count(); ++i)
+        item(i)->setData(UsageRole,usage.value(files.at(i)));
+    filter();
+}
+
+void ProjectMedia::filter()
+{
+    const auto query = search->text().trimmed();
+    const auto target = type->currentIndex();
+    matches = 0;
+    for (int i=0; i<count(); ++i) {
+        const bool show = (target == All || (target == Unused ? !usage.contains(files.at(i))
+            : target == item(i)->data(KindRole).toInt()))
+            && (query.isEmpty() || files.at(i).contains(query, Qt::CaseInsensitive));
+        if (isRowHidden(i) == show) setRowHidden(i,!show);
+        if (show) ++matches;
+    }
+    if (currentItem() && currentItem()->isHidden()) setCurrentRow(-1);
+    viewport()->update();
+}
+
+void ProjectMedia::paintEvent(QPaintEvent* event)
+{
+    QListWidget::paintEvent(event);
+    if (matches) return;
+    QPainter paint(viewport());
+    auto bounds = viewport()->rect().adjusted(6,6,-6,-6);
+    if (bounds.height() >= 82) {
+        const QRect glyph(bounds.center().x()-14,bounds.center().y()-32,28,28);
+        EditorStyle::icon(count() ? EditorStyle::Symbol::Search : EditorStyle::Symbol::Media).paint(&paint,glyph);
+        bounds.setTop(bounds.center().y()+6);
+    }
+    paint.setPen(QColor("#A4AAB6"));
+    paint.drawText(bounds, Qt::AlignHCenter|Qt::AlignTop|Qt::TextWordWrap,
+                   count() ? "No matching files" : "Drop media here or choose Import");
 }
 
 int browseImports(QWidget* parent, const QStringList& paths, int selected)

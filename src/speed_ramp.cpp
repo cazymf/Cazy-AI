@@ -65,7 +65,10 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Speed keys by source time"));
         setToolTip(tr("Click to add a point. Drag to change time and speed. Arrow keys move a point. Delete removes it."));
-        if (!keys.isEmpty()) active = nearest(cursor);
+        // Controls describe the cursor time. Binding them to a nearby key
+        // instead would move that key on the first speed-only edit.
+        const int candidate = nearest(cursor);
+        if (candidate >= 0 && keys.at(candidate).sourceMs == cursor) active = candidate;
     }
 
     const qint64 first, last;
@@ -137,7 +140,7 @@ public:
 
     void removeActive()
     {
-        if (active < 0) return;
+        if (!visibleSelection()) return;
         if (keys.size() <= 2) {
             notice(tr("A curve needs two points. Use Reset to return to constant speed."));
             return;
@@ -236,13 +239,13 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const auto box = plot();
-        p.fillRect(rect(), QColor("#121726"));
-        const QColor ink("#aab6ce"), grid("#29334a"), green("#4ce3bf"), purple("#b6a2ff");
+        const QColor surface("#101216"), ink("#A4AAB6"), grid("#2B303A"), mint("#57E3BF");
+        p.fillRect(rect(), surface);
         for (double rate : {.1, .5, 1., 2., 3., 4.}) {
             const auto y = yFor(rate);
-            p.setPen(rate == 1 ? QColor("#4e6585") : grid);
+            p.setPen(rate == 1 ? QColor("#47505E") : grid);
             p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
-            p.setPen(rate == 1 ? green : ink);
+            p.setPen(rate == 1 ? mint : ink);
             p.drawText(QRectF(1, y - 11, box.left() - 8, 22), Qt::AlignRight | Qt::AlignVCenter,
                        QString::number(qRound(rate * 100)) + "%");
         }
@@ -273,21 +276,21 @@ protected:
         auto fill = path;
         fill.lineTo(box.right(), box.bottom());
         fill.lineTo(box.left(), box.bottom());
-        p.fillPath(fill, QColor(141, 113, 255, 38));
-        p.setPen(QPen(purple, 2.3));
+        p.fillPath(fill, QColor(87, 227, 191, 28));
+        p.setPen(QPen(mint, 2.3));
         p.drawPath(path);
-        p.setPen(QPen(green, 1, Qt::DashLine));
+        p.setPen(QPen(QColor("#FF796E"), 1.5, Qt::DashLine));
         p.drawLine(QPointF(xFor(cursor), box.top()), QPointF(xFor(cursor), box.bottom()));
         for (int i = 0; i < keys.size(); ++i) {
             const auto& key = keys.at(i);
             if (key.sourceMs < first || key.sourceMs > last) continue;
             const QPointF pos(xFor(key.sourceMs), yFor(key.rate));
             const double r = i == active ? 6. : 4.5;
-            p.setPen(QPen(QColor("#121726"), 2));
-            p.setBrush(i == active ? green : purple);
+            p.setPen(QPen(i == active ? QColor("#092C25") : surface, 2));
+            p.setBrush(i == active ? mint : QColor("#F1F3F7"));
             p.drawEllipse(pos, r, r);
         }
-        if (hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(green); p.drawRect(rect().adjusted(0, 0, -1, -1)); }
+        if (hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(mint); p.drawRect(rect().adjusted(0, 0, -1, -1)); }
     }
     void mousePressEvent(QMouseEvent* event) override
     {
@@ -361,7 +364,7 @@ public:
         setObjectName("rampSource");
         setAlignment(Qt::AlignCenter);
         setFixedSize(208, 132);
-        setStyleSheet("background:#111625;color:#a0aeca;border-radius:6px;");
+        setStyleSheet("background:#101216;color:#A4AAB6;border-radius:6px;");
         setWordWrap(true);
         timer.setSingleShot(true);
         timeout.setSingleShot(true);
@@ -407,10 +410,20 @@ private:
         if (!QFileInfo(path).isFile()) { setText(tr("Source unavailable")); return; }
         decoding = requested;
         timeout.start(8000);
+        // A normal accurate seek drops the frame covering a between-frame
+        // timestamp. Seek slightly early (even coarse MP4 clocks can round
+        // up), then compare the original timestamps to the cursor. Rounding
+        // up at zero selects the last frame at or before it. Pad the EOF
+        // boundary and stop after one sample, before scaling or encoding.
+        const auto seek = qMax(0LL, decoding - 500);
+        const auto filter = QStringLiteral("settb=AVTB,setpts=PTS-%1,tpad=stop_mode=clone:stop=1,"
+            "fps=1:start_time=0:round=up,trim=end_frame=1,"
+            "scale=208:132:force_original_aspect_ratio=decrease:reset_sar=1").arg(decoding * 1000);
         process.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-threads", "2",
-            "-protocol_whitelist", "file", "-ss", QString::number(decoding / 1000., 'f', 3), "-i", path,
-            "-frames:v", "1", "-an", "-sn", "-vf", "scale=208:132:force_original_aspect_ratio=decrease,setsar=1",
-            "-f", "image2pipe", "-vcodec", "png", "pipe:1"});
+            "-protocol_whitelist", "file", "-filter_threads", "1", "-copyts", "-start_at_zero",
+            "-noaccurate_seek", "-ss", QString::number(seek / 1000., 'f', 3), "-i", path,
+            "-frames:v", "1", "-an", "-sn", "-vf", filter, "-fps_mode", "passthrough",
+            "-threads:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"});
     }
     QString path;
     QTimer timer, timeout;
@@ -478,7 +491,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     const auto playTime = playheadMs >= clip.timelineStartMs && playheadMs < clip.timelineEndMs()
         ? qRound64(clip.sourceForLocalTime(playheadMs - clip.timelineStartMs)) : (clip.startMs + clip.endMs) / 2;
     const auto fps = qMax(1, initial.canvas.fps);
-    EditorViewport surface(this, {820, 540});
+    EditorViewport surface(this, {860, 590});
     auto* outer = surface.body;
     outer->setSpacing(9);
     auto* top = new QHBoxLayout;
@@ -551,6 +564,9 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     rate->setSuffix("%");
     rate->setSingleStep(5.);
     rate->setKeyboardTracking(false);
+    const auto editHint = tr("Select a point on the graph or add a key at the playhead.");
+    time->setToolTip(editHint);
+    rate->setToolTip(editHint);
     point->addWidget(rate);
     auto* remove = button(point, tr("Remove point"), "rampRemove");
     point->addStretch();
@@ -617,7 +633,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
             seconds(timing.durationMs())).arg(graph->keys.size()));
         cursorTime->setText(tr("Source  %1\nClip  %2    ·    %3%").arg(seconds(graph->cursor),
             seconds(elapsed)).arg(value * 100., 0, 'f', 1));
-        if (frame) frame->showTime(qMin(graph->cursor, qMax(clip.startMs, clip.endMs - graph->step)));
+        if (frame) frame->showTime(qMin(graph->cursor, clip.endMs - 1));
         QString reason;
         edited = initial;
         if (graph->keys != clip.velocity && !retimeClip(edited, index, clip.speed, graph->keys, clip.timelineStartMs,

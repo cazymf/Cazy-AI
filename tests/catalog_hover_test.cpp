@@ -47,8 +47,9 @@ QImage painted(CatalogGrid& grid, int row, const QImage& expected = {})
     } else {
         QStandardItemModel reference(1, 1);
         auto* tile = new QStandardItem(QIcon(QPixmap::fromImage(expected)), grid.item(row)->text());
+        tile->setData(true,Qt::UserRole + 1);
         reference.setItem(0, tile);
-        QStyledItemDelegate().paint(&painter, option, reference.index(0, 0));
+        grid.itemDelegate()->paint(&painter, option, reference.index(0, 0));
     }
     painter.end();
     return result;
@@ -131,6 +132,9 @@ int verifyCatalogHover()
         const auto poster = painted(grid, 0, frames.at(6));
         const auto first = painted(grid, 0, frames.first());
         const auto last = painted(grid, 0, frames.last());
+        const auto center = QPoint(poster.width()/2,(poster.height()-52)/2+7);
+        if (poster == first || first == last || poster == last || poster.pixelColor(center).alpha() < 255)
+            return fail("tile delegate did not draw distinct thumbnail frames");
         if (!waitUntil([&] { return painted(grid, 0) != poster; }, 1000))
             return fail("hover did not start after cold render");
         if (!waitUntil([&] { return painted(grid, 0) == poster; }, 1200))
@@ -161,6 +165,8 @@ int verifyCatalogHover()
         grid.setTiles({still});
         if (!ready(grid) || painted(grid, 0) != painted(grid, 0, catalogGenerator("white", {320, 180})))
             return fail("filter change lost static thumbnail");
+        if (painted(grid, 0).pixelColor(grid.gridSize().width()/2,36) != QColor(Qt::white))
+            return fail("static tile lost source pixels");
     }
     // A syntactically valid PNG with an invalid size must be a cache miss.
     if (!catalogGenerator("black", {7, 7}).save(path))
@@ -193,7 +199,12 @@ int verifyCatalogHover()
         return fail("moving to a static tile did not restore the transition");
     const auto saved = QFileInfo(path).lastModified();
     fresh.setTiles({wipe});
-    if (!ready(fresh) || QFileInfo(path).lastModified() != saved || painted(fresh, 0) != poster)
+    if (!ready(fresh) || QFileInfo(path).lastModified() != saved)
+        return fail("warm cache changed the existing preview");
+    if (painted(fresh,0) != poster) {
+        qWarning() << "Cached size" << poster.size() << "now" << fresh.gridSize()
+                   << "viewport" << fresh.viewport()->size() << "tile" << fresh.visualItemRect(fresh.item(0));
         return fail("warm cache did not reuse the original preview");
+    }
     return 0;
 }

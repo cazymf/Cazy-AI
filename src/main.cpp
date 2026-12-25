@@ -25,6 +25,9 @@
 #include "impact_dialog.h"
 #include "effect_stack_dialog.h"
 #include "attribute_dialog.h"
+#include "editor_style.h"
+#include "media_types.h"
+#include "command_picker.h"
 #include "gl_transition_renderer.h"
 #include "transition_dialog.h"
 #include "local_edit_planner.h"
@@ -125,6 +128,7 @@
 #include <QSslSocket>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolButton>
 #include <QUuid>
 #include <QTextEdit>
 #include <QTableWidget>
@@ -208,12 +212,6 @@ QString timeText(qint64 ms)
     return QString("%1:%2:%3.%4").arg(ms / 3600000, 2, 10, QChar('0'))
         .arg(ms / 60000 % 60, 2, 10, QChar('0')).arg(ms / 1000 % 60, 2, 10, QChar('0'))
         .arg(ms % 1000, 3, 10, QChar('0'));
-}
-
-bool isStillImage(const QString& path)
-{
-    static const QStringList formats{"jpg", "jpeg", "png", "bmp", "webp"};
-    return formats.contains(QFileInfo(path).suffix().toLower());
 }
 
 struct SourceFormat {
@@ -304,6 +302,7 @@ public:
     {
         resize(1440, 900);
         setDockNestingEnabled(true);
+        setAnimated(false);
         buildLibrary();
         buildMonitor();
         // Qt can recreate a visible top-level window when the first
@@ -335,13 +334,18 @@ public:
                 releaseRecovery();
             updateTitle();
         });
-        directorDock->raise();
+        auto* inspectorPanel = findChild<QDockWidget*>("CLIP INSPECTOR");
+        auto* libraryPanel = findChild<QDockWidget*>("MEDIA LIBRARY");
+        auto* videoPanel = findChild<QDockWidget*>("VIDEO PREVIEW");
+        if (inspectorPanel && libraryPanel && videoPanel) {
+            resizeDocks({libraryPanel, videoPanel, inspectorPanel}, {360, 745, 335}, Qt::Horizontal);
+            inspectorPanel->raise();
+        }
         defaultWorkspaceState = saveState(2);
-        defaultWorkspaceSize = size();
         if (persistent) {
             QSettings settings;
             restoreGeometry(settings.value("window/geometry").toByteArray());
-            restoreState(settings.value("window/state").toByteArray(), 2);
+            initialDockSizing = !restoreState(settings.value("window/state").toByteArray(), 2);
             previewSettings.longEdge = settings.value("preview/longEdge", previewSettings.longEdge).toInt();
             previewSettings.maxFps = settings.value("preview/maxFps", previewSettings.maxFps).toInt();
             previewSettings.continuous = settings.value("preview/continuous", false).toBool();
@@ -379,7 +383,7 @@ public:
         if (persistent) {
             QSettings settings;
             settings.setValue("window/geometry", saveGeometry());
-            settings.setValue("window/state", saveState(2));
+            settings.setValue("window/state", previousWorkspace.isEmpty() ? saveState(2) : previousWorkspace);
         }
         // A pending Qt media load can hold the MP4 open even after clear().
         // Release the player before our preview directories are destroyed.
@@ -571,6 +575,118 @@ public:
         timeout.start(5000);
         findChild<QPushButton*>("browseImports")->click();
         return checked && library->currentRow() == 1 && project == before;
+    }
+
+    bool verifyEditorWorkspace()
+    {
+        const auto fail = [](const char* section) {
+            qWarning() << "Editor workspace regression:" << section;
+            return false;
+        };
+        setAttribute(Qt::WA_DontShowOnScreen);
+        resize(1660,940);
+        show();
+        QApplication::processEvents();
+        auto* left = findChild<QDockWidget*>("MEDIA LIBRARY");
+        auto* video = findChild<QDockWidget*>("VIDEO PREVIEW");
+        auto* below = findChild<QDockWidget*>("TIMELINE");
+        auto* resources = findChild<QTabWidget*>("resourceBrowser");
+        auto* focus = findChild<QToolButton*>("focusViewer");
+        auto* filter = findChild<QLineEdit*>("mediaSearch");
+        auto* type = findChild<QComboBox*>("mediaType");
+        if (!left || !video || !below || !focus || !resources || !filter || !type)
+            return fail("required controls");
+        balanceEditor();
+        QApplication::processEvents();
+        if (resources->count() != 8 || video->height() < below->height()
+            || resources->tabBar()->tabRect(7).bottom() >= resources->tabBar()->height())
+            return fail("initial layout");
+        const auto oldWidth = video->width();
+        focus->click();
+        QApplication::processEvents();
+        if (!focus->isChecked() || left->isVisible() || !below->isVisible() || video->width() <= oldWidth)
+            return fail("focus layout");
+        QKeyEvent restore(QEvent::KeyPress,Qt::Key_F11,Qt::NoModifier);
+        QApplication::sendEvent(timeline,&restore);
+        QApplication::processEvents();
+        if (focus->isChecked() || !left->isVisible() || qAbs(video->width()-oldWidth) > 5 || !previousWorkspace.isEmpty())
+            return fail("workspace restore");
+        QTemporaryDir files;
+        QImage plate(320,180,QImage::Format_RGB32);
+        plate.fill(QColor("#DA518E"));
+        const auto dawn = files.filePath("Dawn.png");
+        const auto night = files.filePath("Night.png");
+        if (!files.isValid() || !plate.save(dawn) || !plate.save(night)) return fail("create plates");
+        addMedia({dawn,night});
+        if (!append->isEnabled() || library->currentRow() != 0 || previewedSource != dawn)
+            return fail("source readiness");
+        filter->setText("NIGHT");
+        if (!library->isRowHidden(0) || library->isRowHidden(1) || library->currentRow() >= 0 || append->isEnabled())
+            return fail("filter selection");
+        appendClip();
+        if (!project.clips.isEmpty()) return fail("hidden selection");
+        library->setCurrentRow(1);
+        filter->clear();
+        QPersistentModelIndex stable(library->model()->index(1,0));
+        appendClip();
+        if (project.clips.size() != 1 || project.clips.first().path != night || !stable.isValid()
+            || timelineDuration != 5000 || timelineDuration != project.durationMs())
+            return fail("append and reuse media rows");
+        type->setCurrentText("Unused");
+        if (library->isRowHidden(0) || !library->isRowHidden(1)) return fail("unused only");
+        history.undo();
+        if (library->isRowHidden(1) || timelineDuration != 0) return fail("undo usage");
+        history.redo();
+        if (!library->isRowHidden(1) || timelineDuration != 5000 || !stable.isValid()) return fail("redo usage");
+        library->clearFilters();
+        removeUnusedSource(night);
+        if (project.media.size() != 2) return fail("used source removed");
+        removeUnusedSource(dawn);
+        if (project.media != QStringList{night} || !QFileInfo::exists(dawn)) return fail("unused source removal");
+        history.undo();
+        if (project.media.size() != 2 || !QFileInfo::exists(dawn)) return fail("restore source");
+        auto repeated = project;
+        auto replay = repeated.clips.first();
+        replay.timelineStartMs = 5500;
+        repeated.clips.append(replay);
+        commit("Test repeated source",std::move(repeated),1);
+        selectSourceUses(night);
+        if (multiSelection != QSet<int>{0,1} || selected != 0 || timelineDuration != 10500)
+            return fail("locate source uses");
+        const auto before = project;
+        bool inspected = false;
+        QObject guard;
+        QTimer::singleShot(0,&guard,[&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* field = dialog->findChild<QLineEdit*>("commandSearch");
+            auto* results = dialog->findChild<QListWidget*>("commands");
+            if (field && results) {
+                field->setText("RIFE speed keyframes");
+                const bool retime = results->currentItem() && results->currentItem()->text().startsWith("Speed ramp");
+                field->setText("does not exist xyz");
+                const bool empty = !results->count();
+                field->setText("RGB parade");
+                inspected = retime && empty && results->currentItem() && results->currentItem()->text() == "Color scopes";
+                if (inspected) { emit field->returnPressed(); return; }
+            }
+            dialog->reject();
+        });
+        QTimer::singleShot(5000,&guard,[] {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        QKeyEvent launch(QEvent::KeyPress,Qt::Key_P,Qt::ControlModifier | Qt::ShiftModifier);
+        QApplication::sendEvent(timeline,&launch);
+        QApplication::processEvents();
+        if (!inspected || !scopesActive || project != before) return fail("search and command execution");
+        resize(1120,710);
+        balanceEditor();
+        QApplication::processEvents();
+        if (clock->fontMetrics().horizontalAdvance(clock->text()) > clock->contentsRect().width() + 1)
+            return fail("narrow timecode");
+        open({},{});
+        if (stable.isValid() || timelineDuration || library->count()) return fail("project switch");
+        return true;
     }
 
     bool verifyEditingControls()
@@ -1409,13 +1525,13 @@ public:
         trimClip(trimmed, 200, 850, 0);
         for (qint64 t = 0; t <= 650; t+=25)
             if (qAbs(transformAt(trimmed,t).scale - transformAt(clip,t+200).scale)>1e-8) return false;
-        EditProject project;
-        project.clips = {clip};
+        EditProject eased;
+        eased.clips = {clip};
         QTemporaryDir dir;
         QString error;
         const auto path = dir.filePath("ease.cazyai");
         EditProject reopened;
-        return project.save(path,error) && EditProject::load(path,reopened,error) && reopened==project;
+        return eased.save(path,error) && EditProject::load(path,reopened,error) && reopened == eased;
     }
 
     bool verifySlide()
@@ -2910,6 +3026,13 @@ protected:
         return QMainWindow::eventFilter(watched, event);
     }
 
+    void showEvent(QShowEvent* event) override
+    {
+        QMainWindow::showEvent(event);
+        if (std::exchange(initialDockSizing, false))
+            QTimer::singleShot(0, this, &Studio::balanceEditor);
+    }
+
     void closeEvent(QCloseEvent* event) override
     {
         if (exporter.isRunning() || neuralExportActive)
@@ -2923,9 +3046,53 @@ protected:
     }
 
 private:
+    void balanceEditor()
+    {
+        // Use the actual display after the first layout. Restored custom
+        // workspaces bypass automatic sizing, even on a different monitor.
+        auto* left = findChild<QDockWidget*>("MEDIA LIBRARY");
+        auto* viewer = findChild<QDockWidget*>("VIDEO PREVIEW");
+        auto* right = findChild<QDockWidget*>("CLIP INSPECTOR");
+        auto* below = findChild<QDockWidget*>("TIMELINE");
+        if (!left || !viewer || !right || !below) return;
+        const int bin = qBound(295, qRound(width()*.235), 470);
+        const int inspectorWidth = qBound(282, qRound(width()*.195), 420);
+        resizeDocks({left,viewer,right}, {bin, qMax(360,width()-bin-inspectorWidth-10), inspectorWidth}, Qt::Horizontal);
+        // Size both rows. Supplying only the timeline leaves Qt free to
+        // expand it to fill all remaining height on tall screens.
+        const int available = qMax(1, height() - menuBar()->height() - statusBar()->height() - 5);
+        const int bottom = qBound(207, qRound(available*.355), 440);
+        resizeDocks({viewer,below}, {qMax(1,available-bottom), bottom}, Qt::Vertical);
+    }
+
+    void toggleFocusView(bool focus)
+    {
+        if (focus) {
+            auto* viewer = findChild<QDockWidget*>("VIDEO PREVIEW");
+            if (!viewer || viewer->isFloating()) {
+                focusViewAction->setChecked(false);
+                statusBar()->showMessage("Dock the viewer before using Focus view.", 5000);
+                return;
+            }
+            previousWorkspace = saveState(2);
+            for (auto* pane : findChildren<QDockWidget*>(QString{}, Qt::FindDirectChildrenOnly)) {
+                if (pane != viewer && pane->objectName() != "TIMELINE" && !pane->isFloating())
+                    pane->hide();
+            }
+            viewer->show();
+            viewer->raise();
+            statusBar()->showMessage("Focus view. Choose Workspace → Focus view again to restore your panels.", 6500);
+        } else if (!previousWorkspace.isEmpty()) {
+            restoreState(std::exchange(previousWorkspace, QByteArray{}), 2);
+        }
+    }
+
     QDockWidget* dock(const QString& title, Qt::DockWidgetArea area, QWidget* body)
     {
-        auto* panel = new QDockWidget(title, this);
+        const auto visible = title == "CLIP INSPECTOR" ? QString("Inspector") : title == "VIDEO PREVIEW" ? QString("Viewer")
+            : title == "MEDIA LIBRARY" ? QString("Library") : title == "TIMELINE" ? QString("Timeline") : title;
+        auto* panel = new QDockWidget(visible, this);
+        // Keep the saved layout keys from existing installations.
         panel->setObjectName(title);
         panel->setWidget(body);
         addDockWidget(area, panel);
@@ -2970,14 +3137,19 @@ private:
 
     void buildMonitor()
     {
+        using EditorStyle::Symbol;
         auto* body = new QWidget;
         auto* layout = new QVBoxLayout(body);
+        layout->setContentsMargins(9,5,9,6);
+        layout->setSpacing(4);
         auto* controls = new QHBoxLayout;
+        controls->setSpacing(5);
         monitor = new PreviewMonitor;
-        previewTitle = new QLabel("Timeline preview");
+        previewTitle = EditorStyle::caption("Timeline preview",body);
+        previewTitle->setObjectName("viewerCaption");
         framingButton = new QPushButton("Move / Zoom clip");
         framingButton->setCheckable(true);
-        framingButton->setToolTip("Move the selected title or foreground in the preview. Drag its corner or scroll to resize.");
+        EditorStyle::decorate(framingButton, Symbol::Transform, "Move or resize the selected clip in the viewer",true);
         canvasZoom = new QDoubleSpinBox(body);
         canvasZoom->setObjectName("canvasForegroundZoom");
         canvasZoom->setRange(5, 400);
@@ -2985,6 +3157,7 @@ private:
         canvasZoom->setSuffix("%");
         canvasZoom->setSingleStep(5);
         canvasZoom->setKeyboardTracking(false);
+        canvasZoom->setAccessibleName("Selected clip scale");
         canvasZoom->setToolTip("Set the same scale on all selected visual clips.");
         canvasZoom->setValue(100);
         connect(canvasZoom, &QDoubleSpinBox::valueChanged, this, [this] { canvasZoomEdited = true; });
@@ -3002,13 +3175,29 @@ private:
             applyFraming(transform);
         });
         play = new QPushButton("Play");
-        play->setMinimumWidth(74);
+        play->setProperty("primary",true);
+        play->setObjectName("playMonitor");
+        play->setMinimumWidth(76);
+        EditorStyle::decorate(play,Symbol::Play,"Play or pause");
         slider = new QSlider(Qt::Horizontal);
+        slider->setAccessibleName("Viewer position");
+        slider->setFixedHeight(12);
         slider->setRange(0, 100000);
         clock = new QLabel;
+        clock->setProperty("role","muted");
+        clock->setAccessibleName("Position and duration");
+        clock->setMinimumWidth(94);
+        clock->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        clock->setAlignment(Qt::AlignCenter);
+        auto numberFont = clock->font();
+        numberFont.setFamilies({"Cascadia Mono","Consolas",numberFont.family()});
+        numberFont.setPixelSize(12);
+        clock->setFont(numberFont);
+        EditorStyle::watchWidth(clock,[this](int) { updateClock(); });
         const auto frameButton = [this, controls, body](int direction) {
-            auto* button = new QPushButton(direction < 0 ? "◀|" : "|▶", body);
-            button->setToolTip(direction < 0 ? "Previous frame (hold to repeat)" : "Next frame (hold to repeat)");
+            auto* button = new QPushButton(body);
+            EditorStyle::decorate(button,direction < 0 ? Symbol::Previous : Symbol::Next,
+                direction < 0 ? "Previous frame (hold to repeat)" : "Next frame (hold to repeat)",true);
             button->setAccessibleName(direction < 0 ? "Previous frame" : "Next frame");
             button->setAutoRepeat(true);
             button->setAutoRepeatDelay(420);
@@ -3016,19 +3205,18 @@ private:
             connect(button, &QPushButton::clicked, this, [this, direction] {
                 const auto fps = qMax(1, project.canvas.fps);
                 const auto position = qRound64((qRound64(playhead * fps / 1000.) + direction) * 1000. / fps);
-                seek(qBound<qint64>(0, position, project.durationMs()));
+                seek(qBound<qint64>(0, position, timelineDuration));
             });
             controls->addWidget(button);
         };
         frameButton(-1);
         controls->addWidget(play);
         frameButton(1);
+        controls->addWidget(clock,1);
         controls->addWidget(framingButton);
-        controls->addWidget(new QLabel("Zoom:"));
         controls->addWidget(canvasZoom);
-        auto* canvasButton = new QPushButton("Canvas / Auto Fill…");
-        canvasButton->setToolTip("Choose portrait or landscape framing, blurred background and foreground size.");
-        controls->addWidget(canvasButton);
+        auto* canvasButton = new QPushButton("Canvas");
+        EditorStyle::decorate(canvasButton,Symbol::Canvas,"Canvas, Auto Fill, background and foreground size");
         connect(canvasButton, &QPushButton::clicked, this, &Studio::configureCanvas);
         auto* templatesButton = new QPushButton("Templates");
         auto* templateMenu = new QMenu(templatesButton);
@@ -3063,8 +3251,8 @@ private:
             }
         });
         templatesButton->setMenu(templateMenu);
-        controls->addWidget(templatesButton);
-        auto* looksButton = new QPushButton("Studio Filters");
+        auto* looksButton = new QPushButton("Filters");
+        looksButton->setToolTip("Apply a Studio filter to the timeline");
         auto* looksMenu = new QMenu(looksButton);
         const auto profiles = studioFxProfiles();
         for (auto it = profiles.constBegin(); it != profiles.constEnd(); ++it) {
@@ -3077,22 +3265,45 @@ private:
             });
         }
         looksButton->setMenu(looksMenu);
-        controls->addWidget(looksButton);
-        controls->addWidget(slider, 1);
-        controls->addWidget(clock);
         auto* heading = new QHBoxLayout;
-        auto* properties = new QPushButton("⚙", body);
-        properties->setAccessibleName("Project properties");
-        properties->setToolTip("Project properties and canvas templates");
-        connect(properties, &QPushButton::clicked, this, &Studio::configureCanvas);
-        heading->addWidget(properties);
+        heading->setSpacing(5);
         heading->addWidget(previewTitle, 1);
+        heading->addWidget(canvasButton);
+        heading->addWidget(templatesButton);
+        heading->addWidget(looksButton);
+        auto* more = EditorStyle::tool(body,Symbol::More,"Templates and Studio filters");
+        auto* menu = new QMenu(more);
+        templateMenu->setTitle("Templates");
+        looksMenu->setTitle("Studio filters");
+        menu->addMenu(templateMenu);
+        menu->addMenu(looksMenu);
+        more->setMenu(menu);
+        more->setPopupMode(QToolButton::InstantPopup);
+        heading->addWidget(more);
+        heading->addWidget(EditorStyle::divider(body));
         playbackQuality = new QComboBox;
         playbackQuality->setAccessibleName("Playback preview quality");
         addPreviewQualities(playbackQuality);
-        auto* previewOptions = new QPushButton("Preview settings…");
+        const QStringList concise{"Auto","360p","480p","720p","1080p","Native","Full FX"};
+        for (int i = 0; i < playbackQuality->count() && i < concise.size(); ++i) {
+            playbackQuality->setItemData(i,playbackQuality->itemText(i),Qt::ToolTipRole);
+            playbackQuality->setItemText(i,concise.at(i));
+        }
+        playbackQuality->setToolTip("Playback quality. Export quality is set separately.");
+        auto* previewOptions = new QPushButton;
+        EditorStyle::decorate(previewOptions,Symbol::Settings,"Playback quality and preview settings",true);
+        EditorStyle::watchWidth(body,[templatesButton,looksButton,more](int width) {
+            const bool compact = width < 650;
+            more->setVisible(compact);
+            templatesButton->setVisible(!compact);
+            looksButton->setVisible(!compact);
+        });
         heading->addWidget(playbackQuality);
         heading->addWidget(previewOptions);
+        auto* focusView = EditorStyle::tool(body, Symbol::Focus, "Focus view  ·  Hide or restore side panels");
+        focusView->setCheckable(true);
+        focusView->setObjectName("focusViewer");
+        heading->addWidget(focusView);
         layout->addLayout(heading);
         layout->addWidget(monitor, 1);
         manualProgressPanel = new QWidget(body);
@@ -3122,6 +3333,7 @@ private:
         manualLayout->addLayout(manualRow);
         layout->addWidget(manualProgressPanel);
         manualProgressPanel->hide();
+        layout->addWidget(slider);
         layout->addLayout(controls);
         auto* previewPanel = dock("VIDEO PREVIEW", Qt::TopDockWidgetArea, body);
         splitDockWidget(findChild<QDockWidget*>("MEDIA LIBRARY"), previewPanel, Qt::Horizontal);
@@ -3183,17 +3395,23 @@ private:
         auto* body = new QWidget;
         auto* layout = new QVBoxLayout(body);
         body->setMinimumWidth(195);
-        auto* add = new QPushButton("Import media…");
+        auto* add = new QPushButton("Import");
         add->setProperty("primary", true);
-        library = new QListWidget;
-        library->setTextElideMode(Qt::ElideMiddle);
+        EditorStyle::decorate(add,EditorStyle::Symbol::Import,"Import media");
         append = new QPushButton("Add at playhead");
         auto* browse = new QPushButton("Large view");
+        browse->setToolTip("Open large thumbnails and a source viewer");
         browse->setObjectName("browseImports");
         auto* buttons = new QHBoxLayout;
         buttons->addWidget(add, 1);
         buttons->addWidget(browse);
         layout->addLayout(buttons);
+        library = new ProjectMedia(layout);
+        EditorStyle::watchWidth(body,[add,browse](int width) {
+            const bool wide = width >= 312;
+            add->setText(wide ? "Import media…" : "Import");
+            browse->setIcon(wide ? EditorStyle::icon(EditorStyle::Symbol::Grid) : QIcon{});
+        });
         connect(browse, &QPushButton::clicked, this, [this] {
             if (project.media.isEmpty()) {
                 statusBar()->showMessage("Import media to open large view.", 4000);
@@ -3202,17 +3420,16 @@ private:
             stopPlayback();
             monitor->pause();
             const auto row = browseImports(this, project.media, library->currentRow());
-            if (row >= 0 && row < library->count())
+            if (row >= 0 && row < library->count()) {
+                library->clearFilters();
+                const bool same = row == library->currentRow();
                 library->setCurrentRow(row);
+                if (same) previewSource(project.media.at(row));
+            }
         });
         layout->addWidget(library, 1);
         layout->addWidget(append);
-        auto* resources = new QTabWidget;
-        resources->setObjectName("resourceBrowser");
-        resources->setTabPosition(QTabWidget::South);
-        resources->setUsesScrollButtons(true);
-        resources->setElideMode(Qt::ElideNone);
-        resources->tabBar()->setExpanding(false);
+        auto* resources = EditorStyle::resourceBrowser();
         resources->addTab(body, "Project Media");
         QList<CatalogTile> effects;
         for (const auto& style : impactStyles())
@@ -3308,12 +3525,68 @@ private:
         connect(library, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
             if (item)
                 previewSource(item->data(Qt::UserRole).toString());
+            else
+                append->setEnabled(false);
         });
         connect(library, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
             if (!sourceMode)
                 previewSource(item->data(Qt::UserRole).toString());
         });
         connect(library, &QListWidget::itemDoubleClicked, this, [this] { appendClip(); });
+        library->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(library,&QWidget::customContextMenuRequested,this,[this](QPoint pos) {
+            const auto* row = library->itemAt(pos);
+            const auto path = row ? row->data(Qt::UserRole).toString() : QString{};
+            QMenu actions(this);
+            if (!path.isEmpty()) {
+                const auto count = std::count_if(project.clips.cbegin(),project.clips.cend(),
+                    [&](const EditClip& clip) { return clip.path == path; });
+                if (count)
+                    actions.addAction(QString("Select uses on timeline (%1)").arg(count),this,[this,path] { selectSourceUses(path); });
+                else
+                    actions.addAction("Remove unused source from project",this,[this,path] { removeUnusedSource(path); });
+                actions.addAction("Open containing folder",this,[this,path] {
+                    const QFileInfo file(resolveCazyAsset(path,cazyStorageConfig()));
+                    if (!file.dir().exists() || !QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath())))
+                        statusBar()->showMessage("Could not open the folder. Check the source location.",5000);
+                });
+                actions.addAction("Copy source path",this,[path] {
+                    QApplication::clipboard()->setText(QDir::toNativeSeparators(path));
+                });
+                actions.addSeparator();
+            }
+            actions.addAction("Refresh thumbnails",library,&ProjectMedia::invalidateThumbnails);
+            actions.exec(library->viewport()->mapToGlobal(pos));
+        });
+    }
+
+    void selectSourceUses(const QString& path)
+    {
+        if (path.isEmpty() || !finishInspectorEdit()) return;
+        int first = -1;
+        QSet<int> uses;
+        for (int i=0;i<project.clips.size();++i) {
+            const auto& clip = project.clips.at(i);
+            if (clip.path != path) continue;
+            uses.insert(i);
+            if (first < 0 || clip.timelineStartMs < project.clips.at(first).timelineStartMs) first = i;
+        }
+        if (first < 0) return;
+        multiSelection = std::move(uses);
+        focusClip(first,true);
+        timeline->setFocus();
+        statusBar()->showMessage(QString("Selected %1 uses of %2").arg(multiSelection.size()).arg(QFileInfo(path).fileName()),4500);
+    }
+
+    void removeUnusedSource(const QString& path)
+    {
+        if (path.isEmpty() || !finishInspectorEdit() || !project.media.contains(path)) return;
+        for (const auto& clip : std::as_const(project.clips))
+            if (clip.path == path) return;
+        auto next = project;
+        next.media.removeAll(path);
+        commit("Remove unused source",std::move(next),selected,multiSelection);
+        statusBar()->showMessage("Removed from this project. The file remains on disk.",4500);
     }
 
     QWidget* buildCatalogPage(const QList<CatalogTile>& fixed, const QString& favoriteKey = {},
@@ -3324,6 +3597,8 @@ private:
         auto* search = new QLineEdit(page);
         search->setObjectName("catalogSearch");
         search->setPlaceholderText("Search names and categories");
+        search->addAction(EditorStyle::icon(EditorStyle::Symbol::Search),QLineEdit::LeadingPosition);
+        search->setAccessibleName("Search names and categories");
         search->setClearButtonEnabled(true);
         layout->addWidget(search);
         const bool effectPage = favoriteKey == "favoriteEffects";
@@ -3333,12 +3608,14 @@ private:
             shortcuts->setObjectName("speedSearchResults");
             auto* access = new QVBoxLayout(shortcuts);
             access->setContentsMargins(0, 0, 0, 0);
-            auto* smooth = new QPushButton("Speed / Smooth slow motion…", shortcuts);
+            auto* smooth = new QPushButton("Smooth slow motion…", shortcuts);
             smooth->setObjectName("openClipSpeed");
             smooth->setToolTip("Change clip speed or generate intermediate frames with optical flow.");
-            auto* ramp = new QPushButton("Speed ramp / Velocity curve…", shortcuts);
+            auto* ramp = new QPushButton("Speed ramp…", shortcuts);
             ramp->setObjectName("openClipRamp");
-            auto* lab = new QPushButton("Quality Lab · RIFE and frame generation…", shortcuts);
+            ramp->setToolTip("Open the velocity curve to edit speed keyframes");
+            auto* lab = new QPushButton("Frame generation…", shortcuts);
+            lab->setToolTip("RIFE frame generation for the finished timeline");
             lab->setObjectName("openFrameGeneration");
             for (auto* action : {smooth, ramp, lab}) access->addWidget(action);
             connect(smooth, &QPushButton::clicked, this, &Studio::editSimpleSpeed);
@@ -3350,21 +3627,29 @@ private:
             });
             layout->addWidget(shortcuts);
         }
-        auto* split = new QSplitter(Qt::Horizontal, page);
-        auto* categories = new QListWidget(split);
+        auto* categoryLine = new QHBoxLayout;
+        auto* categories = new QComboBox(page);
+        categories->setObjectName("presetCategory");
         categories->setAccessibleName("Preset categories");
-        categories->setMinimumWidth(76);
-        categories->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        auto* grid = new CatalogGrid(split);
-        grid->setAccessibleName("Visual presets");
-        split->setChildrenCollapsible(false);
-        split->setStretchFactor(1, 1);
-        split->setSizes({95, 210});
-        layout->addWidget(split, 1);
-        auto* favorite = new QPushButton("Add to favorites", page);
+        categories->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        categories->setMinimumContentsLength(7);
+        categoryLine->addWidget(categories,1);
+        auto* total = new QLabel;
+        total->setProperty("role","muted");
+        total->setAccessibleName("Matching presets");
+        categoryLine->addWidget(total);
+        auto* favorite = new QPushButton(page);
+        favorite->setCheckable(true);
+        favorite->setObjectName("favoriteToggle");
+        EditorStyle::decorate(favorite, EditorStyle::Symbol::Star, "Add to favorites", true);
         favorite->setVisible(!favoriteKey.isEmpty());
         favorite->setEnabled(false);
-        layout->addWidget(favorite);
+        categoryLine->addWidget(favorite);
+        layout->addLayout(categoryLine);
+        auto* grid = new CatalogGrid(page);
+        grid->setObjectName("visualGrid");
+        grid->setAccessibleName("Visual presets");
+        layout->addWidget(grid, 1);
         const auto settingsKey = "browser/" + favoriteKey;
         auto favorites = std::make_shared<QStringList>(
             persistent && !favoriteKey.isEmpty() ? QSettings().value(settingsKey).toStringList() : QStringList{});
@@ -3374,7 +3659,8 @@ private:
                 favorites->removeDuplicates();
             }
             effectFavorites = favorites;
-            auto* editStack = new QPushButton("Edit clip effects and keyframes…", page);
+            auto* editStack = new QPushButton("Effects and keyframes", page);
+            EditorStyle::decorate(editStack,EditorStyle::Symbol::Preset,"Edit the selected clip’s effects and keyframes");
             editStack->setObjectName("editClipStack");
             connect(editStack, &QPushButton::clicked, this, &Studio::manageEffects);
             layout->addWidget(editStack);
@@ -3382,14 +3668,17 @@ private:
         const auto updateFavorite = [grid, favorite, favorites] {
             const auto* item = grid->currentItem();
             favorite->setEnabled(item);
-            favorite->setText(item && favorites->contains(grid->tile(item).id) ? "Remove from favorites" : "Add to favorites");
+            const bool pinned = item && favorites->contains(grid->tile(item).id);
+            favorite->setChecked(pinned);
+            favorite->setToolTip(pinned ? "Remove from favorites" : "Add to favorites");
+            favorite->setAccessibleName(favorite->toolTip());
         };
         const auto entries = std::make_shared<QList<CatalogTile>>(fixed);
         const auto keywords = std::make_shared<QStringList>();
-        const auto filter = [entries, categories, grid, search, favorites, keywords] {
-            if (!categories->currentItem())
+        const auto filter = [entries, categories, grid, search, favorites, keywords, total, effectPage] {
+            if (categories->currentIndex() < 0)
                 return;
-            const auto category = categories->currentItem()->text();
+            const auto category = categories->currentText();
             const auto query = search->text().trimmed();
             QList<CatalogTile> visible;
             for (qsizetype i = 0; i < entries->size(); ++i) {
@@ -3399,10 +3688,13 @@ private:
                 if (query.isEmpty() || matchesCatalogQuery(keywords->at(i), query))
                     visible.append(entry);
             }
+            const int matches = int(visible.size()) + (effectPage && isSpeedQuery(query) ? 3 : 0);
+            total->setText(matches ? QString::number(matches) : "0");
+            total->setAccessibleName(matches ? QString("%1 results").arg(matches) : "No results");
             grid->setTiles(visible);
         };
         const auto reload = [entries, categories, favoriteKey, filter, dynamic, keywords] {
-            const auto previous = categories->currentItem() ? categories->currentItem()->text() : QString{};
+            const auto previous = categories->currentText();
             if (dynamic)
                 *entries = dynamic();
             keywords->clear();
@@ -3418,21 +3710,17 @@ private:
                 categories->addItem("All");
                 if (!favoriteKey.isEmpty())
                     categories->addItem("Favorites");
-                for (const auto& group : groups) {
-                    auto* category = new QListWidgetItem(group, categories);
-                    category->setToolTip(group);
-                }
-                const auto selectedCategory = categories->findItems(previous, Qt::MatchExactly);
-                categories->setCurrentItem(selectedCategory.isEmpty() ? categories->item(0) : selectedCategory.first());
+                categories->addItems(groups);
+                categories->setCurrentIndex(qMax(0,categories->findText(previous)));
             }
             filter();
         };
         connect(search, &QLineEdit::textChanged, page, filter);
         if (effectPage) refreshEffectFavorites = [categories, filter, updateFavorite] {
-            if (categories->currentItem() && categories->currentItem()->text() == "Favorites") filter();
+            if (categories->currentText() == "Favorites") filter();
             updateFavorite();
         };
-        connect(categories, &QListWidget::currentItemChanged, page, filter);
+        connect(categories, &QComboBox::currentIndexChanged, page, filter);
         connect(grid, &QListWidget::currentItemChanged, page, updateFavorite);
         connect(favorite, &QPushButton::clicked, page, [this, grid, favorites, settingsKey, filter, updateFavorite, categories] {
             if (!grid->currentItem())
@@ -3444,7 +3732,7 @@ private:
                 QSettings().setValue(settingsKey, *favorites);
                 if (settingsKey == "browser/favoriteEffects") QSettings().setValue("effects/favorites", *favorites);
             }
-            if (categories->currentItem()->text() == "Favorites")
+            if (categories->currentText() == "Favorites")
                 filter();
             updateFavorite();
         });
@@ -3566,9 +3854,13 @@ private:
 
     void buildTimeline()
     {
+        using EditorStyle::Symbol;
         auto* body = new QWidget;
         auto* layout = new QVBoxLayout(body);
+        layout->setContentsMargins(7,4,7,6);
+        layout->setSpacing(5);
         auto* row = new QHBoxLayout;
+        row->setSpacing(5);
         auto* trackMenu = new QMenu(this);
         trackMenu->addAction("Add video track", this, [this] { changeTracks(true, 1); });
         trackMenu->addAction("Add audio track", this, [this] { changeTracks(false, 1); });
@@ -3586,19 +3878,59 @@ private:
         auto* snap = new QPushButton("Snap");
         snap->setCheckable(true);
         snap->setChecked(true);
-        exportButton = new QPushButton("Export / Render…");
+        tracks->setText("Tracks");
+        title->setText("Title");
+        transition->setText("Transition");
+        ripple->setText("Ripple");
+        EditorStyle::decorate(tracks,Symbol::Tracks,"Add or remove video and audio tracks");
+        EditorStyle::decorate(title,Symbol::Text,"Add a title");
+        EditorStyle::decorate(transition,Symbol::Transition,"Add, adjust or remove a transition");
+        EditorStyle::decorate(cut,Symbol::Split,"Split selected clips at the playhead");
+        EditorStyle::decorate(duplicate,Symbol::Duplicate,"Duplicate selected clips");
+        EditorStyle::decorate(remove,Symbol::Remove,"Remove selected clips",true);
+        EditorStyle::decorate(ripple,Symbol::Ripple,"Ripple delete closes the gap after removal");
+        EditorStyle::decorate(snap,Symbol::Snap,"Snap to clips, beats and markers");
+        auto* velocity = new QPushButton("Speed");
+        velocity->setObjectName("timelineSpeed");
+        EditorStyle::decorate(velocity,Symbol::Clock,"Speed ramp and smooth slow motion");
+        auto* speeds = new QMenu(velocity);
+        speeds->addAction("Speed ramp…",this,&Studio::editVelocityCurve);
+        speeds->addAction("Speed / Smooth slow motion…",this,&Studio::editSimpleSpeed);
+        velocity->setMenu(speeds);
+        auto* impact = new QPushButton("Impact");
+        impact->setObjectName("timelineImpact");
+        EditorStyle::decorate(impact,Symbol::Effects,"Create an impact at the playhead or sync to music");
+        connect(impact,&QPushButton::clicked,this,&Studio::designImpact);
+        exportButton = new QPushButton("Export");
         exportButton->setProperty("primary", true);
-        for (auto* button : {tracks, title, transition, cut, duplicate, remove, ripple, snap})
+        EditorStyle::decorate(exportButton, EditorStyle::Symbol::Export, "Export or render this timeline");
+        for (auto* button : {tracks,title,transition,velocity,impact}) {
+            button->setFlat(true);
             row->addWidget(button);
+        }
+        row->addWidget(EditorStyle::divider(body));
+        for (auto* button : {cut,duplicate,remove}) { button->setFlat(true); row->addWidget(button); }
+        row->addWidget(EditorStyle::divider(body));
+        for (auto* button : {ripple,snap}) row->addWidget(button);
         row->addStretch();
         auto* zoom = new QSlider(Qt::Horizontal);
         zoom->setRange(0, 100);
         zoom->setFixedWidth(105);
         zoom->setAccessibleName("Timeline zoom");
         auto* fit = new QPushButton("Fit");
+        EditorStyle::decorate(fit,Symbol::Fit,"Fit the timeline in view");
+        fit->setFlat(true);
+        EditorStyle::watchWidth(body,[title,transition,velocity,impact,tracks,fit,copy=duplicate,split=cut](int width) {
+            const bool compact = width < 1110;
+            const auto name = [compact](QPushButton* button,const char* label) {
+                const QString desired = compact ? QString{} : QString::fromUtf8(label);
+                if (button->text() != desired) button->setText(desired);
+            };
+            name(tracks,"Tracks"); name(title,"Title"); name(transition,"Transition"); name(velocity,"Speed");
+            name(impact,"Impact"); name(copy,"Duplicate"); name(split,"Split"); name(fit,"Fit");
+        });
         row->addWidget(zoom);
         row->addWidget(fit);
-        row->addWidget(exportButton);
         layout->addLayout(row);
         timeline = new TimelineView;
         layout->addWidget(timeline, 1);
@@ -3916,6 +4248,7 @@ private:
                 pendingArchiveAssets.clear();
             else
                 queueArchiveAssets(project.clips);
+            library->invalidateThumbnails();
             statusBar()->showMessage("Storage settings saved. Restart to move the preview cache.", 8000);
         }
     }
@@ -3924,6 +4257,10 @@ private:
     {
         director = new DirectorChat;
         directorDock = dock("AI Director", Qt::RightDockWidgetArea, director);
+        connect(directorDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+            directorVisible = visible;
+            if (visible) updateDirectorContext();
+        });
         if (auto* clipDock = findChild<QDockWidget*>("CLIP INSPECTOR"))
             tabifyDockWidget(clipDock, directorDock);
         connect(director, &DirectorChat::instructionSent, this, [this](const QString& prompt, const QStringList& files) {
@@ -4055,6 +4392,17 @@ private:
         dialog.exec();
     }
 
+    void findCommand()
+    {
+        QHash<QAction*, QString> keys;
+        for (const auto& binding : std::as_const(shortcutBindings)) {
+            QStringList names;
+            for (const auto& key : binding.keys) names << key.toString(QKeySequence::NativeText);
+            keys.insert(binding.action, names.join("  /  "));
+        }
+        if (auto* action = chooseEditorCommand(this, menuBar(), keys)) action->trigger();
+    }
+
     void buildMenus()
     {
         auto* file = menuBar()->addMenu("&File");
@@ -4096,14 +4444,21 @@ private:
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         registerShortcut("timeline.unlinkAudio", edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio), {"U"}, true);
         edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
-        edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
+        auto* slow = edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
+        slow->setProperty("searchTerms","rife optical flow slowmo interpolation fps retime");
+        slow->setProperty("quickRank",9);
         edit->addAction("Natural slow motion (source FPS → project FPS)", this, &Studio::naturalSlowMotion);
-        edit->addAction("Speed ramp / Velocity curve…", this, &Studio::editVelocityCurve);
+        auto* curve = edit->addAction("Speed ramp / Velocity curve…", this, &Studio::editVelocityCurve);
+        curve->setProperty("searchTerms","rife optical flow slowmo 20 burst retime time remapping speed keyframes");
+        curve->setProperty("quickRank",10);
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
         edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
+        auto* changeCut = edit->addAction("Transition editor…", this, &Studio::addTransition);
+        changeCut->setProperty("searchTerms","cut wipe dissolve crossfade blend");
+        changeCut->setProperty("quickRank",7);
         edit->addAction("Edit title / typography…", this, &Studio::editTitleTypography);
         edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
@@ -4141,6 +4496,8 @@ private:
         auto* effects = menuBar()->addMenu("&Effects");
         effects->addAction("Browse effects…", this, &Studio::browseEffects);
         auto* design = effects->addAction("Impact designer…", this, &Studio::designImpact);
+        design->setProperty("searchTerms","sync beats music bass hit shake blur glow punch zoom");
+        design->setProperty("quickRank",8);
         design->setObjectName("impactDesigner");
         auto* impacts = effects->addMenu("Impact at playhead");
         for (const auto& style : impactStyles()) {
@@ -4154,11 +4511,14 @@ private:
         effects->addAction("Copy tool manifest", this, [] {
             QApplication::clipboard()->setText(QString::fromUtf8(QJsonDocument(creativeManifest()).toJson()));
         });
-        effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
+        auto* stack = effects->addAction("Manage selected clip effects…", this, &Studio::manageEffects);
+        stack->setProperty("quickRank",6);
+        stack->setProperty("searchTerms","effect stack layer bypass keys keyframe animation");
         effects->addAction("Save effect stack as preset…", this, &Studio::saveEffectPreset);
         effects->addAction("Apply effect preset…", this, &Studio::loadEffectPreset);
         effects->addAction("Plan edits with local AI…", this, &Studio::planCreativeEdits);
-        auto* compositionAction=menuBar()->addAction("Composition Studio", this, [this] {
+        auto* studios = menuBar()->addMenu("&Studios");
+        auto* compositionAction=studios->addAction("Composition Studio", this, [this] {
             if (!finishInspectorEdit()) return;
             stopPlayback();
             auto scene=project.composition;
@@ -4180,10 +4540,10 @@ private:
             commit("Edit composition",std::move(next),index,multiSelection);
         });
         compositionAction->setObjectName("compositionWorkspace");
-        menuBar()->addAction("MMD Studio", this, &Studio::showMmdStudio)
+        studios->addAction("MMD Studio", this, &Studio::showMmdStudio)
             ->setObjectName("mmdStudioWorkspace");
-        menuBar()->addAction("Montage Replicator", this, [this] { showMontage(); });
-        auto* motionAction = menuBar()->addAction("3D Studio", this, [this] {
+        studios->addAction("Montage Replicator", this, [this] { showMontage(); });
+        auto* motionAction = studios->addAction("3D Studio", this, [this] {
             if (!motionStudio) {
                 motionStudio = new MotionStudio(this);
                 connect(motionStudio, &MotionStudio::sendToTimeline, this, &Studio::addMotionRender);
@@ -4196,6 +4556,8 @@ private:
         auto* qualityMenu = menuBar()->addMenu("&Quality Lab");
         qualityMenu->setObjectName("qualityLabMenu");
         auto* qualityAction = qualityMenu->addAction("Export / Render…", this, &Studio::openQualityLab);
+        qualityAction->setProperty("searchTerms", "RIFE ultra frame generation upscale frame rate");
+        qualityAction->setProperty("quickRank",5);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
         player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
@@ -4252,14 +4614,29 @@ private:
         registerShortcut("timeline.zoomOut", player->addAction("Zoom out on timeline", this, [this] { timeline->zoomAtPlayhead(-1); }), {"-", "Ctrl+-"}, true);
         player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
         auto* workspaces = menuBar()->addMenu("&Workspace");
+        auto* commands = workspaces->addAction("Find a command…", this, &Studio::findCommand);
+        commands->setObjectName("showEditorCommands");
+        registerShortcut("workspace.commands", commands, {"Ctrl+Shift+P"});
+        workspaces->addSeparator();
         workspaces->addAction("Editor", this, [this] { timeline->setFocus(); });
+        focusViewAction = workspaces->addAction("Focus view");
+        focusViewAction->setObjectName("focusView");
+        focusViewAction->setCheckable(true);
+        focusViewAction->setProperty("searchTerms", "maximize preview hide side panels theater");
+        registerShortcut("workspace.focusView", focusViewAction, {"F11"});
+        auto* focusButton = findChild<QToolButton*>("focusViewer");
+        connect(focusButton,&QToolButton::clicked,focusViewAction,&QAction::trigger);
+        connect(focusViewAction,&QAction::toggled,focusButton,&QToolButton::setChecked);
+        connect(focusViewAction,&QAction::triggered,this,&Studio::toggleFocusView);
         auto* showScopes = workspaces->addAction("Color scopes", this, &Studio::openScopes);
         showScopes->setObjectName("showVideoScopes");
+        showScopes->setProperty("searchTerms", "vectorscope waveform histogram rgb parade");
         workspaces->addAction("Reset workspace layout", this, [this] {
+            previousWorkspace.clear();
+            focusViewAction->setChecked(false);
             restoreState(defaultWorkspaceState, 2);
-            resize(defaultWorkspaceSize);
-            directorDock->show();
-            directorDock->raise();
+            if (auto* panel = findChild<QDockWidget*>("CLIP INSPECTOR")) { panel->show(); panel->raise(); }
+            balanceEditor();
         });
         auto* panels = workspaces->addMenu("Panels");
         for (auto* panel : findChildren<QDockWidget*>(QString{}, Qt::FindDirectChildrenOnly))
@@ -4310,6 +4687,35 @@ private:
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
+        menuBar()->setCornerWidget(EditorStyle::brand(menuBar()), Qt::TopLeftCorner);
+        auto* actions = new QWidget(menuBar());
+        auto* row = new QHBoxLayout(actions);
+        row->setContentsMargins(5,3,10,3);
+        row->setSpacing(6);
+        using EditorStyle::Symbol;
+        const auto historyTool = [actions,row](Symbol id, QAction* command) {
+            auto* button = EditorStyle::tool(actions,id,command->text());
+            const auto sync = [button,command] {
+                button->setEnabled(command->isEnabled());
+                button->setToolTip(command->text());
+                button->setAccessibleName(command->text());
+            };
+            connect(command,&QAction::changed,button,sync);
+            connect(button,&QToolButton::clicked,command,&QAction::trigger);
+            sync();
+            row->addWidget(button);
+        };
+        historyTool(Symbol::Undo,undo);
+        historyTool(Symbol::Redo,redo);
+        row->addWidget(EditorStyle::divider(actions));
+        auto* search = new QPushButton("Find a command",actions);
+        search->setObjectName("openCommands");
+        EditorStyle::decorate(search,Symbol::Search,"Find a command or keyboard shortcut");
+        connect(search,&QPushButton::clicked,commands,&QAction::trigger);
+        row->addWidget(search);
+        row->addSpacing(4);
+        row->addWidget(exportButton);
+        menuBar()->setCornerWidget(actions,Qt::TopRightCorner);
     }
 
     void analyzeSelectedMusic()
@@ -4460,11 +4866,13 @@ private:
 
     void updateDirectorContext()
     {
+        if (!directorVisible) return;
         auto context = QString("Playhead %1").arg(timeText(playhead));
-        if (hasSelection())
-            context += QString(" · Clip %1 · %2").arg(selected).arg(
-                project.clips[selected].isTitle() ? project.clips[selected].title.left(80)
-                    : QFileInfo(project.clips[selected].path).fileName().left(80));
+        if (hasSelection()) {
+            const auto& clip = project.clips.at(selected);
+            context += QString(" · Clip %1 · %2").arg(selected + 1).arg(
+                clip.isTitle() ? clip.title.left(80) : QFileInfo(clip.path).fileName().left(80));
+        }
         if (copilotContext.rangeStartMs >= 0 && copilotContext.rangeEndMs > copilotContext.rangeStartMs)
             context += " · " + timeText(copilotContext.rangeStartMs) + "–" + timeText(copilotContext.rangeEndMs);
         director->setContext(context);
@@ -5913,11 +6321,15 @@ private:
     {
         if (paths.isEmpty())
             return;
+        if (!finishInspectorEdit()) return;
         auto next = project;
         for (const auto& path : paths)
             if (!next.media.contains(path))
                 next.media.append(path);
-        commit("Import media", std::move(next), selected);
+        commit("Import media", std::move(next), selected, multiSelection);
+        library->invalidateThumbnails();
+        library->clearFilters();
+        const QSignalBlocker blocked(library);
         library->setCurrentRow(project.media.indexOf(paths.first()));
         previewSource(paths.first());
     }
@@ -5953,7 +6365,7 @@ private:
     void appendClip()
     {
         if (!finishInspectorEdit()) return;
-        if (!append->isEnabled() || !library->currentItem())
+        if (!append->isEnabled() || !library->currentItem() || library->currentItem()->isHidden())
             return;
         const auto* player = monitor->transport();
         EditClip clip;
@@ -6397,7 +6809,7 @@ private:
                     const auto key = std::lower_bound(clip.keyframes.begin(), clip.keyframes.end(), local,
                         [](const TransformKeyframe& k, qint64 time) { return k.timeMs < time; });
                     if (key != clip.keyframes.end() && key->timeMs == local) key->transform = pos;
-                    else clip.keyframes.insert(key, {local, pos});
+                    else insertTransformKey(clip.keyframes, key - clip.keyframes.begin(), {local, pos});
                 }
             }
             auto next = project;
@@ -7149,7 +7561,7 @@ private:
     void focusClip(int index, bool followSelection)
     {
         selected = index;
-        const auto& clip = project.clips[index];
+        const auto& clip = project.clips.at(index);
         targetTrack = clip.track;
         timeline->setSelectedTrack(targetTrack);
         timeline->setSelectedClip(index);
@@ -7236,8 +7648,8 @@ private:
         stillSource.clear();
         playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
         timeline->setPlayhead(playhead);
-        if (playhead < project.durationMs()) {
-            if (useManualPreview(false, project.durationMs()))
+        if (playhead < timelineDuration) {
+            if (useManualPreview(false, timelineDuration))
                 return;
             if (live && live->isVisible() && !framingButton->isChecked())
                 scrub.start(24);
@@ -7283,7 +7695,7 @@ private:
             if ((loopingRange() || playSelectedRange) && (playhead < copilotContext.rangeStartMs || playhead >= previewPlaybackEnd())) {
                 playhead = copilotContext.rangeStartMs;
                 timeline->setPlayhead(playhead);
-            } else if (playhead >= project.durationMs()) {
+            } else if (playhead >= timelineDuration) {
                 playhead = 0;
             }
             playback = true;
@@ -7296,12 +7708,12 @@ private:
     bool loopingRange() const
     {
         return loopMarkedRange && copilotContext.rangeStartMs >= 0
-            && copilotContext.rangeStartMs < qMin(project.durationMs(), copilotContext.rangeEndMs);
+            && copilotContext.rangeStartMs < qMin(timelineDuration, copilotContext.rangeEndMs);
     }
 
     qint64 previewPlaybackEnd() const
     {
-        return loopingRange() || playSelectedRange ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
+        return loopingRange() || playSelectedRange ? qMin(timelineDuration, copilotContext.rangeEndMs) : timelineDuration;
     }
 
     void prepareLiveMonitor()
@@ -7318,7 +7730,7 @@ private:
             if (playback && !sourceMode) {
                 playhead = position;
                 timeline->setPlayhead(playhead);
-                play->setText("Pause");
+                setTransportLabel("Pause");
                 updateTime();
             }
         });
@@ -7722,7 +8134,7 @@ private:
     {
         wantedDirectProbe.clear();
         timelineTransport = false;
-        auto end = playing ? previewPlaybackEnd() : project.durationMs();
+        auto end = playing ? previewPlaybackEnd() : timelineDuration;
         if (!sourceMode && playhead < end) {
             if (useManualPreview(playing, end))
                 return;
@@ -7802,7 +8214,18 @@ private:
 
     qint64 displayDuration() const
     {
-        return sourceMode ? monitor->transport()->duration() : project.durationMs();
+        return sourceMode ? monitor->transport()->duration() : timelineDuration;
+    }
+
+    void updateClock()
+    {
+        const auto current = timeText(sourceMode ? monitor->transport()->position() : playhead);
+        const auto whole = timeText(displayDuration());
+        const auto combined = current + " / " + whole;
+        const bool compact = clock->fontMetrics().horizontalAdvance(combined) + 4 > clock->contentsRect().width();
+        clock->setText(compact ? current : combined);
+        const auto tip = compact ? "Duration " + whole : QString{};
+        if (clock->toolTip() != tip) clock->setToolTip(tip);
     }
 
     void updateTime()
@@ -7812,9 +8235,9 @@ private:
         const auto duration = displayDuration();
         const QSignalBlocker block(slider);
         slider->setValue(duration > 0 ? qRound(qMin(1.0, position / double(duration)) * slider->maximum()) : 0);
-        clock->setText(timeText(position) + " / " + timeText(duration));
+        updateClock();
         if (hasSelection())
-            inspector->setLocalPlayhead(sourceMode ? -1 : playhead - project.clips[selected].timelineStartMs);
+            inspector->setLocalPlayhead(sourceMode ? -1 : playhead - project.clips.at(selected).timelineStartMs);
     }
 
     bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
@@ -7895,11 +8318,21 @@ private:
         }
     }
 
+    void setTransportLabel(const QString& label)
+    {
+        if (label == play->text()) return;
+        using EditorStyle::Symbol;
+        play->setText(label);
+        play->setIcon(EditorStyle::icon(label == "Play" ? Symbol::Play : label == "Pause" ? Symbol::Pause : Symbol::Stop, true));
+        play->setAccessibleName(label);
+        play->setToolTip(label);
+    }
+
     void updateControls()
     {
         const auto* player = monitor->transport();
         const auto* item = library->currentItem();
-        play->setText((player->isPlaying() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
+        setTransportLabel((player->isPlaying() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
         play->setEnabled(sourceMode ? player->duration() > 0 && !monitor->isLoading() : !project.clips.isEmpty());
         slider->setEnabled(displayDuration() > 0);
         const auto source = item ? item->data(Qt::UserRole).toString() : QString{};
@@ -7907,12 +8340,12 @@ private:
         const bool playableReady = !monitor->isLoading() && player->isSeekable() && player->duration() >= 40
             && player->duration() <= EditProject::maxMediaMs && (player->hasAudio() || player->hasVideo())
             && source == previewedSource && player->source() == QUrl::fromLocalFile(previewedMedia);
-        append->setEnabled(sourceMode && item && (stillReady || playableReady));
+        append->setEnabled(sourceMode && item && !item->isHidden() && (stillReady || playableReady));
         cut->setEnabled(hasSelection());
         duplicate->setEnabled(hasSelection());
         remove->setEnabled(hasSelection());
         exportButton->setEnabled(!project.clips.isEmpty() && !exporter.isRunning() && !neuralExportActive);
-        const bool canFrame = hasSelection() && project.clips[selected].track >= 0;
+        const bool canFrame = hasSelection() && project.clips.at(selected).track >= 0;
         framingButton->setEnabled(canFrame);
         canvasZoom->setEnabled(canFrame);
         if (canFrame && !canvasZoom->hasFocus()) {
@@ -8727,7 +9160,7 @@ private:
             const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
             return QJsonObject{{"width", project.canvas.width}, {"height", project.canvas.height},
                 {"durationMs", last - first}};
-        });
+        }, [this] { return project.canvas.fps; });
         qualityLab->show();
         qualityLab->raise();
         qualityLab->activateWindow();
@@ -9115,21 +9548,11 @@ private:
 
     void refresh(bool reset = false)
     {
+        timelineDuration = project.durationMs();
         stopPlayback();
         invalidateManualPreviews();
         ++revision;
-        const auto existing = library->currentItem() ? library->currentItem()->data(Qt::UserRole).toString() : QString{};
-        {
-            const QSignalBlocker blocked(library);
-            library->clear();
-            for (const auto& path : project.media) {
-                auto* item = new QListWidgetItem(QFileInfo(path).fileName(), library);
-                item->setData(Qt::UserRole, path);
-                item->setToolTip(path);
-            }
-            if (!reset)
-                library->setCurrentRow(project.media.indexOf(existing));
-        }
+        library->sync(project,reset);
         if (!project.containsTrack(targetTrack))
             targetTrack = 0;
         timeline->setTrackCounts(project.videoTracks, project.audioTracks);
@@ -9138,7 +9561,7 @@ private:
         timeline->setFrameRate(project.canvas.fps);
         timeline->setBeatMarkers(timelineBeats(project));
         QList<qint64> confirmedEvents;
-        for (const auto& clip : project.clips)
+        for (const auto& clip : std::as_const(project.clips))
             if (clip.track >= 0)
                 for (const auto& marker : clip.gameplayMarkers)
                     if (marker.sourceMs >= clip.startMs && marker.sourceMs < clip.endMs)
@@ -9147,7 +9570,7 @@ private:
         timeline->setSelectedClip(hasSelection() ? selected : -1);
         timeline->setSelectedClips(multiSelection);
         if (hasSelection()) {
-            const auto& clip = project.clips[selected];
+            const auto& clip = project.clips.at(selected);
             targetTrack = clip.track;
             inspector->setClip(clip, clip.sourceDurationMs);
         } else {
@@ -10205,6 +10628,7 @@ private:
     }
 
     EditProject project;
+    qint64 timelineDuration = 0; // Rebuilt once per edit, including undo, redo and opening a project.
     QString projectPath;
     QString recoveryPath;
     qint64 recoveryBytes = -1;
@@ -10249,6 +10673,7 @@ private:
     QDockWidget* directorDock = nullptr;
     QDockWidget* scopesDock = nullptr;
     bool scopesActive = false;
+    bool directorVisible = false;
     LocalEditPlanner* directorPlanner = nullptr;
     VisionScan* directorVision = nullptr;
     QJsonArray gameplayEvents;
@@ -10276,7 +10701,9 @@ private:
     QComboBox* playbackQuality = nullptr;
     PreviewSettings effectivePreviewSettings;
     QByteArray defaultWorkspaceState;
-    QSize defaultWorkspaceSize;
+    QByteArray previousWorkspace;
+    QAction* focusViewAction = nullptr;
+    bool initialDockSizing = true;
     bool matchingCanvas = false;
     bool checkingGameplayAudio = false;
     bool persistent;
@@ -10301,7 +10728,7 @@ private:
     bool lastProxyMode = false;
     QTimer scrub;
     QTimer previewResize;
-    QListWidget* library = nullptr;
+    ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;
     PreviewMonitor* monitor = nullptr;
     ClipInspector* inspector = nullptr;
@@ -10374,117 +10801,6 @@ private:
     std::function<void()> refreshEffectFavorites;
 };
 
-namespace {
-void applyDarkTheme(QApplication& app)
-{
-    app.setStyle("Fusion");
-    QPalette colors;
-    colors.setColor(QPalette::Window, QColor("#111721"));
-    colors.setColor(QPalette::WindowText, QColor("#e6eaf0"));
-    colors.setColor(QPalette::Base, QColor("#151e2a"));
-    colors.setColor(QPalette::AlternateBase, QColor("#1c2636"));
-    colors.setColor(QPalette::Text, QColor("#e6eaf0"));
-    colors.setColor(QPalette::Button, QColor("#263246"));
-    colors.setColor(QPalette::ButtonText, QColor("#e6eaf0"));
-    colors.setColor(QPalette::PlaceholderText, QColor("#a8b5cc"));
-    colors.setColor(QPalette::Highlight, QColor("#624dbb"));
-    colors.setColor(QPalette::HighlightedText, Qt::white);
-    colors.setColor(QPalette::ToolTipBase, QColor("#263246"));
-    colors.setColor(QPalette::ToolTipText, QColor("#e6eaf0"));
-    colors.setColor(QPalette::Link, QColor("#bdaeff"));
-    for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
-        colors.setColor(QPalette::Disabled, role, QColor("#929bb0"));
-    app.setPalette(colors);
-
-    app.setStyleSheet(R"(
-        QDockWidget::title { background:#1c2636; padding:6px; }
-        QMenuBar, QMenu, QHeaderView::section { background:#1c2636; color:#e6eaf0; }
-        QMenu { border:1px solid #53617a; padding:4px; }
-        QMenu::item { padding:5px 24px; }
-        QMenu::separator { height:1px; background:#45536c; margin:4px 8px; }
-        QMenuBar::item:selected, QMenu::item:selected { background:#483886; color:#fff; }
-        QMenu::item:disabled { color:#929bb0; }
-        QToolTip { background:#263246; color:#e6eaf0; border:1px solid #697e9e; padding:4px; }
-        QCheckBox::indicator, QListWidget::indicator {
-            width:14px; height:14px; border:1px solid #7788a3; border-radius:3px; background:#192333;
-        }
-        QCheckBox::indicator:hover, QCheckBox::indicator:focus, QListWidget::indicator:hover {
-            border-color:#b8a8ff;
-        }
-        QCheckBox::indicator:checked, QListWidget::indicator:checked {
-            background:#624dbb; border-color:#b5a8ff; image:url(:/branding/check.xpm);
-        }
-        QCheckBox::indicator:disabled { background:#263246; border-color:#4c5a71; }
-
-        QPushButton, QSpinBox, QDoubleSpinBox, QComboBox {
-            background:#263246; border:1px solid #53617a; border-radius:4px; padding:6px 9px;
-        }
-        QComboBox { padding-right:24px; }
-        QComboBox::drop-down { width:22px; border-left:1px solid #53617a; }
-        QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
-            image:url(:/branding/down.xpm); width:9px; height:5px;
-        }
-        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
-            image:url(:/branding/up.xpm); width:9px; height:5px;
-        }
-        QPushButton:hover, QComboBox:hover, QToolButton:hover { background:#354464; }
-        QPushButton:checked, QToolButton:checked { background:#483886; }
-        QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
-            background:#1c2533; color:#929bb0;
-        }
-        QPushButton[primary="true"] { background:#624dbb; border-color:#937deb; }
-        QPushButton[primary="true"]:hover { background:#705ac5; }
-        QPushButton[primary="true"]:disabled { background:#252c40; border-color:#53617a; }
-        QAbstractItemView, QLineEdit, QPlainTextEdit, QTextEdit {
-            background:#151e2a; border:1px solid #45536c;
-            selection-background-color:#483886; selection-color:#fff;
-        }
-        QLineEdit, QPlainTextEdit, QTextEdit { padding:4px; }
-        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus,
-        QPushButton:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color:#a793ff; }
-        QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { background:transparent; border:none; padding:0; }
-        QComboBox QAbstractItemView { background:#1c2636; border:1px solid #697e9e; }
-        QListWidget::item { padding:7px 5px; }
-        QListWidget::item:hover { background:#293855; }
-        QListWidget::item:selected { background:#483886; color:#fff; }
-
-        QTabWidget::pane { background:#111721; border:1px solid #45536c; }
-        QTabBar { background:#111721; }
-        QTabBar::tab {
-            background:#1c2636; color:#e6eaf0; border:1px solid #45536c; border-radius:4px;
-            padding:6px 9px; margin:1px;
-        }
-        QTabBar::tab:hover { background:#354464; }
-        QTabBar::tab:selected { background:#624dbb; color:#fff; border-color:#a793ff; }
-        QTabBar::tab:disabled { background:#1c2533; color:#929bb0; }
-        QTabBar::scroller { width:44px; }
-        QTabBar QToolButton { background:#263246; border:1px solid #53617a; }
-        QTabBar QToolButton:hover { background:#354464; }
-
-        QScrollBar { background:#151e2a; }
-        QScrollBar:horizontal { height:12px; }
-        QScrollBar:vertical { width:12px; }
-        QScrollBar::handle { background:#647797; border:1px solid #252f42; border-radius:4px; }
-        QScrollBar::handle:horizontal { min-width:24px; }
-        QScrollBar::handle:vertical { min-height:24px; }
-        QScrollBar::handle:hover { background:#8da1c3; }
-        QScrollBar::handle:pressed { background:#a793ff; }
-        QScrollBar::handle:disabled { background:#263246; }
-        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar::add-page, QScrollBar::sub-page { background:none; }
-        QAbstractScrollArea::corner { background:#151e2a; }
-
-        QSplitter::handle, QMainWindow::separator { background:#4e5f7c; }
-        QSplitter::handle:horizontal, QMainWindow::separator:vertical { width:6px; }
-        QSplitter::handle:vertical, QMainWindow::separator:horizontal { height:6px; }
-        QSplitter::handle:hover, QMainWindow::separator:hover { background:#937deb; }
-        QGroupBox { border:1px solid #45536c; border-radius:5px; margin-top:8px; padding-top:8px; }
-        QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }
-    )");
-}
-}
-
 int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -10508,7 +10824,7 @@ int main(int argc, char** argv)
         return saveCazyStorageConfig(config, error) ? 0 : 3;
     }
     app.setApplicationVersion(CAZY_DISPLAY_VERSION);
-    applyDarkTheme(app);
+    EditorStyle::apply(app);
     if (app.arguments().size() == 5 && app.arguments()[1] == "--dna-render")
         return renderMontagePreview(app.arguments());
     const bool smoke = app.arguments().contains("--smoke-test");
@@ -10576,13 +10892,15 @@ int main(int argc, char** argv)
         Studio studio(false);
         return studio.verifyLargeImports() ? 0 : 1;
     }
-    if (app.arguments().contains("--editing-controls-test")) {
+    if (app.arguments().contains("--editing-controls-test") || app.arguments().contains("--editor-workspace-test")) {
         QTemporaryDir temp;
         if (!temp.isValid()) return 1;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
         app.setApplicationName("CazyEditingTest");
         Studio studio(false);
+        if (app.arguments().contains("--editor-workspace-test"))
+            return studio.verifyEditorWorkspace() ? 0 : 1;
         return studio.verifyEditingControls() ? 0 : 1;
     }
     if (app.arguments().contains("--visual-catalog-test")) {

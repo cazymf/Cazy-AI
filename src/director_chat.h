@@ -4,6 +4,7 @@
 
 #include <QJsonArray>
 #include <QNetworkAccessManager>
+#include <QTimer>
 #include <QWidget>
 
 class QComboBox;
@@ -48,17 +49,25 @@ private:
     void chooseAttachments();
     void discoverModels();
     void updateControls();
+    void updateLabels();
+    void updateContext();
+    void renderHistory(qsizetype appendFrom = -1);
 
     QNetworkAccessManager network;
     QComboBox* models = nullptr;
     QComboBox* visionProfile = nullptr;
     QLabel* contextLabel = nullptr;
+    QLabel* proposalCount = nullptr;
     QLabel* activityLabel = nullptr;
     QLabel* attachmentsLabel = nullptr;
     QTextBrowser* transcript = nullptr;
     QPlainTextEdit* proposal = nullptr;
     QPlainTextEdit* composer = nullptr;
     QPushButton* sendButton = nullptr;
+    QPushButton* refreshModels = nullptr;
+    QPushButton* attach = nullptr;
+    QPushButton* undo = nullptr;
+    QPushButton* redo = nullptr;
     QPushButton* apply = nullptr;
     QPushButton* reject = nullptr;
     QPushButton* retry = nullptr;
@@ -66,6 +75,14 @@ private:
     QPushButton* cancel = nullptr;
     QPushButton* clearFiles = nullptr;
     QStringList attachments;
+    QList<DirectorMessage> history;
+    qsizetype historyStart = 0;
+    bool followHistory = true;
+    QTimer contextDelay;
+    QString context;
+    QString activity;
+    qsizetype overLimitBy = 0;
+    int modelChoiceRevision = 0;
     bool busy = false;
     bool hasProposal = false;
     bool canRegenerate = false;

@@ -24,6 +24,8 @@ set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc
   src/signature/signature.qrc)
 qt_add_executable(CazyAI WIN32
+  src/editor_style.cpp src/editor_style.h src/media_types.h
+  src/command_picker.cpp src/command_picker.h
   ${CAZY_EDIT_SOURCES}
   src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
@@ -62,6 +64,7 @@ add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
 add_test(NAME editing-controls COMMAND CazyAI --editing-controls-test)
+add_test(NAME editor-workspace COMMAND CazyAI --editor-workspace-test)
 set_tests_properties(editing-controls PROPERTIES TIMEOUT 60)
 add_test(NAME motion-studio-workspace COMMAND CazyAI --motion-studio-test)
 add_test(NAME timeline-range-and-export COMMAND CazyAI --timeline-gestures-test)
