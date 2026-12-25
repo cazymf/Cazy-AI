@@ -106,6 +106,8 @@ SeekCache::Entry build(const PreviewFileStamp& file, qint64 remaining, const QSt
     const QSize source(info.value("width").toInt(), info.value("height").toInt());
     const auto edge = qMax(source.width(), source.height());
     const auto transfer = info.value("color_transfer").toString();
+    const auto primaries = info.value("color_primaries").toString();
+    const auto matrix = info.value("color_space").toString();
     // Leave HDR, rotations, non-square pixels and streams with edit offsets
     // to the ordinary reader and the production compositor.
     if (frames < 60 || frames > frameLimit || seconds < 2 || seconds > 360 || ticks <= 0
@@ -115,7 +117,9 @@ SeekCache::Entry build(const PreviewFileStamp& file, qint64 remaining, const QSt
         || info.value("field_order").toString("progressive") != "progressive"
         || info.value("disposition").toObject().value("attached_pic").toInt()
         || !info.value("side_data_list").toArray().isEmpty()
-        || info.value("color_primaries") == "bt2020" || transfer == "smpte2084" || transfer == "arib-std-b67"
+        || primaries == "bt2020" || primaries == "smpte431" || primaries == "smpte432"
+        || matrix.startsWith("bt2020") || matrix == "ictcp" || transfer.startsWith("bt2020")
+        || transfer == "smpte428" || transfer == "smpte2084" || transfer == "arib-std-b67"
         || (info.value("codec_name") != "h264" && info.value("codec_name") != "hevc")) return {};
     const auto original = clockFor(file.path, frames, stop);
     if (original.longest < 48 || stop->load()) return {};
@@ -154,7 +158,9 @@ SeekCache::SeekCache(QObject* parent) : QObject(parent)
     idle.setSingleShot(true);
     connect(&idle, &QTimer::timeout, this, &SeekCache::launch);
     connect(&worker, &QFutureWatcher<Entry>::finished, this, [this] {
-        const auto result = worker.result();
+        // Move ownership out of the finished future. Otherwise the most
+        // recent file survives clearing the cache until another job runs.
+        const auto result = worker.future().takeResult();
         if (stop && !stop->load() && result.folder && result.source.intact() && result.preview.intact())
             ready.insert(result.source.path, result);
         stop.reset();
@@ -185,6 +191,11 @@ void SeekCache::clear()
 
 void SeekCache::consider(const PreviewFileStamp& file)
 {
+#ifdef Q_OS_WIN
+    // Avoid walking a large file's packet table on systems without CUDA.
+    static const bool driver = QFileInfo::exists(QDir(qEnvironmentVariable("SystemRoot")).filePath("System32/nvcuda.dll"));
+    if (!driver) return;
+#endif
     if (!allowed || file.bytes < 8 * MiB || file.bytes > 12LL * 1024 * MiB ||
         file.path.startsWith("//") || checked.value(file.path) == file) return;
     const auto extension = QFileInfo(file.path).suffix().toLower();

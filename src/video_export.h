@@ -83,6 +83,7 @@ private:
         QString displayFilter;
         QString displayError;
         int videoSeekGridMs = 1;
+        bool reorderedVideo = false;
     };
     struct Probe {
         PreviewFileStamp source;

@@ -9,6 +9,7 @@
 #include <QScreen>
 #include <QScopedValueRollback>
 #include <QOpenGLWidget>
+#include <QOpenGLFunctions>
 #include "catalog_grid.h"
 #include "catalog_search.h"
 #include "composition_editor.h"
@@ -2179,6 +2180,27 @@ public:
         return true;
     }
 
+    bool verifyResponsiveEditing(const QString& folder);
+
+    bool pausedPictureMatches(const QString& media, int second, bool mirror) const
+    {
+        const auto still = monitor->scopeSample();
+        if (still.isNull() || playback || monitor->transport()->isPlaying()) return false;
+        QProcess decode;
+        const QString filter = (mirror ? QString("hflip,") : QString{}) + "scale=64:36:flags=area";
+        decode.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-ss", QString::number(second),
+            "-i", media, "-an", "-vf", filter, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
+        if (!decode.waitForFinished(8000) || decode.exitCode() != 0) return false;
+        const auto raw = decode.readAllStandardOutput();
+        if (raw.size() != 64 * 36 * 3) return false;
+        const auto thumb = still.scaled(64, 36, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_RGB888);
+        int error = 0;
+        for (int i = 0; i < raw.size(); ++i) error += qAbs(int(thumb.constBits()[i]) - int(uchar(raw[i])));
+        std::fprintf(stderr, "Parked picture mean RGB error %.3f/255\n", double(error) / raw.size());
+        return double(error) / raw.size() < 16.;
+    }
+
     bool verifyDirectPlayback(const QString& path)
     {
         EditClip clip;
@@ -2208,26 +2230,34 @@ public:
         wait.exec();
         if (startup < 0)
             return false;
-        seek(7000);
         QEventLoop seekWait;
         bool positioned = false;
-        connect(player->videoSink(), &QVideoSink::videoFrameChanged, &seekWait, [&](const QVideoFrame& frame) {
-            if (frame.isValid() && qAbs(frame.startTime() / 1000 - 7000) <= 50) {
+        connect(&paused, &PausedTimeline::picture, &seekWait, [&](const QImage& image, qint64 at, bool pending) {
+            if (at == 7000 && !pending && !image.isNull()) {
                 positioned = true;
                 seekWait.quit();
             }
         });
+        elapsed.restart();
+        seek(7000);
         QTimer::singleShot(2000, &seekWait, &QEventLoop::quit);
-        seekWait.exec();
+        if (!positioned) seekWait.exec();
+        std::fprintf(stderr, "Parked after direct playback in %lld ms\n", elapsed.elapsed());
+        positioned = positioned && pausedPictureMatches(path, 7, false);
         std::fprintf(stderr, "Direct timeline first frame: %lld ms, seek verified: %d\n",
             static_cast<long long>(startup), int(positioned));
         return startup < 1000 && positioned && !player->isPlaying();
     }
 
-    bool verifyLiveGameplay(const QString& gameplay, const QString& music)
+    bool verifyLiveGameplay(const QString& gameplay, const QString& music, int edge)
     {
         EditProject fixture;
-        fixture.canvas = {1280, 720, 60};
+        fixture.canvas = {1920, 1080, 60};
+        if (edge > 0) {
+            previewSettings.longEdge = edge;
+            pausedQuality = -3;
+            refreshPreviewQualityControls();
+        }
         EditClip first;
         first.path = gameplay;
         first.sourceDurationMs = 48683;
@@ -2255,8 +2285,16 @@ public:
         sound.volume = 0.5;
         sound.endMs = sound.sourceDurationMs = 62000;
         fixture.clips = {first, second, third, overlay, sound};
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        resize(1640, 935);
+        for (auto* screen : QGuiApplication::screens()) {
+            if (screen == QGuiApplication::primaryScreen()) continue;
+            move(screen->availableGeometry().center() - rect().center());
+            break;
+        }
         open(fixture, {});
         show();
+        QApplication::processEvents();
         QElapsedTimer time;
         time.start();
         togglePlayback();
@@ -2273,40 +2311,68 @@ public:
             auto& gap = video ? videoGap : audioGap;
             auto& error = video ? videoError : audioError;
             if (first < 0) first = wall;
-            else gap = qMax(gap, wall - last);
+            else {
+                if (wall - last >= 130)
+                    std::fprintf(stderr, "%s gap %lld ms at %lld (clock %lld)\n", video ? "Video" : "Audio",
+                        wall - last, pts, now);
+                gap = qMax(gap, wall - last);
+            }
             last = wall;
             error = qMax(error, qAbs(pts - now));
         });
         connect(live, &LiveTimeline::ended, &wait, &QEventLoop::quit);
         connect(live, &LiveTimeline::failed, &wait, &QEventLoop::quit);
-        bool visibleColors = false;
-        QTimer::singleShot(2500, &wait, [&] {
-            auto* gl = qobject_cast<QOpenGLWidget*>(live->viewport());
-            std::fprintf(stderr, "Live surface visible %d, selected %d, size %dx%d\n", live->isVisible(), monitor->showingLive(), live->width(), live->height());
-            if (!gl || !live->isVisible()) return;
-            const QRect area(live->mapTo(this, QPoint(0, 0)), live->size());
-            const auto image = screen()->grabWindow(winId(), area.x(), area.y(), area.width(), area.height()).toImage().scaled(24, 16);
-            QSet<QRgb> colors;
+        auto* gl = qobject_cast<QOpenGLWidget*>(live->viewport());
+        if (!gl) return false;
+        int samples = 0;
+        bool visibleColors = true;
+        QImage previous;
+        // QGraphicsView owns the viewport paint event. A later grabFramebuffer
+        // can repaint an empty widget. Inspect the composed pixels before the
+        // swap instead, without reading any windows on top of the application.
+        connect(gl, &QOpenGLWidget::aboutToCompose, &wait, [&] {
+            if (samples >= 3 || time.elapsed() < 2000 + samples*600 || !gl->isValid()) return;
+            ++samples;
+            auto* old = QOpenGLContext::currentContext();
+            auto* surface = old ? old->surface() : nullptr;
+            gl->makeCurrent();
+            QImage field(gl->size() * gl->devicePixelRatioF(), QImage::Format_RGBA8888);
+            gl->context()->functions()->glReadPixels(0, 0, field.width(), field.height(), GL_RGBA,
+                GL_UNSIGNED_BYTE, field.bits());
+            gl->doneCurrent();
+            if (old && surface) old->makeCurrent(surface);
+            const auto size = QSize(1920, 1080).scaled(field.size(), Qt::KeepAspectRatio);
+            QRect bounds({}, size);
+            bounds.moveCenter(field.rect().center());
+            const auto image = field.copy(bounds).scaled(32, 18);
+            QSet<QRgb> colors, farCorner;
             for (int y = 0; y < image.height(); ++y)
-                for (int x = 0; x < image.width(); ++x)
-                    colors.insert(image.pixel(x,y));
-            visibleColors = colors.size() > 20;
-            std::fprintf(stderr, "Live framebuffer distinct sample colors %lld\n", qint64(colors.size()));
+                for (int x = 0; x < image.width(); ++x) {
+                    colors.insert(image.pixel(x, y));
+                    if (x >= 24 && y < 8) farCorner.insert(image.pixel(x, y));
+                }
+            visibleColors &= live->isVisible() && monitor->showingLive() && colors.size() > 20
+                && farCorner.size() > 5 && image != previous;
+            previous = image;
+            std::fprintf(stderr, "Live surface at limit %d, colors %lld, lower right %lld\n",
+                live->playbackLimit, qint64(colors.size()), qint64(farCorner.size()));
         });
         QTimer::singleShot(68000, &wait, &QEventLoop::quit);
         wait.exec();
+        visibleColors &= samples == 3;
         std::fprintf(stderr, "LIVE first video/audio %lld/%lld ms, span %lld/%lld ms, max gaps %lld/%lld ms, max PTS offsets %lld/%lld ms\n",
             firstVideo,firstAudio,lastVideo-firstVideo,lastAudio-firstAudio,videoGap,audioGap,videoError,audioError);
         QEventLoop seekWait;
         qint64 seekMs = -1;
         time.restart();
-        connect(live, &LiveTimeline::seekFrame, &seekWait, [&](qint64 pts) {
-            if (qAbs(pts - 25000) <= 50) { seekMs = time.elapsed(); seekWait.quit(); }
+        connect(&paused, &PausedTimeline::picture, &seekWait, [&](const QImage& image, qint64 at, bool pending) {
+            if (at == 25000 && !image.isNull() && !pending) { seekMs = time.elapsed(); seekWait.quit(); }
         });
         seek(25000);
         QTimer::singleShot(2000, &seekWait, &QEventLoop::quit);
-        seekWait.exec();
+        if (seekMs < 0) seekWait.exec();
         std::fprintf(stderr, "Live viewport image verified: %d, paused seek latency: %lld ms\n", visibleColors, seekMs);
+        if (!pausedPictureMatches(gameplay, 5, true)) return false;
         return visibleColors && seekMs >= 0 && seekMs < 1000 && firstVideo >= 0 && firstVideo < 1000 && firstAudio >= 0 && firstAudio < 1000
             && lastVideo-firstVideo > 60000 && lastAudio-firstAudio > 60000 && videoGap < 200 && audioGap < 150;
     }
@@ -3210,9 +3276,10 @@ private:
         connect(canvasZoom, &QDoubleSpinBox::editingFinished, this, [this] {
             if (!std::exchange(canvasZoomEdited, false) || !hasSelection() || project.clips.at(selected).track < 0) return;
             const auto zoom = canvasZoom->value() / 100.0;
-            const auto& clip = project.clips.at(selected);
+            const auto clip = currentInspectorView();
             const auto at = qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs());
             if (qRound(zoom * 1000) == qRound(transformAt(clip, at).scale * 1000)) return;
+            if (!finishInspectorEdit()) return;
             if (sourceMode || playback || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
                 seek(clip.timelineStartMs);
             framingButton->setChecked(true);
@@ -8346,19 +8413,27 @@ private:
 
     bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
 
+    EditClip currentInspectorView() const
+    {
+        const auto& clip = project.clips.at(selected);
+        EditClip draft;
+        return inspector->hasDraft() && inspector->editing(clip) && inspector->readDraft(draft, false) ? draft : clip;
+    }
+
     void refreshFraming()
     {
-        if (!framingButton->isChecked() || sourceMode || playback || !hasSelection()) {
+        if (!hasSelection()) {
             monitor->clearFraming();
             return;
         }
-        EditClip clip = project.clips.at(selected);
-        if (inspector->hasDraft()) {
-            EditClip draft;
-            if (inspector->readDraft(draft, false)) clip = draft;
-        }
+        const auto clip = currentInspectorView();
         const auto local = playhead - clip.timelineStartMs;
-        if (clip.track < 0 || local < 0 || local >= clip.durationMs()) {
+        if (clip.track >= 0 && !canvasZoom->hasFocus()) {
+            const QSignalBlocker blocker(canvasZoom);
+            canvasZoom->setValue(transformAt(clip, qBound<qint64>(0, local, clip.durationMs())).scale * 100);
+            canvasZoomEdited = false;
+        }
+        if (!framingButton->isChecked() || sourceMode || playback || clip.track < 0 || local < 0 || local >= clip.durationMs()) {
             monitor->clearFraming();
             return;
         }
@@ -8385,6 +8460,7 @@ private:
     {
         if (!framingButton->isChecked() || sourceMode || playback || !hasSelection())
             return;
+        if (!finishInspectorEdit()) return;
         auto next = project;
         auto& clip = next.clips[selected];
         const auto local = playhead - clip.timelineStartMs;
@@ -8457,12 +8533,6 @@ private:
         const bool canFrame = hasSelection() && project.clips.at(selected).track >= 0;
         framingButton->setEnabled(canFrame);
         canvasZoom->setEnabled(canFrame);
-        if (canFrame && !canvasZoom->hasFocus()) {
-            const QSignalBlocker blocker(canvasZoom);
-            const auto& clip = project.clips.at(selected);
-            canvasZoom->setValue(transformAt(clip, qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs())).scale * 100);
-            canvasZoomEdited = false;
-        }
         refreshFraming();
         updateTime();
     }
@@ -10978,6 +11048,8 @@ private:
     std::function<void()> refreshEffectFavorites;
 };
 
+#include "../tests/responsive_editing.inc"
+
 int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -11009,6 +11081,25 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
+    if (app.arguments().value(1) == "--responsive-editing-test") {
+        QTemporaryDir temp;
+        if (!temp.isValid()) return 1;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, temp.path());
+        app.setApplicationName("CazyResponsiveTest");
+        QSettings store;
+        store.setValue("storage/primary", temp.path());
+        store.setValue("storage/autoCache", false);
+        store.setValue("preview/longEdge", 640);
+        store.setValue("preview/pausedQuality", -2);
+        store.setValue("preview/pausedFps", 120);
+        store.setValue("preview/warm", false);
+        store.setValue("preview/quickSeek", false);
+        if (VideoExport::ffmpegExecutable().isEmpty()) return 77;
+        Studio studio;
+        return studio.verifyResponsiveEditing(temp.path()) ? 0 : 1;
+    }
     if (app.arguments().value(1) == "--studio-defaults-test") {
         extern int verifyStudioDefaults();
         return verifyStudioDefaults();
@@ -11109,7 +11200,8 @@ int main(int argc, char** argv)
     }
     if (app.arguments().value(1) == "--live-gameplay-test") {
         Studio studio(false);
-        return studio.verifyLiveGameplay(app.arguments().value(2), app.arguments().value(3)) ? 0 : 17;
+        return studio.verifyLiveGameplay(app.arguments().value(2), app.arguments().value(3),
+                                         app.arguments().value(4).toInt()) ? 0 : 17;
     }
     if (app.arguments().value(1) == "--direct-gameplay-test") {
         Studio studio(false);

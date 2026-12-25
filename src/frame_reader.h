@@ -22,6 +22,7 @@ public:
     // Select the last picture strictly before the frame's upper sampling
     // edge. This preserves the compositor's half-open sample intervals.
     Picture before(const QString& source, qint64 edgeUs, const QSize& bounds, const Abort& abort = {});
+    bool canStepTo(const QString& source, qint64 edgeUs) const;
     QImage poster(const QString& source, const QSize& bounds);
 private:
     struct Decoder;

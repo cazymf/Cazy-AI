@@ -73,6 +73,8 @@ add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
 add_test(NAME studio-defaults COMMAND CazyAI --studio-defaults-test)
+add_test(NAME responsive-editing COMMAND CazyAI --responsive-editing-test)
+set_tests_properties(responsive-editing PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(studio-defaults PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME editing-controls COMMAND CazyAI --editing-controls-test)
 add_test(NAME editor-workspace COMMAND CazyAI --editor-workspace-test)
@@ -117,7 +119,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
-  ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp
+  ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp tests/interactive_frames_test.cpp
   tests/timeline_focus_test.cpp src/timeline_view.cpp src/timeline_view.h
   tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
@@ -139,6 +141,9 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
 add_dependencies(CazyCreativeTest CazyAI)
+if(TARGET CazyFrameApi)
+  target_link_libraries(CazyCreativeTest PRIVATE CazyFrameApi)
+endif()
 target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(CazyCreativeTest PRIVATE shell32 ole32 gdi32)
@@ -146,6 +151,8 @@ endif()
 add_test(NAME paused-frame COMMAND CazyCreativeTest --paused-frame)
 set_tests_properties(paused-frame PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75)
 add_test(NAME import-thumbnails COMMAND CazyCreativeTest --import-thumbnails)
+add_test(NAME interactive-frames COMMAND CazyCreativeTest --interactive-frames)
+set_tests_properties(interactive-frames PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 set_tests_properties(import-thumbnails PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(CazyInspectorTest tests/retime_inspector_test.cpp src/clip_inspector.cpp src/clip_inspector.h src/clip_timing.cpp)
 target_include_directories(CazyInspectorTest PRIVATE src)

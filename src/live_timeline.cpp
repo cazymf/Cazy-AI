@@ -13,9 +13,47 @@
 #include <QGuiApplication>
 #include <QMediaPlayer>
 #include <QOpenGLWidget>
+#include <QPainter>
 #include <QVideoSink>
 #include <QVideoFrame>
 #include <QFileInfo>
+
+namespace {
+// QGraphicsVideoItem with a fixed-size ItemCoordinateCache can paint only
+// the top-left fraction of a downscaled canvas on the Windows GL viewport.
+// Limit the sampled pixels, keeping item geometry and transforms in scene
+// coordinates. Reuse the result when scopes and the viewport share a frame.
+class LimitedVideoItem final : public QGraphicsVideoItem {
+public:
+    explicit LimitedVideoItem(const QSize& resolution) : limit(resolution) {}
+
+    void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override
+    {
+        auto frame = videoSink()->videoFrame();
+        const auto area = boundingRect();
+        if (!frame.isValid() || area.isEmpty()) return;
+        const auto target = area.size().toSize().scaled(limit, Qt::KeepAspectRatio);
+        if (target.isEmpty()) return;
+        if (last != frame || image.size() != target) {
+            if (image.size() != target) image = QImage(target, QImage::Format_ARGB32_Premultiplied);
+            if (image.isNull()) return;
+            image.fill(Qt::transparent);
+            QPainter sample(&image);
+            sample.setRenderHint(QPainter::SmoothPixmapTransform);
+            frame.paint(&sample, QRectF(image.rect()), {});
+            last = frame;
+        }
+        painter->save();
+        painter->setRenderHint(QPainter::SmoothPixmapTransform);
+        painter->drawImage(area, image);
+        painter->restore();
+    }
+private:
+    const QSize limit;
+    QVideoFrame last;
+    QImage image;
+};
+}
 
 struct LiveTimeline::Decoder {
     QAudioOutput audio;
@@ -25,12 +63,25 @@ struct LiveTimeline::Decoder {
     std::unique_ptr<QGraphicsVideoItem> video;
     qint64 target = 0;
     qint64 correctedAt = -1;
+    QElapsedTimer firstPictureWait;
     std::unique_ptr<QAudioBufferOutput> probe;
     bool ready = false, started = false;
     bool playedFrame = false;
     // Destroy first. Queued signals from a released decoder must expire
     // before its clip index or storage can be reused by the next seek.
     QObject callbacks;
+
+    bool pictureReady() const
+    {
+        if (!video || !player.hasVideo()) return true;
+        const auto frame = video->videoSink()->videoFrame();
+        // A valid sample must cover the requested point, not the previous
+        // seek. Bound the wait for devices that only deliver after play().
+        if (frame.isValid() && (frame.startTime() < 0 ||
+            (frame.startTime() <= (target + 2) * 1000 &&
+             qMax(frame.endTime(), frame.startTime() + 50000) >= (target - 2) * 1000))) return true;
+        return firstPictureWait.isValid() && firstPictureWait.elapsed() >= 900;
+    }
 };
 
 LiveTimeline::LiveTimeline(QWidget* parent) : QGraphicsView(parent)
@@ -174,6 +225,7 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
         const auto& c = sequence.clips[i];
         d->playedFrame = false;
         d->target = cuePosition(c, position);
+        d->firstPictureWait.start();
         if (d->ready)
             d->player.setPosition(d->target);
     }
@@ -223,13 +275,13 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         });
     }
     if (c.track >= 0) {
-        d->video = std::make_unique<QGraphicsVideoItem>();
+        if (playbackLimit > 0)
+            d->video = std::make_unique<LimitedVideoItem>(previewDimensions(sequence.canvas, playbackLimit));
+        else
+            d->video = std::make_unique<QGraphicsVideoItem>();
         scene()->addItem(d->video.get());
         d->video->setVisible(false);
         d->video->setSize(sceneRect().size());
-        if (playbackLimit > 0 && playbackLimit < qMax(sequence.canvas.width, sequence.canvas.height))
-            d->video->setCacheMode(QGraphicsItem::ItemCoordinateCache,
-                                   previewDimensions(sequence.canvas, playbackLimit));
         d->video->setTransformOriginPoint(sceneRect().center());
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
@@ -252,6 +304,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     connect(&d->player, &QMediaPlayer::mediaStatusChanged, &d->callbacks, [d](QMediaPlayer::MediaStatus status) {
         if ((status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) && !d->ready) {
             d->ready = true;
+            d->firstPictureWait.start();
             d->player.pause();
             d->player.setPosition(d->target);
         }
@@ -289,7 +342,10 @@ void LiveTimeline::tick()
             continue;
         }
         auto& d = prepare(i, position);
-        if (position >= c.timelineStartMs && !d.ready)
+        // LoadedMedia only promises metadata. Starting audio at this point
+        // can put a long-GOP video hundreds of milliseconds behind, causing
+        // another hard seek just as the first frames arrive.
+        if (position >= c.timelineStartMs && (!d.ready || (requested && !advancing && !d.pictureReady())))
             ready = false;
     }
     audioMaster = -1;

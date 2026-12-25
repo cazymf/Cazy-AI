@@ -164,9 +164,20 @@ struct FrameReader::Decoder {
         if (info->width <= 0 || info->height <= 0 || qint64(info->width) * info->height > 8192LL * 8192) return false;
         const auto* transform = api.av_packet_side_data_get(info->coded_side_data,
             info->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
-        if (transform && transform->size >= 9 * sizeof(int32_t)) {
-            const auto angle = -api.av_display_rotation_get(reinterpret_cast<const int32_t*>(transform->data));
-            if (std::isfinite(angle)) rotation = (qRound(angle / 90.) * 90 + 360) % 360;
+        if (transform) {
+            // A phone can record a mirrored display matrix. The scalar
+            // rotation angle cannot represent a reflection or a shear.
+            // Defer these to FFmpeg's native autorotation in the compositor.
+            int32_t matrix[9];
+            if (!transform->data || transform->size < sizeof(matrix)) return false;
+            std::memcpy(matrix, transform->data, sizeof(matrix));
+            const double angle = -api.av_display_rotation_get(matrix);
+            const double determinant = double(matrix[0]) * matrix[4] - double(matrix[1]) * matrix[3];
+            if (!std::isfinite(angle) || determinant <= 0. || matrix[2] || matrix[5]
+                || std::abs(angle - std::round(angle / 90.) * 90.) > .01
+                || std::abs(double(matrix[0]) * matrix[3] + double(matrix[1]) * matrix[4]) > determinant * .001)
+                return false;
+            rotation = (qRound(angle / 90.) * 90 + 360) % 360;
         }
         const auto* implementation = api.avcodec_find_decoder(info->codec_id);
         if (!implementation) return false;
@@ -256,8 +267,16 @@ struct FrameReader::Decoder {
             return {};
         QImage image = buffer.copy(QRect({}, size));
         if (rotation) image = image.transformed(QTransform().rotate(rotation));
-        const bool sdr = desc->comp[0].depth <= 8 && current->color_trc != AVCOL_TRC_SMPTE2084
-            && current->color_trc != AVCOL_TRC_ARIB_STD_B67 && current->color_primaries != AVCOL_PRI_BT2020;
+        // Keep the approximate path a draft for signals which require
+        // conversion or a metadata warning in VideoExport::sourceDisplayFilter.
+        const auto trc = current->color_trc;
+        const auto primaries = current->color_primaries;
+        const auto space = current->colorspace;
+        const bool sdr = desc->comp[0].depth <= 8 && trc != AVCOL_TRC_SMPTE2084
+            && trc != AVCOL_TRC_ARIB_STD_B67 && trc != AVCOL_TRC_BT2020_10
+            && trc != AVCOL_TRC_BT2020_12 && trc != AVCOL_TRC_SMPTE428
+            && primaries != AVCOL_PRI_BT2020 && primaries != AVCOL_PRI_SMPTE431 && primaries != AVCOL_PRI_SMPTE432
+            && space != AVCOL_SPC_BT2020_NCL && space != AVCOL_SPC_BT2020_CL && space != AVCOL_SPC_ICTCP;
         return {image, pts, sdr};
     }
 
@@ -275,12 +294,27 @@ struct FrameReader::Decoder {
         }
         // Keep a one-frame lookahead so adjacent frame steps reuse the same
         // decoder and VFR holds are decided by timestamps, not an average FPS.
+        bool retried = false;
         while (!cancelled()) {
             if (!pending->width && !receive()) {
                 if (!drained) return {};
                 break;
             }
-            if (nextPts >= edge && current->width) break;
+            if (nextPts >= edge) {
+                if (current->width) break;
+                // With reordered frames a demuxer may position by decode
+                // time. A keyframe can have DTS < target but PTS > target.
+                // Never present that future keyframe as the requested one.
+                const auto streamStart = video->start_time == AV_NOPTS_VALUE ? AV_NOPTS_VALUE :
+                    api.av_rescale_q(video->start_time, video->time_base, micros) - origin;
+                if (nextPts != streamStart) {
+                    if (retried || !seek(qMax<qint64>(0, edge - 500000))) return {};
+                    retried = true;
+                    continue;
+                }
+                // A genuinely delayed stream extends its first picture
+                // backwards, as in the production fps=start_time=0 filter.
+            }
             api.av_frame_unref(current);
             api.av_frame_move_ref(current, pending);
             pts = nextPts;
@@ -296,6 +330,19 @@ struct FrameReader::Decoder {};
 
 FrameReader::FrameReader() = default;
 FrameReader::~FrameReader() = default;
+
+bool FrameReader::canStepTo(const QString& source, qint64 edgeUs) const
+{
+#ifdef CAZY_NATIVE_FRAME_READER
+    return decoder && !decoder->interrupted && decoder->stamp.path == source
+        && decoder->current && decoder->current->width > 0 && edgeUs > decoder->pts
+        && edgeUs - decoder->pts <= 100000;
+#else
+    Q_UNUSED(source)
+    Q_UNUSED(edgeUs)
+    return false;
+#endif
+}
 
 FrameReader::Picture FrameReader::before(const QString& source, qint64 edgeUs, const QSize& bounds, const Abort& abort)
 {

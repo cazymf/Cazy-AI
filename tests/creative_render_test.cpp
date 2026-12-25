@@ -657,6 +657,10 @@ int main(int argc, char** argv)
         extern int mediaPickerTest();
         return mediaPickerTest();
     }
+    if (app.arguments().value(1) == "--interactive-frames") {
+        extern int verifyInteractiveFrames();
+        return verifyInteractiveFrames();
+    }
     if (app.arguments().value(1) == "--paused-frame") {
         extern int verifyPausedFrame();
         return verifyPausedFrame();

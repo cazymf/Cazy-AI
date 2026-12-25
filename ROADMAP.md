@@ -2,7 +2,7 @@
 
 ## Visual editing and defaults
 
-0.8.1 work covers video thumbnails inside the file chooser, frame-accurate paused seeking, real preview-size changes, live inspector feedback and scoped resets. Validate on a long-GOP capture as well as the numbered control. Keep cold starts, first pictures, final effect images and cached revisits separate in the measurements. See the [engineering log](DEVELOPMENT_LOG.md).
+The 0.8.1 release candidate adds thumbnails in the import chooser, paused frame seeking, preview-size changes, live inspector feedback and scoped resets. See the [guide](docs/VISUAL_EDITING.md) and [measurement log](DEVELOPMENT_LOG.md). Next verify installation and the stable updater. Further performance work should measure cold starts, unsupported codecs and heavy effects separately from cached jumps.
 
 ## Precision editing release
 

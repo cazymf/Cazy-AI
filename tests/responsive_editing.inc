@@ -1,0 +1,241 @@
+// Included next to the Studio definition so these checks exercise the actual
+// menu connections, timeline transport, inspector and displayed pixels.
+#include <QThread>
+
+bool Studio::verifyResponsiveEditing(const QString& folder)
+{
+    const auto fail = [](const char* check) {
+        std::fprintf(stderr, "Preview and defaults failed at %s\n", check);
+        return false;
+    };
+    const auto until = [](auto condition, int ms = 5500) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!condition() && elapsed.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
+            QThread::msleep(2);
+        }
+        return condition();
+    };
+    const auto capture = [](QWidget* widget, const QString& name) {
+        const auto output = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
+        if (!output.isEmpty()) widget->grab().save(QDir(output).filePath(name + ".png"));
+    };
+    const auto modal = [this](auto edit) {
+        QTimer::singleShot(0, this, [edit] {
+            if (auto* page = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                edit(page);
+                if (page->isVisible()) page->reject();
+            }
+        });
+    };
+    setAttribute(Qt::WA_DontShowOnScreen);
+    resize(1520, 900);
+    show();
+    QApplication::processEvents();
+    const auto source = QDir(folder).filePath("Center marker.mp4");
+    if (QProcess::execute(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "color=c=black:s=1280x720:r=60:d=2,drawbox=x=320:y=90:w=640:h=540:color=red:t=fill,"
+        "drawbox=x=320:y=90:w=640:h=540:color=lime:t=fill:enable='gte(t,1)'",
+        "-c:v", "libopenh264", "-g", "60", "-b:v", "4M", "-pix_fmt", "yuv420p", source}) != 0)
+        return fail("marker footage");
+    EditProject original;
+    original.canvas = {1920, 1080, 60};
+    original.media = {source};
+    EditClip clip;
+    clip.path = source;
+    clip.endMs = clip.sourceDurationMs = 2000;
+    clip.transform.scale = 1.69;
+    clip.volume = .47;
+    original.clips = {clip};
+    open(original, {});
+    selectClip(0);
+    framingButton->setChecked(false);
+    auto* scale = inspector->findChild<QDoubleSpinBox*>("clipScale");
+    auto* motion = inspector->findChild<QPushButton*>("resetMotion");
+    auto* all = inspector->findChild<QPushButton*>("resetAllClipSettings");
+    auto* apply = inspector->findChild<QPushButton*>("applyClipSettings");
+    auto* revert = inspector->findChild<QPushButton*>("revertClipSettings");
+    auto* tabs = inspector->findChild<QTabWidget*>("inspectorTabs");
+    if (!scale || !motion || !all || !apply || !revert || !tabs || scale->value() != 169.)
+        return fail("inspector controls");
+    for (int i = 0; i < tabs->count(); ++i)
+        if (tabs->widget(i)->isAncestorOf(motion)) tabs->setCurrentIndex(i);
+    if (playbackQuality->currentData().toInt() != -2) return fail("remembered paused override");
+    // Read what the user actually sees. Red / green identifies the half of
+    // the clip. The bar's left edge distinguishes 100%, 140%, and 169%.
+    const auto matches = [&](QSize size, bool green, int percent) {
+        if (monitor->timelineFrameSize() != size || playback || monitor->transport()->isPlaying()) return false;
+        const auto image = monitor->scopeSample();
+        if (image.isNull()) return false;
+        int left = 0;
+        while (left < image.width() && image.pixelColor(left, image.height() / 2).value() < 100) ++left;
+        const auto mid = image.pixelColor(image.width() / 2, image.height() / 2);
+        return (green ? (mid.green() > 170 && mid.red() < 85) : (mid.red() > 170 && mid.green() < 85))
+            && qAbs(left - qRound(image.width() * (.5 - percent / 400.))) <= 3;
+    };
+    const QSize low(640, 360), high(1280, 720);
+    seek(400);
+    playbackQuality->setCurrentIndex(playbackQuality->findData(640));
+    if (!until([&] { return matches(low, false, 169); }) || pausedQuality != -3
+        || QSettings().value("preview/pausedQuality").toInt() != -3) return fail("360p and override");
+    capture(this, "paused-169");
+    playbackQuality->setCurrentIndex(playbackQuality->findData(1280));
+    if (!until([&] { return matches(high, false, 169); })) return fail("720p");
+    for (qint64 mark : {1250, 270, 1790, 560, 1110, 610, 1230}) seek(mark);
+    if (!until([&] { return matches(high, true, 169); })) return fail("latest seek");
+    const auto hits = paused.cacheHits();
+    seek(400);
+    if (!until([&] { return matches(high, false, 169); })) return fail("return seek");
+#ifdef CAZY_NATIVE_FRAME_READER
+    if (paused.cacheHits() <= hits) return fail("repeat seek cache");
+#else
+    Q_UNUSED(hits)
+#endif
+    scale->setValue(140);
+    if (!until([&] { return matches(high, false, 140); }) || canvasZoom->value() != 140.) return fail("paused Scale");
+    scale->setValue(135);
+    scale->setValue(160);
+    scale->setValue(110);
+    if (!until([&] { return matches(high, false, 110); })) return fail("live drag");
+    seek(1410);
+    if (!until([&] { return matches(high, true, 110); }) || project != original || history.count())
+        return fail("draft survives seek");
+    revert->click();
+    if (!until([&] { return matches(high, true, 169); }) || scale->value() != 169.)
+        return fail("revert committed scale");
+    motion->click();
+    if (!until([&] { return matches(high, true, 100); }) || scale->value() != 100. || project != original
+        || canvasZoom->value() != 100. || !inspector->hasDraft() || history.count() != 0 || playhead != 1410)
+        return fail("reset Motion draft");
+    capture(this, "paused-reset");
+    apply->click();
+    if (!until([&] { return matches(high, true, 100); }) || project.clips.first().transform != ClipTransform{}
+        || project.clips.first().volume != clip.volume || history.count() != 1) return fail("apply Motion");
+    history.undo();
+    if (!until([&] { return matches(high, true, 169); }) || project != original) return fail("undo Motion");
+    history.redo();
+    if (!until([&] { return matches(high, true, 100); })) return fail("redo Motion");
+    history.undo();
+    modal([](QDialog* page) {
+        if (auto* box = qobject_cast<QMessageBox*>(page))
+            for (auto* button : box->buttons()) if (box->buttonRole(button) == QMessageBox::AcceptRole) {
+                button->click();
+                break;
+            }
+    });
+    all->click();
+    EditClip draft;
+    if (!inspector->readDraft(draft, false) || draft.transform != ClipTransform{} || draft.volume != 1.
+        || draft.path != source || draft.endMs != clip.endMs || project != original)
+        return fail("all clip settings");
+    revert->click();
+    if (!until([&] { return matches(high, true, 169); })) return fail("revert all");
+    const auto initialSettings = previewSettings;
+    bool pageChecked = false;
+    modal([&](QDialog* page) {
+        auto* button = page->findChild<QPushButton*>("restoreDefaults");
+        if (!button) return;
+        button->click();
+        const auto combos = page->findChildren<QComboBox*>();
+        pageChecked = combos.size() == 4 && combos.first()->currentData().toInt() == -1;
+        capture(page, "preview-options");
+        page->reject();
+    });
+    configurePreview();
+    if (!pageChecked || initialSettings != previewSettings) return fail("preview reset canceled");
+
+    QSettings store;
+    store.setValue("mediaPicker/view", 3);
+    store.setValue("mediaPicker/sort", 6);
+    store.setValue("qualityLab/lastRecipe", "custom");
+    store.setValue("qualityLab/presets/keep", "saved");
+    store.setValue("browser/favoriteEffects", QStringList{"keep"});
+    store.setValue("storage/minimumCacheBytes", 4321);
+    store.setValue("render/ramBudgetGiB", 24);
+    store.setValue("motionStudio/blender", "custom location");
+    const auto originalHistory = history.count();
+    const auto originalRevision = revision;
+    auto* reset = findChild<QAction*>("resetPreferences");
+    if (!reset) return fail("settings menu");
+    modal([](QDialog* page) { page->reject(); });
+    reset->trigger();
+    if (store.value("mediaPicker/view").toInt() != 3 || initialSettings != previewSettings)
+        return fail("cancel all");
+    bool selective = false;
+    modal([&](QDialog* page) {
+        auto* allGroups = page->findChild<QCheckBox*>("resetAllPreferences");
+        auto* picker = page->findChild<QCheckBox*>("resetImport");
+        auto* confirm = page->findChild<QPushButton*>("confirmAppDefaults");
+        if (!allGroups || !picker || !confirm) return;
+        allGroups->click();
+        if (confirm->isEnabled()) return;
+        picker->click();
+        selective = confirm->isEnabled() && !allGroups->isChecked();
+        confirm->click();
+    });
+    reset->trigger();
+    if (!selective || store.contains("mediaPicker/view") || store.contains("mediaPicker/sort")
+        || !store.contains("qualityLab/lastRecipe") || initialSettings != previewSettings)
+        return fail("only reset Import");
+    scale->setValue(140);
+    modal([&](QDialog* page) {
+        capture(page, "reset-preferences");
+        if (auto* button = page->findChild<QPushButton*>("confirmAppDefaults")) button->click();
+    });
+    reset->trigger();
+    store.sync();
+    // Restoring the dock layout can resize the viewer between events. Auto
+    // must converge on the current viewer size after that layout finishes.
+    const auto newSize = [&] { return previewDimensions(project.canvas,
+        automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF())); };
+    if (previewSettings.longEdge != -1 || previewSettings.maxFps != 30 || pausedQuality != -3 || pausedFps != -1
+        || !quickSeek || store.contains("render/ramBudgetGiB") || store.contains("qualityLab/lastRecipe")
+        || store.contains("storage/minimumCacheBytes") || store.value("storage/primary").toString() != folder
+        || store.value("qualityLab/presets/keep").toString() != "saved"
+        || store.value("browser/favoriteEffects").toStringList() != QStringList{"keep"}
+        || store.value("motionStudio/blender").toString() != "custom location"
+        || originalHistory != history.count() || originalRevision != revision || project != original
+        || !inspector->hasDraft() || scale->value() != 140.) return fail("app reset scope");
+    if (!until([&] { return matches(newSize(), true, 140); })) return fail("draft retained during reset");
+    revert->click();
+    if (!until([&] { return matches(newSize(), true, 169); })) {
+        qWarning() << "Revert" << scale->value() << canvasZoom->value() << playhead
+                   << monitor->timelineFrameSize() << newSize() << inspector->hasDraft();
+        capture(this, "reset-reverted");
+        return fail("revert after reset");
+    }
+    // Exercise the multi-clip video item too. A fixed-size Qt item cache
+    // used to scale the picture into the top-left and leave the rest black.
+    auto liveProject = original;
+    liveProject.clips.first().transform = {};
+    auto following = liveProject.clips.first();
+    following.timelineStartMs = 2000;
+    liveProject.clips.append(following);
+    paused.cancel();
+    prepareLiveMonitor();
+    monitor->showLive(live);
+    for (int edge : {640, 1280}) {
+        live->playbackLimit = edge;
+        for (const auto mark : {400, 1400}) {
+            live->cue(liveProject, mark, liveProject.durationMs(), false);
+            if (!until([&] {
+                const auto sample = monitor->scopeSample();
+                if (sample.isNull()) return false;
+                for (int xp : {30, 50, 70}) {
+                    const auto pixel = sample.pixelColor(sample.width() * xp / 100, sample.height() * 3 / 4);
+                    if (mark < 1000 ? (pixel.red() < 160 || pixel.green() > 90)
+                                    : (pixel.green() < 160 || pixel.red() > 90)) return false;
+                }
+                return true;
+            })) {
+                const auto sample = monitor->scopeSample();
+                qWarning() << "Live at" << edge << mark << "selected" << monitor->showingLive()
+                           << sample.size() << sample.pixelColor(sample.width()/2, sample.height()/2);
+                return fail("live preview framing and frame changes");
+            }
+        }
+    }
+    live->release();
+    return true;
+}

@@ -1242,7 +1242,7 @@ void VideoExport::probeNext()
                 }
             }
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,pix_fmt,color_space,color_transfer,"
+                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,has_b_frames,pix_fmt,color_space,color_transfer,"
                 "color_primaries,color_range,codec_tag_string:stream_side_data=side_data_type:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
@@ -1718,7 +1718,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 // Extending to source zero can snap the requested first
                 // sample slightly before zero. Hold the first image and
                 // pad audio there without moving later samples.
-                seekRemainder = (startMs - std::floor(qMax(0., startMs) / seekStep) * seekStep) / 1000.;
+                // A reordered keyframe can have DTS before the target and
+                // PTS after it. Decode enough history for the previous VFR
+                // hold, keeping the same presentation time and export path.
+                const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : 0.));
+                seekRemainder = (startMs - std::floor(anchor / seekStep) * seekStep) / 1000.;
             }
             args += {"-ss", number(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
@@ -2553,6 +2557,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             if (type == "video" && streams.video < 0
                 && stream.value("disposition").toObject().value("attached_pic").toInt() == 0) {
                 streams.video = stream.value("index").toInt(-1);
+                streams.reorderedVideo = stream.value("has_b_frames").toInt() > 0;
                 streams.width = stream.value("width").toInt();
                 streams.height = stream.value("height").toInt();
                 const auto base = stream.value("time_base").toString();

@@ -42,8 +42,10 @@ if(CAZY_FAST_SEEK AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM
       PATTERNS "${FFmpegPackage}/include/*" "${FFmpegPackage}/bin/*.dll")
     file(TOUCH "${sdk}/${digest}.ready")
   endif()
-  target_include_directories(CazyAI SYSTEM PRIVATE "${sdk}/include")
-  target_compile_definitions(CazyAI PRIVATE CAZY_NATIVE_FRAME_READER=1)
+  add_library(CazyFrameApi INTERFACE)
+  target_include_directories(CazyFrameApi SYSTEM INTERFACE "${sdk}/include")
+  target_compile_definitions(CazyFrameApi INTERFACE CAZY_NATIVE_FRAME_READER=1)
+  target_link_libraries(CazyAI PRIVATE CazyFrameApi)
   # Make the build-tree tests use the same private DLL layout as the installer.
   foreach(dll avutil-60 swresample-6 avcodec-62 avformat-62 swscale-9)
     add_custom_command(TARGET CazyAI POST_BUILD

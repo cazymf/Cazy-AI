@@ -104,7 +104,10 @@ void drawLayer(QPainter& painter, const EditClip& clip, QImage image, const QSiz
         || clip.saturation != 1 || clip.look != ClipLook::Normal || clip.mask != MaskShape::None
         || clip.blend != BlendMode::Normal || !clip.transitionStyle.isEmpty()
         || clip.isTitle() || !clip.velocity.isEmpty() || clip.speed != 1
-        || mode == CanvasMode::Blurred || clip.sampleOffsetMs != 0;
+        // A full-frame draft is downsampled before composition. Cropping
+        // after that downsample can throw away detail visible in the export.
+        || clip.cropLeft > 0 || clip.cropRight > 0 || clip.cropTop > 0 || clip.cropBottom > 0
+        || mode != CanvasMode::Fit || clip.sampleOffsetMs != 0;
 }
 }
 
@@ -156,7 +159,8 @@ struct PausedTimeline::RawFrames {
             sample = {still(source, bounds), true};
         else {
             const auto fast = indexed.constFind(file.path);
-            if (fast != indexed.cend() && fast->source == file && fast->preview.intact()) {
+            if (fast != indexed.cend() && !reader.canStepTo(file.path, edge)
+                && fast->source == file && fast->preview.intact()) {
                 const auto draft = accelerator.before(fast->preview.path, edge, bounds, abort);
                 activeFolder = fast->folder;
                 if (!draft.image.isNull() && fast->preview.unchanged() && file.unchanged()) {
@@ -238,11 +242,11 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
     connect(&finalDelay, &QTimer::timeout, this, &PausedTimeline::startFinal);
     connect(&worker, &QFutureWatcher<Result>::finished, this, [this] {
         auto done = std::exchange(decoding, {});
+        const auto result = worker.future().takeResult();
         if (done && done == wanted) {
             if (!done->sources.unchanged()) {
                 failed(tr("Media changed during the seek. Try again."));
             } else {
-                const auto result = worker.result();
                 for (const auto& file : result.slow) seeks.consider(file);
                 if (result.image.isNull()) {
                     scheduleFinal(0);
