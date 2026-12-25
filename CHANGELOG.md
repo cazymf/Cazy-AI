@@ -9,6 +9,7 @@
 - Fixed wrong paused frames, black flashes between media, stale thumbnails, repeated frames during stacked GPU processing and empty or short Quality Lab exports. Preview decoder changes can briefly retain the last picture. Preset lookup on a timeline skips the temporary render. Older media filters have a separate, optional installer.
 - Convert supported PQ and HLG clips to SDR for both proxy playback and timeline export. At normal speed audio bypasses the time stretcher, keeping short sounds and the ends of clips in place.
 - New Character Replacement captures reset motion and background history at strong visual cuts. Review the source and output around uncertain cuts.
+- Fixed a final-frame loss when combining Ultra, RIFE and Anime / Vibrant. Short trims keep the last in-range picture before the cut.
 
 [Editing guide, requirements and limits](docs/PRECISION_EDITING.md) · [Regression checks](docs/EDITOR_QA_080.md) · [All release notes](https://github.com/cazymf/Cazy-AI/releases)
 

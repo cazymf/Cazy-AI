@@ -40,6 +40,8 @@ This is a conservative checklist from the Windows investigation. Each number gro
 
 ## Additional findings
 
+- Ultra with Anime / Vibrant could emit only 59 of 60 RIFE pictures. Check the last two pictures against the original sequence, including a grade before Temporal mix. Test a 303 ms trim on 24 fps input with a bright marker just outside the edit. Verify the output folder is created, the last retained picture is distinct and the marker stays outside.
+
 - A live cut could briefly show black before a new decoder returned a frame. Verified a retained picture over 24 seeks including large timelines.
 - Title reveal and animation could disagree with a rendered frame. Verified against the rendered title layer at four desktop scales.
 - Stacking two animated GPU graphics after clip-level RIFE could repeat a picture nine times and jump into a transition. Corrected the intermediate filter clock. Repeated the 126-frame and 42-frame controls plus a full 768-frame edit.

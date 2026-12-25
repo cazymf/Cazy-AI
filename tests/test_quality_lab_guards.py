@@ -49,8 +49,56 @@ class EndpointTests(unittest.TestCase):
         self.assertIs(temporal_command(ai, None, None), ai)
         cut = ["ffmpeg", "-t", ".206", "-vf", "fps=24,crop=48:48", "-start_number", "0", "%08d.png"]
         bounded = temporal_command(cut, .206, 24)
-        self.assertEqual(bounded[4], "trim=end=0.20600,fps=24:start_time=0,trim=end_frame=5,crop=48:48")
+        self.assertEqual(bounded[4], "settb=AVTB,trim=end=0.206000,fps=24:start_time=0:eof_action=pass,trim=end_frame=5,crop=48:48")
         self.assertEqual(cut[4], "fps=24,crop=48:48")
+
+    def test_only_the_exact_ai_sequence_bypasses_cadence(self):
+        graph = "eq=saturation=1.05,fps=60,tmix=frames=4,scale=160:90,format=yuv420p"
+        sequence = ["ffmpeg", "-framerate", "60.00000000", "-start_number", "1", "-i", "%08d.png",
+                    "-ss", "0", "-t", "1", "-i", "audio.mkv", "-vf", graph, "-r", "60", "-t", "1", "out.mp4"]
+        corrected = temporal_command(sequence, 1., 60)
+        self.assertEqual(corrected[:14], sequence[:14])
+        self.assertEqual(corrected[14], graph.replace("fps=60", "null") + ",trim=end_frame=60")
+        self.assertEqual(corrected[15:], sequence[15:])
+        for hz in (24, 30, 59.94, 120):
+            with self.subTest(hz=hz):
+                sequence[2] = str(hz)
+                converted = temporal_command(sequence, 1., 60)
+                self.assertIn("fps=60", converted[14])
+                self.assertNotIn(",null,", converted[14])
+        # A filter after the canvas must never be mistaken for the source sampler.
+        sequence[2] = "60"
+        sequence[14] = "scale=160:90,fps=60,format=yuv420p"
+        self.assertIn("scale=160:90,fps=60", temporal_command(sequence, 1., 60)[14])
+
+    def test_fractional_end_and_filtered_video_retain_the_last_distinct_picture(self):
+        import shutil
+        import subprocess
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            self.skipTest("FFmpeg not on PATH")
+        filters = subprocess.check_output([ff, "-hide_banner", "-filters"], timeout=15)
+        # The base distribution has no eq. The optional 7.1 build must
+        # exercise the combination that lost the last frame in Ultra.
+        grade = "eq=saturation=1.05" if b" eq " in filters else "lutyuv=y=val"
+        for hz, duration, count in ((24, .303, 8), (24, .25, 6), (60, 1., 60)):
+            with self.subTest(hz=hz, duration=duration):
+                luma = [32 + 2 * i for i in range(count)] + [225, 225]
+                source = b"".join(bytes([y]) * 4096 + b"\x80" * 2048 for y in luma)
+                base = [ff, "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "64x64",
+                        "-framerate", str(hz), "-t", str(duration), "-i", "-", "-vf"]
+                # Exercise the actual image-sequence extraction filters but
+                # decode raw bytes in memory for sample-exact assertions.
+                extract = base + ["fps=" + str(hz), "-start_number", "0", "%08d.png"]
+                bounded = temporal_command(extract, duration, hz)[:-3]
+                raw = ["-pix_fmt", "yuv420p", "-f", "rawvideo", "-"]
+                result = subprocess.run(bounded + raw, input=source, capture_output=True, check=True, timeout=20)
+                self.assertEqual(list(result.stdout[::6144]), luma[:count])
+                if hz == 60:
+                    regular = base + [grade + ",fps=60,scale=64:64", "-r", "60", "-t", "1"] + raw
+                    result = subprocess.run(temporal_command(regular, duration, 60), input=source,
+                                            capture_output=True, check=True, timeout=20)
+                    self.assertEqual(list(result.stdout[::6144]), luma[:count])
 
     def test_incomplete_mp4_or_audio_only_output_does_not_pass(self):
         with patch("quality_compat.subprocess.run") as probe:
@@ -307,14 +355,14 @@ class DeliveryTests(unittest.TestCase):
             worker.prepare_destination(None, self.source)
         self.assertEqual(self.source.read_bytes(), b"source")
 
-    def run_job(self, mode, output, render, **settings):
+    def run_job(self, mode, output, render, legacy=None, **settings):
         job = self.root / "job.json"
         recipe = dict(fps=60, resolution="Source", frame_method="RIFE AI",
                       motion_blur_mode="Cazy Fluid Motion / RIFE GPU", **settings)
         job.write_text(json.dumps(dict(
             mode=mode, primary=str(self.root), scratch=str(self.root), privateState=str(self.root),
             source=str(self.source), output=str(output), ffmpeg="ffmpeg", ffprobe="ffprobe",
-            preset="Ultra", settings=recipe)), encoding="utf-8")
+            preset="Ultra", settings=recipe, legacyFFmpeg=legacy)), encoding="utf-8")
         info = worker.engine.MediaInfo(width=1920, height=1080, fps=30, duration=1, kind="video")
         stream = io.StringIO()
         with (patch.object(sys, "argv", ["worker", str(job)]), patch.object(sys, "stdout", stream),
@@ -322,6 +370,7 @@ class DeliveryTests(unittest.TestCase):
               patch.object(tempfile, "tempdir", str(self.root)),
               patch.object(worker.engine, "get_ffmpeg"), patch.object(worker.engine, "get_ffprobe"),
               patch.object(worker.engine, "probe", return_value=info),
+              patch.object(worker.quality, "_legacy_ffmpeg_cache_path"),
               patch.object(worker, "require_sdr_input") as verify_source,
               patch.object(worker.quality, "render_quality", render)):
             worker.main()
@@ -345,6 +394,20 @@ class DeliveryTests(unittest.TestCase):
         events = self.run_job("render", self.target, render, encoder="CPU x264")
         self.assertEqual(events[-1]["event"], "complete")
         self.assertEqual(self.target.read_bytes(), b"finished")
+
+    def test_verified_grade_filters_are_selected_even_with_hardware_encoding(self):
+        tool = str(self.root / "verified.exe")
+
+        def render(src, intermediate, opts, **kwargs):
+            self.assertEqual(worker.engine.get_ffmpeg(), tool)
+            self.assertEqual(opts.encoder, "HEVC / NVIDIA NVENC")
+            Path(intermediate).write_bytes(b"finished")
+
+        with patch.object(worker.install_ai_addons, "verified_media_tool", return_value=True) as verify:
+            self.run_job("render", self.target, render, legacy=tool, encoder="HEVC / NVIDIA NVENC")
+            verify.assert_called_once_with(tool)
+        with self.assertRaisesRegex(RuntimeError, "verification failed"):
+            self.run_job("render", self.target, self.fail, legacy=tool, encoder="HEVC / NVIDIA NVENC")
 
     def test_failed_preflight_never_calls_renderer(self):
         with self.assertRaisesRegex(ValueError, "export folder"):

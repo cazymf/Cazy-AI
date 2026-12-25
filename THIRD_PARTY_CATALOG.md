@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+Reviewed [FFmpeg fps options](https://ffmpeg.org/ffmpeg-filters.html#fps-1) and [the 7.1 frame sampler](https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavfilter/vf_fps.c) against an end-of-clip failure in the Windows optional build. CAI keeps supplied same-rate RIFE frames, bounds input before resampling and tests a distinct final picture on both installed versions. This is a local command adaptation. No new binary or upstream code is included.
+
 The Windows renderer uses the existing [FFmpeg zscale](https://ffmpeg.org/ffmpeg-filters.html#zscale), [tonemap](https://ffmpeg.org/ffmpeg-filters.html#tonemap-1) and [audio tempo](https://ffmpeg.org/ffmpeg-filters.html#atempo) filters. Evaluated PQ and HLG transfers with [ITU-R BT.2408](https://www.itu.int/pub/R-REP-BT.2408) as production context. The fixed SDR curve is a delivery choice, without a reference-display conformance claim. Tests use generated ramps, BT.2020 patches and SDR controls.
 
 The Character Replacement worker reuses OpenCV [phase correlation](https://docs.opencv.org/4.x/d7/df3/group__imgproc__motion.html) and [SIFT](https://docs.opencv.org/4.x/d7/d60/classcv_1_1SIFT.html) to check spatial continuity on candidate cuts. Tested Windows worker, encoded fixtures and Blender save/reopen. No new library, weights, network service or third-party source added for these paths.

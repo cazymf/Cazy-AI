@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+- **Ultra with Anime / Vibrant** preserves the last numbered RIFE sample after grade and before Temporal mix. Tested all six filters with 60 generated pictures and an NVENC encode. Fractional source trims use the source picture before the boundary, excluding an outside marker.
+
 - **Proxy conversion** shares timeline HDR checks and display conversion before resizing. Preview encodes can still use NVENC. Exports retain the original source.
 - **Audio at 1×** skips the tempo filter. Tested timed impulses including the last 12 ms and compared native and retimed H.264 streams.
 

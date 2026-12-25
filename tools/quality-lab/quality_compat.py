@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -43,15 +44,24 @@ def temporal_command(command, duration, fps):
     i = command.index("-vf") + 1
     graph = command[i]
     # Match the engine's own filters before scaling, never user Visual FX/text.
-    flow = "minterpolate=fps=" in graph.partition("scale=")[0]
-    sequence = "-start_number" in command and "-framerate" in command
+    before_scale = graph.partition("scale=")[0]
+    flow = "minterpolate=fps=" in before_scale
+    cadence = re.search(r"(?:^|,)(fps=[0-9]+(?:\.[0-9]+)?)(?=,|$)", before_scale)
     extracting = "-start_number" in command and "-r" not in command
-    if not flow and not sequence and not extracting:
+    sequence = not extracting and "-start_number" in command and "-framerate" in command
+    # In FFmpeg 7.1 eq/hqdn3d before fps can signal EOF at the timestamp
+    # of the final picture. This also affects ordinary graded video.
+    filtered = cadence is not None and cadence.start(1) > 0 and "-r" in command
+    if not flow and not sequence and not extracting and not filtered:
         return command
     result = list(command)
-    # Input -t can deliver a frame beyond the requested end, including across
-    # a cut. Exclude it before neural sampling or motion estimation.
-    stop = f"trim=end={duration:.5f}"
+    # An input -t and trim in a coarse stream timebase both round to a
+    # whole tick. At 24 Hz a 303 ms cut needs the picture at 291.67 ms.
+    # Allow bounded decoder lookahead, then trim on a microsecond clock
+    # before any temporal operation. Keep output -t and source audio intact.
+    if "-i" in command and not sequence and command.index("-t") < command.index("-i"):
+        result[command.index("-t") + 1] = f"{duration + 1:.6f}"
+    stop = f"settb=AVTB,trim=end={duration:.6f}"
     if extracting:
         # Keep the fractional last source interval but never feed a later
         # scene to RIFE/Real-ESRGAN. Anchor off-grid seeks to output time zero.
@@ -59,7 +69,7 @@ def temporal_command(command, duration, fps):
         if not rate.startswith("fps="):
             raise ValueError("Unexpected Quality Lab AI sampling filters.")
         count = math.ceil(duration * fps - 1e-8)
-        graph = f"{stop},{rate}:start_time=0,trim=end_frame={count}{comma}{rest}"
+        graph = f"{stop},{rate}:start_time=0:eof_action=pass,trim=end_frame={count}{comma}{rest}"
     else:
         if flow:
             # minterpolate needs two lookahead samples. The following CFR
@@ -68,6 +78,19 @@ def temporal_command(command, duration, fps):
             graph = graph.replace("minterpolate=fps=", stop + ",tpad=stop_mode=clone:stop=3,minterpolate=fps=", 1)
             # Anchor CFR before output vsync, even after a gapped VFR seek.
             graph += f",fps={fps}:start_time=0"
+        elif cadence and (sequence or filtered):
+            start, end = cadence.span(1)
+            rate = float(cadence.group(1)[4:])
+            if sequence and float(command[command.index("-framerate") + 1]) == rate == fps:
+                # RIFE already supplied a numbered CFR image per output tick.
+                # Do not resample or pad it. A missing image must fail the audit.
+                graph = graph[:start] + "null" + graph[end:]
+            elif filtered:
+                # Exclude the next scene before feeding one lookahead sample
+                # to fps. Do this after temporal processing, never by repeating
+                # a final encoded picture in place of the lost source picture.
+                graph = (stop + "," + graph[:start] + "tpad=stop_mode=clone:stop=1,"
+                         + cadence.group(1) + ":start_time=0" + graph[end:])
         graph += f",trim=end_frame={output_frames(duration, fps)}"
     result[i] = graph
     return result

@@ -177,6 +177,8 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP 'CazyAI-Install-Test/tools/ffmpeg'
           if (!(Test-Path -LiteralPath (Join-Path $tools 'ffmpeg.exe'))) { throw 'Missing installed FFmpeg' }
           $env:PATH = "$tools;$env:PATH"
+          python -B tests/test_quality_lab_guards.py
+          if ($LASTEXITCODE) { throw 'Quality Lab checks with the installed media tools failed' }
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE) { throw 'Test failed' }
           & build/CazyCreativeTest.exe --transition-library

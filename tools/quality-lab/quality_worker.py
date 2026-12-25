@@ -84,6 +84,9 @@ def main():
         raise RuntimeError("FFmpeg 7.1 verification failed. Open Advanced → Media tools to repair it.")
     if available:
         cached_legacy = Path(legacy)
+        # A job can supply both binaries. The verified Studio package
+        # provides the grade filters (including eq) for every encoder.
+        engine.get_ffmpeg = lambda: str(cached_legacy)
         quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
     # Studio's original NVENC fallback downloads a wheel automatically.
     # In CAI, only a separately confirmed setup action may fetch a binary.
@@ -223,17 +226,6 @@ def main():
             return creative_run(arguments, *args, **kwargs)
 
         quality._creative_run = run_realbasicvsr_compatible
-    if legacy:
-        if opts.encoder == "CPU x264":
-            engine.get_ffmpeg = lambda: str(cached_legacy)
-        else:
-            select_encoder = quality._select_nvenc_ffmpeg
-
-            def select_with_local_fallback(ffmpeg, encoder, status=None, cancel=None):
-                executable, usable, note = select_encoder(ffmpeg, encoder, status=status, cancel=cancel)
-                return (executable, usable, note) if usable else (str(cached_legacy), False, note)
-
-            quality._select_nvenc_ffmpeg = select_with_local_fallback
     # The bundled LGPL FFmpeg lacks libx264. Auto H.264 can use OpenH264
     # when GPU encoding is unavailable; explicit codec requests remain unchanged.
     if opts.encoder == "Auto / NVIDIA NVENC":
