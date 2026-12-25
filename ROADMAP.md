@@ -2,7 +2,9 @@
 
 ## Visual editing and defaults
 
-The 0.8.1 release candidate adds thumbnails in the import chooser, paused frame seeking, preview-size changes, live inspector feedback and scoped resets. See the [guide](docs/VISUAL_EDITING.md) and [measurement log](DEVELOPMENT_LOG.md). Next verify installation and the stable updater. Further performance work should measure cold starts, unsupported codecs and heavy effects separately from cached jumps.
+[0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1) shipped thumbnails in the import chooser, paused frame seeking, continuous playhead dragging, preview-size changes during playback, live inspector feedback and scoped resets. The Windows installer and both update channels passed verification. See the [guide](docs/VISUAL_EDITING.md) and [measurements](DEVELOPMENT_LOG.md).
+
+Next measure the first jump on long recordings before the seek cache is ready. Report time to the first useful frame separately from the full-resolution effects pass. Include sources without an accelerated decoder, rotated or variable-rate phone video and repeated changes to a clip with temporal effects.
 
 ## Precision editing release
 
