@@ -320,6 +320,10 @@ void PreviewMonitor::setPlaybackLimit(int longEdge)
     if (playbackLimit == longEdge) return;
     playbackLimit = longEdge;
     images.clear();
+    // Repaint the held sink sample in the new size without seeking the
+    // decoder, restarting audio, or waiting for another media status.
+    if (!external && !seekPending && player.isPlaying() && player.hasVideo())
+        setLook(look);
 }
 
 QImage PreviewMonitor::scopeSample() const

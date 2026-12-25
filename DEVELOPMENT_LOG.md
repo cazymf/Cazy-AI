@@ -1,5 +1,12 @@
 # Development log
 
+## Keep the playback clock running · 0.8.1
+
+- The previous candidate passed 63/63 local Windows tests in 199.91 s. A further mid-playback test on a 1440p120 recording exposed repeated pauses when switching the viewer selector while playing. The direct and multi-track paths now change the displayed sample size in place. Proxy-source changes, rate changes and rendered segments still use their normal refresh paths.
+- Tested paths with Windows backslashes as well as those supplied by the import dialog. The first implementation missed the direct video when Qt returned a local URL with forward slashes. Normalizing the source key fixed it. Tracing five consecutive 360p/720p changes showed new dimensions in 7–8 ms on each call with no player stop or pause after startup. Added editor checks for the held sample, state changes and multi-track decoder identity in `tests/responsive_editing.inc`.
+- Reopened numbered projects, rendered two 1080p60 masters with titles and with titles plus Monochrome, and independently decoded all 1,200 exported frame IDs. Both files matched 0.8.0 byte for byte. All 30 corresponding parked pictures matched the exported frame IDs. On the four-case seek benchmark the new run landed exactly on 60/60 requests, previously 44/60. Under sustained uncached scrubbing some requests can be superseded before decoding completes. Only the newest position is retained.
+- Changed `main.cpp`, `live_timeline.*` and `preview_monitor.cpp`. Focused editor, preview-safety, migration and proxy tests passed. Next rerun the full native suite and require both Windows jobs on the final commit before merging [PR 31](https://github.com/cazymf/Cazy-AI/pull/31). The existing installation and rollback installer were independently checked. Verify the stable updater and the installed application after publication.
+
 ## Visual editing · 0.8.1 release candidate
 
 - The [first Windows build](https://github.com/cazymf/Cazy-AI/actions/runs/51785189375) passed. Further tests found that Qt's fixed item cache could squeeze multi-layer playback into the upper left at reduced quality. Replaced it with capped video sampling at unchanged canvas geometry in `live_timeline.cpp`. Inspected actual Windows GL frames at both limits. The same 62 s edit that previously stalled for 502 ms passed with a 90 ms maximum picture gap at 360p, three distinct full-area samples and a 212 ms return to a mirrored original. Video and audio started 18 ms apart. These figures measure the developer fixture, not an audio synchrony guarantee.

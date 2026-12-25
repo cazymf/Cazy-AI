@@ -213,10 +213,11 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
     following.timelineStartMs = 2000;
     liveProject.clips.append(following);
     paused.cancel();
+    previewResize.stop();
     prepareLiveMonitor();
     monitor->showLive(live);
     for (int edge : {640, 1280}) {
-        live->playbackLimit = edge;
+        live->setPlaybackLimit(edge);
         for (const auto mark : {400, 1400}) {
             live->cue(liveProject, mark, liveProject.durationMs(), false);
             if (!until([&] {
@@ -237,5 +238,36 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
         }
     }
     live->release();
+    // A quality-only change on a playing source must neither pause the
+    // transport nor reload its URL. The held frame can be resized directly.
+    auto direct = original;
+    direct.clips.first().transform = {};
+    direct.clips.first().path = QDir::toNativeSeparators(source);
+    direct.media = {direct.clips.first().path};
+    open(direct, {});
+    playbackQuality->setCurrentIndex(playbackQuality->findData(640));
+    seek(0);
+    togglePlayback();
+    auto* player = monitor->transport();
+    if (!until([&] { return player->isPlaying() && monitor->timelineFrameSize() == low
+                            && player->position() > 60; })) return fail("direct playback at 360p");
+    bool interrupted = false;
+    const auto watch = connect(player, &QMediaPlayer::playbackStateChanged, this,
+        [&](auto state) { if (state != QMediaPlayer::PlayingState) interrupted = true; });
+    playbackQuality->setCurrentIndex(playbackQuality->findData(1280));
+    const bool directChanged = monitor->timelineFrameSize() == high && player->isPlaying() && playback;
+    disconnect(watch);
+    stopPlayback();
+    if (interrupted || !directChanged) return fail("switch quality without reseeking");
+    open(liveProject, {});
+    seek(0);
+    togglePlayback();
+    if (!until([&] { return live->running() && monitor->showingLive() && playhead > 60; }))
+        return fail("live playback at 720p");
+    const auto items = live->scene()->items();
+    playbackQuality->setCurrentIndex(playbackQuality->findData(640));
+    if (!playback || !live->running() || live->playbackLimit() != 640 || items.isEmpty()
+        || items != live->scene()->items()) return fail("live resize without decoder replacement");
+    stopPlayback();
     return true;
 }

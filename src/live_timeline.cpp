@@ -25,10 +25,21 @@ namespace {
 // coordinates. Reuse the result when scopes and the viewport share a frame.
 class LimitedVideoItem final : public QGraphicsVideoItem {
 public:
-    explicit LimitedVideoItem(const QSize& resolution) : limit(resolution) {}
-
-    void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override
+    void setLimit(const QSize& resolution)
     {
+        if (limit == resolution) return;
+        limit = resolution;
+        image = {};
+        last = {};
+        update();
+    }
+
+    void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) override
+    {
+        if (limit.isEmpty()) {
+            QGraphicsVideoItem::paint(painter, option, widget);
+            return;
+        }
         auto frame = videoSink()->videoFrame();
         const auto area = boundingRect();
         if (!frame.isValid() || area.isEmpty()) return;
@@ -49,7 +60,7 @@ public:
         painter->restore();
     }
 private:
-    const QSize limit;
+    QSize limit;
     QVideoFrame last;
     QImage image;
 };
@@ -60,7 +71,7 @@ struct LiveTimeline::Decoder {
     QMediaPlayer player;
     PreviewFileStamp source;
     std::optional<PreviewFileStamp> original;
-    std::unique_ptr<QGraphicsVideoItem> video;
+    std::unique_ptr<LimitedVideoItem> video;
     qint64 target = 0;
     qint64 correctedAt = -1;
     QElapsedTimer firstPictureWait;
@@ -156,6 +167,15 @@ void LiveTimeline::release()
     sequence = {};
 }
 
+void LiveTimeline::setPlaybackLimit(int longEdge)
+{
+    if (sampleLimit == longEdge) return;
+    sampleLimit = longEdge;
+    const auto size = longEdge > 0 ? previewDimensions(sequence.canvas, longEdge) : QSize{};
+    for (auto& [index, decoder] : decoders)
+        if (decoder->video) decoder->video->setLimit(size);
+}
+
 qint64 LiveTimeline::heldPosition(qint64 fallback) const
 {
     // A single video has an unambiguous sample. Keep the common
@@ -198,7 +218,7 @@ void LiveTimeline::holdScene()
 void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
 {
     pause();
-    if (appliedLimit != playbackLimit || sequence.clips != project.clips || sequence.canvas != project.canvas
+    if (sequence.clips != project.clips || sequence.canvas != project.canvas
         || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes) {
         if (sequence.canvas == project.canvas) holdScene();
         else handoff.clear();
@@ -214,7 +234,6 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
                 || (decoder.original && !decoder.original->unchanged());
         });
     }
-    appliedLimit = playbackLimit;
     sequence = project;
     origin = position;
     limit = end;
@@ -275,10 +294,9 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         });
     }
     if (c.track >= 0) {
-        if (playbackLimit > 0)
-            d->video = std::make_unique<LimitedVideoItem>(previewDimensions(sequence.canvas, playbackLimit));
-        else
-            d->video = std::make_unique<QGraphicsVideoItem>();
+        d->video = std::make_unique<LimitedVideoItem>();
+        if (sampleLimit > 0)
+            d->video->setLimit(previewDimensions(sequence.canvas, sampleLimit));
         scene()->addItem(d->video.get());
         d->video->setVisible(false);
         d->video->setSize(sceneRect().size());

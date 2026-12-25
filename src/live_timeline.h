@@ -23,7 +23,8 @@ public:
     void release();
     bool measure = false;
     bool meterAudio = false;
-    int playbackLimit = 0;
+    void setPlaybackLimit(int longEdge);
+    int playbackLimit() const { return sampleLimit; }
     bool running() const { return advancing; }
 signals:
     void positionChanged(qint64 position);
@@ -47,7 +48,7 @@ private:
     QElapsedTimer clock;
     QTimer timer;
     int audioMaster = -1;
-    int appliedLimit = 0;
+    int sampleLimit = 0;
     qint64 origin = 0, limit = 0;
     bool requested = false, advancing = false;
 };

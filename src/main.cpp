@@ -2355,7 +2355,7 @@ public:
                 && farCorner.size() > 5 && image != previous;
             previous = image;
             std::fprintf(stderr, "Live surface at limit %d, colors %lld, lower right %lld\n",
-                live->playbackLimit, qint64(colors.size()), qint64(farCorner.size()));
+                live->playbackLimit(), qint64(colors.size()), qint64(farCorner.size()));
         });
         QTimer::singleShot(68000, &wait, &QEventLoop::quit);
         wait.exec();
@@ -3453,9 +3453,10 @@ private:
         splitDockWidget(findChild<QDockWidget*>("MEDIA LIBRARY"), previewPanel, Qt::Horizontal);
         connect(previewOptions, &QPushButton::clicked, this, &Studio::configurePreview);
         const auto selectQuality = [this] {
+            const auto prior = previewSettings;
             previewSettings.longEdge = playbackQuality->currentData().toInt();
             pausedQuality = -3;
-            savePreviewSettings();
+            savePreviewSettings(prior);
         };
         connect(playbackQuality, &QComboBox::currentIndexChanged, this, selectQuality);
         connect(playbackQuality, &QComboBox::activated, this, [this, selectQuality] {
@@ -7882,7 +7883,7 @@ private:
         end = liveEnd;
         prepareLiveMonitor();
         preview.cancel();
-        live->playbackLimit = qMax(0, previewSettings.longEdge);
+        live->setPlaybackLimit(qMax(0, previewSettings.longEdge));
         monitor->showLive(live);
         for (auto& clip : span.clips) clip.path = proxyMedia(clip.path, playing);
         live->cue(span, playhead, end, playing);
@@ -8228,7 +8229,9 @@ private:
         }
         if (previousEnd != clip.sourceDurationMs)
             return false;
-        const auto path = resolveCazyAsset(proxyMedia(clip.path, playing), cazyStorageConfig());
+        // QMediaPlayer returns forward slashes for local URLs even when a
+        // Windows project stores the source with native separators.
+        const auto path = QDir::fromNativeSeparators(resolveCazyAsset(proxyMedia(clip.path, playing), cazyStorageConfig()));
         const auto current = PreviewFileStamp::read(QFileInfo(path));
         const auto cached = directSizes.constFind(path);
         if (cached == directSizes.cend() || cached->source != current) {
@@ -8602,7 +8605,7 @@ private:
             : tr("Set paused and playing timeline quality together. Export resolution is independent."));
     }
 
-    void savePreviewSettings()
+    void savePreviewSettings(std::optional<PreviewSettings> prior = {})
     {
         refreshPreviewQualityControls();
         paused.setSeekCacheEnabled(persistent && quickSeek);
@@ -8615,8 +8618,28 @@ private:
             settings.setValue("preview/pausedFps", pausedFps);
             settings.setValue("preview/quickSeek", quickSeek);
         }
-        if (!sourceMode)
-            requestPreview(playback);
+        if (sourceMode) return;
+        // For an already playing source, only the display sampling changes.
+        // Do not tear down the transport or seek backwards to a keyframe.
+        // Rendered windows and changes of proxy source must still re-cue.
+        if (playback && prior && prior->maxFps == previewSettings.maxFps
+            && prior->continuous == previewSettings.continuous
+            && (!usePreviewProxies->isChecked() || previewProxies.isEmpty()
+                || (prior->longEdge == -2) == (previewSettings.longEdge == -2))) {
+            const int size = qMax(0, previewSettings.longEdge);
+            if (live && live->running() && monitor->showingLive()) {
+                live->setPlaybackLimit(size);
+                return;
+            }
+            if (timelineTransport && monitor->transport()->isPlaying() && !monitor->isLoading()) {
+                const auto file = directSizes.constFind(monitor->transport()->source().toLocalFile());
+                if ((file != directSizes.cend() && file->source.intact()) || isManualPreviewSource()) {
+                    monitor->setPlaybackLimit(size);
+                    return;
+                }
+            }
+        }
+        requestPreview(playback);
     }
 
     void configurePreview()
@@ -8669,6 +8692,7 @@ private:
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted)
             return;
+        const auto prior = previewSettings;
         previewSettings.longEdge = quality->currentData().toInt();
         previewSettings.maxFps = rate->currentData().toInt();
         previewSettings.continuous = continuous->isChecked();
@@ -8676,7 +8700,7 @@ private:
         pausedQuality = still->currentData().toInt();
         pausedFps = stillRate->currentData().toInt();
         refreshPreviewQualityControls();
-        savePreviewSettings();
+        savePreviewSettings(prior);
     }
 
     void editStudioFx() { editStudioFxWith({}); }
