@@ -2,6 +2,7 @@
 #include "edit_project.h"
 #include "editor_style.h"
 #include "media_types.h"
+#include "media_thumbnail.h"
 #include "preview_monitor.h"
 #include "sequence_preview.h"
 #include "storage_paths.h"
@@ -27,9 +28,6 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
-#ifdef Q_OS_WIN
-#include <shobjidl.h>
-#endif
 
 namespace {
 class ImportName final : public QLabel {
@@ -66,30 +64,7 @@ private:
 
 QImage thumbnail(QString path)
 {
-    QImageReader image(path);
-    if (image.canRead()) {
-        image.setAutoTransform(true);
-        image.setScaledSize(image.size().scaled(240, 144, Qt::KeepAspectRatio));
-        return image.read();
-    }
-#ifdef Q_OS_WIN
-    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    IShellItemImageFactory* factory = nullptr;
-    const auto native = QDir::toNativeSeparators(path).toStdWString();
-    QImage result;
-    if (SUCCEEDED(SHCreateItemFromParsingName(native.c_str(), nullptr, IID_PPV_ARGS(&factory)))) {
-        HBITMAP bitmap = nullptr;
-        if (SUCCEEDED(factory->GetImage({240, 144}, SIIGBF_THUMBNAILONLY, &bitmap))) {
-            result = QImage::fromHBITMAP(bitmap);
-            DeleteObject(bitmap);
-        }
-        factory->Release();
-    }
-    if (SUCCEEDED(init)) CoUninitialize();
-    return result;
-#else
-    return {};
-#endif
+    return mediaThumbnail(path, {240, 144});
 }
 
 enum MediaKind { All, Video, Image, Audio, Unused, Other };
@@ -97,9 +72,8 @@ enum { KindRole = Qt::UserRole + 1, UsageRole };
 int mediaKind(const QString& path)
 {
     static const QStringList audio{"wav","mp3","m4a","aac","flac","ogg","opus","wma","aiff"};
-    static const QStringList video{"mp4","mov","mkv","avi","m4v","webm","mts","m2ts","mpeg","mpg","wmv"};
     const auto suffix = QFileInfo(path).suffix().toLower();
-    return isStillImage(path) ? Image : audio.contains(suffix) ? Audio : video.contains(suffix) ? Video : Other;
+    return isStillImage(path) ? Image : audio.contains(suffix) ? Audio : isThumbnailMedia(path) ? Video : Other;
 }
 
 // Request only painted entries. The worker never captures a QWidget or a

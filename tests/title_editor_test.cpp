@@ -10,6 +10,7 @@
 #include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -109,6 +110,58 @@ int verifyTitleEditor()
     {
         TitleEditorDialog dialog(project, 0, 347);
         openEditor(dialog);
+        auto* defaults = dialog.findChild<QPushButton*>("titleResetDefaults");
+        auto* apply = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        auto* transition = dialog.findChild<QComboBox*>("titleAnimation");
+        auto* others = dialog.findChild<QCheckBox*>("titleApplyAppearance");
+        auto* confirm = dialog.findChild<QCheckBox*>("titleReplaceMotion");
+        QLineEdit* color = nullptr;
+        for (auto* field : dialog.findChildren<QLineEdit*>())
+            if (field->accessibleName() == "Text color") color = field;
+        TITLE_CHECK(defaults && color);
+        dialog.findChild<QPlainTextEdit*>("generatorText")->setPlainText("My new words");
+        dialog.findChild<QSpinBox*>("titleSize")->setValue(128);
+        dialog.findChild<QSpinBox*>("titleRevealMs")->setValue(800);
+        transition->setCurrentIndex(transition->findData("pop"));
+        others->setChecked(true);
+        confirm->setChecked(true);
+        color->setText("invalid");
+        TITLE_CHECK(!apply->isEnabled());
+        defaults->click();
+        const EditClip clean;
+        TITLE_CHECK(apply->isEnabled() && dialog.isVisible() && !others->isChecked() && !confirm->isChecked());
+        TITLE_CHECK(dialog.findChild<QSpinBox*>("titleSize")->value() == clean.titleSize);
+        TITLE_CHECK(color->text() == clean.titleColor && !transition->currentIndex());
+        TITLE_CHECK(dialog.findChild<QSlider*>("titleTimeline")->value() == 347);
+        auto expected = project;
+        expected.clips.first().title = "My new words";
+        expected.clips.first().titleStyle = clean.titleStyle;
+        apply->click();
+        TITLE_CHECK(dialog.editedProject() == expected);
+    }
+    {
+        auto positioned = project;
+        auto& caption = positioned.clips.first();
+        caption.keyframes.clear();
+        caption.transform = {-.22, .1, 1.75, 45, .35};
+        caption.titleStyle.shadowAlpha = 120;
+        caption.titleColor = "#fee001";
+        caption.titleSize = 51;
+        TitleEditorDialog dialog(positioned, 0, 321);
+        auto* defaults = dialog.findChild<QPushButton*>("titleResetDefaults");
+        defaults->click();
+        TITLE_CHECK(dialog.findChild<QDoubleSpinBox*>("titleX")->value() == 0);
+        dialog.findChild<QDoubleSpinBox*>("titleScale")->setValue(1.1);
+        dialog.accept();
+        auto canonical = EditClip{};
+        canonical.title = caption.title;
+        canonical.endMs = caption.endMs;
+        canonical.transform.scale = 1.1;
+        TITLE_CHECK(dialog.editedProject().clips.first() == canonical);
+    }
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
         dialog.accept();
         TITLE_CHECK(dialog.result() == QDialog::Accepted && dialog.editedProject() == project);
     }
@@ -175,6 +228,7 @@ int verifyTitleEditor()
         TitleEditorDialog dialog(project, 0, 347);
         openEditor(dialog);
         dialog.findChild<QPlainTextEdit*>("generatorText")->setPlainText("Cancelled change");
+        dialog.findChild<QPushButton*>("titleResetDefaults")->click();
         dialog.reject();
         TITLE_CHECK(dialog.editedProject() == project);
     }

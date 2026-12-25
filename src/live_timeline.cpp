@@ -147,7 +147,7 @@ void LiveTimeline::holdScene()
 void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
 {
     pause();
-    if (sequence.clips != project.clips || sequence.canvas != project.canvas
+    if (appliedLimit != playbackLimit || sequence.clips != project.clips || sequence.canvas != project.canvas
         || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes) {
         if (sequence.canvas == project.canvas) holdScene();
         else handoff.clear();
@@ -163,6 +163,7 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
                 || (decoder.original && !decoder.original->unchanged());
         });
     }
+    appliedLimit = playbackLimit;
     sequence = project;
     origin = position;
     limit = end;
@@ -226,6 +227,9 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         scene()->addItem(d->video.get());
         d->video->setVisible(false);
         d->video->setSize(sceneRect().size());
+        if (playbackLimit > 0 && playbackLimit < qMax(sequence.canvas.width, sequence.canvas.height))
+            d->video->setCacheMode(QGraphicsItem::ItemCoordinateCache,
+                                   previewDimensions(sequence.canvas, playbackLimit));
         d->video->setTransformOriginPoint(sceneRect().center());
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());

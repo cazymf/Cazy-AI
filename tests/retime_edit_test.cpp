@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QThread>
 #include <cmath>
@@ -274,6 +275,49 @@ int verifyRetimeEditing()
     for (int i = 500; i <= 1500; ++i)
         CHECK_EDIT(std::abs(p.clips[1].sourceForLocalTime(p.clips[1].localTimeForSource(i)) - i) < .001);
     CHECK_EDIT(roundTrip(p));
+    // Inspector Reset Clip clears a ramp even if the constant fallback was
+    // already 1×. Keep the detached audio and animation on the same clock.
+    for (int target : {1, 4}) {
+        auto reset = p;
+        auto edit = p.clips.at(target);
+        edit.velocity.clear();
+        CHECK_EDIT(applyInspectorTiming(reset, target, edit, error));
+        CHECK_EDIT(reset.clips[1].velocity.isEmpty() && reset.clips[4].velocity.isEmpty());
+        CHECK_EDIT(reset.clips[1].durationMs() == 1000 && reset.clips[4].durationMs() == 1000);
+        CHECK_EDIT(reset.clips[1].keyframes == old.clips[1].keyframes);
+        CHECK_EDIT(reset.clips[1].fadeInMs == old.clips[1].fadeInMs
+            && reset.clips[1].videoInFade == old.clips[1].videoInFade);
+        CHECK_EDIT(reset.clips[1].creativeEffects == old.clips[1].creativeEffects);
+        CHECK_EDIT(reset.clips[2] == p.clips[2] && reset.clips[5] == p.clips[5]);
+        CHECK_EDIT(linkedClipGroup(reset, target).size() == 2 && roundTrip(reset));
+    }
+    {
+        auto reset = p;
+        auto edit = reset.clips[1];
+        edit.velocity.clear();
+        edit.keyframes.clear();
+        edit.fadeInMs = 0;
+        CHECK_EDIT(applyInspectorTiming(reset, 1, edit, error));
+        CHECK_EDIT(reset.clips[1].keyframes.isEmpty() && !reset.clips[1].videoInFade.active());
+        CHECK_EDIT(reset.clips[4].velocity.isEmpty() && roundTrip(reset));
+    }
+    {
+        EditClip slowed;
+        slowed.path = file;
+        slowed.endMs = slowed.sourceDurationMs = 100;
+        slowed.speed = .1;
+        for (int i = 0; i < 110; ++i) slowed.keyframes.append(TransformKeyframe{i * 8});
+        EditProject reset;
+        reset.media = {file};
+        reset.clips.append(slowed);
+        auto edit = slowed;
+        edit.speed = 1.;
+        CHECK_EDIT(!applyInspectorTiming(reset, 0, edit, error) && reset.clips.first() == slowed);
+        edit.keyframes.clear();
+        CHECK_EDIT(applyInspectorTiming(reset, 0, edit, error));
+        CHECK_EDIT(reset.clips.first() == edit);
+        CHECK_EDIT(roundTrip(reset));
+    }
     CHECK_EDIT(retimeClip(p, 1, 1., {}, 1000, FollowMode::RippleTrack, error));
     CHECK_EDIT(p.clips[2].timelineStartMs == 2000 && p.clips[1].keyframes == old.clips[1].keyframes);
     CHECK_EDIT(roundTrip(p));
@@ -354,6 +398,35 @@ int verifyRetimeEditing()
     CHECK_EDIT(preset.clips[1].velocity.size() >= 6 && preset.clips[1].velocity == preset.clips[4].velocity);
     CHECK_EDIT(preset.clips[1].motionInterpolation && !preset.clips[4].motionInterpolation);
     CHECK_EDIT(preset.clips[1].velocity.last().rate == 1. && rate->value() == 20.);
+    {
+        // Start with an authored, linked ramp. Reset only processing settings
+        // and ripple, preserving the exact keys and clip positions on both tracks.
+        auto custom = preset;
+        custom.clips[1].rifeInterpolation = true;
+        custom.clips[1].velocityShutter = 165;
+        SpeedRampDialog editor(custom, 4, 1500, true);
+        auto* defaults = editor.findChild<QPushButton*>("rampResetDefaults");
+        auto* spacing = editor.findChild<QCheckBox*>("rampRipple");
+        auto* frameMode = editor.findChild<QComboBox*>("rampMethod");
+        auto* shutter = editor.findChild<QSpinBox*>("rampShutter");
+        auto* back = editor.findChild<QPushButton*>("rampUndo");
+        auto* forward = editor.findChild<QPushButton*>("rampRedo");
+        CHECK_EDIT(defaults && spacing && frameMode && shutter && back && forward);
+        CHECK_EDIT(defaults->isEnabled() && shutter->value() == 165 && frameMode->currentIndex() == 1);
+        spacing->setChecked(true);
+        defaults->click();
+        auto restored = preset;
+        restored.clips[1].motionInterpolation = false;
+        CHECK_EDIT(editor.resultProject() == restored && !spacing->isChecked() && !defaults->isEnabled());
+        CHECK_EDIT(!frameMode->isEnabled() && frameMode->currentIndex() == 0 && shutter->value() == 0);
+        back->click();
+        CHECK_EDIT(editor.resultProject() == custom && spacing->isChecked() && frameMode->isEnabled());
+        CHECK_EDIT(frameMode->currentIndex() == 1 && shutter->value() == 165);
+        forward->click();
+        CHECK_EDIT(editor.resultProject() == restored && roundTrip(restored));
+        editor.reject();
+        CHECK_EDIT(custom.clips[1].velocityShutter == 165 && custom.clips[1].rifeInterpolation);
+    }
     QElapsedTimer wait;
     wait.start();
     while (frame->pixmap().isNull() && wait.elapsed() < 7000) {
@@ -371,6 +444,7 @@ int verifyRetimeEditing()
     CHECK_EDIT(rate->value() == 35.);
     button("rampReset")->click();
     CHECK_EDIT(dialog.resultProject().clips[1].velocity.isEmpty());
+    CHECK_EDIT(flow->isChecked() && ripple->isChecked() && dialog.resultProject().clips[1].motionInterpolation);
     const QPointF pos(graph->width() * .4, graph->height() * .75);
     auto input = [&](QEvent::Type type, QPointF point) {
         const bool move = type == QEvent::MouseMove;

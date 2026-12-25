@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.8.0 LANGUAGES CXX)
+project(CazyAI VERSION 0.8.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -23,6 +23,9 @@ set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_r
   src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h
   src/render_loop.cpp src/render_loop.h src/transition_dialog.cpp src/transition_dialog.h)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
+set(CAZY_PICKER_SOURCES src/media_picker.cpp src/media_picker.h src/media_thumbnail.cpp src/media_thumbnail.h
+  src/seek_cache.cpp src/seek_cache.h
+  src/frame_reader.cpp src/frame_reader.h src/preview_stamp.h src/paused_timeline.cpp src/paused_timeline.h)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc
   src/signature/signature.qrc)
 qt_add_executable(CazyAI WIN32
@@ -33,9 +36,11 @@ qt_add_executable(CazyAI WIN32
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h src/montage_dialog.cpp src/montage_dialog.h
   src/mmd_dialog.cpp src/mmd_dialog.h
-  src/main.cpp src/composition_editor.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
+  src/main.cpp src/settings_defaults.cpp src/settings_defaults.h src/studio_defaults.h tests/studio_defaults_test.cpp
+  src/composition_editor.cpp src/quality_lab.cpp src/quality_lab.h src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
   src/catalog_grid.cpp src/catalog_grid.h src/import_browser.cpp src/import_browser.h
+  ${CAZY_PICKER_SOURCES}
   src/clip_inspector.cpp src/clip_inspector.h
   src/edit_commands.cpp
   src/creative_tools.cpp
@@ -52,6 +57,8 @@ qt_add_executable(CazyAI WIN32
   src/updater.cpp src/updater.h
 )
 target_include_directories(CazyAI PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set_source_files_properties(tests/studio_defaults_test.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+include(cmake/FrameReader.cmake)
 target_link_libraries(CazyAI PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::MultimediaWidgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(CazyAI PRIVATE shell32 ole32 gdi32)
@@ -65,6 +72,8 @@ add_test(NAME canvas-selection COMMAND CazyAI --canvas-selection-test)
 add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
+add_test(NAME studio-defaults COMMAND CazyAI --studio-defaults-test)
+set_tests_properties(studio-defaults PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME editing-controls COMMAND CazyAI --editing-controls-test)
 add_test(NAME editor-workspace COMMAND CazyAI --editor-workspace-test)
 set_tests_properties(editing-controls PROPERTIES TIMEOUT 60)
@@ -108,6 +117,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
+  ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp
   tests/timeline_focus_test.cpp src/timeline_view.cpp src/timeline_view.h
   tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
@@ -130,6 +140,13 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
 target_include_directories(CazyCreativeTest PRIVATE src)
 add_dependencies(CazyCreativeTest CazyAI)
 target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
+if(WIN32)
+  target_link_libraries(CazyCreativeTest PRIVATE shell32 ole32 gdi32)
+endif()
+add_test(NAME paused-frame COMMAND CazyCreativeTest --paused-frame)
+set_tests_properties(paused-frame PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75)
+add_test(NAME import-thumbnails COMMAND CazyCreativeTest --import-thumbnails)
+set_tests_properties(import-thumbnails PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(CazyInspectorTest tests/retime_inspector_test.cpp src/clip_inspector.cpp src/clip_inspector.h src/clip_timing.cpp)
 target_include_directories(CazyInspectorTest PRIVATE src)
 target_link_libraries(CazyInspectorTest PRIVATE Qt6::Widgets)

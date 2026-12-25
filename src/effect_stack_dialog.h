@@ -56,7 +56,7 @@ private:
     QSlider* slider;
     QDoubleSpinBox *value, *newTime, *keyTime;
     QComboBox *keyPicker, *easing;
-    QPushButton *reset, *removeKey, *json;
+    QPushButton *reset, *resetStack, *removeKey, *json;
     QWidget *valueRow, *animation;
     QWidget* origin;
     CenterPad* pad;

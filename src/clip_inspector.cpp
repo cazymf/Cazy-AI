@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -37,6 +38,12 @@ namespace {
 constexpr qint64 millisecondsPerSecond = 1000;
 constexpr int maximumKeyframes = 256;
 enum InspectorTab { ClipTab, AudioTab, VisualTab, MotionTab };
+enum ResetPart {
+    Timing = 1, TitleAppearance = 2, Mix = 4, AudioFades = 8, Composite = 16,
+    Crop = 32, Color = 64, Effects = 128, Motion = 256, SelectedKey = 512,
+    Clip = Timing | TitleAppearance, Audio = Mix | AudioFades, Visual = Composite | Crop | Color | Effects,
+    All = Clip | Audio | Visual | Motion
+};
 
 QFormLayout* form(QWidget* parent)
 {
@@ -65,14 +72,19 @@ QVBoxLayout* scrollTab(QTabWidget* tabs, const QString& name)
     return layout;
 }
 
-QFormLayout* section(QVBoxLayout* layout, const QString& title)
+QFormLayout* section(QVBoxLayout* layout, const QString& title, QPushButton* reset = nullptr)
 {
     auto* group = new QWidget;
     layout->addWidget(group);
     auto* fields = form(group);
     auto* heading = new QLabel(title);
     heading->setProperty("role", "section");
-    fields->addRow(heading);
+    if (reset) {
+        auto* header = new QHBoxLayout;
+        header->addWidget(heading, 1);
+        header->addWidget(reset);
+        fields->addRow(header);
+    } else fields->addRow(heading);
     return fields;
 }
 
@@ -251,7 +263,7 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        const auto& keys = panel.original.velocity;
+        const auto& keys = panel.speedKeys();
         const auto first = milliseconds(panel.sourceIn), last = milliseconds(panel.sourceOut);
         const auto inset = fontMetrics().horizontalAdvance("400%") + 10;
         const QRectF plot = QRectF(rect()).adjusted(inset, 12, -8, -12);
@@ -379,6 +391,8 @@ ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
     status->setContentsMargins(10, 0, 10, 0);
     body->addWidget(status);
 
+    body->addWidget(resetButton(All, "resetAllClipSettings", tr("Reset all clip settings…"),
+        tr("Restore the inspector defaults. Keep media, text, trims, timeline position and links."), true));
     applyButton = new QPushButton(tr("Apply changes"));
     applyButton->setObjectName("applyClipSettings");
     applyButton->setProperty("primary", true);
@@ -399,7 +413,9 @@ ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
     }
     connect(applyButton, &QPushButton::clicked, this, &ClipInspector::apply);
     connect(revertButton, &QPushButton::clicked, this, [this] {
-        if (hasClip) setClip(original, sourceDuration);
+        if (!hasClip) return;
+        setClip(original, sourceDuration);
+        emit previewChanged();
     });
     for (auto* field : findChildren<QDoubleSpinBox*>())
         connect(field, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshDraft);
@@ -416,6 +432,12 @@ ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
     for (auto* field : {title, titleColor})
         connect(field, &QLineEdit::textChanged, this, &ClipInspector::refreshDraft);
     for (auto* field : tabs->findChildren<QWidget*>()) {
+        if (auto* label = qobject_cast<QLabel*>(field); label && qobject_cast<QDoubleSpinBox*>(label->buddy())) {
+            const bool trim = label->buddy() == sourceIn || label->buddy() == sourceOut;
+            label->setToolTip(label->toolTip() + (trim ? tr(" Double-click to restore the saved trim.")
+                                                       : tr(" Double-click to reset this value.")));
+            label->installEventFilter(this);
+        }
         if (qobject_cast<QAbstractSpinBox*>(field) || qobject_cast<QComboBox*>(field)
             || qobject_cast<QSlider*>(field)) {
             if (!qobject_cast<QSlider*>(field)) field->setFocusPolicy(Qt::StrongFocus);
@@ -441,6 +463,14 @@ bool ClipInspector::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == heading) {
         if (event->type() == QEvent::Resize || event->type() == QEvent::FontChange) elideHeading();
+    } else if (hasClip && !loading && event->type() == QEvent::MouseButtonDblClick
+               && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+        auto* label = qobject_cast<QLabel*>(watched);
+        auto* field = label ? qobject_cast<QDoubleSpinBox*>(label->buddy()) : nullptr;
+        if (field && field->isEnabled()) {
+            resetField(field);
+            return true;
+        }
     } else if (event->type() == QEvent::Wheel) {
         // Scrolling a long inspector should not change every field beneath
         // the pointer. Explicitly focused numeric editors still accept wheels.
@@ -456,7 +486,10 @@ bool ClipInspector::eventFilter(QObject* watched, QEvent* event)
 void ClipInspector::buildClipTab()
 {
     auto* layout = scrollTab(tabs, tr("Clip"));
-    timing = section(layout, tr("Timing"));
+    layout->addWidget(resetButton(Clip, "resetClip", tr("Reset Clip"),
+        tr("Return to 1× speed and native frames. Restore title size and color. Keep text and source in/out.")));
+    timing = section(layout, tr("Timing"), resetButton(Timing, "resetTiming", tr("Reset"),
+        tr("Reset timing to 1×. Keep the source in and out points."), true));
     sourceIn = timeField();
     sourceIn->setObjectName("sourceIn");
     sourceOut = timeField();
@@ -483,7 +516,8 @@ void ClipInspector::buildClipTab()
         if (canEditSpeedRamp()) emit speedRampRequested();
     });
 
-    auto* details = section(layout, tr("Title"));
+    auto* details = section(layout, tr("Title"), resetButton(TitleAppearance, "resetTitleAppearance", tr("Reset"),
+        tr("Restore the default title size and color. Keep text and custom styling."), true));
     titleControls = details->parentWidget();
     title = new QLineEdit;
     title->setMaxLength(4096);
@@ -540,7 +574,10 @@ void ClipInspector::buildClipTab()
 void ClipInspector::buildAudioTab()
 {
     auto* layout = scrollTab(tabs, tr("Audio"));
-    auto* mix = section(layout, tr("Clip mix"));
+    layout->addWidget(resetButton(Audio, "resetAudio", tr("Reset Audio"),
+        tr("Restore volume, pan and manual fades. Keep gain automation and automatic crossfades.")));
+    auto* mix = section(layout, tr("Clip mix"), resetButton(Mix, "resetMix", tr("Reset"),
+        tr("Reset volume to 100% and pan to center."), true));
     volume = percent(0, 200);
     volume->setObjectName("clipVolume");
     pan = percent(-100, 100);
@@ -550,7 +587,8 @@ void ClipInspector::buildAudioTab()
     audioFadeOut = timeField(EditProject::maxTimelineMs);
     numericRow(mix, tr("Volume"), volume, true);
     numericRow(mix, tr("Pan"), pan, true);
-    auto* fades = section(layout, tr("Audio fades"));
+    auto* fades = section(layout, tr("Audio fades"), resetButton(AudioFades, "resetAudioFades", tr("Reset"),
+        tr("Clear manual audio fades. Keep automatic transition crossfades."), true));
     numericRow(fades, tr("Fade in"), audioFadeIn);
     numericRow(fades, tr("Fade out"), audioFadeOut);
     layout->addStretch();
@@ -559,7 +597,10 @@ void ClipInspector::buildAudioTab()
 void ClipInspector::buildVisualTab()
 {
     auto* layout = scrollTab(tabs, tr("Visual"));
-    auto* composite = section(layout, tr("Compositing"));
+    layout->addWidget(resetButton(Visual, "resetVisual", tr("Reset Visual"),
+        tr("Reset compositing, crop, color and basic effects. Keep the separate Video FX stack.")));
+    auto* composite = section(layout, tr("Compositing"), resetButton(Composite, "resetCompositing", tr("Reset"),
+        tr("Reset blend, video fades and mask."), true));
     blend = choices({tr("Normal"), tr("Multiply"), tr("Screen"), tr("Add"), tr("Difference")});
     mask = choices({tr("None"), tr("Rectangle"), tr("Ellipse")});
     fadeIn = timeField(EditProject::maxTimelineMs);
@@ -583,7 +624,8 @@ void ClipInspector::buildVisualTab()
         maskControls->setVisible(index != static_cast<int>(MaskShape::None));
     });
 
-    auto* crop = section(layout, tr("Crop"));
+    auto* crop = section(layout, tr("Crop"), resetButton(Crop, "resetCrop", tr("Reset"),
+        tr("Reset all four crop edges."), true));
     cropLeft = percent(0, 95);
     cropTop = percent(0, 95);
     cropRight = percent(0, 95);
@@ -593,7 +635,8 @@ void ClipInspector::buildVisualTab()
     numericRow(crop, tr("Top"), cropTop);
     numericRow(crop, tr("Bottom"), cropBottom);
 
-    auto* color = section(layout, tr("Color"));
+    auto* color = section(layout, tr("Color"), resetButton(Color, "resetColor", tr("Reset"),
+        tr("Reset look, brightness, contrast and saturation."), true));
     look = choices({tr("Original"), tr("Monochrome"), tr("Warm")});
     brightness = percent(-100, 100);
     contrast = percent(0, 300);
@@ -603,7 +646,8 @@ void ClipInspector::buildVisualTab()
     numericRow(color, tr("Contrast"), contrast, true);
     numericRow(color, tr("Saturation"), saturation, true);
 
-    auto* effects = section(layout, tr("Effects"));
+    auto* effects = section(layout, tr("Effects"), resetButton(Effects, "resetEffects", tr("Reset"),
+        tr("Turn off the basic effect and motion blur."), true));
     effect = choices({tr("None"), tr("Vignette"), tr("Sharpen"), tr("Edge glow")});
     motionBlur = new EditorNumberField<QSpinBox>;
     motionBlur->setAlignment(Qt::AlignRight);
@@ -618,13 +662,16 @@ void ClipInspector::buildVisualTab()
 void ClipInspector::buildMotionTab()
 {
     auto* layout = scrollTab(tabs, tr("Motion"));
+    layout->addWidget(resetButton(Motion, "resetMotion", tr("Reset Motion"),
+        tr("Center the picture at 100% scale, 0° rotation and 100% opacity. Confirm before removing keys.")));
     auto* baseForm = section(layout, tr("Transform"));
     baseTransformControls = baseForm->parentWidget();
     baseTransformControls->setToolTip(tr("Used when this clip has no transform keyframes."));
     placement = buildTransformFields(baseForm);
     placement.scale->setObjectName("clipScale");
 
-    auto* animation = section(layout, tr("Keyframes"));
+    auto* animation = section(layout, tr("Keyframes"), resetButton(SelectedKey, "resetCurrentKey", tr("Reset key"),
+        tr("Reset the selected transform key. Keep its time, easing and every other key."), true));
     keyframePosition = new QLabel;
     keyframePosition->setObjectName("transformPlayhead");
     keyframePosition->setProperty("role", "muted");
@@ -736,6 +783,43 @@ void ClipInspector::TransformFields::setValue(const ClipTransform& transform)
     stored = transform;
 }
 
+bool ClipInspector::TransformFields::resetField(QDoubleSpinBox* field)
+{
+    // A tracked value may look like the default after display rounding.
+    // Rebase this field only, preserving the precision of the other four.
+    if (field == x) stored.x = displayed.x = 0.;
+    else if (field == y) stored.y = displayed.y = 0.;
+    else if (field == scale) stored.scale = displayed.scale = 1.;
+    else if (field == rotation) stored.rotation = displayed.rotation = 0.;
+    else if (field == opacity) stored.opacity = displayed.opacity = 1.;
+    else return false;
+    field->setValue(field == scale || field == opacity ? 100. : 0.);
+    return true;
+}
+
+void ClipInspector::resetField(QDoubleSpinBox* field)
+{
+    {
+        const QScopedValueRollback<bool> guard(loading, true);
+        if (field == sourceIn) setMilliseconds(field, original.startMs);
+        else if (field == sourceOut) setMilliseconds(field, original.endMs);
+        else if (field == speed) loadNumber(field, 1., 1.);
+        else if (field == audioFadeIn && original.audioInFade.fromTransition)
+            setMilliseconds(field, original.audioFadeInMs);
+        else if (field == audioFadeOut && original.audioOutFade.fromTransition)
+            setMilliseconds(field, original.audioFadeOutMs);
+        else if (loadedNumbers.contains(field)) {
+            const bool unity = field == volume || field == contrast || field == saturation
+                || field == maskWidth || field == maskHeight;
+            loadNumber(field, unity ? 1. : 0.);
+        } else if (!placement.resetField(field) && !keyPlacement.resetField(field)) {
+            setMilliseconds(field, 0);
+        }
+    }
+    if (field == sourceIn || field == sourceOut || field == speed) refreshPlayhead();
+    refreshDraft();
+}
+
 void ClipInspector::loadNumber(QDoubleSpinBox* field, double value, double units)
 {
     field->setValue(value * units);
@@ -750,11 +834,157 @@ double ClipInspector::number(const QDoubleSpinBox* field) const
     return initial.shown == field->value() ? initial.original : field->value() / initial.units;
 }
 
+QPushButton* ClipInspector::resetButton(int parts, const QString& name, const QString& caption,
+                                       const QString& help, bool compact)
+{
+    auto* button = new QPushButton(caption);
+    button->setObjectName(name);
+    button->setToolTip(help);
+    button->setAccessibleName(compact && parts != All ? help : caption);
+    button->setAutoDefault(false);
+    button->setFlat(compact);
+    connect(button, &QPushButton::clicked, this, [this, parts] { resetSettings(parts); });
+    resetButtons.insert(parts, button);
+    return button;
+}
+
+const QList<VelocityKey>& ClipInspector::speedKeys() const
+{
+    static const QList<VelocityKey> empty;
+    return timingReset ? empty : original.velocity;
+}
+
+void ClipInspector::refreshResets()
+{
+    int changed = 0;
+    const bool picture = hasClip && original.track >= 0;
+    const bool sound = hasClip && !original.isTitle() && !isStillImage(original.path);
+    if (hasClip) {
+        if (number(speed) != 1. || (!timingReset && (!original.velocity.isEmpty()
+            || original.motionInterpolation || original.rifeInterpolation || original.velocityShutter)))
+            changed |= Timing;
+        if (original.isTitle() && (titleSize->value() != EditClip{}.titleSize
+            || titleColor->text() != EditClip{}.titleColor)) changed |= TitleAppearance;
+    }
+    if (sound) {
+        if (number(volume) != 1. || number(pan) != 0.) changed |= Mix;
+        if (milliseconds(audioFadeIn) != (original.audioInFade.fromTransition ? original.audioFadeInMs : 0)
+            || milliseconds(audioFadeOut) != (original.audioOutFade.fromTransition ? original.audioFadeOutMs : 0))
+            changed |= AudioFades;
+    }
+    if (picture) {
+        if (blend->currentIndex() || mask->currentIndex() || milliseconds(fadeIn) || milliseconds(fadeOut)
+            || number(maskWidth) != 1. || number(maskHeight) != 1. || number(maskFeather)) changed |= Composite;
+        if (number(cropLeft) || number(cropRight) || number(cropTop) || number(cropBottom)) changed |= Crop;
+        if (look->currentIndex() || number(brightness) || number(contrast) != 1. || number(saturation) != 1.)
+            changed |= Color;
+        if (effect->currentIndex() || motionBlur->value() != 1) changed |= Effects;
+        if (placement.value() != ClipTransform{} || !keyframes.isEmpty()) changed |= Motion;
+        if (activeKeyframe >= 0 && keyPlacement.value() != ClipTransform{}) changed |= SelectedKey;
+    }
+    resetButtons.value(Timing)->setVisible(hasClip && original.isTitle());
+    resetButtons.value(SelectedKey)->setVisible(picture && activeKeyframe >= 0);
+    for (auto it = resetButtons.cbegin(); it != resetButtons.cend(); ++it)
+        it.value()->setEnabled((it.key() & changed) != 0);
+}
+
+void ClipInspector::resetSettings(int parts)
+{
+    if (!hasClip || !resetButtons.value(parts)->isEnabled()) return;
+    const bool picture = original.track >= 0;
+    const bool sound = !original.isTitle() && !isStillImage(original.path);
+    const bool clearMotion = (parts & Motion) && picture;
+    const bool clearRamp = (parts & Timing) && !speedKeys().isEmpty();
+    const bool clearKeys = clearMotion && !keyframes.isEmpty();
+    if (parts == All || clearRamp || clearKeys) {
+        const auto before = original;
+        QStringList details;
+        if (clearRamp)
+            details << tr("Remove the speed curve (%1 points).").arg(speedKeys().size());
+        if ((parts & Timing) && (clearRamp || number(speed) != 1.))
+            details << tr("Return to 1× speed. The duration and linked timing can change.");
+        if (clearKeys)
+            details << tr("Remove all %1 transform keys and restore the default position, size, rotation and opacity.")
+                .arg(keyframes.size());
+        if (parts == All)
+            details << tr("Restore the inspector defaults. Keep source trims, text, timeline position, links, "
+                          "transitions, gain automation and the separate Video FX stack.");
+        details << tr("Use Revert before applying, or Undo after applying.");
+        QMessageBox box(QMessageBox::Question, tr("Reset settings"),
+            parts == All ? tr("Reset all clip settings?") : clearKeys ? tr("Reset motion?") : tr("Reset timing?"),
+            QMessageBox::Cancel, this);
+        box.setObjectName("confirmInspectorReset");
+        box.setInformativeText(details.join('\n'));
+        auto* reset = box.addButton(tr("Reset"), QMessageBox::AcceptRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != reset || !hasClip || original != before) return;
+    }
+    // Batch a reset into a single complete draft. Reset the exact values too,
+    // even when a rounded field already displays the default number.
+    {
+        const QScopedValueRollback<bool> guard(loading, true);
+        const EditClip defaults;
+        if (parts & Timing) {
+            timingReset = true;
+            loadNumber(speed, defaults.speed, 1.);
+            speed->setEnabled(true);
+            speed->setToolTip(tr("For gradual changes, use Speed ramp."));
+        }
+        if ((parts & TitleAppearance) && original.isTitle()) {
+            titleColor->setText(defaults.titleColor);
+            titleSize->setValue(defaults.titleSize);
+        }
+        if ((parts & Mix) && sound) {
+            loadNumber(volume, defaults.volume);
+            loadNumber(pan, defaults.pan);
+        }
+        if ((parts & AudioFades) && sound) {
+            setMilliseconds(audioFadeIn, original.audioInFade.fromTransition ? original.audioFadeInMs : 0);
+            setMilliseconds(audioFadeOut, original.audioOutFade.fromTransition ? original.audioFadeOutMs : 0);
+        }
+        if ((parts & Composite) && picture) {
+            blend->setCurrentIndex(int(defaults.blend));
+            mask->setCurrentIndex(int(defaults.mask));
+            loadNumber(maskWidth, defaults.maskWidth);
+            loadNumber(maskHeight, defaults.maskHeight);
+            loadNumber(maskFeather, defaults.maskFeather);
+            setMilliseconds(fadeIn, defaults.fadeInMs);
+            setMilliseconds(fadeOut, defaults.fadeOutMs);
+        }
+        if ((parts & Crop) && picture) {
+            for (auto* edge : {cropLeft, cropRight, cropTop, cropBottom}) loadNumber(edge, 0.);
+        }
+        if ((parts & Color) && picture) {
+            look->setCurrentIndex(int(defaults.look));
+            loadNumber(brightness, defaults.brightness);
+            loadNumber(contrast, defaults.contrast);
+            loadNumber(saturation, defaults.saturation);
+        }
+        if ((parts & Effects) && picture) {
+            effect->setCurrentIndex(int(defaults.effect));
+            motionBlur->setValue(defaults.motionBlurFrames);
+        }
+        if (clearMotion) {
+            keyframes.clear();
+            placement.setValue(defaults.transform);
+            refreshKeyframes(-1);
+        } else if (parts == SelectedKey && activeKeyframe >= 0) {
+            keyPlacement.setValue(defaults.transform);
+            saveKeyframe();
+        }
+        refreshClipMode();
+    }
+    refreshDraft();
+}
+
 void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
 {
     const QScopedValueRollback<bool> guard(loading, true);
     hasClip = true;
     original = clip;
+    lastPreview = clip;
+    timingReset = false;
     keyframes = clip.keyframes;
     setSourceDuration(sourceDurationMs > 0 ? sourceDurationMs : clip.sourceDurationMs);
     setMilliseconds(sourceIn, clip.startMs);
@@ -794,6 +1024,7 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     refreshClipMode();
     status->hide();
     setDirty(false);
+    refreshResets();
 }
 
 void ClipInspector::setSourceDuration(qint64 sourceDurationMs)
@@ -820,6 +1051,8 @@ void ClipInspector::clear()
 {
     hasClip = false;
     original = {};
+    lastPreview = {};
+    timingReset = false;
     keyframes.clear();
     activeKeyframe = -1;
     localPlayhead = -1;
@@ -827,6 +1060,7 @@ void ClipInspector::clear()
     refreshClipMode();
     status->hide();
     setDirty(false);
+    refreshResets();
 }
 
 void ClipInspector::refreshClipMode()
@@ -850,7 +1084,7 @@ void ClipInspector::refreshClipMode()
     timing->setRowVisible(sourceIn, !titleClip);
     speedRampButton->setVisible(hasClip && !titleClip && !still);
     timingSummary->setVisible(hasClip && !titleClip && !still);
-    const bool ramp = !original.velocity.isEmpty();
+    const bool ramp = !speedKeys().isEmpty();
     timing->setRowVisible(speed, !ramp);
     speedRampButton->setText(audioOnly ? (ramp ? tr("Edit speed ramp…") : tr("Speed ramp…"))
                                        : tr("Speed ramp and interpolation…"));
@@ -865,7 +1099,7 @@ void ClipInspector::refreshTimingSummary()
 {
     QStringList summary;
     const auto first = milliseconds(sourceIn), last = milliseconds(sourceOut);
-    const auto& keys = original.velocity;
+    const auto& keys = speedKeys();
     rampOverview->setVisible(!keys.isEmpty() && first < last && !speedRampButton->isHidden());
     if (!keys.isEmpty()) {
         const auto shown = std::count_if(keys.cbegin(), keys.cend(), [=](const auto& point) {
@@ -875,9 +1109,9 @@ void ClipInspector::refreshTimingSummary()
                                          : tr("%1 of %2 points in range").arg(shown).arg(keys.size()));
     }
     if (original.track >= 0) {
-        summary << (original.rifeInterpolation ? tr("RIFE GPU")
-                  : original.motionInterpolation ? tr("Optical Flow") : tr("Native frames"));
-        if (original.velocityShutter) summary << tr("%1° shutter").arg(original.velocityShutter);
+        summary << (!timingReset && original.rifeInterpolation ? tr("RIFE GPU")
+                  : !timingReset && original.motionInterpolation ? tr("Optical Flow") : tr("Native frames"));
+        if (!timingReset && original.velocityShutter) summary << tr("%1° shutter").arg(original.velocityShutter);
     }
     if (summary.isEmpty()) summary << tr("Constant speed");
     timingSummary->setText(summary.join(tr("  ·  ")));
@@ -886,7 +1120,7 @@ void ClipInspector::refreshTimingSummary()
 qint64 ClipInspector::editedDuration() const
 {
     const auto start = milliseconds(sourceIn), end = milliseconds(sourceOut);
-    if (original.velocity.isEmpty())
+    if (speedKeys().isEmpty())
         return qRound64((end - start) / number(speed));
     // Use the pending source trim, including partial segments of the ramp.
     return qRound64(velocityPosition(original.velocity, original.speed, end)
@@ -896,7 +1130,7 @@ qint64 ClipInspector::editedDuration() const
 void ClipInspector::refreshPlayhead()
 {
     const auto duration = hasClip ? editedDuration() : 0;
-    if (!original.velocity.isEmpty()) rampOverview->update();
+    if (!speedKeys().isEmpty()) rampOverview->update();
     durationLabel->setText(duration > 0 ? timestamp(duration) : QStringLiteral("—"));
     const bool insideClip = localPlayhead >= 0 && localPlayhead < duration;
     keyframePosition->setText(insideClip ? tr("Playhead  %1").arg(timestamp(localPlayhead))
@@ -935,6 +1169,7 @@ void ClipInspector::selectKeyframe(int index)
     removeKeyframeButton->setEnabled(valid);
     if (valid)
         keyPlacement.setValue(keyframes[index].transform);
+    refreshResets();
 }
 
 void ClipInspector::saveKeyframe()
@@ -981,7 +1216,9 @@ void ClipInspector::refreshDraft()
 {
     if (loading || !hasClip) return;
     EditClip edited;
-    setDirty(!collectSettings(edited, false) || edited != original);
+    const bool valid = collectSettings(edited, false);
+    setDirty(!valid || edited != original);
+    refreshResets();
     if (dirty) {
         if (!status->styleSheet().isEmpty()) status->setStyleSheet({});
         status->setText(tr("Changes pending"));
@@ -989,6 +1226,17 @@ void ClipInspector::refreshDraft()
         status->show();
     } else
         status->hide();
+    if (!valid) return;
+    // Neither audio gain edits nor the focus changes that finish a numeric
+    // edit need a new video request. Duration and linked timing changes do.
+    lastPreview.volume = edited.volume;
+    lastPreview.pan = edited.pan;
+    lastPreview.audioFadeInMs = edited.audioFadeInMs;
+    lastPreview.audioFadeOutMs = edited.audioFadeOutMs;
+    if (lastPreview != edited) {
+        lastPreview = edited;
+        emit previewChanged();
+    }
 }
 
 void ClipInspector::showDraftError(const QString& message) const
@@ -1043,6 +1291,11 @@ bool ClipInspector::collectSettings(EditClip& edited, bool feedback) const
     edited.startMs = milliseconds(sourceIn);
     edited.endMs = milliseconds(sourceOut);
     edited.speed = number(speed);
+    if (timingReset) {
+        edited.velocity.clear();
+        edited.motionInterpolation = edited.rifeInterpolation = false;
+        edited.velocityShutter = 0;
+    }
     const auto duration = edited.durationMs();
     const bool titleClip = edited.path.isEmpty();
     if (duration < 1 || (!titleClip && sourceDuration > 0 && edited.endMs > sourceDuration)) {
@@ -1111,7 +1364,7 @@ bool ClipInspector::collectSettings(EditClip& edited, bool feedback) const
         // to their source frames on speed changes. New keys must already fit.
         const bool trimmed = edited.startMs != original.startMs || edited.endMs != original.endMs;
         const bool remapExisting = !titleClip && (trimmed ? edited.keyframes == original.keyframes
-            : original.velocity.isEmpty() && edited.speed != original.speed
+            : (edited.speed != original.speed || edited.velocity != original.velocity)
                 && std::equal(edited.keyframes.cbegin(), edited.keyframes.cend(), original.keyframes.cbegin(), original.keyframes.cend(),
                     [](const auto& a, const auto& b) { return a.timeMs == b.timeMs; }));
         if (!remapExisting && !edited.keyframes.isEmpty() && edited.keyframes.constLast().timeMs > duration) {

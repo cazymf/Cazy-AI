@@ -1,5 +1,6 @@
 #include "motion_studio.h"
 #include "editor_number_field.h"
+#include "studio_defaults.h"
 #ifdef Q_OS_WIN
 #include "motion_viewport.h"
 #endif
@@ -19,6 +20,7 @@
 #include <QTimer>
 #include <QSpinBox>
 #include <QFileDialog>
+#include "media_picker.h"
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -221,7 +223,10 @@ MotionStudio::MotionStudio(QWidget* parent)
     tracks->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
     body->addWidget(tracks, 2);
     auto* addModel = new QPushButton("Import rigged model…");
-    body->addWidget(addModel, 0, Qt::AlignLeft);
+    auto* modelOptions = new QHBoxLayout;
+    body->addLayout(modelOptions);
+    modelOptions->addWidget(addModel);
+    modelOptions->addStretch();
     connect(addModel, &QPushButton::clicked, this, [this] {
         const auto files = QFileDialog::getOpenFileNames(this, "Import rigged models", {},
             "Rigged models (*.glb *.gltf *.fbx *.vrm)");
@@ -240,7 +245,7 @@ MotionStudio::MotionStudio(QWidget* parent)
     auto* advanced = new QToolButton;
     advanced->setText("Advanced");
     advanced->setCheckable(true);
-    body->addWidget(advanced, 0, Qt::AlignLeft);
+    modelOptions->addWidget(advanced);
     auto* advancedPanel = new QWidget;
     body->addWidget(advancedPanel);
     auto* advancedLayout = new QVBoxLayout(advancedPanel);
@@ -305,12 +310,18 @@ MotionStudio::MotionStudio(QWidget* parent)
     detectorBudget->addStretch();
     makeFbx = new QCheckBox("Also generate FBX");
     detectorBudget->addWidget(makeFbx);
+    // Changing the workspace mode would rerun detection and lose manual
+    // track assignments. Keep it, the bone map, ID swaps and scene keys.
+    modelOptions->addWidget(StudioDefaults::button("motionResetDefaults",
+        "Restore capture, replacement and FBX options. Keep the current mode, tracks, models and scene edits.",
+        maxPoses, padding, foreground, depth, cameraTracking, detail, makeFbx));
     saveFbx = new QPushButton("Export FBX...");
     detectorBudget->addWidget(saveFbx);
     connect(saveFbx, &QPushButton::clicked, this, [this] { exportFile("Scene.fbx", "Autodesk FBX (*.fbx)"); });
     auto* chooseBlender = new QPushButton("Locate Blender…");
     auto* chooseMap = new QPushButton("Load bone map JSON…");
     boneMap = new QLineEdit;
+    boneMap->setObjectName("motionBoneMap");
     boneMap->setPlaceholderText("Optional map keyed by performer ID");
     paths->addWidget(chooseBlender);
     paths->addWidget(chooseMap);
@@ -498,8 +509,8 @@ bool MotionStudio::replacing() const
 
 void MotionStudio::pickVideo()
 {
-    const auto path = QFileDialog::getOpenFileName(this, "Import reference video", {},
-        "Video (*.mp4 *.mov *.mkv *.avi *.m4v *.webm);;All files (*)");
+    const auto path = pickMediaFiles(this, "Import reference video", {},
+        "Video (*.mp4 *.mov *.mkv *.avi *.m4v *.webm);;All files (*)", false).value(0);
     if (path.isEmpty()) return;
     reference = path;
     referencePlayer->setSource(QUrl::fromLocalFile(path));

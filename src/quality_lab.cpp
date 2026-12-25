@@ -17,6 +17,7 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
+#include "media_picker.h"
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -367,6 +368,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     integer(picture, "Contrast", "contrast", 80, 130)->setSuffix("%");
     integer(picture, "Saturation", "saturation", 80, 150)->setSuffix("%");
     useEditorEffects = new QCheckBox("Apply the current project's Studio Visual FX", controls);
+    useEditorEffects->setObjectName("qualityEditorEffects");
     useEditorEffects->hide();
     picture->addRow(useEditorEffects);
 
@@ -425,7 +427,15 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* recipeBox = new QVBoxLayout(card);
     recipeBox->setContentsMargins(16, 14, 16, 14);
     recipeBox->setSpacing(11);
-    recipeBox->addWidget(labLabel("Export recipe", "section", card));
+    auto* recipeHeader = new QHBoxLayout;
+    recipeHeader->addWidget(labLabel("Export recipe", "section", card));
+    recipeHeader->addStretch();
+    auto* reset = button("Reset to defaults", "qualityResetDefaults");
+    EditorStyle::decorate(reset, Icon::Undo,
+        "Reset all Quality Lab settings. Keep the source, time range, saved presets and last export.");
+    recipeHeader->addWidget(reset);
+    recipeBox->addLayout(recipeHeader);
+    connect(reset, &QPushButton::clicked, this, &QualityLab::resetToDefaults);
     recipeTitle = labLabel({}, "accent", card);
     recipeTitle->setObjectName("qualityRecipeTitle");
     recipeTitle->setWordWrap(true);
@@ -738,6 +748,11 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     // the minimum contrast and saturation of the spin boxes as a grade.
     setSettings({{"contrast", 100}, {"saturation", 100}, {"fluid_shutter", 180},
                  {"fluid_gpu_quality", "Balanced"}, {"ai_speed", "Balanced (60 FPS)"}});
+    // Capture the same neutral recipe on every launch, including advanced
+    // fields. A clip's selected range is source state, never part of a preset.
+    defaultRecipe = settings();
+    defaultRecipe.remove("start");
+    defaultRecipe.remove("duration");
     setSettings(restored);
     lastOutput = savedSettings.value("qualityLab/lastOutput").toString();
     openOutput->setEnabled(QFileInfo(lastOutput).isFile());
@@ -907,6 +922,30 @@ bool QualityLab::isBusy() const
     return preparingTimeline || worker.state() != QProcess::NotRunning;
 }
 
+bool QualityLab::resetToDefaults()
+{
+    if (isBusy() || !isEnabled()) return false;
+    if (persist) {
+        QSettings store;
+        store.remove("qualityLab/lastRecipe");
+        store.sync();
+        if (store.status() != QSettings::NoError) {
+            status->setText("Could not clear the last Quality Lab settings. Check your preferences folder.");
+            return false;
+        }
+    }
+    preserveCanvas->setChecked(true);
+    useEditorEffects->setChecked(false);
+    setSettings(defaultRecipe);
+    hasRecipe = true;
+    // Stop both a pending user edit and any autosave scheduled by setSettings.
+    recipeAutosave.stop();
+    progress->hide();
+    timing->hide();
+    status->setText("Quality Lab defaults restored. Your source, time range and saved presets are unchanged.");
+    return true;
+}
+
 QJsonObject QualityLab::settings() const
 {
     QJsonObject result;
@@ -1050,8 +1089,8 @@ void QualityLab::refreshRecipe()
 
 void QualityLab::chooseSource()
 {
-    const auto file = QFileDialog::getOpenFileName(this, "Choose Quality Lab source", source,
-        "Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)");
+    const auto file = pickMediaFiles(this, "Choose Quality Lab source", source,
+        "Video (*.mp4 *.mov *.mkv *.avi *.webm *.m4v)", false).value(0);
     if (!file.isEmpty())
         loadSource(file);
 }

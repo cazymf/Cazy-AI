@@ -217,6 +217,7 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
 void PreviewMonitor::load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play, int fps)
 {
     external = false;
+    timelineFrame = false;
     playedFrame = false;
     const auto source = QUrl::fromLocalFile(path);
     const bool changeSource = player.source() != source || player.mediaStatus() == QMediaPlayer::InvalidMedia;
@@ -259,6 +260,7 @@ qint64 PreviewMonitor::heldPosition() const
 
 void PreviewMonitor::showLive(QWidget* surface)
 {
+    timelineFrame = false;
     external = true;
     seekPending = playPending = holdingFrame = false;
     lastFrame = {};
@@ -269,6 +271,7 @@ void PreviewMonitor::showLive(QWidget* surface)
 
 void PreviewMonitor::clear()
 {
+    timelineFrame = false;
     external = false;
     seekPending = false;
     playPending = false;
@@ -290,6 +293,33 @@ void PreviewMonitor::showStill(QImage frame)
     static_cast<ImagePreview*>(image)->setFrame(std::move(frame));
     views->setCurrentWidget(image);
     emit pictureChanged();
+}
+
+void PreviewMonitor::showTimelineFrame(const QImage& frame)
+{
+    // Keep delayed movie callbacks away from the interactive image. The
+    // player remains available for Play without changing its URL per seek.
+    external = timelineFrame = true;
+    seekPending = playPending = playedFrame = false;
+    holdingFrame = true;
+    lastFrame = {};
+    pause();
+    static_cast<ImagePreview*>(image)->setFrame(frame);
+    views->setCurrentWidget(image);
+    emit pictureChanged();
+}
+
+QSize PreviewMonitor::timelineFrameSize() const
+{
+    return views->currentWidget() == image
+        ? static_cast<ImagePreview*>(image)->picture().size() : QSize{};
+}
+
+void PreviewMonitor::setPlaybackLimit(int longEdge)
+{
+    if (playbackLimit == longEdge) return;
+    playbackLimit = longEdge;
+    images.clear();
 }
 
 QImage PreviewMonitor::scopeSample() const
@@ -417,8 +447,8 @@ void PreviewMonitor::setLook(ClipLook effect)
         views->setCurrentWidget(empty);
         return;
     }
-    views->setCurrentWidget(look == ClipLook::Normal && !framing ? static_cast<QWidget*>(video) : image);
-    if ((look != ClipLook::Normal || framing) && !seekPending)
+    views->setCurrentWidget(look == ClipLook::Normal && !framing && playbackLimit <= 0 ? static_cast<QWidget*>(video) : image);
+    if ((look != ClipLook::Normal || framing || playbackLimit > 0) && !seekPending)
         showFrame(video->videoSink()->videoFrame());
 }
 
@@ -449,17 +479,19 @@ void PreviewMonitor::showFrame(const QVideoFrame& frame)
     lastFrame = frame;
     if (holdingFrame) {
         holdingFrame = false;
-        views->setCurrentWidget(look == ClipLook::Normal && !framing ? static_cast<QWidget*>(video) : image);
+        views->setCurrentWidget(look == ClipLook::Normal && !framing && playbackLimit <= 0 ? static_cast<QWidget*>(video) : image);
     }
-    if (look == ClipLook::Normal && !framing)
+    if (look == ClipLook::Normal && !framing && playbackLimit <= 0)
         return;
     const bool portrait = frame.rotation() == QtVideo::Rotation::Clockwise90
         || frame.rotation() == QtVideo::Rotation::Clockwise270;
     const QSize frameSize = portrait ? frame.size().transposed() : frame.size();
-    const auto size = frameSize.scaled(frameSize.boundedTo(QSize(960, 540)), Qt::KeepAspectRatio);
+    const QSize limit = playbackLimit > 0 ? QSize(playbackLimit, playbackLimit) : QSize(960, 540);
+    const auto size = frameSize.scaled(frameSize.boundedTo(limit), Qt::KeepAspectRatio);
     // Cache only transformed CPU surfaces. Normal video stays on Qt's native sink.
     const QString key = QString("%1:%2:%3:%4").arg(frame.startTime()).arg(int(look)).arg(size.width()).arg(size.height());
-    if (frame.startTime() >= 0) {
+    const bool cache = frame.startTime() >= 0 && (framing || look != ClipLook::Normal);
+    if (cache) {
         if (auto* saved = images.object(key)) {
             ++hits;
             static_cast<ImagePreview*>(image)->setFrame(*saved);
@@ -485,7 +517,7 @@ void PreviewMonitor::showFrame(const QVideoFrame& frame)
             }
         }
     }
-    if (frame.startTime() >= 0 && !filtered.isNull())
+    if (cache && !filtered.isNull())
         images.insert(key, new QImage(filtered), filtered.sizeInBytes());
     static_cast<ImagePreview*>(image)->setFrame(std::move(filtered));
 }

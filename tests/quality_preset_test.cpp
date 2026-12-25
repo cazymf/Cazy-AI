@@ -5,8 +5,12 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDebug>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
+#include <QJsonDocument>
+#include <QMetaProperty>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QLabel>
@@ -24,6 +28,72 @@
     qWarning().noquote() << "Quality Lab preset regression" << __LINE__ << #test << message(); \
     return 1; } } while (false)
 
+namespace {
+int verifyRecipeReset(const QTemporaryDir& scratch)
+{
+    QSettings store;
+    constexpr auto last = "qualityLab/lastRecipe";
+    constexpr auto named = "qualityLab/presets/54657374";
+    const QJsonObject custom{
+        {"preset", "Ultra"}, {"resolution", "4K Landscape"}, {"fit", "Fit / black bars"},
+        {"fps", 120}, {"encoder", "CPU x264"}, {"quality", "Maximum"},
+        {"frame_method", "RIFE AI"}, {"motion_blur_mode", "Adaptive temporal smoothing"},
+        {"motion_blur", 3}, {"fluid_shutter", 360}, {"fluid_gpu_quality", "Maximum"},
+        {"fluid_scene_guard", "Off"}, {"upscale", "Real-ESRGAN Anime"}, {"ai_speed", "Every output frame"},
+        {"denoise", 3}, {"sharpen", 55}, {"contrast", 120}, {"saturation", 145},
+        {"restoration_model", "RealBasicVSR"}, {"restoration_repo", "repo"}, {"restoration_python", "runtime"},
+        {"restoration_weights", "weights"}, {"customScratch", scratch.path()}
+    };
+    // Compare all edited controls to an actual first launch, not a second
+    // hand-maintained table of defaults.
+    const auto values = [&](const QualityLab& lab) {
+        QVariantMap result;
+        for (auto it = custom.constBegin(); it != custom.constEnd(); ++it)
+            if (auto* w = lab.findChild<QWidget*>("qualityLab_" + it.key()))
+                result.insert(it.key(), w->metaObject()->userProperty().read(w));
+        return result;
+    };
+    const auto defaults = values(QualityLab{});
+    const auto saved = QJsonDocument(custom).toJson();
+    const auto output = scratch.filePath("existing-export.mp4");
+    QFile file(output);
+    if (!file.open(QIODevice::WriteOnly) || file.write("retain") != 6) return 1;
+    file.close();
+    store.setValue(named, saved);
+    store.setValue(last, saved);
+    store.setValue("qualityLab/lastOutput", output);
+    QualityLab lab;
+    const auto message = [] { return QString("Reset to defaults"); };
+    auto* reset = lab.findChild<QPushButton*>("qualityResetDefaults");
+    auto* open = lab.findChild<QPushButton*>("qualityOpenOutput");
+    auto* enabled = lab.findChild<QCheckBox*>("qualityEditorEffects");
+    auto* start = lab.findChild<QDoubleSpinBox*>("qualityLab_start");
+    auto* duration = lab.findChild<QDoubleSpinBox*>("qualityLab_duration");
+    CHECK_PRESET(reset && reset->isEnabled() && open && enabled && start && duration);
+    const auto before = values(lab);
+    CHECK_PRESET(defaults.size() == custom.size());
+    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
+        CHECK_PRESET(it.value().isValid() && before.value(it.key()) != it.value());
+    lab.setEditorEffectsProvider([] { return QJsonArray{}; });
+    enabled->setChecked(true);
+    start->setValue(.25);
+    duration->setValue(2.5);
+    reset->click();
+    CHECK_PRESET(values(lab) == defaults && !enabled->isChecked() && open->isEnabled());
+    CHECK_PRESET(start->value() == .25 && duration->value() == 2.5);
+    // An earlier edit must not put the deleted recipe back after the debounce.
+    QEventLoop pending;
+    QTimer::singleShot(500, &pending, &QEventLoop::quit);
+    pending.exec();
+    CHECK_PRESET(!store.contains(last) && store.value(named).toByteArray() == saved);
+    CHECK_PRESET(store.value("storage/primary").toString() == scratch.path());
+    CHECK_PRESET(store.value("qualityLab/lastOutput").toString() == output);
+    CHECK_PRESET(file.open(QIODevice::ReadOnly) && file.readAll() == "retain");
+    CHECK_PRESET(values(QualityLab{}) == defaults);
+    return 0;
+}
+}
+
 int verifyQualityPresets()
 {
     QTemporaryDir scratch;
@@ -35,6 +105,7 @@ int verifyQualityPresets()
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, scratch.path());
     QSettings().setValue("storage/primary", scratch.path());
     QSettings().setValue("storage/reserveBytes", 0);
+    if (verifyRecipeReset(scratch)) return 1;
     const auto python = studioPython();
     if (python.isEmpty()) return 77;
 #ifdef Q_OS_WIN
@@ -83,6 +154,9 @@ int verifyQualityPresets()
     auto* contrast = lab.findChild<QSpinBox*>("qualityLab_contrast");
     auto* inspect = lab.findChild<QPushButton*>("qualityInspector");
     auto* tabs = lab.findChild<QTabWidget*>("qualityTabs");
+    auto* reset = lab.findChild<QPushButton*>("qualityResetDefaults");
+    auto* scope = lab.findChild<QComboBox*>("qualityTimelineScope");
+    CHECK_PRESET(reset && scope);
     CHECK_PRESET(status && preset && lock && saturation && contrast && inspect && tabs && tabs->count() == 4);
     CHECK_PRESET(field("fps") && field("resolution") && field("quality") && field("fit") && field("frame_method"));
     CHECK_PRESET(contrast->value() == 100 && saturation->value() == 100);
@@ -103,6 +177,7 @@ int verifyQualityPresets()
     // Cold lookup uses the packaged worker. The real timeline provider is
     // intentionally unavailable, so a hidden master render cannot pass.
     choose("Ultra");
+    CHECK_PRESET(lab.busy() && !reset->isEnabled() && !lab.resetToDefaults());
     CHECK_PRESET(wait() && !masters && !contracts && preset->currentText() == "Ultra");
     CHECK_PRESET(field("quality")->currentText() == "Maximum" && field("fps")->currentText() == "Source");
     CHECK_PRESET(lock->isChecked() && field("resolution")->currentText() == "Source"
@@ -127,6 +202,15 @@ int verifyQualityPresets()
                  && field("frame_method")->currentText() == "Native / Duplicate");
     choose("Clean");
     CHECK_PRESET(!lab.busy() && saturation->value() == 100 && !masters && !contracts);
+
+    scope->setCurrentIndex(1);
+    choose("TikTok Master");
+    CHECK_PRESET(!lock->isChecked() && saturation->value() == 108);
+    reset->click();
+    CHECK_PRESET(lock->isChecked() && !field("resolution")->isEnabled() && !field("fit")->isEnabled());
+    CHECK_PRESET(field("resolution")->currentText() == "Source" && field("fps")->currentText() == "Source");
+    CHECK_PRESET(saturation->value() == 100 && contrast->value() == 100 && lab.timelineScope() == 1);
+    CHECK_PRESET(!masters && !contracts && !lab.busy() && !QSettings().contains("qualityLab/lastRecipe"));
 
     // Operations that inspect actual frames, and legacy providers lacking a
     // rate, must retain full preparation and report the provider's failure.

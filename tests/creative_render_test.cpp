@@ -653,6 +653,14 @@ int main(int argc, char** argv)
             qPrintable(result.error.isEmpty() ? describeLyricReferenceStyle(result.style) : result.error));
         return result.error.isEmpty() ? 0 : 109;
     }
+    if (app.arguments().value(1) == "--import-thumbnails") {
+        extern int mediaPickerTest();
+        return mediaPickerTest();
+    }
+    if (app.arguments().value(1) == "--paused-frame") {
+        extern int verifyPausedFrame();
+        return verifyPausedFrame();
+    }
     if (app.arguments().value(1) == "--preview-cache-regression") {
         EditClip title;
         title.title = "Preview cache";

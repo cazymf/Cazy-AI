@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Visual editing and defaults
+
+0.8.1 work covers video thumbnails inside the file chooser, frame-accurate paused seeking, real preview-size changes, live inspector feedback and scoped resets. Validate on a long-GOP capture as well as the numbered control. Keep cold starts, first pictures, final effect images and cached revisits separate in the measurements. See the [engineering log](DEVELOPMENT_LOG.md).
+
 ## Precision editing release
 
 0.8.0 shipped the [updated workspace](docs/PRECISION_EDITING.md), fixes for the initial [33 regression cases](docs/EDITOR_QA_080.md), HDR source handling on SDR timelines and Character Replacement cut isolation. See the [delivery results](DEVELOPMENT_LOG.md).

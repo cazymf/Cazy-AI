@@ -128,6 +128,14 @@ int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPi
     return qMin(qMax(native.width(), native.height()), qMax(inside.width(), inside.height()));
 }
 
+QSize previewDimensions(const ProjectCanvas& canvas, int limit)
+{
+    const int edge = qMax(canvas.width, canvas.height);
+    if (limit <= 0 || limit >= edge) return {canvas.width, canvas.height};
+    const double half = limit / (2.0 * edge);
+    return {qMax(16, 2 * qRound(canvas.width * half)), qMax(16, 2 * qRound(canvas.height * half))};
+}
+
 SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     : QObject(parent), cacheDirectory(QDir(directory).filePath("cazy-preview-XXXXXX"))
 {
@@ -181,7 +189,8 @@ bool SequencePreview::Cache::intact() const
 void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, double volume,
     qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes, const ProjectCanvas& canvas,
     const QHash<int, TrackAudioEffect>& trackAudioEffects, const PreviewSettings& previewSettings,
-    const QJsonArray& studioFx, const QJsonObject& studioMotion, const PreviewSources::ProxyOrigins& proxyOrigins)
+    const QJsonArray& studioFx, const QJsonObject& studioMotion, const PreviewSources::ProxyOrigins& proxyOrigins,
+    bool warmOnly)
 {
     if ((latestRevision && revision < *latestRevision) || position < 0 || position >= duration)
         return;
@@ -214,6 +223,14 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     prefetchDelay.stop();
     idleDelay.stop();
     idle.reset();
+    if (warmOnly) {
+        if (warmOnPause && play && !waiting && !playback && !next.previewSettings.continuous
+            && !next.previewSettings.maximum && !(current && current->range.contains(next) && current->intact())) {
+            idle = std::move(next);
+            idleDelay.start(1200);
+        }
+        return;
+    }
     waiting = std::move(next);
     drive();
 }
@@ -303,19 +320,12 @@ void SequencePreview::drive()
 void SequencePreview::start(const Request& request, const Range& range, bool prefetch)
 {
     ExportSettings settings;
-    settings.width = request.canvas.width;
-    settings.height = request.canvas.height;
-    const auto longEdge = qMax(settings.width, settings.height);
     const auto configured = request.previewSettings.longEdge;
     const auto limit = request.previewSettings.adaptive && request.play
         ? (configured > 0 ? qMin(configured, adaptiveLongEdge) : adaptiveLongEdge) : configured;
-    if (limit > 0 && limit < longEdge) {
-        const auto halfScale = limit / (2.0 * longEdge);
-        settings.width = 2 * qRound(settings.width * halfScale);
-        settings.height = 2 * qRound(settings.height * halfScale);
-    }
-    settings.width = qMax(16, settings.width);
-    settings.height = qMax(16, settings.height);
+    const auto size = previewDimensions(request.canvas, limit);
+    settings.width = size.width();
+    settings.height = size.height();
     settings.fps = renderedFps(request.canvas, request.previewSettings);
     settings.canvas = request.canvas;
     settings.trackAudioEffects = request.trackAudioEffects;

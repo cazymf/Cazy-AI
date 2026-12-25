@@ -8,6 +8,7 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QFileDialog>
+#include "media_picker.h"
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHash>
@@ -21,6 +22,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOptionComboBox>
 #include <QStylePainter>
@@ -34,6 +36,7 @@
 
 namespace {
 constexpr int instructionLimit = 4000;
+constexpr int defaultVisionQuality = 1; // Balanced
 constexpr qsizetype historyPage = 32;
 
 // Preserve the full model and port in the popup and tooltip. The collapsed
@@ -51,8 +54,8 @@ protected:
         const auto area = rect().adjusted(9, 0, -26, 0);
         painter.setPen(palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::ButtonText));
         auto text = option.currentText;
-        if (currentIndex() > 0 && fontMetrics().horizontalAdvance(text) > area.width())
-            text = currentData().toString();
+        if (fontMetrics().horizontalAdvance(text) > area.width())
+            text = currentIndex() > 0 ? currentData().toString() : tr("Auto");
         painter.drawText(area, Qt::AlignVCenter | Qt::TextSingleLine,
             fontMetrics().elidedText(text, Qt::ElideRight, area.width()));
     }
@@ -195,6 +198,7 @@ DirectorChat::DirectorChat(QWidget* parent) : QWidget(parent)
 
     auto* header = row();
     models = new ModelCombo(this);
+    models->setObjectName("directorModel");
     models->setAccessibleName(tr("Local editing model"));
     models->addItem(tr("Auto · local"));
     models->setToolTip(tr("Choose a local editing model. Auto selects one for this request."));
@@ -203,11 +207,12 @@ DirectorChat::DirectorChat(QWidget* parent) : QWidget(parent)
                                                        : tooltip(name));
     });
     visionProfile = new QComboBox(this);
+    visionProfile->setObjectName("directorVision");
     visionProfile->setAccessibleName(tr("Vision analysis quality"));
     visionProfile->setToolTip(tr("Vision quality for reference frame analysis"));
     for (const auto& name : {tr("Fast"), tr("Balanced"), tr("Detailed"), tr("Maximum")})
         visionProfile->addItem(EditorStyle::icon(Symbol::Image), name);
-    visionProfile->setCurrentIndex(qBound(0, QSettings().value("director/visionQuality", 1).toInt(), 3));
+    visionProfile->setCurrentIndex(qBound(0, QSettings().value("director/visionQuality", defaultVisionQuality).toInt(), 3));
     connect(visionProfile, &QComboBox::currentIndexChanged, this, [](int index) {
         QSettings().setValue("director/visionQuality", index);
     });
@@ -231,6 +236,14 @@ DirectorChat::DirectorChat(QWidget* parent) : QWidget(parent)
     header->addWidget(models, 1);
     header->addWidget(visionProfile);
     header->addWidget(refreshModels);
+    resetOptions = new QPushButton(tr("Reset"), this);
+    resetOptions->setObjectName("directorResetDefaults");
+    resetOptions->setAutoDefault(false);
+    resetOptions->setFixedHeight(28);
+    resetOptions->setAccessibleName(tr("Reset Director model and vision defaults"));
+    resetOptions->setToolTip(tr("Restore Auto and Balanced vision. Keep the conversation, files and proposed edits."));
+    header->addWidget(resetOptions);
+    connect(resetOptions, &QPushButton::clicked, this, &DirectorChat::resetToDefaults);
 
     contextLabel = smallLabel(tr("Timeline context"));
     layout->addWidget(contextLabel);
@@ -514,8 +527,28 @@ void DirectorChat::setProposal(const QJsonArray& actions, const QString& summary
 
 void DirectorChat::setBusy(bool active)
 {
-    busy = active;
+    processing = active;
     updateControls();
+}
+
+bool DirectorChat::resetToDefaults()
+{
+    if (busy() || !isEnabled()) return false;
+    QSettings store;
+    for (const auto* key : {"director/model", "director/port", "director/visionQuality"})
+        store.remove(key);
+    store.sync();
+    if (store.status() != QSettings::NoError) {
+        setActivity(tr("Could not save the default model and vision settings."));
+        return false;
+    }
+    // Let outstanding discovery replies populate the list, but never
+    // reselect the old model after the user's explicit reset.
+    ++modelChoiceRevision;
+    models->setCurrentIndex(0);
+    const QSignalBlocker quiet(visionProfile);
+    visionProfile->setCurrentIndex(defaultVisionQuality);
+    return true;
 }
 
 void DirectorChat::setCanRegenerate(bool enabled)
@@ -551,7 +584,7 @@ int DirectorChat::selectedPort() const
 void DirectorChat::send()
 {
     const auto instruction = composer->toPlainText().trimmed();
-    if (busy || instruction.isEmpty() || instruction.size() > instructionLimit)
+    if (busy() || instruction.isEmpty() || instruction.size() > instructionLimit)
         return;
     const auto files = attachments;
     composer->clear();
@@ -561,8 +594,8 @@ void DirectorChat::send()
 
 void DirectorChat::chooseAttachments()
 {
-    const auto paths = QFileDialog::getOpenFileNames(this, "Attach local reference files", {},
-        "Media and text (*.mp4 *.mov *.mkv *.webm *.wav *.mp3 *.flac *.jpg *.png *.webp *.txt *.srt *.lrc);;All files (*)");
+    const auto paths = pickMediaFiles(this, "Attach local reference files", {},
+        "Media and text (*.mp4 *.mov *.mkv *.webm *.wav *.mp3 *.flac *.jpg *.png *.webp *.txt *.srt *.lrc);;All files (*)", true);
     bool overflow = false;
     for (const auto& path : paths) {
         if (path.isEmpty() || attachments.contains(path)) continue;
@@ -615,7 +648,7 @@ void DirectorChat::discoverModels()
 void DirectorChat::updateLabels()
 {
     if (!composer) return;
-    const bool limit = !busy && overLimitBy > 0;
+    const bool limit = !busy() && overLimitBy > 0;
     const auto message = limit ? tr("Over the 4,000 character limit by %1.").arg(overLimitBy) : activity.simplified();
     const auto metrics = activityLabel->fontMetrics();
     const int width = activityLabel->width();
@@ -633,7 +666,7 @@ void DirectorChat::updateLabels()
     } else {
         compactLine(activityLabel, message);
     }
-    const auto color = limit ? "#FFAD9E" : busy ? "#B4D7FF"
+    const auto color = limit ? "#FFAD9E" : busy() ? "#B4D7FF"
         : message == "Ready" || message == "Edits applied." ? "#75E7CD" : "#D9DFE9";
     const auto style = QStringLiteral("color:%1;").arg(color);
     if (activityLabel->styleSheet() != style) activityLabel->setStyleSheet(style);
@@ -649,22 +682,24 @@ void DirectorChat::updateControls()
 {
     const auto prompt = composer->toPlainText().trimmed();
     overLimitBy = qMax<qsizetype>(0, prompt.size() - instructionLimit);
-    sendButton->setEnabled(!busy && !prompt.isEmpty() && !overLimitBy);
-    sendButton->setVisible(!busy);
-    apply->setEnabled(!busy && hasProposal);
-    reject->setEnabled(!busy && hasProposal);
-    retry->setEnabled(!busy && canRegenerate);
-    retry->setVisible(!busy && canRegenerate);
+    const bool idle = !busy();
+    sendButton->setEnabled(idle && !prompt.isEmpty() && !overLimitBy);
+    sendButton->setVisible(idle);
+    apply->setEnabled(idle && hasProposal);
+    reject->setEnabled(idle && hasProposal);
+    retry->setEnabled(idle && canRegenerate);
+    retry->setVisible(idle && canRegenerate);
     for (auto* button : {undo, redo}) {
-        button->setEnabled(!busy);
-        button->setVisible(!busy);
+        button->setEnabled(idle);
+        button->setVisible(idle);
     }
-    refreshModels->setEnabled(!busy);
-    models->setEnabled(!busy);
-    visionProfile->setEnabled(!busy);
-    analyze->setEnabled(!busy);
-    cancel->setVisible(busy);
-    cancel->setEnabled(busy);
+    refreshModels->setEnabled(idle);
+    resetOptions->setEnabled(idle);
+    models->setEnabled(idle);
+    visionProfile->setEnabled(idle);
+    analyze->setEnabled(idle);
+    cancel->setVisible(!idle);
+    cancel->setEnabled(!idle);
     clearFiles->setVisible(!attachments.isEmpty());
     attachmentsLabel->setVisible(!attachments.isEmpty());
     attach->setEnabled(attachments.size() < DirectorMessage::maxAttachments);

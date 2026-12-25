@@ -17,6 +17,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -236,6 +237,11 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     message->setTextFormat(Qt::PlainText);
     body->addWidget(message);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, this);
+    auto* defaults = buttons->addButton(tr("Reset to defaults"), QDialogButtonBox::ResetRole);
+    defaults->setObjectName("impactResetDefaults");
+    defaults->setAutoDefault(false);
+    defaults->setToolTip(tr("Reset strength, duration, center and spacing for this style. "
+                            "Keep the placement mode, soundtrack and its markers."));
     apply = buttons->button(QDialogButtonBox::Apply);
     apply->setText("Add impact");
     apply->setObjectName("applyImpact");
@@ -322,6 +328,23 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         updateControls();
     };
     connect(styles, &QComboBox::currentIndexChanged, this, selectStyle);
+    connect(defaults, &QPushButton::clicked, this, [this, slider] {
+        const QSignalBlocker lockStrength(strength), lockSlider(slider), lockLength(length), lockLight(flash);
+        const QSignalBlocker lockX(originX), lockY(originY), lockCompare(before);
+        const QSignalBlocker lockStep(step), lockPhase(phase), lockGap(gap);
+        strength->setValue(100);
+        slider->setValue(strength->value());
+        length->setValue(impactStyles().at(styles->currentIndex()).durationMs);
+        originX->setValue(50);
+        originY->setValue(50);
+        step->setValue(1);
+        phase->setRange(1, 1);
+        gap->setValue(150);
+        // Never enable repeating flashes when resetting a rhythm pattern.
+        flash->setChecked(placement->currentIndex() == 0);
+        before->setChecked(false);
+        updateControls();
+    });
     selectStyle();
 }
 

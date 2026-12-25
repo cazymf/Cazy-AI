@@ -78,8 +78,24 @@ public:
     const int step;
     QList<VelocityKey> keys;
     int active = -1;
+    struct Settings {
+        bool interpolate = false;
+        bool rife = false;
+        int shutter = 0;
+        bool ripple = false;
+        bool operator==(const Settings&) const = default;
+    };
+    Settings settings;
     std::function<void()> changed;
     std::function<void(const QString&)> notice;
+
+    void setSettings(Settings next)
+    {
+        if (settings == next) return;
+        saveStep();
+        settings = next;
+        refresh();
+    }
 
     void undo() { restore(history, future); }
     void redo() { restore(future, history); }
@@ -143,7 +159,7 @@ public:
     {
         if (!visibleSelection()) return;
         if (keys.size() <= 2) {
-            notice(tr("A curve needs two points. Use Reset to return to constant speed."));
+            notice(tr("A curve needs two points. Use Reset curve to return to constant speed."));
             return;
         }
         auto next = keys;
@@ -335,10 +351,10 @@ protected:
         QWidget::keyPressEvent(e);
     }
 private:
-    struct State { QList<VelocityKey> keys; int active; qint64 cursor; };
+    struct State { QList<VelocityKey> keys; int active; qint64 cursor; Settings settings; };
     QList<State> history, future;
     bool dragging = false, savedDrag = false;
-    State state() const { return {keys, active, cursor}; }
+    State state() const { return {keys, active, cursor, settings}; }
     void saveStep() {
         if (history.size() >= 128) history.removeFirst();
         history.append(state());
@@ -351,6 +367,7 @@ private:
         keys = std::move(old.keys);
         active = old.active;
         cursor = old.cursor;
+        settings = old.settings;
         refresh();
     }
     void refresh() { changed(); update(); }
@@ -522,7 +539,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     tools->addStretch();
     auto* undo = button(tools, tr("Undo"), "rampUndo");
     auto* redo = button(tools, tr("Redo"), "rampRedo");
-    auto* reset = button(tools, tr("Reset"), "rampReset");
+    auto* reset = button(tools, tr("Reset curve"), "rampReset");
     outer->addLayout(tools);
     burst->setToolTip(tr("Ease into 20% around the cursor, hold briefly, then return to normal."));
     exit->setToolTip(tr("Start at 20% and accelerate back to normal at the cursor."));
@@ -581,15 +598,15 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     method->addItems({tr("Optical flow"), rifeReady ? tr("RIFE AI · GPU") : tr("RIFE AI · Setup needed")});
     method->setToolTip(tr("Reconstruct between source frames before applying titles and effects. RIFE needs the local Quality Lab and Vector Motion runtimes."));
     auto* shutter = new EditorNumberField<QSpinBox>(this);
+    shutter->setObjectName("rampShutter");
+    shutter->setKeyboardTracking(false);
     shutter->setRange(0, 360);
     shutter->setSuffix("°");
     shutter->setSpecialValueText(tr("Off"));
     shutter->setSingleStep(15);
     if (visual >= 0) {
-        interpolation->setChecked(initial.clips.at(visual).motionInterpolation);
-        method->setCurrentIndex(initial.clips.at(visual).rifeInterpolation ? 1 : 0);
-        method->setEnabled(interpolation->isChecked());
-        shutter->setValue(initial.clips.at(visual).velocityShutter);
+        const auto& picture = initial.clips.at(visual);
+        graph->settings = {picture.motionInterpolation, picture.rifeInterpolation, picture.velocityShutter, false};
         auto* motion = new QHBoxLayout;
         motion->addWidget(interpolation);
         motion->addWidget(method);
@@ -607,6 +624,12 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     message->setWordWrap(true);
     outer->addWidget(message);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel, this);
+    auto* defaults = buttons->addButton(tr("Reset to defaults"), QDialogButtonBox::ResetRole);
+    defaults->setObjectName("rampResetDefaults");
+    defaults->setAutoDefault(false);
+    defaults->setToolTip(visual >= 0
+        ? tr("Turn off generated frames, vector blur and ripple. Keep speed points. Use Reset curve to remove them.")
+        : tr("Turn off ripple. Keep speed points. Use Reset curve to remove them."));
     auto* apply = buttons->button(QDialogButtonBox::Apply);
     apply->setObjectName("applyRamp");
     apply->setProperty("primary", true);
@@ -615,6 +638,14 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     graph->notice = [message](const QString& text) { message->setText(text); };
     graph->changed = [=, this] {
         const QSignalBlocker timeBlock(time), speedBlock(rate);
+        const QSignalBlocker flowBlock(interpolation), methodBlock(method), shutterBlock(shutter), rippleBlock(ripple);
+        const auto settings = graph->settings;
+        interpolation->setChecked(settings.interpolate);
+        method->setCurrentIndex(settings.rife ? 1 : 0);
+        method->setEnabled(settings.interpolate);
+        shutter->setValue(settings.shutter);
+        ripple->setChecked(settings.ripple);
+        defaults->setEnabled(settings != SpeedGraph::Settings{});
         const bool selected = graph->visibleSelection();
         time->setEnabled(selected);
         rate->setEnabled(selected);
@@ -679,11 +710,17 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     connect(redo, &QPushButton::clicked, graph, &SpeedGraph::redo);
     connect(new QShortcut(QKeySequence::Undo, this), &QShortcut::activated, graph, &SpeedGraph::undo);
     connect(new QShortcut(QKeySequence::Redo, this), &QShortcut::activated, graph, &SpeedGraph::redo);
-    connect(ripple, &QCheckBox::toggled, graph, graph->changed);
-    connect(interpolation, &QCheckBox::toggled, method, &QWidget::setEnabled);
-    connect(method, &QComboBox::currentIndexChanged, graph, graph->changed);
-    connect(interpolation, &QCheckBox::toggled, graph, graph->changed);
-    connect(shutter, &QSpinBox::valueChanged, graph, graph->changed);
+    // History includes processing settings so Reset to defaults is one undoable
+    // action, independent of the explicitly destructive curve reset.
+    const auto updateSettings = [graph, interpolation, method, shutter, ripple] {
+        graph->setSettings({interpolation->isChecked(), method->currentIndex() == 1,
+                            shutter->value(), ripple->isChecked()});
+    };
+    connect(ripple, &QCheckBox::toggled, graph, updateSettings);
+    connect(method, &QComboBox::currentIndexChanged, graph, updateSettings);
+    connect(interpolation, &QCheckBox::toggled, graph, updateSettings);
+    connect(shutter, &QSpinBox::valueChanged, graph, updateSettings);
+    connect(defaults, &QPushButton::clicked, graph, [graph] { graph->setSettings({}); });
     connect(apply, &QPushButton::clicked, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     graph->changed();

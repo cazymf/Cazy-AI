@@ -386,6 +386,10 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     insert->addWidget(browse, 1);
     insert->addWidget(addEffect = button("Add", "fxAdd"));
     left->addLayout(insert);
+    resetStack = button("Reset stack to defaults", "fxResetDefaults");
+    resetStack->setToolTip("Restore the default strength and center of each effect and enable it. "
+                           "Keep every layer, its order and all keyframes. Undo restores this draft.");
+    left->addWidget(resetStack);
 
     name = heading({});
     name->setWordWrap(true);
@@ -412,7 +416,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     value->setObjectName("fxValue");
     value->setKeyboardTracking(false);
     amount->addWidget(value);
-    amount->addWidget(reset = button("Reset", "fxReset"));
+    amount->addWidget(reset = button("Reset value", "fxReset"));
     reset->setToolTip("Reset this value to the effect default.");
     right->addWidget(valueRow);
     origin = new QWidget;
@@ -598,6 +602,27 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     connect(reset, &QPushButton::clicked, this, [this] {
         if (curve->tool) setValue(curve->tool->defaultValue);
     });
+    connect(resetStack, &QPushButton::clicked, this, [this] {
+        auto stack = state.stack;
+        bool keyed = false;
+        for (auto& effect : stack) {
+            const auto* tool = toolFor(effect.id);
+            if (!tool) continue;
+            // A trim's clock offset also drives unkeyed camera shake. Keep it
+            // alongside the complete curve, including keys outside the trim.
+            effect.value = tool->defaultValue;
+            effect.centerX = effect.centerY = .5;
+            effect.enabled = true;
+            keyed |= !effect.keys.isEmpty();
+        }
+        if (stack != state.stack) {
+            savePoint();
+            state.stack = std::move(stack);
+            refresh(true);
+        }
+        if (keyed && status->text().isEmpty())
+            status->setText("Animation kept. Reset value changes just the selected key.");
+    });
     curve->gesture = [this](bool active) { gesture(active); };
     curve->positionChanged = [this](qint64 ms) { newTime->setValue(ms / 1000.); };
     curve->inserted = [this](qint64 ms, double v) { addKey(ms, v); };
@@ -659,6 +684,11 @@ void EffectStackDialog::refresh(bool rebuild)
     undo->setEnabled(!undoHistory.isEmpty());
     redo->setEnabled(!redoHistory.isEmpty());
     addEffect->setEnabled(state.stack.size() < 32);
+    resetStack->setEnabled(std::any_of(state.stack.cbegin(), state.stack.cend(), [](const auto& effect) {
+        const auto* tool = toolFor(effect.id);
+        return tool && (!effect.enabled || effect.value != tool->defaultValue
+                        || effect.centerX != .5 || effect.centerY != .5);
+    }));
     removeEffect->setEnabled(has);
     up->setEnabled(row > 0);
     down->setEnabled(has && row + 1 < state.stack.size());

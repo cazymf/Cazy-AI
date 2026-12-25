@@ -150,12 +150,26 @@ AttributeDialog::AttributeDialog(const EditProject& project, const QList<EditCli
     summary->setMinimumHeight(summary->fontMetrics().height() * 2 + 4);
     view.frame->addWidget(summary);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* defaults = buttons->addButton(tr("Reset to defaults"), QDialogButtonBox::ResetRole);
+    defaults->setObjectName("pasteResetDefaults");
+    defaults->setAutoDefault(false);
+    defaults->setEnabled(!sources.isEmpty());
+    defaults->setToolTip(tr("Use the selected source's changed attributes and all its effect layers. "
+                            "Add to the existing stack, fit timing to each shot and skip the original."));
     confirm = buttons->addButton("Paste attributes", QDialogButtonBox::AcceptRole);
     confirm->setProperty("primary", true);
     confirm->setObjectName("pasteApply");
     view.frame->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, this, &AttributeDialog::apply);
+    connect(defaults, &QPushButton::clicked, this, [this] {
+        const QSignalBlocker lockMode(mode), lockTiming(timing), lockSkip(skip), lockCompare(before);
+        mode->setCurrentIndex(0);
+        timing->setCurrentIndex(0);
+        skip->setChecked(true);
+        before->setChecked(false);
+        loadSource();
+    });
     connect(from, &QComboBox::currentIndexChanged, this, &AttributeDialog::loadSource);
     connect(skip, &QCheckBox::toggled, this, &AttributeDialog::destinations);
     for (auto* box : {color, crop, transform, mask, inspector, blur})
@@ -244,6 +258,7 @@ void AttributeDialog::updatePreview()
     timing->setEnabled(stack || settings.transform);
     const bool valid = from->currentIndex() >= 0 && to->currentIndex() >= 0;
     before->setEnabled(valid);
+    before->setText(before->isChecked() ? "Show result" : "Show original");
     confirm->setEnabled(false);
     if (!valid || settings.empty()) {
         preview->reset("No preview");
@@ -271,7 +286,6 @@ void AttributeDialog::updatePreview()
     summary->setText(note + "Undo restores the entire selection.");
     confirm->setText(active.size() == 1 ? "Paste to 1 clip" : QString("Paste to %1 clips").arg(active.size()));
     confirm->setEnabled(!before->isChecked());
-    before->setText(before->isChecked() ? "Show result" : "Show original");
     // Keep the same preview window on both sides of a comparison. A late
     // impact on a long shot should be visible immediately on selecting it.
     const auto span = qMin<qint64>(clip.durationMs(), 1800);

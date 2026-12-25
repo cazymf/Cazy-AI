@@ -317,16 +317,26 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     auto* placementForm = page("Placement");
     auto* props = page("Style");
     auto* effects = page("Effects");
-    const auto integer = [this](QFormLayout* form, const QString& name, int& state, int lo, int hi) {
+    // Bind the fields in both directions. Reset reloads the controls from an
+    // exact default draft without rendering intermediate, partially reset styles.
+    QList<std::function<void()>> reload;
+    const auto number = [&reload](auto* field, auto& state) {
+        reload.append([field, value = &state] {
+            const QSignalBlocker block(field);
+            field->setValue(*value);
+        });
+    };
+    const auto integer = [this, &number](QFormLayout* form, const QString& name, int& state, int lo, int hi) {
         auto* field = new EditorNumberField<QSpinBox>;
         field->setKeyboardTracking(false);
         field->setRange(lo, hi);
         field->setValue(state);
         form->addRow(name, field);
         connect(field, &QSpinBox::valueChanged, this, [this, out = &state](int value) { *out = value; refresh(); });
+        number(field, state);
         return field;
     };
-    const auto decimal = [this](QFormLayout* form, const QString& name, double& state, double lo, double hi) {
+    const auto decimal = [this, &number](QFormLayout* form, const QString& name, double& state, double lo, double hi) {
         auto* field = new EditorNumberField<QDoubleSpinBox>;
         field->setKeyboardTracking(false);
         field->setDecimals(3);
@@ -335,8 +345,9 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
         field->setValue(state);
         form->addRow(name, field);
         connect(field, &QDoubleSpinBox::valueChanged, this, [this, out = &state](double value) { *out = value; refresh(); });
+        number(field, state);
     };
-    const auto color = [this, button](QFormLayout* form, const QString& name, QString& state, bool optional = false) {
+    const auto color = [this, button, &reload](QFormLayout* form, const QString& name, QString& state, bool optional = false) {
         auto* row = new QHBoxLayout;
         auto* field = new QLineEdit(state);
         field->setAccessibleName(name);
@@ -344,6 +355,10 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
         field->setPlaceholderText(optional ? "Optional #RRGGBB" : "#RRGGBB");
         field->setMinimumWidth(74);
         row->addWidget(field, 1);
+        reload.append([field, value = &state] {
+            const QSignalBlocker block(field);
+            field->setText(*value);
+        });
         auto* pick = button("Pick…", "pickTitleColor");
         pick->setAccessibleName("Pick " + name);
         row->addWidget(pick);
@@ -475,6 +490,11 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     message->setTextFormat(Qt::PlainText);
     footer->addWidget(message, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto* defaults = buttons->addButton(tr("Reset to defaults"), QDialogButtonBox::ResetRole);
+    defaults->setObjectName("titleResetDefaults");
+    defaults->setAutoDefault(false);
+    defaults->setToolTip(tr("Reset this title's appearance and unanimated placement. "
+                            "Keep its text, keyframes, duration and other titles."));
     apply = buttons->button(QDialogButtonBox::Ok);
     apply->setText("Apply title");
     apply->setProperty("primary", true);
@@ -482,6 +502,34 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     body->addLayout(footer);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(defaults, &QPushButton::clicked, this,
+        [this, reload, font, unavailable, bold, italic, alignment, grid, guides] {
+            play->setChecked(false);
+            checkRender->setChecked(false);
+            const QSignalBlocker lockAnimation(animation), lockReplace(replace);
+            const QSignalBlocker lockBold(bold), lockItalic(italic), lockAlignment(alignment);
+            const EditClip clean;
+            draft.titleSize = clean.titleSize;
+            draft.titleColor = clean.titleColor;
+            draft.titleStyle = clean.titleStyle;
+            if (draft.keyframes.isEmpty()) draft.transform = clean.transform;
+            for (const auto& sync : reload) sync();
+            font->setCurrentFont(QFont());
+            unavailable->hide();
+            bold->setChecked(draft.titleStyle.bold);
+            italic->setChecked(draft.titleStyle.italic);
+            alignment->setCurrentIndex(draft.titleStyle.alignment);
+            grid->setChecked(draft.titleStyle.backgroundAlpha < 255);
+            guides->setChecked(true);
+            wholeTrack->setChecked(false);
+            replace->setChecked(false);
+            animation->setCurrentIndex(0);
+            const auto position = usingPreset ? anchorMs : cursorMs;
+            usingPreset = false;
+            seek(position);
+            if (!draft.keyframes.isEmpty() && message->text().isEmpty())
+                message->setText(tr("Existing motion kept. Use Clear animation to remove it."));
+        });
     connect(text, &QPlainTextEdit::textChanged, this, [this, text] {
         draft.title = text->toPlainText();
         refresh();

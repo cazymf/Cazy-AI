@@ -14,6 +14,8 @@
 #include "composition_editor.h"
 #include "composition_engine.h"
 #include "import_browser.h"
+#include "media_picker.h"
+#include "settings_defaults.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "director_chat.h"
@@ -48,6 +50,7 @@
 #include <QProcessEnvironment>
 #include "render_complete_dialog.h"
 #include "sequence_preview.h"
+#include "paused_timeline.h"
 #include "storage_paths.h"
 #include "studio_import.h"
 #include "studio_fx.h"
@@ -299,6 +302,7 @@ public:
         dock("CLIP INSPECTOR", Qt::RightDockWidgetArea, inspector);
         connect(inspector, &ClipInspector::speedRampRequested, this, &Studio::editVelocityCurve);
         connect(inspector, &ClipInspector::settingsApplied, this, &Studio::applyInspectorEdit);
+        connect(inspector, &ClipInspector::previewChanged, this, &Studio::previewInspector);
         connect(inspector, &ClipInspector::draftChanged, this, [this](bool pending) {
             if (!pending) {
                 recoveryIncludesDraft = false;
@@ -336,7 +340,9 @@ public:
             previewSettings.continuous = settings.value("preview/continuous", false).toBool();
             pausedQuality = settings.value("preview/pausedQuality", pausedQuality).toInt();
             pausedFps = settings.value("preview/pausedFps", pausedFps).toInt();
+            quickSeek = settings.value("preview/quickSeek", true).toBool();
         }
+        paused.setSeekCacheEnabled(persistent && quickSeek);
         refreshPreviewQualityControls();
         refresh(true);
         statusBar()->showMessage("Ready");
@@ -349,6 +355,7 @@ public:
 
     ~Studio() override
     {
+        paused.clear();
         if (proxyStop) *proxyStop = true;
         proxyTask.waitForFinished();
         if (gpuQuery.state() != QProcess::NotRunning) {
@@ -3321,14 +3328,15 @@ private:
         heading->addWidget(more);
         heading->addWidget(EditorStyle::divider(body));
         playbackQuality = new QComboBox;
-        playbackQuality->setAccessibleName("Playback preview quality");
+        playbackQuality->setAccessibleName("Timeline preview quality");
+        playbackQuality->setObjectName("previewQuality");
         addPreviewQualities(playbackQuality);
         const QStringList concise{"Auto","360p","480p","720p","1080p","Native","Full FX"};
         for (int i = 0; i < playbackQuality->count() && i < concise.size(); ++i) {
             playbackQuality->setItemData(i,playbackQuality->itemText(i),Qt::ToolTipRole);
             playbackQuality->setItemText(i,concise.at(i));
         }
-        playbackQuality->setToolTip("Playback quality. Export quality is set separately.");
+        playbackQuality->setToolTip("Set paused and playing timeline quality together. Export resolution is independent.");
         auto* previewOptions = new QPushButton;
         EditorStyle::decorate(previewOptions,Symbol::Settings,"Playback quality and preview settings",true);
         EditorStyle::watchWidth(body,[templatesButton,looksButton,more](int width) {
@@ -3377,9 +3385,15 @@ private:
         auto* previewPanel = dock("VIDEO PREVIEW", Qt::TopDockWidgetArea, body);
         splitDockWidget(findChild<QDockWidget*>("MEDIA LIBRARY"), previewPanel, Qt::Horizontal);
         connect(previewOptions, &QPushButton::clicked, this, &Studio::configurePreview);
-        connect(playbackQuality, &QComboBox::currentIndexChanged, this, [this] {
+        const auto selectQuality = [this] {
             previewSettings.longEdge = playbackQuality->currentData().toInt();
+            pausedQuality = -3;
             savePreviewSettings();
+        };
+        connect(playbackQuality, &QComboBox::currentIndexChanged, this, selectQuality);
+        connect(playbackQuality, &QComboBox::activated, this, [this, selectQuality] {
+            // Activating the current value also clears a separate paused override.
+            if (pausedQuality != -3) selectQuality();
         });
         connect(play, &QPushButton::clicked, this, &Studio::togglePlayback);
         connect(framingButton, &QPushButton::toggled, this, [this](bool enabled) {
@@ -4275,6 +4289,12 @@ private:
         timer->start(2000);
         update();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [automatic, minimum, reserve] {
+            const CazyStorageConfig defaults;
+            automatic->setChecked(defaults.autoCache);
+            minimum->setValue(int(defaults.minimumCacheBytes / (1024LL * 1024)));
+            reserve->setValue(int(defaults.reserveBytes / (1024LL * 1024 * 1024)));
+        })->setToolTip("Reset the reserve and automatic staging rules. Keep both folders.");
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
@@ -4286,6 +4306,8 @@ private:
                 QMessageBox::warning(&dialog, "Storage and Resources", error);
         });
         if (dialog.exec() == QDialog::Accepted) {
+            paused.clear();
+            if (!sourceMode && !playback) requestPreview(false);
             if (!automatic->isChecked())
                 pendingArchiveAssets.clear();
             else
@@ -4355,6 +4377,86 @@ private:
         shortcutBindings.append(binding);
     }
 
+    void resetWorkspaceLayout()
+    {
+        previousWorkspace.clear();
+        focusViewAction->setChecked(false);
+        restoreState(defaultWorkspaceState, 2);
+        if (auto* panel = findChild<QDockWidget*>("CLIP INSPECTOR")) { panel->show(); panel->raise(); }
+        balanceEditor();
+    }
+
+    void resetPreferences()
+    {
+        using Group = EditorDefaults::Group;
+        const auto groups = EditorDefaults::choose(this);
+        if (groups.isEmpty()) return;
+        const auto warn = [this](const QString& detail) { QMessageBox::warning(this, tr("Reset to defaults"), detail); };
+        // Check all the blocking conditions before touching a preference.
+        if (groups.contains(Group::Director) && director->busy())
+            return warn(tr("AI Director is working. Finish the request or uncheck AI Director."));
+        if (groups.contains(Group::Quality) && qualityLab && (qualityLab->busy() || !qualityLab->isEnabled()))
+            return warn(tr("Quality Lab is working. Finish the job or uncheck Quality Lab."));
+        if (groups.contains(Group::Resources) && (exporter.isRunning() || neuralExportActive
+                || manualRenderer.isRunning() || (qualityLab && qualityLab->busy())))
+            return warn(tr("Finish the render or uncheck the render and storage rules."));
+
+        QSettings store;
+        // Only named preferences are reset. Never clear the settings tree.
+        const auto forget = [&](const QString& key) { if (persistent) store.remove(key); };
+        if (groups.contains(Group::Quality)) {
+            if (qualityLab && !qualityLab->resetToDefaults())
+                return warn(tr("Could not reset Quality Lab. Check that preferences can be saved."));
+            if (!qualityLab) forget("qualityLab/lastRecipe");
+        }
+        if (groups.contains(Group::Director)) {
+            if (!director->resetToDefaults())
+                return warn(tr("Could not reset AI Director. Check that preferences can be saved."));
+            automaticRampsAction->setChecked(false);
+            forget("director/automaticConfirmedRamps");
+        }
+        if (groups.contains(Group::Resources)) {
+            for (const auto* key : {"render/ramBudgetGiB", "storage/autoCache",
+                    "storage/reserveBytes", "storage/minimumCacheBytes"}) forget(key);
+        }
+        if (groups.contains(Group::Import)) {
+            forget("mediaPicker/view");
+            forget("mediaPicker/sort");
+        }
+        if (groups.contains(Group::Keyboard)) {
+            for (auto& binding : shortcutBindings) {
+                binding.keys = binding.defaults;
+                forget("shortcuts/" + binding.id);
+            }
+        }
+        if (groups.contains(Group::Updates)) {
+            const QSignalBlocker block(updateChannelAction);
+            updateChannelAction->setChecked(bool(CAZY_EXPERIMENTAL));
+            forget("updates/experimental");
+        }
+        if (groups.contains(Group::Layout)) {
+            resetWorkspaceLayout();
+            if (persistent) store.setValue("window/state", saveState(2));
+        }
+        if (groups.contains(Group::Preview)) {
+            autoProxies->setChecked(false);
+            gpuProxies->setChecked(false);
+            usePreviewProxies->setChecked(false);
+            warm->setChecked(true);
+            previewSettings = {-1, 30};
+            pausedQuality = -3;
+            pausedFps = -1;
+            quickSeek = true;
+            savePreviewSettings();
+        }
+        if (persistent) {
+            store.sync();
+            if (store.status() != QSettings::NoError)
+                return warn(tr("Some preferences could not be saved. Check folder permissions and try again."));
+        }
+        statusBar()->showMessage(tr("Selected settings restored to defaults. Your project is unchanged."), 6000);
+    }
+
     void configureShortcuts()
     {
         QDialog dialog(this);
@@ -4393,7 +4495,7 @@ private:
         });
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults, &dialog);
         layout->addWidget(buttons);
-        connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, &dialog, [this, editor] {
+        EditorDefaults::add(buttons, [this, editor] {
             for (int row = 0; row < shortcutBindings.size(); ++row)
                 for (int column = 1; column <= 3; ++column)
                     editor(row, column)->setKeySequence(shortcutBindings[row].defaults.value(column - 1));
@@ -4505,7 +4607,7 @@ private:
         edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
-        auto* automatic = copilot->addAction("Automatically apply confirmed impact ramps");
+        auto* automatic = automaticRampsAction = copilot->addAction("Automatically apply confirmed impact ramps");
         automatic->setCheckable(true);
         automaticDirectorRamps = persistent && QSettings().value("director/automaticConfirmedRamps", false).toBool();
         automatic->setChecked(automaticDirectorRamps);
@@ -4673,13 +4775,7 @@ private:
         auto* showScopes = workspaces->addAction("Color scopes", this, &Studio::openScopes);
         showScopes->setObjectName("showVideoScopes");
         showScopes->setProperty("searchTerms", "vectorscope waveform histogram rgb parade");
-        workspaces->addAction("Reset workspace layout", this, [this] {
-            previousWorkspace.clear();
-            focusViewAction->setChecked(false);
-            restoreState(defaultWorkspaceState, 2);
-            if (auto* panel = findChild<QDockWidget*>("CLIP INSPECTOR")) { panel->show(); panel->raise(); }
-            balanceEditor();
-        });
+        workspaces->addAction("Reset workspace layout", this, &Studio::resetWorkspaceLayout);
         auto* panels = workspaces->addMenu("Panels");
         for (auto* panel : findChildren<QDockWidget*>(QString{}, Qt::FindDirectChildrenOnly))
             panels->addAction(panel->toggleViewAction());
@@ -4693,19 +4789,29 @@ private:
         workspaces->addAction("Effects…", this, &Studio::browseEffects);
         workspaces->addAction("Resources…", this, &Studio::editStorage);
         auto* settingsMenu = menuBar()->addMenu("&Settings");
+        settingsMenu->addAction("Timeline preview…", this, &Studio::configurePreview);
         settingsMenu->addAction("Keyboard Shortcuts…", this, &Studio::configureShortcuts);
         settingsMenu->addAction("Storage and Resources…", this, &Studio::editStorage);
         settingsMenu->addAction("Render RAM protection…", this, [this] {
             const auto u = CazyRam::usage();
-            bool ok = false;
-            const int limit = QInputDialog::getInt(this, "Render RAM protection",
-                QString("System RAM used: %1 / %2 GiB.\nStop rendering at this total system RAM usage (GiB):\n"
-                        "Applies to timeline export, automatic previews, Shift+B and Quality Lab.\n"
-                        "Windows may still briefly exceed the threshold.")
-                    .arg(double(u.used) / CazyRam::GiB, 0, 'f', 1)
-                    .arg(double(u.total) / CazyRam::GiB, 0, 'f', 1),
-                CazyRam::budgetGiB(), 1, 1024, 1, &ok);
-            if (ok) QSettings().setValue("render/ramBudgetGiB", limit);
+            QDialog page(this);
+            page.setWindowTitle("Render RAM protection");
+            auto* form = new QFormLayout(&page);
+            form->addRow(new QLabel(QString("Using %1 of %2 GiB of system RAM.\n"
+                "Stop exports, previews and Quality Lab jobs at this limit.\n"
+                "Windows can briefly exceed the limit.").arg(double(u.used) / CazyRam::GiB, 0, 'f', 1)
+                .arg(double(u.total) / CazyRam::GiB, 0, 'f', 1), &page));
+            auto* limit = new EditorNumberField<QSpinBox>(&page);
+            limit->setRange(1, 1024);
+            limit->setSuffix(" GiB");
+            limit->setValue(CazyRam::budgetGiB());
+            form->addRow("Total RAM limit", limit);
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &page);
+            EditorDefaults::add(buttons, [limit] { limit->setValue(CazyRam::defaultBudget()); });
+            form->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::accepted, &page, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &page, &QDialog::reject);
+            if (page.exec() == QDialog::Accepted && persistent) QSettings().setValue("render/ramBudgetGiB", limit->value());
         });
         stageAction = settingsMenu->addAction("Stage an asset on primary storage…", this, &Studio::stageAsset);
         cancelStageAction = settingsMenu->addAction("Cancel pending asset transfers", this, [this] {
@@ -4714,12 +4820,16 @@ private:
                 assetTransfer->cancel();
         });
         cancelStageAction->setEnabled(false);
+        settingsMenu->addSeparator();
+        auto* reset = settingsMenu->addAction("Reset to defaults…", this, &Studio::resetPreferences);
+        reset->setObjectName("resetPreferences");
+        reset->setProperty("searchTerms", "restore all settings factory defaults preferences");
         transferLabel = new QLabel(this);
         transferLabel->setTextFormat(Qt::PlainText);
         transferLabel->hide();
         statusBar()->addPermanentWidget(transferLabel);
         auto* help = menuBar()->addMenu("&Help");
-        auto* experimentalChannel = help->addAction("Include experimental updates");
+        auto* experimentalChannel = updateChannelAction = help->addAction("Include experimental updates");
         experimentalChannel->setCheckable(true);
         experimentalChannel->setChecked(QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool());
         connect(experimentalChannel, &QAction::toggled, this, [](bool enabled) {
@@ -6010,7 +6120,7 @@ private:
 
     bool useManualPreview(bool playing, qint64 limit)
     {
-        if (sourceMode || manualPreviews.isEmpty()) return false;
+        if (sourceMode || manualPreviews.isEmpty() || inspector->hasDraft()) return false;
         discardStaleManualPreviews();
         for (auto it = manualPreviews.crbegin(); it != manualPreviews.crend(); ++it) {
             if (playhead < it->start || playhead >= qMin(it->end, limit))
@@ -6020,6 +6130,8 @@ private:
             proxyStart = it->start;
             proxyDuration = qMin(it->end, limit) - it->start;
             timelineTransport = true;
+            const int quality = !playing && pausedQuality != -3 ? pausedQuality : previewSettings.longEdge;
+            monitor->setPlaybackLimit(qMax(0, quality));
             monitor->load(it->path, playhead - proxyStart, 1, 1, ClipLook::Normal, playing);
             previewTitle->setText("Pre-rendered timeline preview");
             updateControls();
@@ -6102,29 +6214,49 @@ private:
                 requestPreview(playback);
         });
         scrub.setSingleShot(true);
-        scrub.setInterval(170);
+        scrub.setInterval(0);
         connect(&scrub, &QTimer::timeout, this, [this] {
             if (!playback && !sourceMode)
                 requestPreview(false);
         });
+        connect(&paused, &PausedTimeline::picture, this, [this](const QImage& image, qint64 position, bool refining) {
+            if (sourceMode || playback || playhead != position) return;
+            monitor->showTimelineFrame(image);
+            const auto caption = paused.sharpening() ? tr("Seek preview") : refining ? tr("Draft · refining FX") :
+                inspector->hasDraft() ? tr("Clip preview") : tr("Timeline");
+            previewTitle->setText(QString("%1×%2 · %3").arg(image.width()).arg(image.height()).arg(caption));
+            previewTitle->setToolTip(paused.sharpening() ? tr("Showing the indexed frame while the original decodes.") : refining
+                ? tr("At the playhead. Applying the complete effects stack to this frame.")
+                : tr("Timeline picture at %1. The export uses your project settings.").arg(timeText(position)));
+            if (!refining && warm->isChecked() && !inspector->hasDraft() && !manualPendingValid
+                && !previewSettings.continuous && pausedQuality == -3 && pausedFps < 0
+                && !loopingRange() && !playSelectedRange && manualPreviews.isEmpty()
+                && !exporter.isRunning() && !neuralExportActive && !LiveTimeline::supports(project))
+                requestPreview(true, true);
+        });
+        connect(&paused, &PausedTimeline::unavailable, this, [this](const QString& error) {
+            if (sourceMode || playback) return;
+            previewTitle->setText("Frame unavailable");
+            monitor->showTimelineFrame({});
+            statusBar()->showMessage(error, 8000);
+        });
         previewResize.setSingleShot(true);
         previewResize.setInterval(180);
         connect(monitor, &PreviewMonitor::monitorResized, this, [this] {
-            if (previewSettings.longEdge < 0)
+            if ((pausedQuality == -3 ? previewSettings.longEdge : pausedQuality) == -1)
                 previewResize.start();
         });
         connect(&previewResize, &QTimer::timeout, this, [this] {
-            if (!playback && !sourceMode && previewSettings.longEdge < 0)
+            if (!playback && !sourceMode && (pausedQuality == -3 ? previewSettings.longEdge : pausedQuality) == -1)
                 requestPreview(false);
         });
         connect(&preview, &SequencePreview::rendering, this, [this] {
-            if (!sourceMode)
-                previewTitle->setText(playback ? "Buffering timeline preview…" : "Preparing timeline preview…");
+            if (!sourceMode && playback)
+                previewTitle->setText("Buffering timeline preview…");
         });
         connect(&preview, &SequencePreview::renderProgress, this, [this](int percent) {
-            if (!sourceMode)
-                previewTitle->setText(playback ? tr("Buffering timeline preview (%1%)").arg(percent)
-                                               : tr("Preparing timeline preview (%1%)").arg(percent));
+            if (!sourceMode && playback)
+                previewTitle->setText(tr("Buffering timeline preview (%1%)").arg(percent));
         });
         connect(&preview, &SequencePreview::unavailable, this, [this](const QString& reason) {
             playback = false;
@@ -6140,6 +6272,7 @@ private:
                 proxyDuration = duration;
                 previewTitle->setText(playing ? "Buffering timeline preview…" : "Timeline preview");
                 timelineTransport = true;
+                monitor->setPlaybackLimit(0);
                 monitor->load(path, position - start, 1, 1, ClipLook::Normal, playing);
                 updateControls();
             });
@@ -6354,8 +6487,8 @@ private:
 
     void importMedia()
     {
-        const auto paths = QFileDialog::getOpenFileNames(this, "Import media", {},
-            "Media (*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.wav *.mp3 *.m4a *.aac *.flac *.ogg *.jpg *.jpeg *.png *.bmp *.webp);;All files (*)");
+        const auto paths = pickMediaFiles(this, "Import media", {},
+            "Media (*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.wav *.mp3 *.m4a *.aac *.flac *.ogg *.jpg *.jpeg *.png *.bmp *.webp);;Video (*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.ts *.mts *.m2ts *.mpg *.mpeg *.wmv);;Audio (*.mp3 *.wav *.m4a *.aac *.flac *.ogg);;Images (*.jpg *.jpeg *.png *.bmp *.webp);;All files (*)", true);
         addMedia(paths);
     }
 
@@ -6379,6 +6512,8 @@ private:
     void previewSource(const QString& path)
     {
         stopPlayback();
+        monitor->setPlaybackLimit(0);
+        previewTitle->setToolTip({});
         sourceMode = true;
         stillSource.clear();
         previewTitle->setText("Source · " + QFileInfo(path).fileName());
@@ -6827,7 +6962,15 @@ private:
             });
             form->addRow(silky);
         }
+        bool resetSpeed = false;
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [&] {
+            resetSpeed = true;
+            speed->setValue(100);
+            interpolation->setCurrentIndex(0);
+            shutter->setValue(0);
+            rippleAfter->setChecked(false);
+        });
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -6848,7 +6991,7 @@ private:
         }
         if (choice == 2) editVelocityCurve();
         else if (choice == QDialog::Accepted)
-            applyClipSpeed(index, speed->value() == qRound(clip.speed * 100) ? clip.speed : speed->value() / 100.,
+            applyClipSpeed(index, !resetSpeed && speed->value() == qRound(clip.speed * 100) ? clip.speed : speed->value() / 100.,
                 interpolation->currentIndex(), shutter->value(),
                 rippleAfter->isChecked() ? FollowMode::RippleTrack : FollowMode::KeepPositions);
     }
@@ -7171,6 +7314,8 @@ private:
         auto* add = new QPushButton("Add point", &dialog);
         auto* removePoint = new QPushButton("Remove point", &dialog);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [table] { table->setRowCount(0); })
+            ->setToolTip("Remove gain points for this clip. Choose OK to apply.");
         controls->addWidget(add);
         controls->addWidget(removePoint);
         controls->addStretch();
@@ -7234,7 +7379,7 @@ private:
             form->addRow(name, field);
             return field;
         };
-        const auto* master = gain("Master output", project.masterVolume);
+        auto* master = gain("Master output", project.masterVolume);
         QHash<int, QSpinBox*> tracks;
         QHash<int, QComboBox*> audioEffects;
         for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
@@ -7285,7 +7430,14 @@ private:
         mixerMeterActive = true;
         if (live) live->meterAudio = true;
         meterRefresh.start();
+        bool resetGains = false;
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [&] {
+            resetGains = true;
+            master->setValue(100);
+            for (auto* field : std::as_const(tracks)) field->setValue(100);
+            for (auto* effect : std::as_const(audioEffects)) effect->setCurrentIndex(0);
+        });
         panel->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -7299,10 +7451,10 @@ private:
             auto next = project;
             // Do not round imported fractional gains when the user only
             // changes an effect or a different fader.
-            if (master->value() != qRound(project.masterVolume * 100.))
+            if (resetGains || master->value() != qRound(project.masterVolume * 100.))
                 next.masterVolume = master->value() / 100.0;
             for (auto track = tracks.cbegin(); track != tracks.cend(); ++track) {
-                if (track.value()->value() != qRound(project.trackVolumes.value(track.key(), 1.) * 100.))
+                if (resetGains || track.value()->value() != qRound(project.trackVolumes.value(track.key(), 1.) * 100.))
                     next.setTrackGain(track.key(), track.value()->value() / 100.0);
             }
             next.trackAudioEffects.clear();
@@ -7347,6 +7499,7 @@ private:
         form->addRow("Point from left", x);
         form->addRow("Point from top", y);
         auto* consent = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(consent, [x, y] { x->setValue(50); y->setValue(50); });
         form->addRow(consent);
         connect(consent, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(consent, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -7504,14 +7657,8 @@ private:
         stillSource.clear();
         playhead = qBound<qint64>(0, position, EditProject::maxTimelineMs);
         timeline->setPlayhead(playhead);
-        if (playhead < timelineDuration) {
-            if (useManualPreview(false, timelineDuration))
-                return;
-            if (live && live->isVisible() && !framingButton->isChecked())
-                scrub.start(24);
-            else if (directSizes.isEmpty() || !directPreview(false))
-                scrub.start(170);
-        }
+        if (playhead < timelineDuration)
+            requestPreview(false);
         else {
             monitor->clear();
             previewTitle->setText("Timeline preview");
@@ -7521,6 +7668,8 @@ private:
 
     void stopPlayback()
     {
+        paused.cancel();
+        previewResize.stop();
         wantedDirectProbe.clear();
         if (live) live->pause();
         playback = false;
@@ -7666,6 +7815,7 @@ private:
         end = liveEnd;
         prepareLiveMonitor();
         preview.cancel();
+        live->playbackLimit = qMax(0, previewSettings.longEdge);
         monitor->showLive(live);
         for (auto& clip : span.clips) clip.path = proxyMedia(clip.path, playing);
         live->cue(span, playhead, end, playing);
@@ -7740,10 +7890,13 @@ private:
             if ((tick++ % 4) == 0 && gpuQuery.state() == QProcess::NotRunning && QFileInfo::exists(tool))
                 gpuQuery.start(tool, {"-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"});
 #endif
+            const auto seekState = paused.seekCacheSummary();
             performance->setText(tr("%1 FPS | ~%2 gaps | RAM %3 MiB | %4 hits")
                 .arg(qRound(best.frames * 1000. / elapsed)).arg(best.gaps)
-                .arg(monitor->cachedBytes() / 1048576).arg(monitor->cacheHits() + preview.reuseCount)
-                + vram + (proxyCandidate.isEmpty() ? QString{} : tr(" | Proxy")));
+                .arg((monitor->cachedBytes() + paused.cachedBytes()) / 1048576)
+                .arg(monitor->cacheHits() + preview.reuseCount + paused.cacheHits())
+                + vram + (proxyCandidate.isEmpty() ? QString{} : tr(" | Proxy"))
+                + (seekState.isEmpty() ? QString{} : " | " + seekState));
         });
         connect(action, &QAction::toggled, this, [this, timer](bool enabled) {
             performance->setVisible(enabled);
@@ -8042,23 +8195,62 @@ private:
         proxyStart = 0;
         proxyDuration = previousEnd;
         timelineTransport = true;
+        monitor->setPlaybackLimit(qMax(0, previewSettings.longEdge));
         monitor->load(path, playhead, 1, gain, ClipLook::Normal, playing, project.canvas.fps);
         previewTitle->setText(playing ? "Timeline playback" : "Timeline preview paused");
         return true;
     }
 
-    void requestPreview(bool playing)
+    void previewInspector()
     {
-        wantedDirectProbe.clear();
-        timelineTransport = false;
-        if (playing) {
+        if (applyingInspector || !hasSelection() || playback || monitor->transport()->isPlaying()) return;
+        const auto& clip = project.clips.at(selected);
+        if (clip.track < 0) return;
+        if (inspector->hasDraft() && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())) {
+            seek(clip.timelineStartMs);
+            return;
+        }
+        if (sourceMode) return;
+        // Do not commit, change the undo stack or seek the transport on a drag.
+        requestPreview(false);
+        refreshFraming();
+    }
+
+    void requestPreview(bool playing, bool warmOnly = false)
+    {
+        if (!warmOnly) {
+            wantedDirectProbe.clear();
+            timelineTransport = false;
+            paused.cancel();
+            scrub.stop();
+        }
+        if (playing && !warmOnly) {
             playbackOrigin = playhead;
             playbackClock.start();
         }
         auto end = playing ? previewPlaybackEnd() : timelineDuration;
         if (!sourceMode && playhead < end) {
-            if (useManualPreview(playing, end))
+            if (!warmOnly && useManualPreview(playing, end))
                 return;
+            if (!playing) {
+                preview.cancel();
+                auto options = previewSettings;
+                if (pausedQuality != -3) options.longEdge = pausedQuality;
+                // Paused stepping uses the actual project sample, even when
+                // real-time playback is capped at a lower rate.
+                options.maxFps = qMax(0, pausedFps);
+                options.maximum = options.longEdge == -2;
+                if (options.longEdge == -1)
+                    options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
+                auto scene = project;
+                if (inspector->hasDraft()) {
+                    EditClip edit;
+                    QString reason;
+                    if (!inspector->readDraft(edit, false) || !buildInspectorEdit(scene, edit, reason)) return;
+                }
+                paused.request(scene, playhead, options);
+                return;
+            }
             // Do not launch a competing effects render while the same range
             // is being pre-rendered. The completion handler honors Play.
             if (manualPendingValid && manualRenderer.isRunning()
@@ -8073,24 +8265,15 @@ private:
                 for (const auto& cache : manualPreviews)
                     if (cache.start > playhead)
                         end = qMin(end, cache.start);
-            if (directPreview(playing))
-                return;
-            if (livePreview(playing, end))
-                return;
-            if (live)
-                live->release();
-            auto options = previewSettings;
-            if (!playing) {
-                if (pausedQuality != -3)
-                    options.longEdge = pausedQuality;
-                if (pausedFps >= 0)
-                    options.maxFps = pausedFps;
+            if (!warmOnly) {
+                previewTitle->setToolTip({});
+                if (directPreview(true)) return;
+                if (livePreview(true, end)) return;
+                if (live) live->release();
             }
+            auto options = previewSettings;
             options.adaptive = options.longEdge == -1;
             options.maximum = options.longEdge == -2;
-            options.singleFrame = !playing && (options.maximum || pausedQuality == 0);
-            if (options.singleFrame && pausedFps < 0)
-                options.maxFps = 0;
             if (options.longEdge == -1)
                 options.longEdge = automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF());
             else if (options.maximum)
@@ -8106,15 +8289,15 @@ private:
                     const auto proxy = proxyMedia(clip.path, true);
                     if (proxy == clip.path) continue;
                     substitutes.insert(clip.path, proxy);
-                    if (!playing) break;
                     origins.insert(proxy, previewProxies.value(clip.path).source);
                 }
             }
             const bool hasProxies = !substitutes.isEmpty();
-            const bool proxies = playing && hasProxies;
+            const bool proxies = hasProxies;
             preview.warmOnPause = warm->isChecked() && !hasProxies && pausedQuality == -3 && pausedFps < 0
                 && !loopingRange() && !playSelectedRange && manualPreviews.isEmpty() && !manualRenderer.isRunning()
                 && !exporter.isRunning() && !neuralExportActive;
+            if (warmOnly && !preview.warmOnPause) return;
             if (proxies != lastProxyMode) {
                 lastProxyMode = proxies;
                 ++revision;
@@ -8129,7 +8312,7 @@ private:
                 for (auto& clip : clips) clip.path = substitutes.value(clip.path, clip.path);
             preview.request(clips, end, project.masterVolume, playhead, playing,
                 revision, project.trackVolumes, project.canvas, project.trackAudioEffects, options,
-                project.studioFx, project.studioMotion, origins);
+                project.studioFx, project.studioMotion, origins, warmOnly);
         }
     }
 
@@ -8169,7 +8352,11 @@ private:
             monitor->clearFraming();
             return;
         }
-        const auto& clip = project.clips[selected];
+        EditClip clip = project.clips.at(selected);
+        if (inspector->hasDraft()) {
+            EditClip draft;
+            if (inspector->readDraft(draft, false)) clip = draft;
+        }
         const auto local = playhead - clip.timelineStartMs;
         if (clip.track < 0 || local < 0 || local >= clip.durationMs()) {
             monitor->clearFraming();
@@ -8251,6 +8438,7 @@ private:
 
     void updateControls()
     {
+        refreshPreviewQualityControls();
         const auto* player = monitor->transport();
         const auto* item = library->currentItem();
         setTransportLabel((player->isPlaying() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
@@ -8332,14 +8520,22 @@ private:
     void refreshPreviewQualityControls()
     {
         const QSignalBlocker block(playbackQuality);
-        const auto index = playbackQuality->findData(previewSettings.longEdge);
-        if (index < 0)
+        if (playbackQuality->findData(previewSettings.longEdge) < 0)
             previewSettings.longEdge = -1;
-        playbackQuality->setCurrentIndex(qMax(0, index));
+        if (pausedQuality != -3 && playbackQuality->findData(pausedQuality) < 0)
+            pausedQuality = -3;
+        const bool separate = !playback && !sourceMode && pausedQuality != -3;
+        const int active = separate ? pausedQuality : previewSettings.longEdge;
+        playbackQuality->setCurrentIndex(playbackQuality->findData(active));
+        playbackQuality->setToolTip(separate
+            ? tr("Showing the separate paused quality. Choose a value here to set both paused and playing quality.")
+            : tr("Set paused and playing timeline quality together. Export resolution is independent."));
     }
 
     void savePreviewSettings()
     {
+        refreshPreviewQualityControls();
+        paused.setSeekCacheEnabled(persistent && quickSeek);
         if (persistent) {
             QSettings settings;
             settings.setValue("preview/longEdge", previewSettings.longEdge);
@@ -8347,6 +8543,7 @@ private:
             settings.setValue("preview/continuous", previewSettings.continuous);
             settings.setValue("preview/pausedQuality", pausedQuality);
             settings.setValue("preview/pausedFps", pausedFps);
+            settings.setValue("preview/quickSeek", quickSeek);
         }
         if (!sourceMode)
             requestPreview(playback);
@@ -8366,9 +8563,7 @@ private:
         still->setCurrentIndex(qMax(0, still->findData(pausedQuality)));
         const auto addRates = [&dialog](int current, bool paused) {
             auto* rate = new QComboBox(&dialog);
-            if (paused)
-                rate->addItem("Match playback", -1);
-            rate->addItem("Project frame rate", 0);
+            rate->addItem("Project frame rate", paused ? -1 : 0);
             for (const int fps : {24, 30, 60, 120, 240})
                 rate->addItem(QString("Up to %1 fps").arg(fps), fps);
             rate->setCurrentIndex(qMax(0, rate->findData(current)));
@@ -8384,7 +8579,21 @@ private:
         continuous->setChecked(previewSettings.continuous);
         continuous->setToolTip("Pre-render from the playhead to the end as one preview. This takes longer to start.");
         form->addRow(continuous);
+        auto* quick = new QCheckBox("Accelerate jumps in demanding clips (NVIDIA)", &dialog);
+        quick->setObjectName("quickSeek");
+        quick->setChecked(quickSeek);
+        quick->setToolTip("Build a temporary seek cache for slow H.264 or HEVC clips. Uses up to 1.5 GiB "
+            "of cache space per project. The settled frame and export always use original media.");
+        form->addRow(quick);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [=] {
+            quality->setCurrentIndex(quality->findData(-1));
+            rate->setCurrentIndex(rate->findData(30));
+            still->setCurrentIndex(still->findData(-3));
+            stillRate->setCurrentIndex(stillRate->findData(-1));
+            continuous->setChecked(false);
+            quick->setChecked(true);
+        });
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -8393,6 +8602,7 @@ private:
         previewSettings.longEdge = quality->currentData().toInt();
         previewSettings.maxFps = rate->currentData().toInt();
         previewSettings.continuous = continuous->isChecked();
+        quickSeek = quick->isChecked();
         pausedQuality = still->currentData().toInt();
         pausedFps = stillRate->currentData().toInt();
         refreshPreviewQualityControls();
@@ -8531,6 +8741,12 @@ private:
             }
         });
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply, &dialog);
+        EditorDefaults::add(buttons, [&] {
+            presets->setCurrentIndex(0);
+            picker->setCurrentIndex(0);
+            stack = {};
+            fill(-1);
+        })->setToolTip("Clear the project-wide Studio effect stack. Apply or OK commits the change.");
         surface.frame->addWidget(buttons);
         const auto apply = [&] {
             for (const auto& entry : stack) {
@@ -8716,6 +8932,10 @@ private:
         };
         load(project.studioMotion);
         const auto initial = controls();
+        EditorDefaults::add(buttons, [&] {
+            load(presets.value("Off").toObject());
+            preset->setCurrentIndex(qMax(0, preset->findText("Off")));
+        });
         for (auto field : fields)
             connect(field, &QDoubleSpinBox::valueChanged, &dialog, [preset] { preset->setCurrentIndex(0); });
         connect(quality, &QComboBox::activated, &dialog, [preset] { preset->setCurrentIndex(0); });
@@ -8934,6 +9154,19 @@ private:
         note->setWordWrap(true);
         canvasForm->addRow(note);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        EditorDefaults::add(buttons, [&] {
+            const ProjectCanvas defaults;
+            templates->setCurrentIndex(0);
+            size->setCurrentIndex(size->findData(QSize(defaults.width, defaults.height)));
+            width->setValue(defaults.width);
+            height->setValue(defaults.height);
+            rate->setValue(defaults.fps);
+            fit->setCurrentIndex(int(defaults.mode));
+            blur->setValue(defaults.blur);
+            brightness->setValue(defaults.brightness);
+            foreground->setValue(100);
+            applySize = reference >= 0;
+        })->setToolTip("Restore project video and canvas defaults, including 100% foreground size for the selected clips.");
         outer->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
             if (width->value() % 2 || height->value() % 2) {
@@ -9232,6 +9465,19 @@ private:
         connect(quality, &QComboBox::currentIndexChanged, &dialog, [=](int) { updateEstimate(); });
         updateEstimate();
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        const int initialRange = region->currentIndex();
+        EditorDefaults::add(buttons, [&] {
+            framingExplicit = false;
+            quality->setCurrentIndex(qualityTimeline ? 0 : 1);
+            size->setCurrentIndex(project.canvas == ProjectCanvas{} ? 1 : 5);
+            rate->setCurrentText(canvasRate);
+            encoder->setCurrentIndex(0);
+            pipeline->setCurrentIndex(0);
+            sampling->setCurrentIndex(2);
+            region->setCurrentIndex(initialRange);
+            suggestFraming();
+            updateEstimate();
+        });
         auto* saveOnly = buttons->addButton("Save settings only", QDialogButtonBox::ActionRole);
         saveOnly->setVisible(!qualityTimeline);
         bool saveSettingsOnly = false;
@@ -9469,6 +9715,7 @@ private:
 
     void refresh(bool reset = false)
     {
+        if (reset) paused.clear();
         timelineDuration = project.durationMs();
         stopPlayback();
         invalidateManualPreviews();
@@ -10500,6 +10747,7 @@ private:
         // Pending probes from the previous project may still finish. Only
         // the watcher registered by the new project can publish its result.
         stopPlayback();
+        paused.clear();
         if (live) live->release();
         monitor->clear();
         if (scopesDock) static_cast<VideoScopes*>(scopesDock->widget())->clearFrame();
@@ -10617,8 +10865,11 @@ private:
     QFutureWatcher<LyricsAnalysisResult>* lyricsJob = nullptr;
     QFutureWatcher<ReferenceStyleResult>* referenceJob = nullptr;
     bool automaticDirectorRamps = false;
+    QAction* automaticRampsAction = nullptr;
+    QAction* updateChannelAction = nullptr;
     CopilotContext copilotContext;
     PreviewSettings previewSettings{-1, 30};
+    bool quickSeek = true;
     int pausedQuality = -3;
     int pausedFps = -1;
     QComboBox* playbackQuality = nullptr;
@@ -10686,6 +10937,7 @@ private:
     bool timelineQualityMode = false;
     bool neuralExportActive = false;
     SequencePreview preview;
+    PausedTimeline paused;
     struct ManualPreview {
         qint64 start = 0;
         qint64 end = 0;
@@ -10757,6 +11009,10 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
+    if (app.arguments().value(1) == "--studio-defaults-test") {
+        extern int verifyStudioDefaults();
+        return verifyStudioDefaults();
+    }
     if (app.arguments().value(1) == "--quality-settings-test") {
         QTemporaryDir isolated;
         if (!isolated.isValid()) return 1;
