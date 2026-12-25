@@ -742,3 +742,16 @@ Added optional RTMW 2D review for ranges up to 20 seconds in MMD Studio. Results
 MMD Studio can capture only the selected shot. It extracts a lossless video segment, preserves aligned reference audio, and shows a warning for sparse capture. Large RTMW is an optional inspection model alongside the lightweight pack. Larger-model confidence still needs visual review. It returned false positives on an empty frame during the local anime test.
 
 Local Windows suite passed all 27 tests. The end-to-end rig test rendered a 48-frame 60 fps shot with 0.800 seconds of AAC audio matching the video duration. Pose coverage was only 17 percent on the isolated anime shot. The original compressed source yielded no usable performer in that range, which the worker reported before rendering. TAPIR and BootsTAPIR stayed experimental after their seeded points lost visibility on the fast movement.
+
+### Installed verification for 0.7.2
+
+The stable Windows workflow passed. The installer matched the updater manifest and checksum file. Installed 0.7.2 passed the startup smoke test and the MMD integration test. The latter loaded a VMD retarget of a bundled SOMA sample, rendered 30 ProRes 4444 frames at 60 fps, inserted the result on the timeline, and verified undo. The isolated Kimodo build and BVH conversion work on Windows. New generation still requires authorized text-encoder access.
+
+## 0.7.3 Quality Lab export safeguards
+
+- Updated the native controls, Studio Tools, embedded worker, resource list and parity harness. Explicit Fluid Motion uses native samples and Lanczos. Conflicting restored settings keep frame generation, upscaling, FPS and quality and switch to Temporal mix. The pinned renderer is unchanged.
+- Check the output folder before preparing the timeline and before encoding. Create missing parents again at delivery. Preserve atomic file replacement, cancellation and existing outputs on failure. Check original project media as well as temporary inputs.
+- Local Windows validation passed all 28 CTest cases, eight Python regression cases and the edited timeline integration test. The latter refused the source path and rendered the title and canvas into a new nested folder. Added settings and worker tests to the build. A native Windows run was used for graphics and font tests.
+- On a synthetic 30 FPS clip, the previous worker reproduced the incompatible settings failure at 0% and missing folder failure at 99%. The updated worker completed both in one job using RIFE v4.6 and NVENC. All 59 decoded frames at 60 FPS matched the explicit Temporal mix control. This checks parity, not exact duration preservation.
+- Recorded the separate speed ramp and interpolation discovery issue in ROADMAP.md. With a 60 FPS moving pattern at 20% speed, the bundled filter sequence produced 296 distinct frames out of 300 with clip interpolation, compared with 60 without it. No timing behavior changed.
+- Reviewed the changes for private paths, media, credentials and weights. Only source, tests, workflow and documentation are included. Next verify the Windows package, installer checksum and updater manifest.

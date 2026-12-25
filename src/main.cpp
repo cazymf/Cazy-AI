@@ -887,7 +887,7 @@ public:
         QTemporaryDir scratch;
         if (!scratch.isValid()) return false;
         const auto source = scratch.filePath("raw.mp4");
-        const auto output = scratch.filePath("edited.mp4");
+        const auto output = scratch.filePath("new export folder/nested/edited.mp4");
         QProcess generator;
         generator.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-y", "-f", "lavfi",
             "-i", "color=c=red:s=320x180:r=30:d=1.2", "-c:v", "libopenh264", source});
@@ -908,6 +908,10 @@ public:
         open(fixture, {});
         selectClip(0);
         openQualityLab();
+        // The temporary master is not the only input that must be protected.
+        const auto* message = qualityLab->findChild<QLabel*>("qualityLabStatus");
+        if (!message || qualityLab->verifyEditorTimelineRender(source)
+            || !message->text().contains("original footage")) return false;
         if (!qualityLab->verifyEditorTimelineRender(output)) return false;
         QProcess decode;
         const auto png = scratch.filePath("frame.png");
@@ -4807,7 +4811,7 @@ private:
                 }
                 if (timelineQualityMode) {
                     if (!qualityLab) {
-                        qualityLab = new QualityLab(this);
+                        qualityLab = createQualityLab();
                         qualityLab->setEditorEffectsProvider([this] { return project.studioFx; });
                     }
                     qualityLab->show();
@@ -4816,7 +4820,7 @@ private:
                     return;
                 }
                 neuralExportActive = true;
-                auto* lab = new QualityLab(this);
+                auto* lab = createQualityLab();
                 lab->show();
                 updateControls();
                 lab->renderTimelineMaster(master, destination, timelineNeuralRecipe, [this, lab, master](bool ok, const QString& message) {
@@ -5473,7 +5477,7 @@ private:
             return;
         }
         for (const auto* name : {"engine.py", "quality_engine.py", "install_ai_addons.py", "studio_tools.py",
-                "studio_tools_launcher.py", "quality_ui.py", "version.py"}) {
+                "studio_tools_launcher.py", "quality_ui.py", "quality_compat.py", "version.py"}) {
             QFile input(QString(":/quality-lab/") + name);
             if (!input.open(QIODevice::ReadOnly)) {
                 QMessageBox::warning(this, "Studio tools", "Bundled Studio tools are incomplete.");
@@ -7597,9 +7601,41 @@ private:
         return {first, last};
     }
 
+    bool isProjectSource(const QString& path) const
+    {
+        if (path.isEmpty()) return false;
+        const QFileInfo destination(path);
+        const auto canonical = destination.canonicalFilePath();
+        const auto storage = cazyStorageConfig();
+        const auto samePath = [&](const QString& asset) {
+            const QFileInfo original(asset);
+            return destination.absoluteFilePath().compare(original.absoluteFilePath(), Qt::CaseInsensitive) == 0
+                || (!canonical.isEmpty() && canonical.compare(original.canonicalFilePath(), Qt::CaseInsensitive) == 0);
+        };
+        const auto matches = [&](const QString& asset) {
+            if (asset.isEmpty()) return false;
+            if (samePath(asset)) return true;
+            if (canonical.isEmpty()) return false;
+            const auto resolved = resolveCazyAsset(asset, storage);
+            return resolved != asset && samePath(resolved);
+        };
+        for (const auto& clip : project.clips)
+            if (matches(clip.path)) return true;
+        for (const auto& asset : project.media)
+            if (matches(asset)) return true;
+        return false;
+    }
+
+    QualityLab* createQualityLab()
+    {
+        auto* lab = new QualityLab(this);
+        lab->setSourceGuard([this](const QString& path) { return isProjectSource(path); });
+        return lab;
+    }
+
     void openQualityLab()
     {
-        if (!qualityLab) qualityLab = new QualityLab(this);
+        if (!qualityLab) qualityLab = createQualityLab();
         qualityLab->setTimelineProvider([this](std::function<void(bool, const QString&)> done) {
             if (project.clips.isEmpty() || !timelineQualityDirectory.isValid()) {
                 done(false, "Add clips to the timeline first.");
@@ -7881,18 +7917,9 @@ private:
             return;
         if (!qualityTimeline && !path.endsWith(".mp4", Qt::CaseInsensitive))
             path += ".mp4";
-        if (!qualityTimeline) {
-            const auto destination = QFileInfo(path);
-            for (const auto& clip : project.clips) {
-                if (clip.path.isEmpty()) continue;
-                const auto original = QFileInfo(resolveCazyAsset(clip.path, cazyStorageConfig()));
-                const bool same = destination.absoluteFilePath().compare(original.absoluteFilePath(), Qt::CaseInsensitive) == 0
-                    || (!destination.canonicalFilePath().isEmpty() && destination.canonicalFilePath().compare(original.canonicalFilePath(), Qt::CaseInsensitive) == 0);
-                if (same) {
-                    QMessageBox::warning(this, "Export", "Choose an output different from the original footage.");
-                    return;
-                }
-            }
+        if (!qualityTimeline && isProjectSource(path)) {
+            QMessageBox::warning(this, "Export", "Choose an output different from the original footage.");
+            return;
         }
         if (qualityTimeline || neural) {
             if (!timelineQualityDirectory.isValid()) {
@@ -9128,6 +9155,40 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
+    if (app.arguments().value(1) == "--quality-settings-test") {
+        QTemporaryDir isolated;
+        if (!isolated.isValid()) return 1;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, isolated.path());
+        app.setApplicationName("QualitySettingsTest");
+        // Restore a previously selectable conflict without touching the user's preferences.
+        const QJsonObject recipe{{"preset", "Ultra"}, {"quality", "Maximum"}, {"fps", 60},
+            {"frame_method", "RIFE AI"}, {"upscale", "Lanczos"},
+            {"motion_blur_mode", "Cazy Fluid Motion / RIFE GPU"}};
+        QSettings().setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson());
+        QualityLab lab;
+        const auto field = [&lab](const QString& name) {
+            return lab.findChild<QComboBox*>("qualityLab_" + name);
+        };
+        auto* frames = field("frame_method");
+        auto* effect = field("motion_blur_mode");
+        auto* scale = field("upscale");
+        if (!frames || !effect || !scale || !field("fps") || !field("quality")) return 2;
+        if (effect->currentText() != "Temporal mix" || frames->currentText() != "RIFE AI") return 3;
+        for (const auto* mode : {"Cazy Fluid Motion", "Cazy Fluid Motion / Optical Flow",
+                                 "Cazy Fluid Motion / RIFE GPU"}) {
+            effect->setCurrentText(mode);
+            if (effect->currentText() != mode || frames->currentText() != "Native / Duplicate"
+                || scale->currentText() != "Lanczos") return 4;
+            scale->setCurrentText("Real-ESRGAN Anime");
+            if (effect->currentText() != "Temporal mix" || scale->currentText() != "Real-ESRGAN Anime") return 5;
+            effect->setCurrentText(mode);
+            frames->setCurrentText("RIFE AI");
+            if (effect->currentText() != "Temporal mix" || frames->currentText() != "RIFE AI"
+                || scale->currentText() != "Lanczos") return 6;
+        }
+        return field("fps")->currentText() == "60" && field("quality")->currentText() == "Maximum" ? 0 : 7;
+    }
     if (app.arguments().value(1) == "--quality-lab-test" || app.arguments().value(1) == "--quality-lab-fx-test"
         || app.arguments().value(1) == "--quality-lab-restoration-test") {
         QualityLab lab;

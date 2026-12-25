@@ -12,6 +12,7 @@ import time
 
 import engine
 import quality_engine as quality
+from quality_compat import normalize_motion, prepare_destination
 
 
 def emit(event, **data):
@@ -27,6 +28,10 @@ def cancellation(event):
 
 def publish(source, target, cancelled):
     target = Path(target)
+    if cancelled.is_set():
+        raise RuntimeError("Quality Lab render cancelled.")
+    # An empty destination directory may disappear during a long render.
+    target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix=".cazy-quality-", suffix=".mp4",
                                      dir=target.parent, delete=False) as stage:
         staged = Path(stage.name)
@@ -105,6 +110,12 @@ def main():
             merged.update(resolution="Source", fit="Fit / black bars")
     merged["scratch_dir"] = str(scratch)
     opts = quality.decode_settings(merged)
+    # Validate individual values first so malformed recipes still fail. Older
+    # saved jobs and direct callers can bypass the controls in either UI.
+    notice = normalize_motion(merged)
+    if notice:
+        opts.motion_blur_mode = merged["motion_blur_mode"]
+        emit("status", text=notice)
     opts.start = float(merged.get("start", 0))
     opts.duration = float(merged.get("duration", 0))
     if not all(math.isfinite(value) for value in (opts.start, opts.duration)):
@@ -132,6 +143,8 @@ def main():
         ]
         if fps > info.fps and opts.frame_method == "Native / Duplicate":
             lines.append("Output repeats frames; no additional motion detail is generated.")
+        if notice:
+            lines.append(notice)
         lines.append("Requested settings only; actual GPU usage and quality require a render.")
         emit("inspect", text="\n".join(lines))
         return
@@ -142,9 +155,7 @@ def main():
         return
     if mode != "render":
         raise ValueError("Unknown Quality Lab operation.")
-    target = Path(request["output"]).resolve()
-    if source == target or (target.exists() and os.path.samefile(source, target)):
-        raise ValueError("Choose an output different from the source video.")
+    target = prepare_destination(source, request["output"])
     if opts.restoration_model == "RealBasicVSR":
         os.environ.setdefault("TORCH_HOME", str(studio_state / "torch"))
         os.environ.setdefault("MPLCONFIGDIR", str(studio_state / "matplotlib"))

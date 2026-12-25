@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk, simpledialog
 from PIL import Image, ImageDraw, ImageTk
 import quality_engine as quality
 import engine
+from quality_compat import normalize_motion, prepare_destination
 
 BG='#0b101c';CARD='#141d2d';CARD2='#1c273a';TEXT='#edf3ff';MUTED='#92a4bd';ACCENT='#9b7cff';ACCENT2='#5abacb';GREEN='#50d2a3'
 
@@ -86,8 +87,23 @@ class QualityLab(tk.Toplevel):
         self.vars[field]=var
         cb=ttk.Combobox(group,values=choices,textvariable=var,state='readonly',width=27,style='Field.TCombobox')
         cb.pack(fill='x',pady=(3,0))
-        cb.bind('<<ComboboxSelected>>',self._apply_preset if field=='preset' else lambda e:self._show_recipe())
+        cb.bind('<<ComboboxSelected>>',self._apply_preset if field=='preset' else lambda e:self._option_selected(field))
         return cb
+
+    def _sync_motion_options(self, changed=None):
+        fields = ('motion_blur_mode', 'frame_method', 'upscale')
+        settings = {key: self.vars[key].get() for key in fields}
+        notice = normalize_motion(settings, changed)
+        for key in fields:
+            if self.vars[key].get() != settings[key]:
+                self.vars[key].set(settings[key])
+        return notice
+
+    def _option_selected(self, field):
+        notice = self._sync_motion_options(field)
+        if notice:
+            self.status.set(notice)
+        self._show_recipe()
 
     def slider(self,parent,name,field,low,high,row,col=0):
         g=tk.Frame(parent,bg=CARD);g.grid(row=row,column=col,sticky='ew',padx=8,pady=(5,2))
@@ -367,11 +383,11 @@ class QualityLab(tk.Toplevel):
             self.path=path;self.info=info;self.options=opts
             self.source_label.configure(text=Path(path).name[:85])
             self.source_details.configure(text=quality.media_summary(info))
-            self._apply_render_settings(opts)
+            notice=self._apply_render_settings(opts)
             self.vars['start'].set('0')
             self.vars['duration'].set('0')
             self._toggle_timeline_trim()
-            self.status.set(f'Loaded {info.fps:.2f} FPS footage. Your render recipe is preserved.')
+            self.status.set(f'Loaded {info.fps:.2f} FPS footage. ' + (notice or 'Your render recipe is preserved.'))
             self._show_recipe()
         except Exception as exc:messagebox.showerror('Open footage',str(exc),parent=self)
         finally:self._suspend_autosave=False
@@ -384,7 +400,9 @@ class QualityLab(tk.Toplevel):
                 continue
             x=getattr(opts,k)
             var.set('Source FPS' if k=='fps' and x==0 else str(x))
+        notice = self._sync_motion_options()
         self._show_recipe()
+        return notice
 
     def _connect_autosave(self):
         for key, var in self.vars.items():
@@ -458,9 +476,8 @@ class QualityLab(tk.Toplevel):
             self._refresh_saved_presets()
             self.saved_var.set(name)
             self.options = opts
-            self._apply_render_settings(opts)
-            self.status.set(f'Loaded saved preset "{name}" from AutoDirector. '
-                            'These are the actual saved settings.')
+            notice = self._apply_render_settings(opts)
+            self.status.set(f'Loaded saved preset "{name}" from AutoDirector. ' + notice)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Load saved Quality Lab preset',str(exc),parent=self)
         finally:
@@ -476,9 +493,8 @@ class QualityLab(tk.Toplevel):
         try:
             opts=quality.decode_settings(self.prefs['presets'][name])
             self._suspend_autosave=True
-            self._apply_render_settings(opts)
-            self._show_recipe()
-            self.status.set(f'Loaded "{name}". Your selected timeline trim is unchanged.')
+            notice=self._apply_render_settings(opts)
+            self.status.set(f'Loaded "{name}". Your selected timeline trim is unchanged. ' + notice)
         except (KeyError,ValueError) as exc:
             messagebox.showerror('Load render preset',str(exc),parent=self)
         finally:
@@ -701,6 +717,12 @@ class QualityLab(tk.Toplevel):
         suggested=(('Cazy_Edited_Timeline' if edited else Path(self.path).stem)+('_test_3s' if sample else '_CazyQuality')+'.mp4')
         target=filedialog.asksaveasfilename(parent=self,title='Export enhanced MP4',initialfile=suggested,defaultextension='.mp4',filetypes=[('MP4 video','*.mp4')])
         if not target:return
+        try:
+            sources = (clip.path for clip in project.clips) if edited else ()
+            prepare_destination(None if edited else self.path, target, other_sources=sources)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Export folder',str(exc),parent=self)
+            return
         if not edited:self._save_last_used()
         source_path=str(self.path)
         self.busy=True;self.cancel.clear();self.status.set('Preparing edited timeline…' if edited else 'Preparing enhancement pipeline…')
