@@ -112,6 +112,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
   tests/impact_test.cpp tests/attribute_paste_test.cpp tests/color_key_test.cpp
+  tests/hdr_delivery_test.cpp
   tests/light_pass_test.cpp
   tests/velocity_audio_test.cpp
   tests/velocity_seek_test.cpp
@@ -143,6 +144,8 @@ add_test(NAME paste-attributes COMMAND CazyCreativeTest --attribute-regression)
 set_tests_properties(paste-attributes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 50)
 add_test(NAME color-key COMMAND CazyCreativeTest --color-key-regression)
 set_tests_properties(color-key PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+add_test(NAME hdr-delivery COMMAND CazyCreativeTest --hdr-delivery-regression)
+set_tests_properties(hdr-delivery PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 add_test(NAME video-scopes COMMAND CazyCreativeTest --video-scopes-regression)
 add_test(NAME impact-designer COMMAND CazyCreativeTest --impact-regression)
 add_test(NAME rhythm-accents COMMAND CazyCreativeTest --rhythm-regression)

@@ -221,6 +221,10 @@ jobs:
           '@
             $updateNotes = "$highlights`n`n$updateNotes"
           }
+          if ($tag -eq 'v0.8.0') {
+            $edition = "## Precision editing`n`nSearch **slow** in Video FX for the 20% burst, draggable speed keys and clip-level interpolation. Preview and edit transitions, sync impacts to beats, pick effect centers and copy selected attributes across shots. Use **Ctrl+Shift+P** to find commands and **F11** to focus on the viewer.`n`nThis release also improves playback, title editing, HDR source conversion to SDR, Quality Lab and stacked GPU renders. [Editing guide](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/PRECISION_EDITING.md) · [Changes and limits](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CHANGELOG.md)"
+            $updateNotes = "$edition`n`n$updateNotes"
+          }
           $notesFile = Join-Path $env:RUNNER_TEMP 'cazy-release-notes.md'
           $updateNotes | Set-Content -LiteralPath $notesFile -Encoding utf8
           $installer = Get-Item -LiteralPath dist/CazyAI-Setup.exe

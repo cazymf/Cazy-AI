@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.8.0 · Precision editing
+
+- Find commands with **Ctrl+Shift+P**, toggle **F11** to focus on the picture, filter media, and locate every use of a source on the timeline. The redesigned workspace leaves more room for the viewer.
+- Search **slow**, **flow** or **RIFE** in Video FX. Place a 20% burst, drag speed keys and choose interpolation on the clip. Move linked audio with ripple or review overlaps first. The separate RIFE runtime is optional.
+- Preview a transition on hover, edit the overlap and choose from nine additional styles. Use Impact designer for editable zoom, shake, glow, manga lines and shock rings on a single frame or on detected beats. Some layers need OpenCL.
+- Use **Ctrl+Shift+V** to copy selected attributes to multiple clips. Keep the destination timing or scale the keys to fit. Pick a center directly on the layer input, compare effects with the original, check four color scopes and edit title text without losing custom keys.
+- Fixed wrong paused frames, black flashes between media, stale thumbnails, repeated frames during stacked GPU processing and empty or short Quality Lab exports. Preview decoder changes can briefly retain the last picture. Preset lookup on a timeline skips the temporary render. Older media filters have a separate, optional installer.
+- Convert supported PQ and HLG clips to SDR for both proxy playback and timeline export. At normal speed audio bypasses the time stretcher, keeping short sounds and the ends of clips in place.
+- New Character Replacement captures reset motion and background history at strong visual cuts. Review the source and output around uncertain cuts.
+
+[Editing guide, requirements and limits](docs/PRECISION_EDITING.md) · [Regression checks](docs/EDITOR_QA_080.md) · [All release notes](https://github.com/cazymf/Cazy-AI/releases)
+
 ## v0.5.5 - Character Replacement tracking
 
 - See an early performer thumbnail, capture counts and rig coverage.

@@ -550,6 +550,10 @@ int main(int argc, char** argv)
         extern int verifyColorKey();
         return verifyColorKey();
     }
+    if (app.arguments().value(1) == "--hdr-delivery-regression") {
+        extern int verifyHdrDelivery();
+        return verifyHdrDelivery();
+    }
     if (app.arguments().value(1) == "--video-scopes-regression") {
         extern int verifyVideoScopes();
         return verifyVideoScopes();

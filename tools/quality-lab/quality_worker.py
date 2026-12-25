@@ -13,7 +13,7 @@ import time
 import engine
 import install_ai_addons
 import quality_engine as quality
-from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports
+from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports, require_sdr_input
 
 
 def emit(event, **data):
@@ -142,6 +142,8 @@ def main():
             raise ValueError("Edited timeline master does not match the project canvas.")
         if abs(info.duration - contract["durationMs"] / 1000) > max(.25, 3 / max(1, info.fps)):
             raise ValueError("Edited timeline master duration does not match the requested range.")
+    elif mode in ("inspect", "compare", "render"):
+        require_sdr_input(ffprobe, source)
     opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
     merged = {**quality.encode_settings(opts), **values}
     if contract:

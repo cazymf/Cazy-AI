@@ -56,6 +56,37 @@ bool render(const QString& file, const QList<EditClip>& clips, int fps, int star
         && media({"-i", file, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"}, &out.pcm);
 }
 
+bool unityImpulses(const QTemporaryDir& dir, int channels, int startMs)
+{
+    const auto name = QString("impulses-%1").arg(channels);
+    EditClip clip;
+    clip.path = dir.filePath(name + ".wav");
+    clip.track = -1;
+    clip.endMs = clip.sourceDurationMs = 1000;
+    if (!media({"-f", "lavfi", "-i",
+        "aevalsrc='0.3*(eq(n,4800)+eq(n,23520)+eq(n,47424))':s=48000:d=1",
+        "-ac", QString::number(channels), "-c:a", "pcm_s16le", clip.path})) return false;
+    Media out;
+    if (!render(dir.filePath(name + ".mp4"), {clip}, 24, startMs, out)) return false;
+    const auto* pcm = reinterpret_cast<const qint16*>(out.pcm.constData());
+    const int samples = (1000 - startMs) * 48;
+    if (out.pcm.size() < samples * 2) return false;
+    // Compare against the source sample, not another export with the same
+    // potential fault. Include the last 12 ms to catch padded, lost tails.
+    for (const int marker : {4800, 23520, 47424}) {
+        const int target = marker - startMs * 48;
+        if (target < 0) continue;
+        int peak = qMax(0, target - 1600);
+        for (int i = peak + 1; i < qMin(samples, target + 1600); ++i)
+            if (std::abs(int(pcm[i])) > std::abs(int(pcm[peak]))) peak = i;
+        if (peak != target || std::abs(int(pcm[peak])) < 1000) {
+            qWarning() << name << "1x audio expected" << target << "got" << peak << pcm[peak];
+            return false;
+        }
+    }
+    return true;
+}
+
 bool compare(const QTemporaryDir& dir, const QString& name, const QList<EditClip>& reference,
              const QList<EditClip>& edited, int fps, int rangeStartMs = 0, bool exactPcm = false)
 {
@@ -235,6 +266,7 @@ int verifyTrimPhase()
     if (!VideoExport::isAvailable()) return 77;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
+    if (!unityImpulses(dir, 1, 0) || !unityImpulses(dir, 2, 250)) return 17;
     EditClip a;
     a.path = dir.filePath("a.mkv");
     a.endMs = 1000;

@@ -2,6 +2,12 @@
 
 ## Precision editing
 
+- **Proxy conversion** shares timeline HDR checks and display conversion before resizing. Preview encodes can still use NVENC. Exports retain the original source.
+- **Audio at 1×** skips the tempo filter. Tested timed impulses including the last 12 ms and compared native and retimed H.264 streams.
+
+- **HDR input to SDR timeline** uses linear light, a fixed Möbius highlight roll-off and BT.709 output for declared PQ and HLG inputs. Checked neutral patches, mixed transitions, saturated primaries, SDR preservation and metadata. Use Optical flow on these sources. Direct Quality Lab and clip RIFE need SDR.
+- **Character Replacement shot boundaries** protect pose history and background estimation from unrelated shots in a new capture. Use a separate capture when a cut or performer assignment is uncertain. This is independent from the timeline transition picker.
+
 - **Title generator** adds direct placement and timed inspection, key-preserving text edits, track styling and a rendered layer check. Existing title fields and effects are unchanged on disk. [Title workflow](docs/PRECISION_EDITING.md#titles-and-short-exports).
 - The GPU effects path now normalizes the frame clock for a RIFE intermediate before the next animation control stream. Short Studio and Quality Lab exports bound interpolation to the retained source. Optional [media tools](THIRD_PARTY_CATALOG.md#precision-editing) add filters for recipes that cannot run with only the bundled binaries.
 

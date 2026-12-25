@@ -1,4 +1,5 @@
 """Create a synchronized, editable Blender scene from CAI body tracks."""
+from bisect import bisect_left
 import json
 import math
 from pathlib import Path
@@ -194,6 +195,28 @@ def rotate_world(rig, bone, desired):
     bpy.context.view_layer.update()
 
 
+def hold_shot_edges(targets, cuts):
+    """Hold generated keys up to the first frame of each new shot, even at subframes."""
+    if not cuts:
+        return
+    for target in targets:
+        action = target.animation_data.action if target.animation_data else None
+        if not action:
+            continue
+        if hasattr(action, "layers"):
+            curves = (curve for layer in action.layers for strip in layer.strips
+                      for bag in strip.channelbags for curve in bag.fcurves)
+        else:
+            curves = action.fcurves
+        for curve in curves:
+            points = curve.keyframe_points
+            for first, _ in cuts:
+                index = bisect_left(points, first + 1, key=lambda p: p.co.x)
+                if 0 < index < len(points):
+                    points[index - 1].interpolation = "CONSTANT"
+            curve.update()
+
+
 def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_torso, job):
     samples = {}
     for identity in assignment["tracks"]:
@@ -235,9 +258,23 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
     prior = {}
     root_pos = None
     feet_history = {}
-    for ms in times:
+    boundaries = job.get("shotBoundaries", []) if assignment.get("replace") else []
+    starts = {bisect_left(times, stamp): first + 1 for first, stamp in boundaries}
+    for pos, ms in enumerate(times):
         sample = samples[ms]
         frame = 1 + ms * scene.render.fps / 1000
+        if pos in starts:
+            # The output and source clocks can differ. Start the new pose exactly at the cut.
+            frame = starts[pos]
+            prior.clear()
+            root_pos = None
+            feet_history.clear()
+            for _, bone in active:
+                bone.matrix_basis = Matrix.Identity(4)
+            bpy.context.view_layer.update()
+        elif pos + 1 in starts:
+            # Timestamp rounding must not place the old pose inside the cut interval.
+            frame = min(frame, starts[pos + 1] - 1)
         detail = details.get(str(ms), {})
         for key, keys in channels:
             values = detail.get("face", {})
@@ -325,6 +362,7 @@ def animate(scene, assignment, captures, duration, aspect, shot_scale, shot_tors
             root.location.z += vertical - actual.z
         root_pos = root.location.copy()
         root.keyframe_insert("location", frame=frame)
+    hold_shot_edges({root, rig, *(key.id_data for key, _ in channels)}, boundaries)
     # All actors use the same shot clock. Hide missing coverage in the Blender render.
     cuts = [0, *times, duration]
     intervals = [(a, b) for a, b in zip(cuts, cuts[1:]) if b - a > 350]
@@ -482,6 +520,7 @@ def main(job_path):
             camera.keyframe_insert("location", frame=f)
             camera.keyframe_insert("rotation_quaternion", frame=f)
             camera_data.keyframe_insert("ortho_scale", frame=f)
+        hold_shot_edges([camera, camera_data], job.get("shotBoundaries", []))
         (Path(job["output"]) / "report.json").write_text(json.dumps(job.get("report", [])), encoding="utf-8")
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"

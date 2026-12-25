@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Precision editing release
+
+0.8.0 includes the [updated workspace](docs/PRECISION_EDITING.md), the original [33 regression cases](docs/EDITOR_QA_080.md), HDR source handling on SDR timelines and Character Replacement cut isolation. The release gate includes the Windows smoke test, a real installer rehearsal and updater manifest verification. Keep subsequent scene suggestions separate. Test same-palette edits, flashes, pans, variable-rate timing and linked tracks before offering automatic splits.
+
 ## Slow motion and speed ramp discoverability
 
 An editor slowed a burst to 0.20×, returned to 1× and found no Video FX results for “slow” or “flow”. Both tools live under Edit. **Speed / Smooth slow motion** has a clip-level optical flow checkbox. **Advanced velocity curve** accepts source-time and speed pairs with an optional motion-compensated interpolation checkbox. The curve applies to source time in seconds, even on trimmed clips. Normal Quality Lab frame generation operates on the rendered timeline and cannot replace clip-level interpolation when frames have already been duplicated.

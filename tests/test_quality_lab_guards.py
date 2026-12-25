@@ -16,7 +16,28 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "quality-lab"), str(ROOT / "third_party" / "cazy-studio-quality")]
 
 import quality_worker as worker
-from quality_compat import normalize_motion, temporal_command, verify_frames
+from quality_compat import normalize_motion, require_sdr_input, temporal_command, verify_frames
+
+
+class SourceColorTests(unittest.TestCase):
+    def test_source_probe(self):
+        for stream in ({"color_transfer": "smpte2084"}, {"color_transfer": "arib-std-b67"},
+                       {"color_primaries": "smpte432"}, {"color_space": "bt2020nc"},
+                       {"side_data_list": [{"side_data_type": "DOVI configuration record"}]},
+                       {"codec_tag_string": "dvh1"}, {"side_data_list": [{"side_data_type": "Mastering display metadata"}]}):
+            with self.subTest(stream=stream), patch("quality_compat.subprocess.run") as run:
+                run.return_value.stdout = json.dumps({"streams": [stream]})
+                with self.assertRaisesRegex(ValueError, "SDR"):
+                    require_sdr_input("ffprobe", "test.mkv")
+        with patch("quality_compat.subprocess.run") as run:
+            for stream in ({}, {"color_transfer": "bt709"}, {"color_space": "smpte170m"}):
+                run.return_value.stdout = json.dumps({"streams": [stream]})
+                require_sdr_input("ffprobe", "test.mkv")
+            for bad in ("{}", "not JSON", '{"streams":[]}', '{"streams":[null]}',
+                        '{"streams":[{"side_data_list":[null]}]}'):
+                run.return_value.stdout = bad
+                with self.assertRaisesRegex(ValueError, "FFprobe"):
+                    require_sdr_input("ffprobe", "test.mkv")
 
 
 class EndpointTests(unittest.TestCase):
@@ -301,8 +322,11 @@ class DeliveryTests(unittest.TestCase):
               patch.object(tempfile, "tempdir", str(self.root)),
               patch.object(worker.engine, "get_ffmpeg"), patch.object(worker.engine, "get_ffprobe"),
               patch.object(worker.engine, "probe", return_value=info),
+              patch.object(worker, "require_sdr_input") as verify_source,
               patch.object(worker.quality, "render_quality", render)):
             worker.main()
+            if mode in ("inspect", "compare", "render"):
+                verify_source.assert_called_once_with("ffprobe", self.source.resolve())
         return [json.loads(line) for line in stream.getvalue().splitlines()]
 
     def test_worker_normalizes_inspector_and_render_before_encoding(self):

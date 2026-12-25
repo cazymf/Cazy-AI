@@ -1,5 +1,17 @@
 # Precision editing
 
+## Exporting HDR sources to SDR
+
+Manual and automatic playback proxies use the same conversion as timeline exports. HDR conversion happens before downscaling. Hardware proxy encoding can still use NVENC. Unsupported sources are skipped by the automatic proxy queue. Manual creation explains the problem. Direct playback of original footage can depend on the decoder and screen.
+
+Timeline export reads the source color declaration. For 10 or 12 bit planar YUV with BT.2020 primaries, non-constant luminance matrix, explicit full or limited range and PQ or HLG transfer, it converts in linear light before editing and encodes an SDR BT.709 picture. Use the edited timeline in Quality Lab. Its direct source mode expects SDR. For slow motion use Optical flow or convert to SDR before using RIFE.
+
+This workflow assumes 100 nits for reference white and uses a fixed highlight roll-off. Saturated colors and highlights can change. Check a short export in the delivery player before committing to a long render. Scopes read the preview and cannot certify the exported color. No HDR mastering or dynamic metadata processing is provided. If the input is flagged as dynamic HDR, Dolby Vision, wide gamut with incomplete tags or an unsupported sample format, supply a correctly converted SDR source. Unmarked signals cannot be reliably identified.
+
+## Keeping Character Replacement within a shot
+
+New captures look for strong picture changes at the capture rate. A confirmed cut starts a separate history for tracking, occlusion repair, motion, background and camera estimates. Blender holds the last outgoing pose up to the cut. Inspect rapid edits, flashes and similar backgrounds by stepping through the result. A 30 Hz sample can miss a very short shot. An external player may interpolate between baked frames. Split a difficult edit at its real boundaries and assign the performer separately where identity is ambiguous. Existing saved captures require a new analysis to benefit.
+
 ## Titles and short exports
 
 Open an existing title to check its animation on a time ruler. Play or scrub, then drag in the viewer or use **Placement** to change the resting pose. On a keyframed title, moving it adds or updates a key at the preview time. Editing the words leaves placement alone. Confirm before replacing existing motion with a preset. **Copy style** changes the appearance of other titles on that track. Each keeps its wording, entrance timing and motion.

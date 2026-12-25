@@ -44,6 +44,8 @@ public:
     static bool isAvailable();
     static QString ffmpegExecutable();
     static QString ffprobeExecutable();
+    // An empty filter with no error means the input is already display-ready.
+    static QString sourceDisplayFilter(const QJsonObject& stream, QString& error);
     bool isRunning() const;
     void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
@@ -71,6 +73,8 @@ private:
         int audioChannels = 0;
         bool coarseAudio = false;
         bool alpha = false;
+        QString displayFilter;
+        QString displayError;
     };
     struct Layer {
         EditClip clip;
@@ -92,11 +96,13 @@ private:
     void planRenderWindows();
     void boundGpuWindows();
     void probeNext();
+    bool convertsHdr() const;
     void prepareVelocityAudio();
     void prepareStudioMotion();
     void render(qsizetype firstVideoLayer = 0);
     QStringList gpuResultInputs() const;
     QStringList colorRefreshOptions(RenderWindow window) const;
+    QStringList deliveryEncoderSettings() const;
     void encodeWindow(QStringList arguments);
     void assemble();
     void publishOutput();

@@ -197,6 +197,8 @@ struct SourceFormat {
     QString path;
     QSize size;
     double fps = 0;
+    QString displayFilter;
+    QString displayError;
 };
 
 SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageConfig& storage)
@@ -212,8 +214,9 @@ SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageCo
             args->flags |= CREATE_NO_WINDOW;
         });
 #endif
-        process.start(probe, {"-v", "error", "-select_streams", "V:0", "-show_entries",
-            "stream=width,height,avg_frame_rate", "-of", "json", media});
+        process.start(probe, {"-v", "error", "-protocol_whitelist", "file", "-select_streams", "V:0", "-show_entries",
+            "stream=width,height,avg_frame_rate,pix_fmt,color_range,color_transfer,color_space,color_primaries,codec_tag_string:"
+            "stream_side_data=side_data_type", "-of", "json", media});
         if (!process.waitForFinished(2500)) {
             process.kill();
             process.waitForFinished(1000);
@@ -226,8 +229,11 @@ SourceFormat readSourceFormat(const QStringList& candidates, const CazyStorageCo
         const QSize size(stream.value("width").toInt(), stream.value("height").toInt());
         const auto rate = stream.value("avg_frame_rate").toString().split('/');
         const auto denominator = rate.value(1).toDouble();
-        if (!size.isEmpty())
-            return {path, size, denominator > 0 ? rate.value(0).toDouble() / denominator : 0};
+        if (!size.isEmpty()) {
+            SourceFormat result{path, size, denominator > 0 ? rate.value(0).toDouble() / denominator : 0};
+            result.displayFilter = VideoExport::sourceDisplayFilter(stream, result.displayError);
+            return result;
+        }
     }
     return {};
 }
@@ -1362,6 +1368,53 @@ public:
         if (automatic == source || format.size != QSize(960, 540) || qAbs(format.fps - 90) > 1
             || project != original || proxyMedia(source, false) != source) return false;
         autoProxies->setChecked(false);
+        // 100-nit patches must be converted, not merely relabeled as SDR.
+        // Exercise both manual software and automatic GPU/fallback paths.
+        for (const bool hlg : {false, true}) {
+            const auto file = scratch.filePath(hlg ? "hlg.mkv" : "pq.mkv");
+            const QString trc = hlg ? "arib-std-b67" : "smpte2084";
+            const QString range = hlg ? "pc" : "tv";
+            fixture.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi", "-i",
+                QString("nullsrc=s=320x192:r=90:d=0.2,format=yuv420p10le,geq=lum=%1:cb=512:cr=512").arg(hlg ? 644 : 509),
+                "-vf", QString("setparams=range=%1:colorspace=bt2020nc:color_primaries=bt2020:color_trc=%2").arg(range, trc),
+                "-c:v", "ffv1", "-level", "3", "-color_range", range, "-colorspace", "bt2020nc",
+                "-color_primaries", "bt2020", "-color_trc", trc, file});
+            if (!fixture.waitForFinished(10000) || fixture.exitCode()
+                || readSourceFormat({file}, cazyStorageConfig()).displayFilter.isEmpty()) return false;
+            auto tagged = original;
+            tagged.clips[0].path = file;
+            tagged.clips[0].endMs = tagged.clips[0].sourceDurationMs = 200;
+            tagged.media = {file};
+            open(tagged, {});
+            selectClip(0);
+            if (hlg) {
+                autoProxies->setChecked(true);
+                scanProxy();
+                QEventLoop pendingProxy;
+                connect(&proxyTask, &QFutureWatcher<QString>::finished, &pendingProxy, &QEventLoop::quit);
+                QTimer::singleShot(12000, &pendingProxy, &QEventLoop::quit);
+                if (!proxyCandidate.isEmpty()) pendingProxy.exec();
+                autoProxies->setChecked(false);
+            } else createPreviewProxy();
+            const auto result = proxyMedia(file, true);
+            const auto converted = readSourceFormat({result}, cazyStorageConfig());
+            if (result == file || project != tagged || proxyMedia(file, false) != file
+                || !converted.displayFilter.isEmpty() || !converted.displayError.isEmpty()
+                || converted.size != QSize(320, 192) || qAbs(converted.fps - 90) > 1) return false;
+            fixture.start(VideoExport::ffprobeExecutable(), {"-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=color_transfer,color_primaries,color_space,color_range", "-of", "default", result});
+            if (!fixture.waitForFinished(5000) || fixture.exitCode()) return false;
+            const auto tags = fixture.readAllStandardOutput();
+            if (!tags.contains("color_transfer=bt709") || !tags.contains("color_primaries=bt709")
+                || !tags.contains("color_space=bt709") || !tags.contains("color_range=tv")) return false;
+            fixture.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-i", result, "-vf", "extractplanes=y",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-"});
+            if (!fixture.waitForFinished(6000) || fixture.exitCode()) return false;
+            const auto raw = fixture.readAllStandardOutput();
+            if (raw.size() != 320 * 192 * 18) return false;
+            for (int i = 0; i < 18; ++i)
+                if (qAbs(int(uchar(raw.at((i * 192 + 96) * 320 + 160))) - 199) > 4) return false;
+        }
         open(original, {});
         directSizes.insert(source, {PreviewFileStamp::read(QFileInfo(source)), QSize(1024, 576)});
         QFile changed(source);
@@ -7755,14 +7808,24 @@ private:
         setupPerformance(menu);
     }
 
-    static QStringList proxyArgs(const QString& source, const QString& destination, bool gpu)
+    static QStringList proxyArgs(const QString& source, const QString& destination, bool gpu, const QString& display)
     {
-        QStringList args{"-v", "error", "-nostdin", "-y"};
-        if (gpu) args << "-hwaccel" << "cuda" << "-hwaccel_output_format" << "cuda";
+        QStringList args{"-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file"};
+        // HDR must reach the same linear-light conversion as the timeline,
+        // before a rescale or 8-bit conversion. NVENC can still encode it.
+        const bool deviceScale = gpu && display.isEmpty();
+        if (deviceScale) args << "-hwaccel" << "cuda" << "-hwaccel_output_format" << "cuda";
         args += {"-i", source, "-map", "0:V:0", "-map", "0:a?", "-vf"};
         const QString scale = "w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
-        if (gpu) args += {"scale_cuda=" + scale + ":format=nv12", "-c:v", "h264_nvenc", "-preset", "p3"};
-        else args += {"scale=" + scale, "-pix_fmt", "yuv420p", "-c:v", "libopenh264"};
+        if (deviceScale) args << "scale_cuda=" + scale + ":format=nv12";
+        else args += {(display.isEmpty() ? QString{} : display + ",") + "scale=" + scale, "-pix_fmt", "yuv420p"};
+        if (gpu) args += {"-c:v", "h264_nvenc", "-preset", "p3"};
+        else args += {"-c:v", "libopenh264"};
+        if (!display.isEmpty()) {
+            args += {"-map_metadata", "-1", "-color_range", "tv", "-colorspace", "bt709",
+                "-color_primaries", "bt709", "-color_trc", "bt709",
+                "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"};
+        }
         args += {"-fps_mode", "passthrough", "-b:v", "2800k", "-g", "30", "-c:a", "copy", destination};
         return args;
     }
@@ -7788,7 +7851,8 @@ private:
             proxyTask.setFuture(QtConcurrent::run([path, output, config, stop = proxyStop,
                 preferGpu = gpuProxies->isChecked(), source = proxyOriginal.path]() -> QString {
                 const auto info = readSourceFormat({path}, config);
-                if (info.size.isEmpty() || (qMax(info.size.width(), info.size.height()) < 2560 && info.fps <= 60.1)) return {};
+                if (!info.displayError.isEmpty() || info.size.isEmpty()
+                    || (qMax(info.size.width(), info.size.height()) < 2560 && info.fps <= 60.1)) return {};
                 const auto tool = VideoExport::ffmpegExecutable();
                 if (tool.isEmpty()) return {};
                 for (bool gpu : {true, false}) {
@@ -7801,7 +7865,7 @@ private:
                         a->flags |= CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
                     });
 #endif
-                    encode.start(tool, proxyArgs(source, output, gpu));
+                    encode.start(tool, proxyArgs(source, output, gpu, info.displayFilter));
                     if (!encode.waitForStarted()) break;
                     while (!encode.waitForFinished(500) && encode.state() != QProcess::NotRunning) {
                         disk.refresh();
@@ -7857,7 +7921,26 @@ private:
 #endif
         QEventLoop wait;
         bool complete = false;
-        connect(&proxyProgress, &QProgressDialog::canceled, &process, &QProcess::kill);
+        QFutureWatcher<SourceFormat> colorCheck;
+        QString skipped;
+        connect(&proxyProgress, &QProgressDialog::canceled, &wait, [&] {
+            if (process.state() == QProcess::NotRunning) wait.quit();
+            else process.kill();
+        });
+        connect(&colorCheck, &QFutureWatcher<SourceFormat>::finished, &wait, [&] {
+            const auto info = colorCheck.result();
+            if (proxyProgress.wasCanceled()) {
+                wait.quit();
+                return;
+            }
+            if (info.size.isEmpty() || !info.displayError.isEmpty()) {
+                skipped = info.size.isEmpty() ? tr("Could not verify the video format for proxy creation.")
+                    : info.displayError;
+                wait.quit();
+                return;
+            }
+            process.start(ffmpeg, proxyArgs(source.absoluteFilePath(), destination, false, info.displayFilter));
+        });
         connect(&process, &QProcess::errorOccurred, &wait, [&](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) wait.quit();
         });
@@ -7868,10 +7951,14 @@ private:
         stopPlayback();
         proxyProgress.show();
         QTimer::singleShot(0, &wait, [&] {
-            process.start(ffmpeg, proxyArgs(source.absoluteFilePath(), destination, false));
+            colorCheck.setFuture(QtConcurrent::run(readSourceFormat, QStringList{path}, cazyStorageConfig()));
         });
         wait.exec();
         proxyProgress.hide();
+        if (!skipped.isEmpty()) {
+            statusBar()->showMessage(skipped, 8000);
+            return;
+        }
         if (!complete || QFileInfo(destination).size() < 1) {
             QFile::remove(destination);
             if (!proxyProgress.wasCanceled()) {

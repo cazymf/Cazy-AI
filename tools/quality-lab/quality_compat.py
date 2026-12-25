@@ -1,9 +1,39 @@
 """Selection and delivery safeguards shared by Quality Lab and Studio tools."""
+import json
 import math
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+
+def require_sdr_input(ffprobe, source):
+    """A direct file bypasses the timeline's HDR-to-SDR conversion."""
+    if not ffprobe:
+        raise ValueError("Quality Lab needs FFprobe to check the source color format.")
+    try:
+        probe = subprocess.run([ffprobe, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "V:0",
+                                "-show_entries", "stream=color_space,color_primaries,color_transfer,codec_tag_string:"
+                                "stream_side_data=side_data_type", "-of", "json", "-i", str(source)],
+                               capture_output=True, check=True, timeout=20,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        stream = json.loads(probe.stdout)["streams"][0]
+        if not isinstance(stream, dict):
+            raise ValueError("Invalid video stream")
+        entries = stream.get("side_data_list", [])
+        if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+            raise ValueError("Invalid metadata")
+    except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError("Could not verify the source color format. Check FFprobe and the video file.") from error
+    side = [str(entry.get("side_data_type", "")).lower() for entry in entries]
+    if (stream.get("color_transfer") in ("smpte2084", "arib-std-b67", "smpte428", "bt2020-10", "bt2020-12")
+            or stream.get("color_space") in ("bt2020nc", "bt2020c", "ictcp")
+            or stream.get("color_primaries") in ("bt2020", "smpte431", "smpte432")
+            or str(stream.get("codec_tag_string", "")).lower() in ("dvhe", "dvh1", "dva1", "dvav", "dav1")
+            or any(word in name for name in side for word in (
+                "hdr", "dovi", "dolby vision", "mastering display", "content light level"))):
+        raise ValueError("Direct Quality Lab input needs SDR BT.709 or BT.601. Add tagged BT.2020 PQ/HLG to the "
+                         "edited timeline to convert it, or supply an SDR copy for unsupported HDR or wide gamut.")
 
 
 def temporal_command(command, duration, fps):

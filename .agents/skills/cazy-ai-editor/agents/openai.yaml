@@ -1,0 +1,4 @@
+interface:
+  display_name: "CAZY AI editing"
+  short_description: "Check CAI preview, edits and exported frames"
+  default_prompt: "Use $cazy-ai-editor to reproduce the editing fault and verify the result on a saved timeline."

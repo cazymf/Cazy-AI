@@ -1,12 +1,14 @@
-# Cazy AI v0.3.2
+# Cazy AI 0.8.0
 
 Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
+
+See [what changed](CHANGELOG.md) and the [precision editing guide](docs/PRECISION_EDITING.md). Search commands with **Ctrl+Shift+P** or toggle a larger viewer with **F11**.
 
 ## Install and update
 
 For a first installation, run `CazyAI-Setup.exe` from [GitHub Releases](https://github.com/cazymf/Cazy-AI/releases). Setup is per user and defaults to `%LOCALAPPDATA%\Programs\Cazy AI`. Upgrades reuse the registered installation folder, including a folder on another drive.
 
-From an existing installation, choose **Help → Check for updates**. Cazy AI checks the release installer size and SHA-256 before launching it. The v0.3.2 installer includes the required media tools for offline installation. Existing installations retain their registered folder and user data. [Third-party notices](THIRD_PARTY.md)
+From an existing installation, choose **Help → Check for updates**. Cazy AI checks the release installer size and SHA-256 before launching it. Setup reuses verified media tools or downloads them from the upstream FFmpeg Builds release. Existing installations retain their registered folder and user data. [Third-party notices](THIRD_PARTY.md)
 
 ## Make an edit
 

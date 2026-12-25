@@ -212,8 +212,59 @@ QStringList nativeVideoFilters(const EditClip& clip, double sourceLength, int fp
         QStringLiteral("tpad=stop_mode=clone:stop=-1"), QStringLiteral("fps=%1:start_time=0").arg(fps)};
 }
 
-void restoreSeekPhase(QStringList& filters, double remainder, int fps)
+// CAI's compositor, titles, looks and delivery encoder target SDR. A matrix
+// or transfer tag alone cannot turn an HDR signal into that working space.
+QString displayFilter(const QJsonObject& stream, QString& error)
 {
+    const auto transfer = stream.value("color_transfer").toString();
+    const auto primaries = stream.value("color_primaries").toString();
+    const auto matrix = stream.value("color_space").toString();
+    const auto range = stream.value("color_range").toString();
+    const auto codec = stream.value("codec_tag_string").toString().toLower();
+    bool dynamic = codec == "dvhe" || codec == "dvh1" || codec == "dva1" || codec == "dvav" || codec == "dav1";
+    bool mastering = false;
+    for (const auto& entry : stream.value("side_data_list").toArray()) {
+        const auto type = entry.toObject().value("side_data_type").toString().toLower();
+        dynamic |= type.contains("dovi") || type.contains("dolby vision") || type.contains("hdr");
+        mastering |= type.contains("mastering display") || type.contains("content light level");
+    }
+    const bool pq = transfer == "smpte2084";
+    const bool hlg = transfer == "arib-std-b67";
+    if (dynamic) {
+        error = VideoExport::tr("Dynamic HDR or Dolby Vision requires a correctly converted SDR BT.709 copy.");
+        return {};
+    }
+    if (!pq && !hlg) {
+        if (mastering || primaries == "bt2020" || primaries == "smpte431" || primaries == "smpte432"
+            || matrix.startsWith("bt2020") || matrix == "ictcp" || transfer.startsWith("bt2020") || transfer == "smpte428")
+            error = VideoExport::tr("Unsupported or incomplete wide-gamut metadata. Supply an SDR BT.709 copy or fully tagged BT.2020 PQ/HLG.");
+        return {};
+    }
+    const auto fmt = stream.value("pix_fmt").toString();
+    const bool planar = fmt.startsWith("yuv420p") || fmt.startsWith("yuv422p") || fmt.startsWith("yuv444p");
+    if (primaries != "bt2020" || matrix != "bt2020nc" || (range != "tv" && range != "pc")
+        || !planar || (!fmt.endsWith("10le") && !fmt.endsWith("12le"))) {
+        error = VideoExport::tr("HDR needs 10/12-bit planar YUV, BT.2020 non-constant luminance and a declared full or limited range. Convert to SDR BT.709 first.");
+        return {};
+    }
+    // Linear-light BT.709 at 100 cd/m² per unit. Preserve the first 30 nits
+    // and roll highlights toward 10,000 nits. Identical static curves for
+    // PQ / HLG prevent per-frame gain changes at edits and transitions.
+    return QStringLiteral("zscale=pin=2020:tin=%1:min=2020_ncl:rin=%2:p=709:t=linear:npl=100,"
+        "format=gbrpf32le,tonemap=tonemap=mobius:param=0.30:desat=0:peak=100,"
+        "zscale=p=709:t=709:m=709:r=limited:dither=ordered,format=yuv444p,"
+        "sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL,"
+        "sidedata=mode=delete:type=DYNAMIC_HDR_PLUS,sidedata=mode=delete:type=DYNAMIC_HDR_VIVID")
+        .arg(pq ? QStringLiteral("smpte2084") : QStringLiteral("arib-std-b67"),
+            range == "pc" ? QStringLiteral("full") : QStringLiteral("limited"));
+}
+
+void prepareSourceFilters(QStringList& filters, const QString& display, double remainder, int fps)
+{
+    // Both temporal builders begin with the source trim. Convert before
+    // 8-bit optical flow, vector motion, blur, canvas copies or effects.
+    if (!display.isEmpty())
+        filters.insert(1, display);
     if (remainder == 0.) return;
     // A floating setpts shift can truncate by a tick at a 24-to-60 fps
     // duplicate boundary. Share the integer clock with Vector Motion.
@@ -839,6 +890,12 @@ VideoExport::~VideoExport()
 QString VideoExport::ffmpegExecutable() { return findMediaTool(QStringLiteral("ffmpeg")); }
 QString VideoExport::ffprobeExecutable() { return findMediaTool(QStringLiteral("ffprobe")); }
 
+QString VideoExport::sourceDisplayFilter(const QJsonObject& stream, QString& error)
+{
+    error.clear();
+    return displayFilter(stream, error);
+}
+
 bool VideoExport::isAvailable()
 {
     return !ffmpegExecutable().isEmpty() && !ffprobeExecutable().isEmpty();
@@ -1156,13 +1213,36 @@ void VideoExport::probeNext()
         const auto& clip = layers[probeIndex].clip;
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,pix_fmt:stream_disposition=attached_pic:format=format_name",
+                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,pix_fmt,color_space,color_transfer,"
+                "color_primaries,color_range,codec_tag_string:stream_side_data=side_data_type:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
         }
         ++probeIndex;
     }
+    for (const auto& layer : std::as_const(layers)) {
+        const auto& clip = layer.clip;
+        if (clip.track < 0 || clip.isTitle()) continue;
+        const auto streams = streamCache.value(clip.path);
+        if (!streams.displayError.isEmpty()) {
+            finish(false, QFileInfo(clip.path).fileName() + ": " + streams.displayError);
+            return;
+        }
+        if (clip.rifeInterpolation && !streams.displayFilter.isEmpty()) {
+            finish(false, tr("RIFE requires an SDR source. Choose Optical flow or export the HDR clip as SDR first."));
+            return;
+        }
+    }
+    if (convertsHdr())
+        emit stageChanged(tr("Converting PQ / HLG to SDR BT.709 with a static tone curve"));
     prepareVelocityAudio();
+}
+
+bool VideoExport::convertsHdr() const
+{
+    return std::any_of(layers.cbegin(), layers.cend(), [this](const Layer& layer) {
+        return layer.clip.track >= 0 && !layer.clip.isTitle() && !streamCache.value(layer.clip.path).displayFilter.isEmpty();
+    });
 }
 
 void VideoExport::prepareVelocityAudio()
@@ -1342,7 +1422,7 @@ void VideoExport::prepareStudioMotion()
                 ? velocityVideoFilters(clip, seek, length, settings.fps, {width, height})
                 : nativeVideoFilters(clip, length, settings.fps);
             const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000. : 0.;
-            restoreSeekPhase(filters, remainder, settings.fps);
+            prepareSourceFilters(filters, streams.displayFilter, remainder, settings.fps);
             job.insert("retimeSeek", number(seek / 1000. - remainder));
             job.insert("retimeFilter", filters.join(','));
             job.insert("retimeFirst", retimeFirst);
@@ -1629,7 +1709,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             } else {
                 filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             }
-            restoreSeekPhase(filters, seekRemainder, settings.fps);
+            prepareSourceFilters(filters, streams.displayFilter, seekRemainder, settings.fps);
             if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
                 if (subframes) {
                     filters << QStringLiteral("tmix=frames=%1").arg(2 * clip.motionBlurFrames - 1)
@@ -1920,7 +2000,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
             } else {
                 if (hasStereoAudio)
                     audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
-                const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
+                // Even atempo=1 can shift isolated transients and drop a tail
+                // window. At unity the logarithm gives zero filter stages.
+                const int tempoSteps = int(std::ceil(std::abs(std::log2(clip.speed))));
                 const auto remainder = hasStereoAudio ? qMin(0., seekRemainder) : seekRemainder;
                 const auto audioLength = sourceLength + remainder + layer.audioHandleMs / 1000.;
                 filters = {QStringLiteral("atrim=start=0:end=%1").arg(number(audioLength)),
@@ -2118,6 +2200,19 @@ QStringList VideoExport::colorRefreshOptions(RenderWindow window) const
     return {"-/force_key_frames", QFileInfo(list.fileName()).fileName()};
 }
 
+QStringList VideoExport::deliveryEncoderSettings() const
+{
+    auto args = encoderSettings(encoderIndex, settings);
+    // Preview/default outputs and Media Foundation lack the normal Studio
+    // color flags. Give every window the same signaling for stream copy.
+    if (!args.contains("-color_trc") && convertsHdr()) {
+        args += {"-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"};
+        if (encoderIndex >= 2)
+            args += {"-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"};
+    }
+    return args;
+}
+
 void VideoExport::encodeWindow(QStringList args)
 {
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
@@ -2130,7 +2225,7 @@ void VideoExport::encodeWindow(QStringList args)
         launch(Step::Render, studioFxGraph.isEmpty() ? ffmpeg : studioFxFFmpeg, args);
         return;
     }
-    args += encoderSettings(encoderIndex, settings);
+    args += deliveryEncoderSettings();
     args += colorRefreshOptions(windows.at(renderIndex));
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
     args += {"-pix_fmt", "yuv420p"};
@@ -2169,7 +2264,7 @@ void VideoExport::assemble()
         // Declare the window's actual encoding to prevent a second conversion.
         args += {"-vf", QString("setparams=colorspace=bt709:range=tv:color_trc=bt709:color_primaries=bt709,fps=%1")
             .arg(settings.fps), "-frames:v", QString::number(totalFrames)};
-        args += encoderSettings(encoderIndex, settings);
+        args += deliveryEncoderSettings();
         args += colorRefreshOptions({0, totalFrames});
     } else
         args += {"-c:v", "copy"};
@@ -2293,6 +2388,11 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         }
     }
     if (failed) {
+        if ((standardError.contains("zscale") || standardError.contains("tonemap")) && convertsHdr()) {
+            finish(false, tr("HDR to SDR conversion failed. Use the bundled FFmpeg with zscale and tonemap, or an SDR BT.709 copy.")
+                + "\n" + QString::fromLocal8Bit(standardError).trimmed());
+            return;
+        }
         const auto radialError = radialDeviceError(process.arguments(), standardError);
         if (!radialError.isEmpty()) {
             finish(false, radialError + "\n" + QString::fromLocal8Bit(standardError).trimmed());
@@ -2367,6 +2467,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 streams.width = stream.value("width").toInt();
                 streams.height = stream.value("height").toInt();
                 const auto pixelFormat = stream.value("pix_fmt").toString();
+                streams.displayFilter = sourceDisplayFilter(stream, streams.displayError);
                 streams.alpha = pixelFormat == "pal8" || pixelFormat == "argb" || pixelFormat == "abgr"
                     || pixelFormat.startsWith("rgba") || pixelFormat.startsWith("bgra")
                     || pixelFormat.startsWith("yuva") || pixelFormat.startsWith("ayuv")
