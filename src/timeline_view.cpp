@@ -1260,6 +1260,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
             pressedRangeStart = rangeStart;
             pressedRangeEnd = rangeEnd;
             viewport()->setCursor(Qt::SizeAllCursor);
+        } else if (position.y() <= 12 && qAbs(position.x() - positionAt(playheadMs)) <= 7
+                   && event->modifiers() == Qt::NoModifier) {
+            // Drag the red handle to scrub. Leave range handles and the
+            // existing upper range band in charge when they overlap it.
+            gesture = Gesture::Seek;
+            viewport()->setCursor(Qt::SizeHorCursor);
         } else {
             gesture = Gesture::Range;
             if (!event->modifiers().testFlag(Qt::ShiftModifier)) seek(pressedTime);
@@ -1412,6 +1418,9 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
             viewport()->setCursor(Qt::SizeHorCursor);
         else if (valid && position.y() < 14 && position.x() > positionAt(rangeStart) && position.x() < positionAt(rangeEnd))
             viewport()->setCursor(Qt::SizeAllCursor);
+        else if (position.y() <= 12 && qAbs(position.x() - positionAt(playheadMs)) <= 7
+                 && event->modifiers() == Qt::NoModifier)
+            viewport()->setCursor(Qt::SizeHorCursor);
         else viewport()->unsetCursor();
         event->accept();
         return;
@@ -1632,6 +1641,13 @@ void TimelineView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
 
+    if (gesture == Gesture::Seek) {
+        clearGesture();
+        // A release is a precise seek even if Windows combined mouse moves.
+        seek(timeAt(event->position().x()));
+        event->accept();
+        return;
+    }
     if (gesture == Gesture::BoxSelect) {
         const bool moved = dragActive || (event->position().toPoint() - pressedPosition).manhattanLength() >= QApplication::startDragDistance();
         if (moved) updateBoxSelection(event->position().toPoint());

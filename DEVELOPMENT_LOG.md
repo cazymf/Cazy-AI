@@ -1,5 +1,12 @@
 # Development log
 
+## Sustained scrubbing · 0.8.1
+
+- Both Windows jobs passed for 1e8cf43. Before merging, a longer stress test exposed an additional freeze. With 180 requests spaced 16 ms apart the previous path showed only 3 first pictures at 360p and 2 at 720p. It kept interrupting and reopening the decoder. Gaps reached 2,862 and 2,879 ms. DevCore QA worker 120 suggested long pointer drags and final seek checks. Replaced its ungrounded 2 ms deadline and exact decoder-close count with actual presentation times, frame identity and mouse release behavior.
+- Changed the viewer slider and reconnected the playhead handle in `src/main.cpp` and `src/timeline_view.*`. Range editing retains its existing handles. Dragging now keeps one in-flight read and a single replaceable position. Clicks, release and playback supersede queued moves. In `src/paused_timeline.*` a short indexed read can finish for up to 40 ms before an interrupt closes the stream. Superseded results are still discarded. The regression in `tests/responsive_editing.inc` exercises the actual slider before any worker can finish and checks release, a newer click and project history.
+- Tested the viewer slider on a 90.96 s, 1440p120 recording with the temporary index ready. With 16 ms input, picture gaps peaked at 38 ms at 360p and 36 ms at 720p. All 14 stops across 1,720 moves (4–100 ms apart) were correct, with no out-of-order pictures. These measurements count delivered monitor samples, not physical display refresh. Kept the eight-frame GOP and existing decoder settings. Four-frame GOPs with four decoder threads saved only a few milliseconds and grew the same file from 406 MB to 584 MB. The temporary index took about 32 s to prepare. Without it, distant jumps on this file sometimes took over half a second even at 360p.
+- Five focused native checks passed on the selected implementation. Rerun the full Windows suite, both GitHub checks and the installed application. See [how to scrub and select a range](docs/VISUAL_EDITING.md). Keep any media from these checks local.
+
 ## Keep the playback clock running · 0.8.1
 
 - The previous candidate passed 63/63 local Windows tests in 199.91 s. A further mid-playback test on a 1440p120 recording exposed repeated pauses when switching the viewer selector while playing. The direct and multi-track paths now change the displayed sample size in place. Proxy-source changes, rate changes and rendered segments still use their normal refresh paths.

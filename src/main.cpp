@@ -1136,6 +1136,15 @@ public:
             dispatch(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
             dispatch(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
         };
+        // Dragging the visible handle must not accidentally create a range.
+        // The release can be beyond the last delivered mouse move.
+        seek(3200);
+        dispatch(QEvent::MouseButtonPress, point(3200, 5), Qt::LeftButton, Qt::LeftButton);
+        if (!timeline->draggingPlayhead()) return false;
+        dispatch(QEvent::MouseMove, point(4700, 5), Qt::NoButton, Qt::LeftButton);
+        dispatch(QEvent::MouseButtonRelease, point(6200, 5), Qt::LeftButton, Qt::NoButton);
+        if (qAbs(playhead - 6200) > 34 || timeline->draggingPlayhead() || playSelectedRange
+            || project != fixture || history.count()) return false;
         dispatch(QEvent::MouseButtonDblClick, point(4000, 47), Qt::LeftButton, Qt::LeftButton);
         dispatch(QEvent::MouseButtonRelease, point(4000, 47), Qt::LeftButton, Qt::NoButton);
         if (!playSelectedRange || copilotContext.rangeStartMs != 1000 || copilotContext.rangeEndMs != 7000)
@@ -3506,8 +3515,14 @@ private:
             const auto position = qRound64(displayDuration() * (value / double(slider->maximum())));
             if (sourceMode)
                 monitor->transport()->setPosition(position);
+            else if (slider->isSliderDown())
+                dragPlayhead(position);
             else
                 seek(position);
+        });
+        connect(slider, &QSlider::sliderReleased, this, [this] {
+            if (!sourceMode && nextDragPosition) seek(*nextDragPosition);
+            dragInFlight = false;
         });
     }
 
@@ -4111,7 +4126,8 @@ private:
         connect(timeline, &TimelineView::clipSelectionModified, this, &Studio::modifyClipSelection);
         connect(timeline, &TimelineView::seekRequested, this, [this](qint64 position) {
             playSelectedRange = false;
-            seek(position);
+            if (timeline->draggingPlayhead()) dragPlayhead(position);
+            else seek(position);
         });
         connect(timeline, &TimelineView::editRangeRequested, this, [this](qint64 start, qint64 end) {
             copilotContext.rangeStartMs = start;
@@ -6296,7 +6312,9 @@ private:
             previewTitle->setToolTip(paused.sharpening() ? tr("Showing the indexed frame while the original decodes.") : refining
                 ? tr("At the playhead. Applying the complete effects stack to this frame.")
                 : tr("Timeline picture at %1. The export uses your project settings.").arg(timeText(position)));
-            if (!refining && warm->isChecked() && !inspector->hasDraft() && !manualPendingValid
+            const bool dragging = dragInFlight || slider->isSliderDown() || timeline->draggingPlayhead();
+            receivedDragSample();
+            if (!dragging && !refining && warm->isChecked() && !inspector->hasDraft() && !manualPendingValid
                 && !previewSettings.continuous && pausedQuality == -3 && pausedFps < 0
                 && !loopingRange() && !playSelectedRange && manualPreviews.isEmpty()
                 && !exporter.isRunning() && !neuralExportActive && !LiveTimeline::supports(project))
@@ -6304,6 +6322,7 @@ private:
         });
         connect(&paused, &PausedTimeline::unavailable, this, [this](const QString& error) {
             if (sourceMode || playback) return;
+            receivedDragSample();
             previewTitle->setText("Frame unavailable");
             monitor->showTimelineFrame({});
             statusBar()->showMessage(error, 8000);
@@ -7718,6 +7737,36 @@ private:
         focusClip(hasSelection() ? selected : 0, false);
     }
 
+    // Pointer events can arrive much faster than one frame can be decoded.
+    // Keep one sample in flight and only the newest pointer position behind
+    // it. Mouse release and discrete clicks bypass this path entirely.
+    void dragPlayhead(qint64 position)
+    {
+        if (dragInFlight && paused.hasRequest()) {
+            nextDragPosition = position;
+            return;
+        }
+        seek(position);
+        dragInFlight = paused.hasRequest();
+    }
+
+    void receivedDragSample()
+    {
+        if (!std::exchange(dragInFlight, false) || !nextDragPosition) return;
+        // Let the picture signal finish before starting another read. A
+        // release, project change or a newer move can consume this first.
+        QTimer::singleShot(0, this, [this] {
+            if (nextDragPosition && !dragInFlight) dragPlayhead(*nextDragPosition);
+        });
+    }
+
+    void cancelPausedRequest()
+    {
+        dragInFlight = false;
+        nextDragPosition.reset();
+        paused.cancel();
+    }
+
     void seek(qint64 position)
     {
         stopPlayback();
@@ -7736,7 +7785,7 @@ private:
 
     void stopPlayback()
     {
-        paused.cancel();
+        cancelPausedRequest();
         previewResize.stop();
         wantedDirectProbe.clear();
         if (live) live->pause();
@@ -8291,7 +8340,7 @@ private:
         if (!warmOnly) {
             wantedDirectProbe.clear();
             timelineTransport = false;
-            paused.cancel();
+            cancelPausedRequest();
             scrub.stop();
         }
         if (playing && !warmOnly) {
@@ -10997,6 +11046,8 @@ private:
     quint64 trackingRevision = 0;
     bool lastProxyMode = false;
     QTimer scrub;
+    std::optional<qint64> nextDragPosition;
+    bool dragInFlight = false;
     QTimer previewResize;
     ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;

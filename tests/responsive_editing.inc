@@ -92,6 +92,41 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
 #else
     Q_UNUSED(hits)
 #endif
+    // A drag can deliver many moves before even the fastest decoder can
+    // run. Complete one picture, skip the middle moves and show the latest
+    // while the button is still held. A release must take priority instead.
+    {
+        QList<qint64> displayed;
+        QObject listener;
+        connect(&paused, &PausedTimeline::picture, &listener, [&](const QImage&, qint64 at, bool) {
+            displayed.append(at);
+        });
+        const auto dragTo = [&](int ms) {
+            slider->setValue(qRound(ms * double(slider->maximum()) / displayDuration()));
+        };
+        slider->setSliderDown(true);
+        dragTo(640);
+        dragTo(1200);
+        dragTo(1440);
+        if (!until([&] { return playhead == 1440 && matches(high, true, 169); })
+            || !displayed.contains(640) || displayed.contains(1200) || !displayed.contains(1440))
+            return fail("pointer coalescing without starving the monitor");
+        displayed.clear();
+        dragTo(1520);
+        dragTo(1600);
+        dragTo(520);
+        slider->setSliderDown(false);
+        if (playhead != 520 || !until([&] { return matches(high, false, 169); })
+            || displayed.isEmpty() || displayed.contains(1520) || displayed.contains(1600))
+            return fail("release takes precedence over queued moves");
+        slider->setSliderDown(true);
+        dragTo(760);
+        dragTo(1560);
+        seek(400);
+        slider->setSliderDown(false);
+        if (!until([&] { return playhead == 400 && matches(high, false, 169); })
+            || project != original || history.count()) return fail("new click cancels pending drag");
+    }
     scale->setValue(140);
     if (!until([&] { return matches(high, false, 140); }) || canvasZoom->value() != 140.) return fail("paused Scale");
     scale->setValue(135);

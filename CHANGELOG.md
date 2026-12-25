@@ -4,6 +4,7 @@
 
 - Choose clips by picture in **Import media**. Start with large thumbnails, right-click to change sizes or switch to Details, and use Ctrl + wheel to zoom the grid.
 - Jump to a timeline frame without preparing a whole playback segment. Superseded requests are discarded. Demanding effects can show an initial picture while the final view finishes. Supported NVIDIA systems can build a temporary seek cache for slow recordings.
+- Drag the red playhead handle or the viewer slider to scrub. Fast pointer movements share the decoder so the picture can keep changing. Releasing the mouse requests the exact stop.
 - Change paused and playing resolution from the same selector. An independent pause override is visible in the selector. Scale and other valid inspector edits refresh while paused. Multi-track playback waits for the initial picture before starting the clock.
 - Reset a value, a section, a clip or a group of app preferences. Revert returns to the applied clip. **Reset Motion** returns to 100% scale. The app-wide command preserves media, folders, favorites, saved presets and projects.
 - Improved paused frame selection at half-frame boundaries and variable-rate holds, crop detail, phone display orientation and wide-gamut warnings. See [how to use the new controls and when refinement takes time](docs/VISUAL_EDITING.md).

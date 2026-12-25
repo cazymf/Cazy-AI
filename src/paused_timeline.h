@@ -23,6 +23,7 @@ public:
     quint64 cacheHits() const { return hits; }
     qsizetype cachedBytes() const { return recent.totalCost(); }
     bool refining() const { return originalDelay.isActive() || finalDelay.isActive() || finalRequested; }
+    bool hasRequest() const { return bool(wanted); }
     void setSeekCacheEnabled(bool enabled);
     QString seekCacheSummary() const { return seeks.summary(); }
     quint64 acceleratedSeeks() const { return accelerated; }

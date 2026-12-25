@@ -5,6 +5,7 @@
 #include "storage_paths.h"
 #include "studio_fx.h"
 
+#include <QDeadlineTimer>
 #include <QImageReader>
 #include <QElapsedTimer>
 #include <QPainter>
@@ -161,8 +162,14 @@ struct PausedTimeline::RawFrames {
             const auto fast = indexed.constFind(file.path);
             if (fast != indexed.cend() && !reader.canStepTo(file.path, edge)
                 && fast->source == file && fast->preview.intact()) {
-                const auto draft = accelerator.before(fast->preview.path, edge, bounds, abort);
+                // Interrupting a demuxer mid-packet closes it. At high pointer
+                // rates a loop of reopen / abort can starve the viewer. Let a
+                // short indexed read finish, then discard superseded pixels.
+                QDeadlineTimer grace(40, Qt::PreciseTimer);
+                const auto draft = accelerator.before(fast->preview.path, edge, bounds,
+                    [&] { return abort() && grace.hasExpired(); });
                 activeFolder = fast->folder;
+                if (abort()) return {};
                 if (!draft.image.isNull() && fast->preview.unchanged() && file.unchanged()) {
                     result.proxy = true;
                     return {draft.image, false};
