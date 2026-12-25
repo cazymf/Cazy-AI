@@ -70,6 +70,9 @@ private:
         QString path;
         Range range;
         qint64 renderMs;
+        qint64 bytes;
+
+        bool intact() const;
     };
     struct Job {
         Range range;

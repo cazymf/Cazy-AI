@@ -1,5 +1,6 @@
 #include "creative_tools.h"
 #include "edit_commands.h"
+#include "retime.h"
 #include "gl_transition_renderer.h"
 #include "lyrics_analysis.h"
 #include "reference_style.h"
@@ -53,7 +54,8 @@ bool validLibraryTransition(const EditClip& clip)
 const QList<CreativeTool>& creativeTools()
 {
     static const QList<CreativeTool> tools{
-        {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1"},
+        // gblur only inherits sigmaV from sigma at init. Update both for each key.
+        {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1:sigmaV=%1"},
         {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=%1:sigmaV=0"},
         {"blur.vertical", "Vertical directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=0:sigmaV=%1"},
         {"distort.chroma", "Chroma displacement", "Distortion", "pixels", 1, 32, 6, "chromashift=cbh=%1:crh=-%1", true},
@@ -99,36 +101,18 @@ bool applyTransition(EditProject& project, int& selection, int target, const QJs
 {
     const auto style = settings.value("style").toString();
     const auto duration = settings.value("durationMs").toInteger();
+    const int prior = precedingClip(project, target);
+    if (settings.size() != 2 || !libraryTransitions().contains(style)) {
+        error = "Choose a valid library transition and duration.";
+        return false;
+    }
+    if (!alignTransition(project, prior, target, duration, false, error)) return false;
     auto& incoming = project.clips[target];
-    int prior = -1;
-    for (int i = 0; i < project.clips.size(); ++i) {
-        const auto& candidate = project.clips[i];
-        if (candidate.track == incoming.track && candidate.timelineStartMs < incoming.timelineStartMs
-            && (prior < 0 || candidate.timelineStartMs > project.clips[prior].timelineStartMs))
-            prior = i;
-    }
-    if (settings.size() != 2 || !libraryTransitions().contains(style) || duration < 100 || duration > 10000
-        || prior < 0 || incoming.track < 0
-        || duration > qMin(incoming.durationMs(), project.clips[prior].durationMs()) / 2) {
-        error = "Choose a library transition and a duration between 100 and 10,000 ms, no longer than half either adjacent clip.";
-        return false;
-    }
-    auto& outgoing = project.clips[prior];
-    const auto start = outgoing.timelineEndMs() - duration;
-    if (start > EditProject::maxTimelineMs - incoming.durationMs()) {
-        error = "The transition would extend beyond the timeline.";
-        return false;
-    }
-    incoming.timelineStartMs = start;
     incoming.transitionStyle = style;
     incoming.transitionMs = duration;
     incoming.transitionOffsetMs = 0;
     incoming.fadeInMs = 0;
     incoming.videoInFade = {};
-    incoming.audioFadeInMs = duration;
-    incoming.audioInFade = {};
-    outgoing.audioFadeOutMs = duration;
-    outgoing.audioOutFade = {};
     if (target < prior) {
         project.clips.move(target, prior);
         if (selection == target)
@@ -273,34 +257,8 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
 
 bool setVelocity(EditProject& project, int target, const QList<VelocityKey>& keys, qint64 position, QString& error)
 {
-    auto& original = project.clips[target];
-    if (original.isTitle() || !original.audioLink.isEmpty() || !original.transitionStyle.isEmpty()
-        || !validVelocityKeys(keys)) {
-        error = "Use ordered velocity points on a media clip without a library transition or linked detached audio.";
-        return false;
-    }
-    auto updated = original;
-    updated.velocity = keys;
-    updated.timelineStartMs = position;
-    if (position < 0 || updated.durationMs() < 1 || updated.timelineEndMs() > EditProject::maxTimelineMs) {
-        error = "The ramp would place the clip outside the usable timeline.";
-        return false;
-    }
-    for (int i = 0; i < project.clips.size(); ++i) {
-        const auto& other = project.clips.at(i);
-        if (i == target || other.track != updated.track || other.timelineStartMs >= updated.timelineEndMs()
-            || other.timelineEndMs() <= updated.timelineStartMs)
-            continue;
-        if (qMax(other.timelineStartMs, updated.timelineStartMs) < qMax(other.timelineStartMs, original.timelineStartMs)
-            || qMin(other.timelineEndMs(), updated.timelineEndMs()) > qMin(other.timelineEndMs(), original.timelineEndMs())
-            || !other.transitionStyle.isEmpty()) {
-            error = "The ramp would overlap another clip or affect a library transition. Make room on the track first.";
-            return false;
-        }
-    }
-    preserveClipFades(original, updated);
-    original = std::move(updated);
-    return true;
+    return retimeClip(project, target, project.clips.at(target).speed, keys, position,
+                      FollowMode::RequireSpace, error);
 }
 
 bool setVelocityAction(EditProject& project, int target, const QJsonObject& settings, QString& error)
@@ -958,6 +916,9 @@ bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& 
     actions = std::move(repaired);
     return true;
 }
+
+bool creativeCanAnimate(const QString& id) { return canAnimate(id); }
+QStringList creativeEasings() { return easingNames(); }
 
 bool validCreativeEffect(const CreativeEffect& effect)
 {

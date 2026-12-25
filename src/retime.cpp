@@ -1,0 +1,302 @@
+#include "retime.h"
+
+#include "creative_tools.h"
+#include "edit_commands.h"
+#include <QSet>
+#include <algorithm>
+#include <cmath>
+
+QList<int> linkedClipGroup(const EditProject& project, int index)
+{
+    if (index < 0 || index >= project.clips.size()) return {};
+    QList<int> group{index};
+    const auto& clip = project.clips.at(index);
+    if (clip.audioLink.isEmpty() || clip.audioUnlinked) return group;
+    // Splits keep their link ID. Match the exact section, not every event sharing it.
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& other = project.clips.at(i);
+        if ((other.track < 0) != (clip.track < 0) && !other.audioUnlinked
+            && other.audioLink == clip.audioLink && other.path == clip.path
+            && other.timelineStartMs == clip.timelineStartMs
+            && other.startMs == clip.startMs && other.endMs == clip.endMs)
+            group.append(i);
+    }
+    return group;
+}
+
+int precedingClip(const EditProject& project, int index)
+{
+    if (index < 0 || index >= project.clips.size()) return -1;
+    const auto& incoming = project.clips.at(index);
+    int prior = -1;
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& item = project.clips.at(i);
+        if (item.track == incoming.track && item.timelineStartMs < incoming.timelineStartMs
+            && (prior < 0 || item.timelineStartMs > project.clips.at(prior).timelineStartMs))
+            prior = i;
+    }
+    return prior;
+}
+
+qint64 maximumTransition(const EditProject& project, int index)
+{
+    const auto previous = precedingClip(project, index);
+    if (previous < 0 || project.clips.at(index).track < 0) return 0;
+    return qMin<qint64>(10000, qMin(project.clips.at(index).durationMs(), project.clips.at(previous).durationMs()) / 2);
+}
+
+namespace {
+// Compressing time can round several keys to the same millisecond. Keep the
+// values in order, using the nearest free time, or reject an impossible edit.
+template<class Keys, class Remap>
+bool mapTimes(Keys& keys, qint64 limit, Remap map)
+{
+    if (keys.size() > limit + 1) return false;
+    qint64 last = -1;
+    for (qsizetype i = 0; i < keys.size(); ++i) {
+        last = qBound(last + 1, map(keys[i].timeMs), limit - (keys.size() - 1 - i));
+        keys[i].timeMs = last;
+    }
+    return true;
+}
+
+bool retimeAnimation(const EditClip& original, EditClip& edited, QString& error)
+{
+    const auto duration = edited.durationMs();
+    constexpr auto limit = EditProject::maxTimelineMs;
+    const auto map = [&](qint64 local) -> qint64 {
+        if (!local) return 0;
+        if (local == original.durationMs()) return duration;
+        return qRound64(edited.localTimeForSource(original.sourceForLocalTime(local)));
+    };
+    if (!mapTimes(edited.keyframes, duration, map)) {
+        error = "Too many transform keys for this duration. Reduce speed or remove some keys.";
+        return false;
+    }
+    for (auto& effect : edited.creativeEffects) {
+        if (effect.keys.isEmpty()) continue;
+        const auto offset = effect.keyOffsetMs;
+        const auto origin = map(-offset);
+        effect.keyOffsetMs = -origin;
+        if (!mapTimes(effect.keys, limit, [&](qint64 ms){ return map(ms - offset) - origin; })
+            || !validCreativeEffect(effect)) {
+            error = "The speed change would move effect keys beyond the timeline.";
+            return false;
+        }
+    }
+    // A trimmed fade can start before its visible section. Map both ends
+    // and recompute the visible portion from the rounded anchor values.
+    const auto remapFade = [&](qint64& visible, ClipFade& anchor, bool out) {
+        if (!visible && !anchor.spanMs) return;
+        const auto distance = [&](qint64 ms) {
+            return out ? duration - map(original.durationMs() - ms) : map(ms);
+        };
+        const auto previous = anchor.withDefault(visible);
+        const auto first = distance(-previous.offsetMs);
+        const auto last = distance(previous.spanMs - previous.offsetMs);
+        const auto span = qBound<qint64>(1, last - first, limit);
+        const auto offset = qBound(-limit, -first, limit);
+        visible = qBound<qint64>(0, span - offset, duration);
+        anchor = !offset && visible == span ? ClipFade{} : ClipFade{span, offset};
+    };
+    remapFade(edited.fadeInMs, edited.videoInFade, false);
+    remapFade(edited.fadeOutMs, edited.videoOutFade, true);
+    remapFade(edited.audioFadeInMs, edited.audioInFade, false);
+    remapFade(edited.audioFadeOutMs, edited.audioOutFade, true);
+    return true;
+}
+
+bool shiftGroup(EditProject& result, const QSet<int>& moving, qint64 delta, QString& error)
+{
+    if (!delta) return true;
+    for (const int i : moving) {
+        auto& item = result.clips[i];
+        if (item.timelineStartMs + delta < 0 || item.timelineEndMs() + delta > EditProject::maxTimelineMs) {
+            error = "Moving the following clips would extend beyond the timeline.";
+            return false;
+        }
+        item.timelineStartMs += delta;
+    }
+    return true;
+}
+
+bool newOverlap(const EditClip& oldA, const EditClip& oldB, const EditClip& a, const EditClip& b)
+{
+    if (a.track != b.track) return false;
+    const auto overlap = [](const EditClip& x, const EditClip& y) {
+        return qMax<qint64>(0, qMin(x.timelineEndMs(), y.timelineEndMs())
+            - qMax(x.timelineStartMs, y.timelineStartMs));
+    };
+    return overlap(a, b) > overlap(oldA, oldB);
+}
+
+QSet<int> followingEvents(const EditProject& project, int index)
+{
+    QSet<int> events;
+    const auto& clip = project.clips.at(index);
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& other = project.clips.at(i);
+        if (other.track != clip.track || i == index || other.timelineStartMs <= clip.timelineStartMs)
+            continue;
+        if (other.timelineStartMs < clip.timelineEndMs()
+            && (other.transitionStyle.isEmpty() || precedingClip(project, i) != index)) continue;
+        for (int peer : linkedClipGroup(project, i)) events.insert(peer);
+    }
+    return events;
+}
+
+bool checkMoves(const EditProject& before, const EditProject& after, const QSet<int>& moved,
+                const QList<int>& changed, const QList<int>& allowed, QString& error)
+{
+    for (int i = 0; i < after.clips.size(); ++i) {
+        if (moved.contains(i) || changed.contains(i)) continue;
+        const auto& other = after.clips.at(i);
+        const auto collides = [&](int j) {
+            return newOverlap(before.clips.at(i), before.clips.at(j), other, after.clips.at(j));
+        };
+        if (std::any_of(moved.cbegin(), moved.cend(), collides)
+            || (!allowed.contains(i) && std::any_of(changed.cbegin(), changed.cend(), collides))) {
+            error = "Another clip is in the way. Move it or enable ripple on this track.";
+            return false;
+        }
+    }
+    return true;
+}
+}
+
+bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
+                qint64 start, FollowMode following, QString& error)
+{
+    error.clear();
+    const auto group = linkedClipGroup(project, index);
+    if (group.isEmpty() || project.clips.at(index).isTitle() || !std::isfinite(rate)
+        || rate < .1 || rate > 4 || !validVelocityKeys(keys)) {
+        error = "Select media and use ordered speed keys from 10% to 400%.";
+        return false;
+    }
+    const auto& original = project.clips.at(index);
+    if (!keys.isEmpty() && keys.last().sourceMs > qMax(original.sourceDurationMs, original.endMs)) {
+        error = "A speed key falls outside the source media.";
+        return false;
+    }
+    EditProject result = project;
+    int primary = index;
+    for (const auto i : group) {
+        const auto& old = project.clips.at(i);
+        auto& clip = result.clips[i];
+        if (old.track >= 0) primary = i;
+        clip.speed = rate;
+        clip.velocity = keys;
+        clip.timelineStartMs = start;
+        if (start < 0 || clip.durationMs() < 1 || start > EditProject::maxTimelineMs - clip.durationMs()) {
+            error = "The requested speed would put this clip outside the usable timeline.";
+            return false;
+        }
+        // Transitions use timeline milliseconds. Scaling them with clip speed
+        // breaks the overlap and can create projects that cannot be reopened.
+        if (!clip.transitionStyle.isEmpty() && (start != old.timelineStartMs
+            || clip.durationMs() < clip.transitionMs - clip.transitionOffsetMs)) {
+            error = "Shorten or remove the incoming transition before changing this clip.";
+            return false;
+        }
+        if ((old.velocity != keys || old.speed != rate) && !retimeAnimation(old, clip, error)) return false;
+    }
+    const auto delta = result.clips.at(primary).timelineEndMs() - project.clips.at(primary).timelineEndMs();
+    QSet<int> moved;
+    if (delta && following == FollowMode::RippleTrack) {
+        moved = followingEvents(project, primary);
+        if (!shiftGroup(result, moved, delta, error)) return false;
+    }
+    if (delta) {
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& next = project.clips.at(i);
+            if (next.track != project.clips.at(primary).track || next.transitionStyle.isEmpty()
+                || precedingClip(project, i) != primary) continue;
+            if (!moved.contains(i) || result.clips.at(i).timelineStartMs <= result.clips.at(primary).timelineStartMs) {
+                error = "This clip feeds a transition. Use ripple or adjust the transition first.";
+                return false;
+            }
+        }
+    }
+    if (following != FollowMode::KeepPositions && !checkMoves(project, result, moved, group, {}, error))
+        return false;
+    project = std::move(result);
+    return true;
+}
+
+bool applyInspectorTiming(EditProject& project, int index, const EditClip& settings, QString& error)
+{
+    const auto& original = project.clips.at(index);
+    const bool trimmed = settings.startMs != original.startMs || settings.endMs != original.endMs;
+    const bool speedChanged = settings.speed != original.speed;
+    EditProject result = project;
+    if (trimmed && !settings.isTitle()) {
+        for (const int i : linkedClipGroup(project, index))
+            trimClip(result.clips[i], settings.startMs, settings.endMs, original.timelineStartMs);
+    }
+    if (speedChanged && !settings.isTitle() && !retimeClip(result, index, settings.speed, settings.velocity,
+            settings.timelineStartMs, FollowMode::KeepPositions, error))
+        return false;
+    auto edited = settings;
+    const auto& timed = result.clips.at(index);
+    if (settings.isTitle()) {
+        preserveClipFades(original, edited);
+    } else if (trimmed || speedChanged) {
+        const auto unchangedFade = [](qint64 oldValue, qint64& value, ClipFade& anchor,
+                                     qint64 mapped, const ClipFade& mappedAnchor) {
+            if (oldValue == value) {
+                value = mapped;
+                anchor = mappedAnchor;
+            } else anchor = {};
+        };
+        unchangedFade(original.fadeInMs, edited.fadeInMs, edited.videoInFade, timed.fadeInMs, timed.videoInFade);
+        unchangedFade(original.fadeOutMs, edited.fadeOutMs, edited.videoOutFade, timed.fadeOutMs, timed.videoOutFade);
+        unchangedFade(original.audioFadeInMs, edited.audioFadeInMs, edited.audioInFade, timed.audioFadeInMs, timed.audioInFade);
+        unchangedFade(original.audioFadeOutMs, edited.audioFadeOutMs, edited.audioOutFade, timed.audioFadeOutMs, timed.audioOutFade);
+        edited.creativeEffects = timed.creativeEffects;
+        edited.transitionOffsetMs = timed.transitionOffsetMs;
+        if (original.keyframes == settings.keyframes) edited.keyframes = timed.keyframes;
+        else if (!trimmed && std::equal(original.keyframes.cbegin(), original.keyframes.cend(),
+            settings.keyframes.cbegin(), settings.keyframes.cend(),
+            [](const auto& a, const auto& b) { return a.timeMs == b.timeMs; }))
+            for (qsizetype k = 0; k < edited.keyframes.size(); ++k)
+                edited.keyframes[k].timeMs = timed.keyframes.at(k).timeMs;
+    } else preserveClipFades(original, edited);
+    result.clips[index] = std::move(edited);
+    project = std::move(result);
+    return true;
+}
+
+bool alignTransition(EditProject& project, int previous, int incoming, qint64 duration,
+                     bool dip, QString& error)
+{
+    if (previous < 0 || previous != precedingClip(project, incoming)
+        || duration < 100 || duration > maximumTransition(project, incoming)) {
+        error = "Select an incoming clip after another video. Both clips need at least 200 ms and the transition can use up to half of either clip.";
+        return false;
+    }
+    auto result = project;
+    const auto incomingGroup = linkedClipGroup(project, incoming);
+    const auto outgoingGroup = linkedClipGroup(project, previous);
+    const auto newStart = project.clips.at(previous).timelineEndMs() - (dip ? 0 : duration);
+    const auto delta = newStart - project.clips.at(incoming).timelineStartMs;
+    auto following = delta ? followingEvents(project, incoming) : QSet<int>{};
+    if (!shiftGroup(result, following, delta, error)) return false;
+    for (const auto i : incomingGroup) {
+        auto& item = result.clips[i];
+        if (newStart > EditProject::maxTimelineMs - item.durationMs()) {
+            error = "The transition would extend beyond the timeline.";
+            return false;
+        }
+        item.timelineStartMs = newStart;
+        item.audioFadeInMs = duration;
+        item.audioInFade = {};
+    }
+    for (const auto i : outgoingGroup) {
+        result.clips[i].audioFadeOutMs = duration;
+        result.clips[i].audioOutFade = {};
+    }
+    if (!checkMoves(project, result, following, incomingGroup, outgoingGroup, error)) return false;
+    project = std::move(result);
+    return true;
+}

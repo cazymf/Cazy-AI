@@ -199,36 +199,48 @@ int runGlTransitionWorker(const QStringList& arguments)
     const int width = arguments[1].toInt(), height = arguments[2].toInt();
     const auto frames = arguments[3].toLongLong(), start = arguments[4].toLongLong(), length = arguments[5].toLongLong();
     const int fps = arguments[6].toInt();
-    if (width < 16 || width > 7680 || height < 16 || height > 4320 || frames <= 0 || length <= 0 || fps < 1 || fps > 120)
+    if (width < 16 || width > 7680 || height < 16 || height > 4320 || frames <= 0 || length <= 0 || fps < 1 || fps > 240) {
+        std::fprintf(stderr, "The GPU transition dimensions, timing or frame rate are invalid.\n");
         return 2;
+    }
     QFile first("gl-before.rgba"), second("gl-after.rgba"), result("gl-result.rgba");
-    if (!first.open(QIODevice::ReadOnly) || !second.open(QIODevice::ReadOnly) || !result.open(QIODevice::WriteOnly))
+    if (!first.open(QIODevice::ReadOnly) || !second.open(QIODevice::ReadOnly) || !result.open(QIODevice::WriteOnly)) {
+        std::fprintf(stderr, "Could not open the GPU transition's temporary files.\n");
         return 3;
+    }
     QString error;
     GlTransitionRenderer renderer;
     if (!renderer.select(shader, error)) {
         std::fprintf(stderr, "%s\n", qPrintable(error));
         return 4;
     }
+    auto writeFailed = [&] {
+        std::fprintf(stderr, "Could not save the GPU transition: %s\n", qPrintable(result.errorString()));
+        return 6;
+    };
     const qint64 bytes = qint64(width) * height * 4;
     for (qint64 i = 0; i < frames; ++i) {
         const auto a = first.read(bytes);
         const auto b = second.read(bytes);
-        if (a.size() != bytes || b.size() != bytes)
+        if (a.size() != bytes || b.size() != bytes) {
+            std::fprintf(stderr, "The GPU transition did not receive both source frames.\n");
             return 5;
+        }
         if (i <= start || i >= start + length) {
             if (result.write(i <= start ? a : b) != bytes)
-                return 6;
+                return writeFailed();
         } else {
             const QImage from(reinterpret_cast<const uchar*>(a.constData()), width, height, QImage::Format_RGBA8888);
             const QImage to(reinterpret_cast<const uchar*>(b.constData()), width, height, QImage::Format_RGBA8888);
             const auto frame = renderer.render(from, to, float(i - start) / float(length), error)
                 .convertToFormat(QImage::Format_RGBA8888);
-            if (frame.isNull() || result.write(reinterpret_cast<const char*>(frame.constBits()), bytes) != bytes) {
+            if (frame.isNull()) {
                 std::fprintf(stderr, "%s\n", qPrintable(error));
                 return 6;
             }
+            if (result.write(reinterpret_cast<const char*>(frame.constBits()), bytes) != bytes)
+                return writeFailed();
         }
     }
-    return result.flush() ? 0 : 6;
+    return result.flush() ? 0 : writeFailed();
 }

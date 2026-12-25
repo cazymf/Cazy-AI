@@ -4,7 +4,7 @@
 
 An editor slowed a burst to 0.20×, returned to 1× and found no Video FX results for “slow” or “flow”. Both tools live under Edit. **Speed / Smooth slow motion** has a clip-level optical flow checkbox. **Advanced velocity curve** accepts source-time and speed pairs with an optional motion-compensated interpolation checkbox. The curve applies to source time in seconds, even on trimmed clips. Normal Quality Lab frame generation operates on the rendered timeline and cannot replace clip-level interpolation when frames have already been duplicated.
 
-Open work includes linking Video FX searches to the two Edit commands, labeling the controls consistently, showing editable speed keyframes on a graph, and testing transform keyframes near the end of a ramp. Evaluate per-clip RIFE before flattening the timeline. Test a 20% hold, a gradual return to 100%, linked audio, preview and export against the same source frames.
+Development now links Video FX to the speed commands, supports draggable source-time keys, preserves linked audio and checks transforms near the end of a ramp. Transition hover previews, adaptive short cuts and a visual effect stack are in the same build. Next validate per-clip RIFE before flattening, compare a 20% hold and return to normal against source frames, add playhead-based impact tools, and test the installer and updater.
 
 ## MMD Studio 0.7.0
 

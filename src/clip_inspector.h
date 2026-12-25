@@ -2,6 +2,7 @@
 
 #include "edit_clip.h"
 
+#include <QHash>
 #include <QWidget>
 
 class QComboBox;
@@ -23,10 +24,12 @@ public:
     void setSourceDuration(qint64 sourceDurationMs);
     void setLocalPlayhead(qint64 timeMs);
     void setTrackingAvailable(bool available);
+    bool canEditSpeedRamp();
     void clear();
 
 signals:
     void settingsApplied(const EditClip& settings);
+    void speedRampRequested();
     void trackRequested();
 
 private:
@@ -58,9 +61,18 @@ private:
     void addKeyframe();
     void removeKeyframe();
     void apply();
+    bool collectSettings(EditClip& edited);
+    void loadNumber(QDoubleSpinBox* field, double value, double units = 100.);
+    double number(const QDoubleSpinBox* field) const;
     qint64 editedDuration() const;
     static TransformFields buildTransformFields(QFormLayout* layout);
 
+    struct DisplayValue {
+        double original = 0;
+        double shown = 0;
+        double units = 1;
+    };
+    QHash<const QDoubleSpinBox*, DisplayValue> loadedNumbers;
     EditClip original;
     QList<TransformKeyframe> keyframes;
     qint64 sourceDuration = 0;
@@ -74,6 +86,7 @@ private:
     QLabel* keyframePosition = nullptr;
     QTabWidget* tabs = nullptr;
     QPushButton* applyButton = nullptr;
+    QPushButton* speedRampButton = nullptr;
     QPushButton* addKeyframeButton = nullptr;
     QPushButton* removeKeyframeButton = nullptr;
     QPushButton* trackButton = nullptr;

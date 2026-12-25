@@ -42,6 +42,8 @@ signals:
     void clipSelected(int index);
     void clipDoubleClicked(int index);
     void editTitleRequested(int index);
+    void editSpeedRequested(int index, bool ramp);
+    void editEffectsRequested(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void clipBoxSelectionRequested(QSet<int> indices);
     void clipFadeRequested(int index, bool fadeIn, qint64 durationMs);

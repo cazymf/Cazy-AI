@@ -8,6 +8,7 @@
 #include <QScreen>
 #include <QOpenGLWidget>
 #include "catalog_grid.h"
+#include "catalog_search.h"
 #include "composition_editor.h"
 #include "composition_engine.h"
 #include "import_browser.h"
@@ -15,6 +16,9 @@
 #include "creative_tools.h"
 #include "director_chat.h"
 #include "edit_commands.h"
+#include "retime.h"
+#include "speed_ramp.h"
+#include "effect_stack_dialog.h"
 #include "gl_transition_renderer.h"
 #include "local_edit_planner.h"
 #include "lyrics_analysis.h"
@@ -292,16 +296,23 @@ public:
         setDockNestingEnabled(true);
         buildLibrary();
         buildMonitor();
+        // Qt can recreate a visible top-level window when the first
+        // QOpenGLWidget is added. Parent the live surface before showing it.
+        prepareLiveMonitor();
         buildTimeline();
         inspector = new ClipInspector;
         inspector->setMinimumWidth(275);
         dock("CLIP INSPECTOR", Qt::RightDockWidgetArea, inspector);
+        connect(inspector, &ClipInspector::speedRampRequested, this, &Studio::editVelocityCurve);
         connect(inspector, &ClipInspector::settingsApplied, this, [this](const EditClip& clip) {
             if (!hasSelection() || clip.timelineEndMs() > EditProject::maxTimelineMs)
                 return;
             auto next = project;
-            next.clips[selected] = clip;
-            preserveClipFades(project.clips[selected], next.clips[selected]);
+            QString timingError;
+            if (!applyInspectorTiming(next, selected, clip, timingError)) {
+                statusBar()->showMessage(timingError, 8000);
+                return;
+            }
             if (clip.track >= 0 && !qFuzzyCompare(project.clips.at(selected).transform.scale, clip.transform.scale)) {
                 for (const int index : multiSelection) {
                     if (index != selected && index >= 0 && index < next.clips.size() && next.clips.at(index).track >= 0)
@@ -541,6 +552,75 @@ public:
         timeout.start(5000);
         findChild<QPushButton*>("browseImports")->click();
         return checked && library->currentRow() == 1 && project == before;
+    }
+
+    bool verifyEditingControls()
+    {
+        QTemporaryDir scratch;
+        if (!scratch.isValid()) return false;
+        const auto file = scratch.filePath("test.mp4");
+        QProcess make;
+        make.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=s=320x180:r=60:d=2", "-c:v", "libopenh264", file});
+        if (!make.waitForFinished(15000) || make.exitCode()) return false;
+        EditClip clip;
+        clip.path = file;
+        clip.startMs = 500;
+        clip.endMs = 1500;
+        clip.sourceDurationMs = 2000;
+        EditProject fixture;
+        fixture.media = {file};
+        fixture.clips = {clip};
+        fixture.canvas = {320, 180, 60};
+        open(fixture, {});
+        selectClip(0);
+        playhead = 500;
+        auto* browser = findChild<QTabWidget*>("resourceBrowser");
+        if (!browser) return false;
+        auto* page = browser->widget(1);
+        auto* input = page->findChild<QLineEdit*>("catalogSearch");
+        auto* shortcuts = page->findChild<QWidget*>("speedSearchResults");
+        auto* ramp = page->findChild<QPushButton*>("openClipRamp");
+        if (!shortcuts || !ramp || !input || QPixmap(":/branding/down.xpm").isNull()) return false;
+        for (const auto* query : {"slow", "FLOW", "speed ramp", "slo-mo", "frame interpolation", "RIFE"}) {
+            input->setText(query);
+            if (shortcuts->isHidden()) return false;
+        }
+        bool entered = false;
+        QObject modalTest;
+        QTimer::singleShot(0, &modalTest, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* burst = dialog->findChild<QPushButton*>("burst20");
+            auto* accept = dialog->findChild<QPushButton*>("applyRamp");
+            if (!burst || !accept) { dialog->reject(); return; }
+            entered = true;
+            burst->click();
+            dialog->layout()->activate();
+            if (const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dir.isEmpty())
+                dialog->grab().save(QDir(dir).filePath("styled-speed.png"));
+            if (accept->isEnabled()) accept->click();
+            else dialog->reject();
+        });
+        ramp->click();
+        if (!entered || project.clips.first().velocity.size() < 6) return false;
+        const auto edited = project;
+        history.undo();
+        if (project != fixture) return false;
+        history.redo();
+        if (project != edited) return false;
+        input->setText("glow");
+        if (!shortcuts->isHidden() || !page->findChild<CatalogGrid*>()->count()) return false;
+        const auto* transitions = browser->widget(2);
+        transitions->findChild<QLineEdit*>("catalogSearch")->setText("cross zoom");
+        if (!transitions->findChild<CatalogGrid*>()->count()) return false;
+        fixture.clips[0].endMs = 800;
+        clip.timelineStartMs = 300;
+        fixture.clips.append(clip);
+        open(fixture, {});
+        selectClip(1);
+        applyCatalogItem(1, "wipeleft", true);
+        return project.clips.at(1).transitionMs == 150 && project.clips.at(1).timelineStartMs == 150;
     }
 
     bool verifyVisualCatalog()
@@ -2416,9 +2496,14 @@ private:
         for (const auto& effect : creativeTools())
             effects.append({CatalogKind::Effect, QString::fromUtf8(effect.id), QString::fromUtf8(effect.description),
                 QString::fromUtf8(effect.category)});
+        for (const auto& name : studioFxNames()) {
+            if (name.startsWith("3D LUT")) continue; // A LUT needs its file before it can be previewed.
+            const QJsonArray stack{QJsonObject{{"name", name}, {"amount", 50}}};
+            effects.append({CatalogKind::Studio, "studio." + name, name, "Project FX", {{"effects", stack}}});
+        }
         QList<CatalogTile> transitions;
         for (const auto& style : libraryTransitions())
-            transitions.append({CatalogKind::Transition, style, style.section('.', -1),
+            transitions.append({CatalogKind::Transition, style, transitionLabel(style),
                 style.startsWith("gpu.") ? "GPU shaders" : style.startsWith("gl.") ? "GL ports" : "CPU transitions"});
         resources->addTab(buildCatalogPage(effects, "favoriteEffects"), "Video FX");
         resources->addTab(buildCatalogPage(transitions, "favoriteTransitions"), "Transitions");
@@ -2453,10 +2538,8 @@ private:
                         QJsonObject{{"effects", preset.value()}}});
             }
             for (const auto& file : QDir(*presetFolder).entryInfoList({"*.cazyfx.json"}, QDir::Files | QDir::Readable)) {
-                QFile source(file.absoluteFilePath());
-                if (!source.open(QIODevice::ReadOnly) || source.size() > 64 * 1024)
-                    continue;
-                const auto preset = QJsonDocument::fromJson(source.read(64 * 1024 + 1)).object();
+                QString error;
+                const auto preset = readEffectPreset(file.absoluteFilePath(), error);
                 auto name = file.fileName();
                 name.chop(QString(".cazyfx.json").size());
                 if (!preset.isEmpty())
@@ -2518,7 +2601,32 @@ private:
         auto* search = new QLineEdit(page);
         search->setObjectName("catalogSearch");
         search->setPlaceholderText("Search names and categories");
+        search->setClearButtonEnabled(true);
         layout->addWidget(search);
+        const bool effectPage = favoriteKey == "favoriteEffects";
+        if (effectPage) {
+            search->setPlaceholderText("Search FX, slow motion, glow…");
+            auto* shortcuts = new QWidget(page);
+            shortcuts->setObjectName("speedSearchResults");
+            auto* access = new QVBoxLayout(shortcuts);
+            access->setContentsMargins(0, 0, 0, 0);
+            auto* smooth = new QPushButton("Speed / Smooth slow motion…", shortcuts);
+            smooth->setObjectName("openClipSpeed");
+            smooth->setToolTip("Change clip speed or generate intermediate frames with optical flow.");
+            auto* ramp = new QPushButton("Speed ramp / Velocity curve…", shortcuts);
+            ramp->setObjectName("openClipRamp");
+            auto* lab = new QPushButton("Quality Lab · RIFE and frame generation…", shortcuts);
+            lab->setObjectName("openFrameGeneration");
+            for (auto* action : {smooth, ramp, lab}) access->addWidget(action);
+            connect(smooth, &QPushButton::clicked, this, &Studio::editSimpleSpeed);
+            connect(ramp, &QPushButton::clicked, this, &Studio::editVelocityCurve);
+            connect(lab, &QPushButton::clicked, this, &Studio::openQualityLab);
+            shortcuts->hide();
+            connect(search, &QLineEdit::textChanged, shortcuts, [shortcuts](const QString& query) {
+                shortcuts->setVisible(isSpeedQuery(query));
+            });
+            layout->addWidget(shortcuts);
+        }
         auto* split = new QSplitter(Qt::Horizontal, page);
         auto* categories = new QListWidget(split);
         categories->setAccessibleName("Preset categories");
@@ -2537,31 +2645,45 @@ private:
         const auto settingsKey = "browser/" + favoriteKey;
         auto favorites = std::make_shared<QStringList>(
             persistent && !favoriteKey.isEmpty() ? QSettings().value(settingsKey).toStringList() : QStringList{});
+        if (effectPage) {
+            if (persistent) {
+                *favorites += QSettings().value("effects/favorites").toStringList();
+                favorites->removeDuplicates();
+            }
+            effectFavorites = favorites;
+            auto* editStack = new QPushButton("Edit clip effects and keyframes…", page);
+            editStack->setObjectName("editClipStack");
+            connect(editStack, &QPushButton::clicked, this, &Studio::manageEffects);
+            layout->addWidget(editStack);
+        }
         const auto updateFavorite = [grid, favorite, favorites] {
             const auto* item = grid->currentItem();
             favorite->setEnabled(item);
             favorite->setText(item && favorites->contains(grid->tile(item).id) ? "Remove from favorites" : "Add to favorites");
         };
         const auto entries = std::make_shared<QList<CatalogTile>>(fixed);
-        const auto filter = [entries, categories, grid, search, favorites] {
+        const auto keywords = std::make_shared<QStringList>();
+        const auto filter = [entries, categories, grid, search, favorites, keywords] {
             if (!categories->currentItem())
                 return;
             const auto category = categories->currentItem()->text();
             const auto query = search->text().trimmed();
             QList<CatalogTile> visible;
-            for (const auto& entry : *entries) {
+            for (qsizetype i = 0; i < entries->size(); ++i) {
+                const auto& entry = entries->at(i);
                 if (category != "All" && (category == "Favorites" ? !favorites->contains(entry.id) : entry.category != category))
                     continue;
-                if (query.isEmpty() || entry.name.contains(query, Qt::CaseInsensitive)
-                    || entry.category.contains(query, Qt::CaseInsensitive) || entry.id.contains(query, Qt::CaseInsensitive))
+                if (query.isEmpty() || matchesCatalogQuery(keywords->at(i), query))
                     visible.append(entry);
             }
             grid->setTiles(visible);
         };
-        const auto reload = [entries, categories, favoriteKey, filter, dynamic] {
+        const auto reload = [entries, categories, favoriteKey, filter, dynamic, keywords] {
             const auto previous = categories->currentItem() ? categories->currentItem()->text() : QString{};
             if (dynamic)
                 *entries = dynamic();
+            keywords->clear();
+            for (const auto& entry : *entries) keywords->append(catalogKeywords(entry));
             QStringList groups;
             for (const auto& entry : *entries)
                 if (!groups.contains(entry.category))
@@ -2583,6 +2705,10 @@ private:
             filter();
         };
         connect(search, &QLineEdit::textChanged, page, filter);
+        if (effectPage) refreshEffectFavorites = [categories, filter, updateFavorite] {
+            if (categories->currentItem() && categories->currentItem()->text() == "Favorites") filter();
+            updateFavorite();
+        };
         connect(categories, &QListWidget::currentItemChanged, page, filter);
         connect(grid, &QListWidget::currentItemChanged, page, updateFavorite);
         connect(favorite, &QPushButton::clicked, page, [this, grid, favorites, settingsKey, filter, updateFavorite, categories] {
@@ -2591,8 +2717,10 @@ private:
             const auto id = grid->tile(grid->currentItem()).id;
             if (!favorites->removeAll(id))
                 favorites->append(id);
-            if (persistent)
+            if (persistent) {
                 QSettings().setValue(settingsKey, *favorites);
+                if (settingsKey == "browser/favoriteEffects") QSettings().setValue("effects/favorites", *favorites);
+            }
             if (categories->currentItem()->text() == "Favorites")
                 filter();
             updateFavorite();
@@ -2609,6 +2737,10 @@ private:
 
     void applyVisualPreset(const CatalogTile& tile, qint64 dropTime = -1, int dropTrack = 0)
     {
+        if (tile.kind == CatalogKind::Studio) {
+            editStudioFxWith(tile.name);
+            return;
+        }
         if (tile.kind == CatalogKind::Effect || tile.kind == CatalogKind::Transition) {
             applyCatalogItem(selected, tile.id, tile.kind == CatalogKind::Transition);
             return;
@@ -2666,8 +2798,9 @@ private:
 
     void applyCatalogItem(int index, const QString& id, bool transition)
     {
+        const auto duration = transition ? qMin<qint64>(400, maximumTransition(project, index)) : 0;
         auto action = transition
-            ? QJsonObject{{"tool", "transition.library"}, {"parameters", QJsonObject{{"style", id}, {"durationMs", 400}}}}
+            ? QJsonObject{{"tool", "transition.library"}, {"parameters", QJsonObject{{"style", id}, {"durationMs", duration}}}}
             : QJsonObject{{"tool", id}};
         action.insert("clipIndex", index);
         QString error;
@@ -2723,6 +2856,15 @@ private:
         connect(exportButton, &QPushButton::clicked, this, &Studio::exportProject);
         connect(timeline, &TimelineView::clipSelected, this, &Studio::selectClip);
         connect(timeline, &TimelineView::clipDoubleClicked, this, &Studio::selectClipPlaybackRange);
+        connect(timeline, &TimelineView::editSpeedRequested, this, [this](int index, bool ramp) {
+            if (index != selected) selectClip(index);
+            if (ramp) editVelocityCurve();
+            else editSimpleSpeed();
+        });
+        connect(timeline, &TimelineView::editEffectsRequested, this, [this](int index) {
+            if (index != selected) selectClip(index);
+            manageEffects();
+        });
         connect(timeline, &TimelineView::editTitleRequested, this, [this](int index) {
             selectClip(index);
             editTitleTypography();
@@ -3178,7 +3320,7 @@ private:
         edit->addAction("Merge gameplay audio back into video", this, &Studio::relinkSelectedAudio);
         edit->addAction("Speed / Smooth slow motion…", this, &Studio::editSimpleSpeed);
         edit->addAction("Natural slow motion (source FPS → project FPS)", this, &Studio::naturalSlowMotion);
-        edit->addAction("Advanced velocity curve…", this, &Studio::editVelocityCurve);
+        edit->addAction("Speed ramp / Velocity curve…", this, &Studio::editVelocityCurve);
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
         edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
@@ -4319,8 +4461,7 @@ private:
         auto* search = new QLineEdit(&browser);
         search->setPlaceholderText("Search effects");
         auto* list = new QListWidget(&browser);
-        QSettings preferences;
-        auto favorites = preferences.value("effects/favorites").toStringList();
+        auto& favorites = *effectFavorites;
         const auto& tools = creativeTools();
         for (int i = 0; i < tools.size(); ++i) {
             const auto& tool = tools[i];
@@ -4336,15 +4477,21 @@ private:
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &browser);
         layout->addWidget(buttons);
         const auto filter = [&] {
+            int first = -1;
             for (int i = 0; i < list->count(); ++i) {
                 auto* item = list->item(i);
                 const auto& tool = tools[item->data(Qt::UserRole).toInt()];
                 const bool saved = favorites.contains(tool.id);
                 const auto description = QString("%1 · %2").arg(tool.category, tool.description);
                 item->setText(saved ? QStringLiteral("★ ") + description : description);
-                item->setHidden(!description.contains(search->text(), Qt::CaseInsensitive)
+                const auto labels = catalogKeywords({CatalogKind::Effect, tool.id, tool.description, tool.category});
+                item->setHidden(!matchesCatalogQuery(labels, search->text())
                     || (favoriteOnly->isChecked() && !saved));
+                if (!item->isHidden() && first == -1) first = i;
             }
+            if (!list->currentItem() || list->currentItem()->isHidden()) list->setCurrentRow(first);
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(first >= 0);
+            favorite->setEnabled(first >= 0);
         };
         connect(search, &QLineEdit::textChanged, &browser, filter);
         connect(favoriteOnly, &QCheckBox::toggled, &browser, filter);
@@ -4354,7 +4501,11 @@ private:
             const QString id = tools[list->currentItem()->data(Qt::UserRole).toInt()].id;
             if (!favorites.removeOne(id))
                 favorites.append(id);
-            preferences.setValue("effects/favorites", favorites);
+            if (persistent) {
+                QSettings().setValue("effects/favorites", favorites);
+                QSettings().setValue("browser/favoriteEffects", favorites);
+            }
+            if (refreshEffectFavorites) refreshEffectFavorites();
             filter();
         });
         filter();
@@ -4389,10 +4540,9 @@ private:
             return;
         if (!file.endsWith(".cazyfx.json", Qt::CaseInsensitive))
             file += ".cazyfx.json";
-        const auto bytes = QJsonDocument(creativePreset(project.clips[selected])).toJson();
-        QSaveFile target(file);
-        if (!target.open(QIODevice::WriteOnly) || target.write(bytes) != bytes.size() || !target.commit())
-            QMessageBox::warning(this, "Save effect preset", target.errorString());
+        QString error;
+        if (!writeEffectPreset(file, project.clips.at(selected), error))
+            QMessageBox::warning(this, "Save effect preset", error);
     }
 
     void loadEffectPreset()
@@ -4405,15 +4555,10 @@ private:
             "Cazy AI effect preset (*.cazyfx.json)");
         if (file.isEmpty())
             return;
-        QFile source(file);
-        if (!source.open(QIODevice::ReadOnly) || source.size() > 64 * 1024) {
-            QMessageBox::warning(this, "Apply effect preset", "The preset could not be read or exceeds 64 KB.");
-            return;
-        }
-        const auto preset = QJsonDocument::fromJson(source.read(64 * 1024 + 1)).object();
         auto next = project;
         QString error;
-        if (!applyCreativePreset(next.clips[selected], preset, error)) {
+        const auto preset = readEffectPreset(file, error);
+        if (preset.isEmpty() || !applyCreativePreset(next.clips[selected], preset, error)) {
             QMessageBox::warning(this, "Apply effect preset", error);
             return;
         }
@@ -4422,50 +4567,22 @@ private:
 
     void manageEffects()
     {
-        if (!hasSelection() || project.clips[selected].creativeEffects.isEmpty())
+        if (!hasSelection() || project.clips.at(selected).isTitle() || project.clips.at(selected).track < 0) {
+            statusBar()->showMessage("Select a video clip to edit its effect stack.", 5000);
             return;
-        auto next = project;
-        auto& stack = next.clips[selected].creativeEffects;
-        QStringList choices;
-        for (int i = 0; i < stack.size(); ++i)
-            choices << QString("%1. %2").arg(i + 1).arg(stack[i].id);
-        bool accepted = false;
-        const auto item = QInputDialog::getItem(this, "Effect stack", "Effect", choices, 0, false, &accepted);
-        if (!accepted)
-            return;
-        const int row = int(choices.indexOf(item));
-        const QStringList operations{"Move earlier", "Move later", "Remove", "Edit keyframes…"};
-        const auto operation = QInputDialog::getItem(this, "Effect stack", "Action", operations, 0, false, &accepted);
-        if (!accepted)
-            return;
-        if (operation == operations[3]) {
-            auto action = creativePreset(next.clips[selected]).value("actions").toArray().at(row).toObject();
-            const auto points = QInputDialog::getMultiLineText(this, "Effect keyframes",
-                "Enter an array of timeMs and value pairs. Time is relative to the clip.",
-                QString::fromUtf8(QJsonDocument(action.value("keyframes").toArray()).toJson()), &accepted);
-            if (!accepted)
-                return;
-            const auto parsed = QJsonDocument::fromJson(points.toUtf8());
-            if (!parsed.isArray()) {
-                QMessageBox::warning(this, "Effect keyframes", "Enter a valid JSON array.");
-                return;
-            }
-            auto& clip = next.clips[selected];
-            stack.removeAt(row);
-            action.insert("keyframes", parsed.array());
-            QString error;
-            if (!executeCreativeAction(clip, action, error)) {
-                QMessageBox::warning(this, "Effect keyframes", error);
-                return;
-            }
-            stack.move(stack.size() - 1, row);
-        } else if (operation == operations[2])
-            stack.removeAt(row);
-        else {
-            const auto to = qBound(0, row + (operation == operations[0] ? -1 : 1), int(stack.size()) - 1);
-            stack.move(row, to);
         }
-        commit("Edit effect stack", std::move(next), selected);
+        const int index = selected;
+        const auto original = project.clips.at(index);
+        stopPlayback();
+        EffectStackDialog dialog(original, playhead - original.timelineStartMs, this);
+        if (dialog.exec() != QDialog::Accepted || dialog.effects() == original.creativeEffects) return;
+        if (index >= project.clips.size() || original != project.clips.at(index)) {
+            statusBar()->showMessage("The clip changed. Reopen the effect stack.", 6500);
+            return;
+        }
+        auto next = project;
+        next.clips[index].creativeEffects = dialog.effects();
+        commit("Edit effect stack", std::move(next), index);
     }
 
     void updateManualPreviewMarkers()
@@ -5038,20 +5155,18 @@ private:
         }
 
         auto next = project;
+        const qint64 length = duration->value();
+        const bool dip = kind->currentIndex() == 2;
+        QString error;
+        if (!alignTransition(next, prior, selected, length, dip, error)) {
+            statusBar()->showMessage(error, 7000);
+            return;
+        }
         auto& previous = next.clips[prior];
         auto& current = next.clips[selected];
         current.transitionStyle.clear();
         current.transitionMs = 0;
         current.transitionOffsetMs = 0;
-        const qint64 length = duration->value();
-        const bool dip = kind->currentIndex() == 2;
-        current.timelineStartMs = previous.timelineEndMs() - (dip ? 0 : length);
-        if (current.timelineEndMs() > EditProject::maxTimelineMs)
-            return;
-        previous.audioFadeOutMs = length;
-        previous.audioOutFade = {};
-        current.audioFadeInMs = length;
-        current.audioInFade = {};
         if (kind->currentIndex() == 1) {
             auto entering = transformAt(current, 0);
             const auto arrived = transformAt(current, length);
@@ -5145,19 +5260,7 @@ private:
 
     QList<int> linkedEvents(int index) const
     {
-        QList<int> events{index};
-        const auto& clip = project.clips.at(index);
-        if (clip.audioLink.isEmpty() || clip.audioUnlinked)
-            return events;
-        for (int i = 0; i < project.clips.size(); ++i) {
-            const auto& other = project.clips.at(i);
-            if ((other.track < 0) != (clip.track < 0) && !other.audioUnlinked
-                && other.audioLink == clip.audioLink && other.path == clip.path
-                && other.timelineStartMs == clip.timelineStartMs
-                && other.startMs == clip.startMs && other.endMs == clip.endMs)
-                events.append(i);
-        }
-        return events;
+        return linkedClipGroup(project, index);
     }
 
     void placeClip(int index, int track, qint64 position)
@@ -5211,43 +5314,29 @@ private:
         applyClipSpeed(index, speed, -1, -1);
     }
 
-    void applyClipSpeed(int index, double speed, int interpolation, int shutter)
+    void applyClipSpeed(int index, double speed, int interpolation, int shutter,
+                        FollowMode follow = FollowMode::KeepPositions)
     {
-        if (index < 0 || index >= project.clips.size() || !std::isfinite(speed) || speed < .10 || speed > 4.)
+        if (index < 0 || index >= project.clips.size()) return;
+        const auto& current = project.clips.at(index);
+        if (!current.velocity.isEmpty()) {
+            statusBar()->showMessage("Change this clip in the speed ramp editor.", 5000);
             return;
-        auto next = project;
-        const auto events = linkedEvents(index);
-        for (const int item : events) {
-            auto& clip = next.clips[item];
-            if (clip.isTitle() || !clip.velocity.isEmpty()) {
-                statusBar()->showMessage("Use the velocity curve editor for clips with an existing curve.", 5000);
-                return;
-            }
-            const double factor = clip.speed / speed;
-            clip.speed = speed;
-            if (clip.track >= 0 && !isStillImage(clip.path)) {
-                if (interpolation >= 0) clip.motionInterpolation = interpolation != 0;
-                if (shutter >= 0) clip.velocityShutter = shutter;
-            }
-            const auto duration = clip.durationMs();
-            if (duration < 1 || clip.timelineStartMs > EditProject::maxTimelineMs - duration)
-                return;
-            const auto retime = [factor](qint64 value) { return qRound64(value * factor); };
-            for (auto& key : clip.keyframes) key.timeMs = qMin(duration, retime(key.timeMs));
-            for (auto& effect : clip.creativeEffects) {
-                effect.keyOffsetMs = qBound(-EditProject::maxTimelineMs, retime(effect.keyOffsetMs), EditProject::maxTimelineMs);
-                for (auto& key : effect.keys) key.timeMs = qMin(duration, retime(key.timeMs));
-            }
-            for (auto* fade : {&clip.fadeInMs, &clip.fadeOutMs, &clip.audioFadeInMs, &clip.audioFadeOutMs})
-                *fade = qMin(duration, retime(*fade));
-            for (auto* fade : {&clip.videoInFade, &clip.videoOutFade, &clip.audioInFade, &clip.audioOutFade}) {
-                fade->spanMs = qBound<qint64>(0, retime(fade->spanMs), EditProject::maxTimelineMs);
-                fade->offsetMs = qBound(-EditProject::maxTimelineMs, retime(fade->offsetMs), EditProject::maxTimelineMs);
-            }
-            clip.transitionMs = qMin(duration, retime(clip.transitionMs));
-            clip.transitionOffsetMs = qBound(-EditProject::maxTimelineMs, retime(clip.transitionOffsetMs), EditProject::maxTimelineMs);
         }
-        commit(QString("Change speed to %1%").arg(qRound(speed * 100)), std::move(next), index);
+        auto next = project;
+        QString error;
+        if (!retimeClip(next, index, speed, {}, current.timelineStartMs, follow, error)) {
+            statusBar()->showMessage(error, 7000);
+            return;
+        }
+        for (int item : linkedEvents(index)) {
+            auto& clip = next.clips[item];
+            if (clip.track < 0 || isStillImage(clip.path)) continue;
+            if (interpolation >= 0) clip.motionInterpolation = interpolation != 0;
+            if (shutter >= 0) clip.velocityShutter = shutter;
+        }
+        if (next != project)
+            commit(QString("Change speed to %1%").arg(qRound(speed * 100)), std::move(next), index);
     }
 
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
@@ -5525,8 +5614,14 @@ private:
 
     void editSimpleSpeed()
     {
-        if (!hasSelection() || project.clips.at(selected).isTitle())
+        if (!hasSelection() || project.clips.at(selected).isTitle()) {
+            statusBar()->showMessage("Select a media clip to change its speed.", 5000);
             return;
+        }
+        if (!inspector->canEditSpeedRamp()) {
+            statusBar()->showMessage("Apply your pending inspector changes before editing speed.", 6000);
+            return;
+        }
         const int index = selected;
         const auto clip = project.clips.at(index);
         if (!clip.velocity.isEmpty()) {
@@ -5548,7 +5643,7 @@ private:
         form->addRow("Playback speed", speed);
         form->addRow(rate);
         auto* presets = new QHBoxLayout;
-        for (const int percent : {10, 25, 50, 75, 100, 200}) {
+        for (const int percent : {10, 20, 25, 50, 75, 100, 200}) {
             auto* button = new QPushButton(QString("%1%").arg(percent), &dialog);
             connect(button, &QPushButton::clicked, speed, [speed, percent] { speed->setValue(percent); });
             presets->addWidget(button);
@@ -5569,6 +5664,8 @@ private:
         interpolation->setChecked(videoIndex >= 0 && project.clips.at(videoIndex).motionInterpolation);
         interpolation->setEnabled(videoIndex >= 0);
         form->addRow(interpolation);
+        auto* rippleAfter = new QCheckBox("Ripple following clips and their linked audio", &dialog);
+        form->addRow(rippleAfter);
         auto* shutter = new QSpinBox(&dialog);
         shutter->setRange(0, 360);
         shutter->setSpecialValueText("Off");
@@ -5589,89 +5686,44 @@ private:
         form->addRow(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        if (dialog.exec() == QDialog::Accepted)
-            applyClipSpeed(index, speed->value() / 100., interpolation->isChecked(), shutter->value());
+        auto* ramp = buttons->addButton("Speed ramp…", QDialogButtonBox::ActionRole);
+        connect(ramp, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(2); });
+        const auto choice = dialog.exec();
+        if (choice == 2) editVelocityCurve();
+        else if (choice == QDialog::Accepted)
+            applyClipSpeed(index, speed->value() == qRound(clip.speed * 100) ? clip.speed : speed->value() / 100.,
+                interpolation->isChecked(), shutter->value(),
+                rippleAfter->isChecked() ? FollowMode::RippleTrack : FollowMode::KeepPositions);
     }
 
     void editVelocityCurve()
     {
-        if (!hasSelection() || project.clips[selected].isTitle()) {
-            statusBar()->showMessage("Select a media clip to edit its velocity.", 5000);
+        if (!hasSelection() || project.clips.at(selected).isTitle() || isStillImage(project.clips.at(selected).path)) {
+            statusBar()->showMessage("Select a video or audio clip to edit its speed ramp.", 5000);
             return;
         }
-        const auto& clip = project.clips.at(selected);
-        QDialog dialog(this);
-        dialog.setWindowTitle("Velocity curve");
-        auto* layout = new QVBoxLayout(&dialog);
-        auto* instructions = new QLabel(
-            QString("Enter one source timestamp in seconds and speed multiplier per line. "
-                "The selected source range is %1–%2 seconds. Use 2–24 ordered points at 0.1×–4×, or clear the field to reset.")
-                .arg(clip.startMs / 1000.0).arg(clip.endMs / 1000.0), &dialog);
-        instructions->setWordWrap(true);
-        layout->addWidget(instructions);
-        auto* input = new QPlainTextEdit(&dialog);
-        input->setPlaceholderText(QString("%1 1.0\n%2 0.5\n%3 1.0")
-            .arg(clip.startMs / 1000.0).arg((clip.startMs + clip.endMs) / 2000.0).arg(clip.endMs / 1000.0));
-        QStringList lines;
-        for (const auto& point : clip.velocity)
-            lines.append(QString("%1 %2").arg(point.sourceMs / 1000.0, 0, 'f', 3).arg(point.rate, 0, 'g', 17));
-        input->setPlainText(lines.join('\n'));
-        layout->addWidget(input);
-        auto* motion = new QFormLayout;
-        auto* interpolate = new QCheckBox("Motion-compensated interpolation", &dialog);
-        interpolate->setChecked(clip.motionInterpolation);
-        auto* shutter = new QSpinBox(&dialog);
-        shutter->setRange(0, 360);
-        shutter->setSuffix("°");
-        shutter->setSpecialValueText("Off");
-        shutter->setValue(clip.velocityShutter);
-        motion->addRow(interpolate);
-        motion->addRow("Vector motion blur shutter", shutter);
-        interpolate->setEnabled(clip.track >= 0 && !isStillImage(clip.path));
-        shutter->setEnabled(interpolate->isEnabled());
-        layout->addLayout(motion);
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        layout->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            QJsonArray points;
-            for (const auto& line : input->toPlainText().split('\n', Qt::SkipEmptyParts)) {
-                const auto fields = line.simplified().split(' ', Qt::SkipEmptyParts);
-                if (fields.isEmpty())
-                    continue;
-                bool validTime = false;
-                bool validRate = false;
-                const auto seconds = fields.value(0).toDouble(&validTime);
-                const auto rate = fields.value(1).toDouble(&validRate);
-                if (fields.size() != 2 || !validTime || !validRate || !std::isfinite(seconds) || !std::isfinite(rate)
-                    || seconds < 0 || seconds > EditProject::maxMediaMs / 1000.0) {
-                    QMessageBox::warning(&dialog, "Velocity curve", "Enter a source time in seconds followed by a speed multiplier.");
-                    return;
-                }
-                points.append(QJsonObject{{"sourceMs", qRound64(seconds * 1000.0)}, {"rate", rate}});
-            }
-            auto next = project;
-            auto focus = selected;
-            QString error;
-            QJsonArray actions;
-            if (input->toPlainText() != lines.join('\n'))
-                actions.append(QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", points}}}});
-            if (clip.motionInterpolation != interpolate->isChecked() || clip.velocityShutter != shutter->value())
-                actions.append(QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters",
-                    QJsonObject{{"interpolate", interpolate->isChecked()}, {"shutter", shutter->value()}}}});
-            if (actions.isEmpty()) {
-                dialog.accept();
-                return;
-            }
-            if (!applyCreativeBatch(next, focus, actions, error)) {
-                QMessageBox::warning(&dialog, "Velocity curve", error);
-                return;
-            }
-            commit("Change velocity curve", std::move(next), focus);
-            dialog.accept();
-        });
-        dialog.resize(450, 300);
-        dialog.exec();
+        if (!inspector->canEditSpeedRamp()) {
+            statusBar()->showMessage("Apply your pending inspector changes before editing the speed ramp.", 6000);
+            return;
+        }
+        stopPlayback();
+        const auto before = project;
+        const auto index = selected;
+        const auto& clip = before.clips.at(index);
+        SpeedRampDialog dialog(before, index, sourceMode ? -1 : playhead, true, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        if (project != before) {
+            statusBar()->showMessage("The project changed. Reopen the speed editor to keep both edits.", 6500);
+            return;
+        }
+        auto next = dialog.resultProject();
+        if (next == project) return;
+        if (playhead >= clip.timelineStartMs && playhead < clip.timelineEndMs()) {
+            const auto local = clip.sourceForLocalTime(playhead - clip.timelineStartMs);
+            const auto& updated = next.clips.at(index);
+            playhead = updated.timelineStartMs + qBound(0LL, qRound64(updated.localTimeForSource(local)), updated.durationMs() - 1);
+        }
+        commit("Change speed ramp", std::move(next), index);
     }
 
     void splitSelection()
@@ -6337,6 +6389,41 @@ private:
         return loopingRange() || playSelectedRange ? qMin(project.durationMs(), copilotContext.rangeEndMs) : project.durationMs();
     }
 
+    void prepareLiveMonitor()
+    {
+        if (live) return;
+        live = new LiveTimeline(monitor);
+        connect(live, &LiveTimeline::sampleReady, this, &Studio::countFrame);
+        live->meterAudio = mixerMeterActive;
+        connect(live, &LiveTimeline::audioPeakReady, this, [this](int track, float peak) {
+            livePeaks[track] = qMax(livePeaks.value(track), peak);
+        });
+        static_cast<QStackedLayout*>(monitor->layout())->addWidget(live);
+        connect(live, &LiveTimeline::positionChanged, this, [this](qint64 position) {
+            if (playback && !sourceMode) {
+                playhead = position;
+                timeline->setPlayhead(playhead);
+                play->setText("Pause");
+                updateTime();
+            }
+        });
+        connect(live, &LiveTimeline::ended, this, [this] {
+            if (!playback) return;
+            if (playhead >= previewPlaybackEnd() && loopingRange())
+                playhead = copilotContext.rangeStartMs;
+            if (playhead < previewPlaybackEnd())
+                requestPreview(true);
+            else
+                stopPlayback();
+            updateControls();
+        });
+        connect(live, &LiveTimeline::failed, this, [this](const QString& message) {
+            stopPlayback();
+            statusBar()->showMessage(message, 8000);
+            updateControls();
+        });
+    }
+
     bool livePreview(bool playing, qint64& end)
     {
         if (framingButton->isChecked() || (!playing && (pausedQuality != -3 || pausedFps >= 0)))
@@ -6367,38 +6454,7 @@ private:
         if (!LiveTimeline::supports(span))
             return false;
         end = liveEnd;
-        if (!live) {
-            live = new LiveTimeline(monitor);
-            connect(live, &LiveTimeline::sampleReady, this, &Studio::countFrame);
-            live->meterAudio = mixerMeterActive;
-            connect(live, &LiveTimeline::audioPeakReady, this, [this](int track, float peak) {
-                livePeaks[track] = qMax(livePeaks.value(track), peak);
-            });
-            static_cast<QStackedLayout*>(monitor->layout())->addWidget(live);
-            connect(live, &LiveTimeline::positionChanged, this, [this](qint64 position) {
-                if (playback && !sourceMode) {
-                    playhead = position;
-                    timeline->setPlayhead(playhead);
-                    play->setText("Pause");
-                    updateTime();
-                }
-            });
-            connect(live, &LiveTimeline::ended, this, [this] {
-                if (!playback) return;
-                if (playhead >= previewPlaybackEnd() && loopingRange())
-                    playhead = copilotContext.rangeStartMs;
-                if (playhead < previewPlaybackEnd())
-                    requestPreview(true);
-                else
-                    stopPlayback();
-                updateControls();
-            });
-            connect(live, &LiveTimeline::failed, this, [this](const QString& message) {
-                stopPlayback();
-                statusBar()->showMessage(message, 8000);
-                updateControls();
-            });
-        }
+        prepareLiveMonitor();
         preview.cancel();
         monitor->showLive(live);
         for (auto& clip : span.clips) clip.path = proxyMedia(clip.path, playing);
@@ -6812,8 +6868,7 @@ private:
         slider->setValue(duration > 0 ? qRound(qMin(1.0, position / double(duration)) * slider->maximum()) : 0);
         clock->setText(timeText(position) + " / " + timeText(duration));
         if (hasSelection())
-            inspector->setLocalPlayhead(qBound<qint64>(0, playhead - project.clips[selected].timelineStartMs,
-                project.clips[selected].durationMs()));
+            inspector->setLocalPlayhead(sourceMode ? -1 : playhead - project.clips[selected].timelineStartMs);
     }
 
     bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
@@ -7043,13 +7098,25 @@ private:
         savePreviewSettings();
     }
 
-    void editStudioFx()
+    void editStudioFx() { editStudioFxWith({}); }
+
+    void editStudioFxWith(const QString& suggestion)
     {
         QDialog dialog(this);
-        dialog.setWindowTitle("Studio Visual FX");
+        dialog.setWindowTitle("Studio Visual FX · Entire project");
         dialog.resize(610, 520);
         auto stack = project.studioFx;
         auto* layout = new QVBoxLayout(&dialog);
+        if (!suggestion.isEmpty()) {
+            if (stack.size() >= 24) {
+                statusBar()->showMessage("The project stack is full. Remove an effect before adding another.", 6500);
+                return;
+            }
+            stack.append(QJsonObject{{"name", suggestion}, {"amount", 50}});
+            auto* scope = new QLabel("This effect covers the entire project. Apply to keep it or cancel to discard.", &dialog);
+            scope->setWordWrap(true);
+            layout->addWidget(scope);
+        }
         auto* presets = new QComboBox(&dialog);
         const auto profiles = studioFxProfiles();
         presets->addItem("Choose a Studio profile…");
@@ -7184,7 +7251,7 @@ private:
         connect(buttons->button(QDialogButtonBox::Apply), &QPushButton::clicked, &dialog, [&] { apply(); });
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] { if (apply()) dialog.accept(); });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        fill(0);
+        fill(suggestion.isEmpty() ? 0 : int(stack.size()) - 1);
         dialog.exec();
     }
 
@@ -9027,6 +9094,8 @@ private:
     QString wantedDirectProbe;
     bool timelineTransport = false;
     LiveTimeline* live = nullptr;
+    std::shared_ptr<QStringList> effectFavorites;
+    std::function<void()> refreshEffectFavorites;
 };
 
 namespace {
@@ -9066,6 +9135,12 @@ void applyDarkTheme(QApplication& app)
         }
         QComboBox { padding-right:24px; }
         QComboBox::drop-down { width:22px; border-left:1px solid #53617a; }
+        QComboBox::down-arrow, QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+            image:url(:/branding/down.xpm); width:9px; height:5px;
+        }
+        QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+            image:url(:/branding/up.xpm); width:9px; height:5px;
+        }
         QPushButton:hover, QComboBox:hover, QToolButton:hover { background:#354464; }
         QPushButton:checked, QToolButton:checked { background:#483886; }
         QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
@@ -9214,6 +9289,15 @@ int main(int argc, char** argv)
     if (app.arguments().contains("--large-imports-test")) {
         Studio studio(false);
         return studio.verifyLargeImports() ? 0 : 1;
+    }
+    if (app.arguments().contains("--editing-controls-test")) {
+        QTemporaryDir temp;
+        if (!temp.isValid()) return 1;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
+        app.setApplicationName("CazyEditingTest");
+        Studio studio(false);
+        return studio.verifyEditingControls() ? 0 : 1;
     }
     if (app.arguments().contains("--visual-catalog-test")) {
         Studio studio(false);

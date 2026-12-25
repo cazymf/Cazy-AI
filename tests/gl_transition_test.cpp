@@ -31,7 +31,7 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "INCOMPATIBLE %s: %s\n", qPrintable(name), qPrintable(error.simplified()));
         }
         std::printf("Compiled and rendered %d/%lld catalog shaders\n", usable, static_cast<long long>(shaders.size()));
-        return usable > 0 ? 0 : 3;
+        return !shaders.isEmpty() && usable == shaders.size() ? 0 : 3;
     }
     return 0;
 }

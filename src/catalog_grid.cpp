@@ -6,18 +6,33 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <utility>
 #include <QDrag>
 #include <QJsonDocument>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QSaveFile>
 #include <QScrollBar>
+#include <QStyledItemDelegate>
 
 namespace {
 constexpr int sampleWidth = 320;
 constexpr int sampleHeight = 180;
+constexpr int sampleFps = 24;
+constexpr int columns = 4;
+constexpr int frames = sampleFps / 2;
+constexpr QSize tileSize(sampleWidth / 2, sampleHeight / 2);
+constexpr QSize stripSize(columns * tileSize.width(), frames / columns * tileSize.height());
+
+QIcon frameIcon(const QImage& strip, int index)
+{
+    const QPoint topLeft(index % columns * tileSize.width(), index / columns * tileSize.height());
+    return QPixmap::fromImage(strip.copy(QRect(topLeft, tileSize)));
+}
 
 QImage sample(bool second)
 {
@@ -80,6 +95,24 @@ QImage catalogGenerator(const QString& id, const QSize& size)
     return image;
 }
 
+// Only the painted icon changes during playback. Keep the model, selection,
+// accessible text, drag image and layout stable while scrubbing.
+class CatalogGrid::TileDelegate final : public QStyledItemDelegate {
+public:
+    explicit TileDelegate(CatalogGrid* grid) : QStyledItemDelegate(grid), owner(grid) {}
+
+protected:
+    void initStyleOption(QStyleOptionViewItem* option, const QModelIndex& index) const override
+    {
+        QStyledItemDelegate::initStyleOption(option, index);
+        if (index.row() == owner->hoverRow && !owner->hoverIcon.isNull())
+            option->icon = owner->hoverIcon;
+    }
+
+private:
+    CatalogGrid* owner;
+};
+
 CatalogGrid::CatalogGrid(QWidget* parent)
     : QListWidget(parent), cacheRoot(QDir(cazyCacheDirectory()).filePath("CatalogThumbnails")),
       work(QDir(cazyCacheDirectory()).filePath("cazy-catalog-XXXXXX"))
@@ -97,17 +130,38 @@ CatalogGrid::CatalogGrid(QWidget* parent)
     setMinimumWidth(164);
     setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     setDragEnabled(true);
+    setMouseTracking(true);
+    setItemDelegate(new TileDelegate(this));
+    playback.setSingleShot(true);
+    playback.setTimerType(Qt::PreciseTimer);
+    connect(&playback, &QTimer::timeout, this, [this] {
+        if (hoverRow < 0 || !isVisible() || !item(hoverRow) || itemAt(pointer) != item(hoverRow)) {
+            stopHover();
+            return;
+        }
+        showFrame((hoverFrame + 1) % frames);
+        playback.start(qRound(1000.0 / sampleFps));
+    });
     idle.setSingleShot(true);
     idle.setInterval(90);
     connect(&idle, &QTimer::timeout, this, &CatalogGrid::pump);
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &CatalogGrid::refresh);
+    for (auto* bar : {horizontalScrollBar(), verticalScrollBar()})
+        connect(bar, &QScrollBar::valueChanged, this, [this] { stopHover(); refresh(); });
     connect(&renderer, &VideoExport::finished, this, [this](bool ok, const QString& path) {
         if (!ok || cancelled) {
             finish({});
             return;
         }
-        extractor.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-ss", QString::number(sampleMs / 1000., 'f', 3),
-            "-i", path, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"});
+        QStringList args{"-v", "error", "-nostdin", "-i", path, "-an"};
+        if (renderingTransition) {
+            // The preview export contains a one-second lead-in and the full
+            // half-second overlap. Decode exactly those 12 frames in one pass.
+            args << "-vf" << QString("trim=start_frame=%1:end_frame=%2,scale=%3:%4:flags=lanczos,tile=%5x%6")
+                .arg(sampleFps).arg(sampleFps + frames).arg(tileSize.width()).arg(tileSize.height())
+                .arg(columns).arg(frames / columns);
+        }
+        args << "-frames:v" << "1" << "-f" << "image2pipe" << "-vcodec" << "png" << "pipe:1";
+        extractor.start(VideoExport::ffmpegExecutable(), args);
     });
     connect(&extractor, &QProcess::finished, this, [this](int exit, QProcess::ExitStatus status) {
         finish(exit == 0 && status == QProcess::NormalExit ? QImage::fromData(extractor.readAllStandardOutput()) : QImage{});
@@ -119,6 +173,99 @@ CatalogGrid::CatalogGrid(QWidget* parent)
 
 }
 
+CatalogGrid::~CatalogGrid()
+{
+    renderer.disconnect(this);
+    extractor.disconnect(this);
+    if (extractor.state() != QProcess::NotRunning) {
+        extractor.kill();
+        extractor.waitForFinished();
+    }
+}
+
+bool CatalogGrid::viewportEvent(QEvent* event)
+{
+    switch (event->type()) {
+    case QEvent::MouseMove: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->buttons() == Qt::NoButton && isVisible())
+            hoverAt(mouse->position().toPoint());
+        else
+            stopHover();
+        break;
+    }
+    case QEvent::MouseButtonPress:
+    case QEvent::Leave:
+    case QEvent::Wheel:
+    case QEvent::DragEnter:
+        stopHover();
+        break;
+    default:
+        break;
+    }
+    return QListWidget::viewportEvent(event);
+}
+
+void CatalogGrid::hoverAt(QPoint position)
+{
+    auto* target = itemAt(position);
+    if (!target || tile(target).kind != CatalogKind::Transition) {
+        stopHover();
+        return;
+    }
+    const int index = row(target);
+    const bool entering = hoverRow != index;
+    if (entering) {
+        stopHover();
+        pointer = position;
+        if (!target->data(Qt::UserRole + 1).toBool())
+            return; // present() starts playback if this tile is still under the pointer.
+        const auto identity = key(tile(target));
+        if (failures.contains(identity))
+            return;
+        hoverStrip = cachedImage(identity, true);
+        if (hoverStrip.isNull()) {
+            // The disk cache may have been cleared since we loaded the poster.
+            target->setData(Qt::UserRole + 1, false);
+            refresh();
+            return;
+        }
+        hoverRow = index;
+    }
+    const bool scrub = !entering && pointer.x() != position.x();
+    pointer = position;
+    if (entering || scrub) {
+        const auto rect = visualItemRect(target);
+        const int frame = (position.x() - rect.left()) * frames / qMax(1, rect.width());
+        showFrame(qBound(0, frame, frames - 1));
+        // Pause briefly on a requested frame, then resume at the source rate.
+        playback.start(scrub ? 350 : qRound(1000.0 / sampleFps));
+    }
+}
+
+void CatalogGrid::showFrame(int frame)
+{
+    if (hoverFrame == frame)
+        return;
+    hoverFrame = frame;
+    hoverIcon = frameIcon(hoverStrip, frame);
+    viewport()->update(visualItemRect(item(hoverRow)));
+}
+
+void CatalogGrid::stopHover()
+{
+    playback.stop();
+    pointer = {-1, -1};
+    if (hoverRow < 0)
+        return;
+    auto* previous = item(hoverRow);
+    hoverRow = hoverFrame = -1;
+    hoverIcon = {};
+    hoverStrip = {};
+    if (previous)
+        viewport()->update(visualItemRect(previous));
+}
+
 const CatalogTile& CatalogGrid::tile(const QListWidgetItem* item) const
 {
     return tiles.at(item->data(Qt::UserRole).toInt());
@@ -127,6 +274,7 @@ const CatalogTile& CatalogGrid::tile(const QListWidgetItem* item) const
 void CatalogGrid::setTiles(const QList<CatalogTile>& next)
 {
     cancel();
+    failures.clear();
     clear();
     tiles = next;
     QPixmap placeholder(138, 78);
@@ -135,7 +283,10 @@ void CatalogGrid::setTiles(const QList<CatalogTile>& next)
         const auto& entry = tiles.at(i);
         auto* row = new QListWidgetItem(QIcon(placeholder), entry.name + "\n" + entry.category, this);
         row->setData(Qt::UserRole, i);
-        row->setToolTip(entry.name + " · " + entry.category);
+        auto hint = entry.name + " · " + entry.category;
+        if (entry.kind == CatalogKind::Transition)
+            hint += "\nHover to play. Move left or right to scrub.";
+        row->setToolTip(hint);
     }
     if (count())
         setCurrentRow(0);
@@ -162,6 +313,7 @@ QMimeData* CatalogGrid::dragPayload(const QListWidgetItem* item) const
 
 void CatalogGrid::startDrag(Qt::DropActions)
 {
+    stopHover();
     auto* mime = dragPayload(currentItem());
     if (!mime)
         return;
@@ -186,19 +338,54 @@ void CatalogGrid::hideEvent(QHideEvent* event)
 
 void CatalogGrid::resizeEvent(QResizeEvent* event)
 {
+    stopHover();
     QListWidget::resizeEvent(event);
     refresh();
 }
 
 QString CatalogGrid::key(const CatalogTile& entry) const
 {
-    const auto identity = QJsonDocument(QJsonArray{2, int(entry.kind), entry.id, entry.data}).toJson(QJsonDocument::Compact);
+    const int version = entry.kind == CatalogKind::Transition ? 3 : 2;
+    const auto identity = QJsonDocument(QJsonArray{version, int(entry.kind), entry.id, entry.data}).toJson(QJsonDocument::Compact);
     return QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
 }
 
 QString CatalogGrid::cachePath(const QString& identity) const
 {
     return QDir(cacheRoot).filePath(identity + ".png");
+}
+
+QImage CatalogGrid::cachedImage(const QString& identity, bool transition)
+{
+    if (transition) {
+        if (const auto* strip = strips.object(identity))
+            return *strip;
+    }
+    const auto path = cachePath(identity);
+    const QFileInfo info(path);
+    if (info.size() <= 0 || info.size() > 2 * 1024 * 1024)
+        return {};
+    QImageReader reader(path, "png");
+    if (reader.size() != (transition ? stripSize : QSize(sampleWidth, sampleHeight)))
+        return {};
+    auto image = reader.read();
+    if (transition && !image.isNull())
+        strips.insert(identity, new QImage(image));
+    return image;
+}
+
+void CatalogGrid::present(QListWidgetItem* row, const QImage& image)
+{
+    const bool transition = tile(row).kind == CatalogKind::Transition;
+    if (image.isNull())
+        row->setToolTip(tile(row).name + "\nPreview unavailable. The preset can still be applied.");
+    else if (transition)
+        row->setIcon(frameIcon(image, frames / 2));
+    else
+        row->setIcon(QPixmap::fromImage(image));
+    row->setData(Qt::UserRole + 1, true);
+    if (transition && !image.isNull() && viewport()->rect().contains(pointer) && itemAt(pointer) == row)
+        hoverAt(pointer);
 }
 
 void CatalogGrid::refresh()
@@ -225,15 +412,15 @@ void CatalogGrid::pump()
             continue;
         const auto& entry = tile(row);
         const auto identity = key(entry);
-        const QImage cached(cachePath(identity));
+        const QImage cached = cachedImage(identity, entry.kind == CatalogKind::Transition);
         if (!cached.isNull()) {
-            row->setIcon(QPixmap::fromImage(cached));
-            row->setData(Qt::UserRole + 1, true);
+            present(row, cached);
             continue;
         }
         if (failures.contains(identity))
             continue;
         active = identity;
+        renderingTransition = entry.kind == CatalogKind::Transition;
         cancelled = false;
         if (entry.kind == CatalogKind::Generator) {
             finish(catalogGenerator(entry.id, QSize(sampleWidth, sampleHeight)));
@@ -255,15 +442,14 @@ void CatalogGrid::pump()
         first.endMs = first.sourceDurationMs = 1000;
         QList<EditClip> clips{first};
         ExportSettings settings;
-        settings.canvas = {sampleWidth, sampleHeight, 24};
+        settings.canvas = {sampleWidth, sampleHeight, sampleFps};
         settings.width = sampleWidth;
         settings.height = sampleHeight;
-        settings.fps = 24;
+        settings.fps = sampleFps;
         settings.rangeDurationMs = 250;
         settings.preview = true;
         settings.preferHardware = false;
-        sampleMs = 0;
-        if (entry.kind == CatalogKind::Transition) {
+        if (renderingTransition) {
             auto second = first;
             second.path = secondPath;
             clips.first().endMs = clips.first().sourceDurationMs = 1500;
@@ -272,7 +458,6 @@ void CatalogGrid::pump()
             second.transitionMs = 500;
             clips.append(second);
             settings.rangeDurationMs = 1500;
-            sampleMs = 1250;
         } else if (entry.kind == CatalogKind::Text) {
             EditClip caption;
             caption.title = "Sample Title";
@@ -280,7 +465,7 @@ void CatalogGrid::pump()
             caption.track = 1;
             applyCatalogTypography(caption, entry.id);
             clips.append(caption);
-        } else if (entry.kind == CatalogKind::Profile) {
+        } else if (entry.kind == CatalogKind::Profile || entry.kind == CatalogKind::Studio) {
             settings.studioFx = entry.data.value("effects").toArray();
         } else {
             QString error;
@@ -304,9 +489,13 @@ void CatalogGrid::finish(QImage image)
     const auto completed = std::exchange(active, QString{});
     QFile::remove(work.filePath(completed + ".mp4"));
     if (!cancelled) {
+        if (image.size() != (renderingTransition ? stripSize : QSize(sampleWidth, sampleHeight)))
+            image = {};
         if (image.isNull())
             failures.insert(completed);
         else {
+            if (renderingTransition)
+                strips.insert(completed, new QImage(image));
             QDir().mkpath(cacheRoot);
             QSaveFile file(cachePath(completed));
             if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG"))
@@ -316,11 +505,7 @@ void CatalogGrid::finish(QImage image)
             auto* row = item(i);
             if (key(tile(row)) != completed)
                 continue;
-            if (image.isNull())
-                row->setToolTip(row->toolTip() + "\nPreview unavailable. The preset can still be applied.");
-            else
-                row->setIcon(QPixmap::fromImage(image));
-            row->setData(Qt::UserRole + 1, true);
+            present(row, image);
         }
     }
     refresh();
@@ -328,6 +513,7 @@ void CatalogGrid::finish(QImage image)
 
 void CatalogGrid::cancel()
 {
+    stopHover();
     if (active.isEmpty() || cancelled)
         return;
     cancelled = true;

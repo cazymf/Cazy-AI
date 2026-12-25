@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CazyAI VERSION 0.7.3 LANGUAGES CXX)
+project(CazyAI VERSION 0.8.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -13,9 +13,12 @@ endif()
 set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repository")
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
+set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
+  src/effect_stack_dialog.cpp src/effect_stack_dialog.h)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
+  ${CAZY_EDIT_SOURCES}
   src/app_icon.qrc
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h src/montage_dialog.cpp src/montage_dialog.h
@@ -52,6 +55,8 @@ add_test(NAME canvas-selection COMMAND CazyAI --canvas-selection-test)
 add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
+add_test(NAME editing-controls COMMAND CazyAI --editing-controls-test)
+set_tests_properties(editing-controls PROPERTIES TIMEOUT 35)
 add_test(NAME motion-studio-workspace COMMAND CazyAI --motion-studio-test)
 add_test(NAME timeline-range-and-export COMMAND CazyAI --timeline-gestures-test)
 add_test(NAME preview-proxy COMMAND CazyAI --preview-proxy-test)
@@ -88,11 +93,28 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
+  tests/retime_edit_test.cpp tests/effect_stack_test.cpp
+  tests/gpu_stack_test.cpp tests/catalog_hover_test.cpp src/catalog_grid.cpp src/catalog_grid.h
+  ${CAZY_EDIT_SOURCES} tests/preview_safety_test.cpp src/live_timeline.cpp src/live_timeline.h
   src/edit_commands.cpp src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h src/preview_monitor.cpp src/preview_monitor.h
   src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
-target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
+add_dependencies(CazyCreativeTest CazyAI)
+target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Multimedia Qt6::MultimediaWidgets Qt6::Concurrent)
+add_executable(CazyInspectorTest tests/retime_inspector_test.cpp src/clip_inspector.cpp src/clip_inspector.h src/clip_timing.cpp)
+target_include_directories(CazyInspectorTest PRIVATE src)
+target_link_libraries(CazyInspectorTest PRIVATE Qt6::Widgets)
+add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
+add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
+add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regression)
+add_test(NAME effect-stack COMMAND CazyCreativeTest --effect-stack-regression)
+add_test(NAME gpu-stack COMMAND CazyCreativeTest --gpu-stack-regression)
+add_test(NAME catalog-hover COMMAND CazyCreativeTest --catalog-hover-regression)
+set_tests_properties(gpu-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+set_tests_properties(catalog-hover PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
+set_tests_properties(retime-editing effect-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
+set_tests_properties(preview-safety PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
 add_test(NAME creative-render COMMAND CazyCreativeTest)
 add_test(NAME audio-gain COMMAND CazyCreativeTest --audio-gain-regression)
 add_test(NAME lyric-alignment COMMAND CazyCreativeTest --lyric-alignment-regression)

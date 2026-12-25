@@ -22,6 +22,8 @@ QJsonObject creativeManifest();
 QJsonObject creativeActionSchema();
 bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& actions, QString& error);
 bool validCreativeEffect(const CreativeEffect& effect);
+bool creativeCanAnimate(const QString& id);
+QStringList creativeEasings();
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds = 0);
 double creativeValueAt(const CreativeEffect& effect, qint64 timeMs);
 QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance);

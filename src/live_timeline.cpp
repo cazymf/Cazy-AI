@@ -8,6 +8,7 @@
 #include <QAudioOutput>
 #include <QGraphicsScene>
 #include <QGraphicsVideoItem>
+#include <QGuiApplication>
 #include <QMediaPlayer>
 #include <QOpenGLWidget>
 #include <QVideoSink>
@@ -22,12 +23,19 @@ struct LiveTimeline::Decoder {
     qint64 correctedAt = -1;
     std::unique_ptr<QAudioBufferOutput> probe;
     bool ready = false, started = false;
+    // Destroy first. Queued signals from a released decoder must expire
+    // before its clip index or storage can be reused by the next seek.
+    QObject callbacks;
 };
 
 LiveTimeline::LiveTimeline(QWidget* parent) : QGraphicsView(parent)
 {
     setScene(new QGraphicsScene(this));
-    setViewport(new QOpenGLWidget);
+    // Headless Qt plugins have no widget GL paint engine. Keep their
+    // raster viewport for automated preview and export checks.
+    const auto platform = QGuiApplication::platformName();
+    if (platform != "offscreen" && platform != "minimal")
+        setViewport(new QOpenGLWidget);
     setViewportUpdateMode(FullViewportUpdate);
     setBackgroundBrush(Qt::black);
     setFrameShape(QFrame::NoFrame);
@@ -127,7 +135,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     if (c.track < 0 || c.builtInAudioEnabled()) {
         d->probe = std::make_unique<QAudioBufferOutput>();
         d->player.setAudioBufferOutput(d->probe.get());
-        connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, this, [this,d,i](const QAudioBuffer& buffer) {
+        connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, &d->callbacks, [this,d,i](const QAudioBuffer& buffer) {
             if (advancing && d->started && buffer.isValid()) {
                 const auto& clip = sequence.clips[i];
                 if (meterAudio)
@@ -149,7 +157,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         d->video->setTransformOriginPoint(sceneRect().center());
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
-        connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, this, [this,d,i](const QVideoFrame& frame) {
+        connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, &d->callbacks, [this,d,i](const QVideoFrame& frame) {
                 if (advancing && frame.isValid())
                     emit sampleReady(i, frame.startTime(), frame.endTime() - frame.startTime());
                 if (!measure) return;
@@ -161,17 +169,17 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
                 }
             });
     }
-    connect(&d->player, &QMediaPlayer::mediaStatusChanged, this, [d](QMediaPlayer::MediaStatus status) {
+    connect(&d->player, &QMediaPlayer::mediaStatusChanged, &d->callbacks, [d](QMediaPlayer::MediaStatus status) {
         if ((status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) && !d->ready) {
             d->ready = true;
             d->player.pause();
             d->player.setPosition(d->target);
         }
     });
-    connect(&d->player, &QMediaPlayer::errorOccurred, this, [this,i,d](QMediaPlayer::Error, const QString& message) {
-        QTimer::singleShot(0, this, [this,i,d,message] {
-            const auto found = decoders.find(i);
-            if (found != decoders.end() && found->second.get() == d) { pause(); emit failed(message); }
+    connect(&d->player, &QMediaPlayer::errorOccurred, &d->callbacks, [this,d](QMediaPlayer::Error, const QString& message) {
+        QTimer::singleShot(0, &d->callbacks, [this,message] {
+            pause();
+            emit failed(message);
         });
     });
     d->player.setSource(QUrl::fromLocalFile(resolveCazyAsset(c.path, cazyStorageConfig())));

@@ -1,5 +1,12 @@
 # Development log
 
+## Precision editing checkpoint 1 · 0.8.0 development
+
+- Added the speed graph, source frame preview, search shortcuts, layer curve editor, preset round trip and animated transition browser. Changes cover the Qt shell, inspector, timeline, catalog, clip timing, creative tools, retime and both dialogs. The retime operations preserve linked sections and map effect and transform times through source time.
+- Corrected first-play GL parenting, stale decoder and cache behavior, short transition defaults, GPU staging with overlays, mono seek alignment at multipart render boundaries, and both axes of animated Gaussian blur. See [engineering notes](docs/PRECISION_EDITING.md).
+- Local Windows release build passed 35/35 CTest cases in 48.30 s including all new tests. Baseline was 28/28 in 24.73 s with fewer tests. The separate RTX 4080 sweep drew 450/450 shaders. The effect test compares rendered pixel data. The large preset test round-trips 4,096 keys. QA fixed a mistaken comparison between different timeline slots. DevCore qwen3.5:9b suggested useful trim and linked-audio cases. Discarded its unverified timing predictions and tested observed 600/1600 then 850/1850 ms positions instead.
+- Reviewed staged paths, diff and media/credential checks. Only source, QA, build configuration, original icons and documentation are included. Release is pending. Next fix the split-inside-transition mismatch, test per-clip RIFE, add creative impact editing and audit persistence. No app replacement while editing.
+
 ## 0.7.0 MMD Studio
 
 Added the MMD workspace, shared studio worker lifecycle, full-rate capture option, VMD writer, Blender rig and physics worker, and render handoff. Montage previews inherit the Qt platform so deployed Windows installations can use their bundled platform plugin. All 27 local Windows tests and four motion tests passed. The interactive entry point test created a 30-frame 60 fps ProRes alpha video with a local PMX and VMD, inserted it and verified undo. A 494-frame GPU test exposed pose errors during a handstand and leg close-up. The solver now rejects unsupported inversions and records capture gaps. More work is needed for acrobatics and diverse rigs. See docs/MMD_STUDIO.md.

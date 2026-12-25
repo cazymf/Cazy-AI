@@ -194,12 +194,12 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
         if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia
             || s == QMediaPlayer::BufferingMedia || s == QMediaPlayer::StalledMedia)
             cue();
-        if (s == QMediaPlayer::InvalidMedia && player.mediaStatus() == QMediaPlayer::InvalidMedia) {
-            seekPending = false;
-            if (!holdingFrame) {
-                empty->setText("Preview unavailable");
-                views->setCurrentWidget(empty);
-            }
+        if (s == QMediaPlayer::InvalidMedia) {
+            // A previous frame is useful only while the replacement loads.
+            seekPending = playPending = holdingFrame = false;
+            static_cast<ImagePreview*>(image)->setFrame({});
+            empty->setText("Preview unavailable");
+            views->setCurrentWidget(empty);
             emit cueReady();
         }
     }, Qt::QueuedConnection);

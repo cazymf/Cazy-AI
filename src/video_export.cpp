@@ -814,11 +814,21 @@ void VideoExport::prepareVelocityAudio()
             finish(false, tr("Motion interpolation and vector shutter require moving video."));
             return;
         }
+        // Repeated seeks in a coarse container timebase can shift a mono
+        // waveform by several samples across a segment boundary. Decode the
+        // visible source span once if this clip actually crosses a boundary.
+        // Speed ramps already have a continuous PCM pass.
+        bool splitMono = false;
+        if (streams.audioChannels == 1 && clip.velocity.isEmpty() && windows.size() > 1) {
+            const auto next = std::upper_bound(windows.cbegin(), windows.cend(), layer.firstFrame,
+                [](qint64 frame, const RenderWindow& window) { return frame < window.firstFrame; });
+            splitMono = next != windows.cend() && next->firstFrame < layer.firstFrame + layer.frames;
+        }
         // AAC can change its speaker labels mid-stream while retaining two
         // channels. Canonicalize by channel index in a simple, continuous PCM
         // pass before the time-based mixing graph. Remapping inside that graph
         // alone would let FFmpeg reinitialize its clocks and duplicate audio.
-        if (streams.audioChannels == 2 && clip.builtInAudioEnabled() && clip.volume > 0
+        if ((streams.audioChannels == 2 || splitMono) && clip.builtInAudioEnabled() && clip.volume > 0
             && settings.trackVolumes.value(clip.track, 1) > 0 && layer.stereoAudio.isEmpty()) {
             const auto localStart = qMax(0LL, layer.sourceFrame - layer.prerollFrames) * 1000. / settings.fps;
             const auto localEnd = (layer.sourceFrame + layer.frames + 1) * 1000. / settings.fps;
@@ -826,12 +836,12 @@ void VideoExport::prepareVelocityAudio()
                 ? qMax(clip.startMs, qint64(std::floor(clip.sourceForLocalTime(localStart)))) : clip.startMs;
             const qint64 sourceEnd = clip.velocity.isEmpty()
                 ? qMin(clip.endMs, qint64(std::ceil(clip.sourceForLocalTime(localEnd)))) : clip.endMs;
-            layer.stereoAudio = QString("stereo-source-%1.wav").arg(velocityIndex);
-            emit stageChanged(tr("Preparing continuous stereo audio"));
+            layer.stereoAudio = QString("pcm-source-%1.wav").arg(velocityIndex);
+            emit stageChanged(splitMono ? tr("Preparing continuous mono audio") : tr("Preparing continuous stereo audio"));
             launch(Step::NormalizeStereo, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-ss", number(layer.stereoSourceStartMs / 1000.0), "-protocol_whitelist", "file", "-i", clip.path,
                 "-map", QString("0:%1").arg(streams.audio), "-vn",
-                "-af", "channelmap=map=0-FL|1-FR:channel_layout=stereo,aresample=48000",
+                "-af", splitMono ? "aresample=48000" : "channelmap=map=0-FL|1-FR:channel_layout=stereo,aresample=48000",
                 "-t", number((sourceEnd - layer.stereoSourceStartMs) / 1000.0),
                 "-c:a", "pcm_f32le", "-rf64", "auto", layer.stereoAudio});
             return;
@@ -1020,9 +1030,18 @@ void VideoExport::boundGpuWindows()
     windows = std::move(bounded);
 }
 
-void VideoExport::render()
+QStringList VideoExport::gpuResultInputs() const
 {
+    return {"-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
+        QString("%1x%2").arg(settings.width).arg(settings.height), "-framerate", QString::number(settings.fps),
+        "-i", "gl-result.rgba", "-i", "gl-audio.wav"};
+}
+
+void VideoExport::render(qsizetype firstVideoLayer)
+{
+    const bool resumeGpu = firstVideoLayer > 0;
     glShader.clear();
+    glNextLayer = 0;
     QString glBefore;
     const auto window = windows[renderIndex];
     const auto renderFrames = window.frames;
@@ -1037,7 +1056,7 @@ void VideoExport::render()
         renderLayers.append({layer.clip, start - window.firstFrame, end - start, source, preroll,
             layer.motionPath, layer.motionStartFrame, layer.velocityAudio, layer.stereoAudio, layer.stereoSourceStartMs});
     }
-    gpuComposite = gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
+    gpuComposite = !resumeGpu && gpuEnabled && settings.canvas.mode != CanvasMode::Blurred
         && std::any_of(renderLayers.cbegin(), renderLayers.cend(), [this](const Layer& layer) {
             return layer.clip.track >= 0 && (layer.clip.isTitle() || streamCache.value(layer.clip.path).video >= 0);
         })
@@ -1060,22 +1079,35 @@ void VideoExport::render()
     const auto canvas = QStringLiteral("s=%1:r=%2,trim=end_frame=%3").arg(size, fps).arg(renderFrames);
     const auto upload = gpuComposite ? QStringLiteral(",hwupload") : QString();
     QString base = label("base", 0);
-    QStringList graph{
-        QStringLiteral("color=c=black:%1,format=yuv420p%2%3").arg(canvas, upload, base),
-        QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1[a0]").arg(samples)
-    };
+    QStringList graph;
+    if (resumeGpu) {
+        // The shader completed a bounded window, including all layers below
+        // it. Keep the same window-local timestamps for the remaining layers.
+        args += gpuResultInputs();
+        graph << QStringLiteral("[0:v:0]format=yuv420p,setsar=1,settb=1/%1,setpts=N%2").arg(fps, base);
+    } else {
+        graph << QStringLiteral("color=c=black:%1,format=yuv420p%2%3").arg(canvas, upload, base)
+              << QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1[a0]").arg(samples);
+    }
     QString audioSources("[a0]");
     QMap<int, QStringList> effectedAudio;
     qsizetype audioCount = 1;
-    qsizetype inputIndex = 0;
+    qsizetype inputIndex = resumeGpu ? 2 : 0;
 
-    for (qsizetype i = 0; i < renderLayers.size(); ++i) {
+    for (qsizetype i = firstVideoLayer; i < renderLayers.size(); ++i) {
         const auto& layer = renderLayers[i];
         const auto& clip = layer.clip;
         const auto streams = clip.isTitle() ? Streams{0, -1, true} : streamCache.value(clip.path);
-        const bool hasVideo = clip.track >= 0 && streams.video >= 0;
+        // A shader joins the two images at this point in the layer stack.
+        // Defer only the video above it. Mix audio from every track once
+        // during the initial pass, including audio on deferred clips.
+        const bool visual = clip.track >= 0 && streams.video >= 0;
+        if (visual && !glShader.isEmpty() && glNextLayer == 0)
+            glNextLayer = i;
+        const bool hasVideo = visual && glNextLayer == 0;
         const auto trackVolume = qBound(0.0, settings.trackVolumes.value(clip.track, 1.0), 2.0);
-        const bool hasAudio = streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0.0 && trackVolume > 0.0;
+        const bool hasAudio = !resumeGpu && streams.audio >= 0 && clip.builtInAudioEnabled()
+            && clip.volume > 0.0 && trackVolume > 0.0;
         if (!hasVideo && !hasAudio)
             continue;
 
@@ -1137,10 +1169,6 @@ void VideoExport::render()
             args += {"-ss", number(qMax(0., startMs - layer.stereoSourceStartMs) / 1000.),
                 "-i", layer.stereoAudio};
         if (hasVideo) {
-            if (!glShader.isEmpty()) {
-                finish(false, tr("Place the native GPU transition on the topmost video layer during its overlap."));
-                return;
-            }
             QStringList filters;
             const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
@@ -1443,9 +1471,10 @@ void VideoExport::render()
         audioSources += mixed;
         ++audioCount;
     }
-    graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
-                                           "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
-                                  .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
+    if (!resumeGpu)
+        graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
+                                               "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
+                                      .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
 
     QFile script(temporary->filePath("compose.ffgraph"));
     const auto bytes = graph.join(QStringLiteral(";\n")).toUtf8();
@@ -1460,12 +1489,13 @@ void VideoExport::render()
     args += {"-filter_complex_script", "compose.ffgraph"};
     if (!glShader.isEmpty()) {
         args += {"-map", "[glfrom]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-before.rgba",
-            "-map", "[glto]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-after.rgba",
-            "-map", "[a]", "-c:a", "pcm_s16le", "gl-audio.wav"};
+            "-map", "[glto]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-after.rgba"};
+        if (!resumeGpu)
+            args += {"-map", "[a]", "-c:a", "pcm_s16le", "gl-audio.wav"};
         launch(Step::GpuCapture, ffmpeg, args);
         return;
     }
-    args += {"-map", "[v]", "-map", "[a]"};
+    args += {"-map", "[v]", "-map", resumeGpu ? "1:a:0" : "[a]"};
     if (!studioFxGraph.isEmpty()) {
         args += {"-frames:v", QString::number(renderFrames), "-c:v", "ffv1", "-level", "3",
             "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "studio-fx-source.mkv"};
@@ -1530,6 +1560,7 @@ void VideoExport::assemble()
 
 void VideoExport::launch(Step nextStep, const QString& program, const QStringList& arguments)
 {
+    const bool afterGpu = step == Step::GpuRender;
     step = nextStep;
     standardOutput.clear();
     standardError.clear();
@@ -1540,6 +1571,14 @@ void VideoExport::launch(Step nextStep, const QString& program, const QStringLis
     }
     ramWatch.start();
     process.start(program, arguments);
+    if (step != nextStep)
+        return;
+    if (nextStep == Step::GpuCapture)
+        emit stageChanged(tr("Preparing GPU transition %1").arg(glShader));
+    else if (nextStep == Step::GpuRender)
+        emit stageChanged(tr("Rendering GPU transition %1").arg(glShader));
+    else if (afterGpu)
+        emit stageChanged(tr("Compositing and encoding"));
 }
 
 void VideoExport::readOutput()
@@ -1725,10 +1764,14 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
     if (step == Step::GpuRender) {
         QFile::remove(temporary->filePath("gl-before.rgba"));
         QFile::remove(temporary->filePath("gl-after.rgba"));
-        QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
-            "-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
-            QString("%1x%2").arg(settings.width).arg(settings.height), "-framerate", QString::number(settings.fps),
-            "-i", "gl-result.rgba", "-i", "gl-audio.wav"};
+        if (glNextLayer > 0) {
+            // The next capture finishes reading gl-result before another
+            // shader worker can overwrite it. All files are per export.
+            render(glNextLayer);
+            return;
+        }
+        QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1"};
+        args += gpuResultInputs();
         if (studioFxGraph.isEmpty())
             args += {"-map", "0:v:0"};
         else

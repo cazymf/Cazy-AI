@@ -1,5 +1,7 @@
 <RCC>
   <qresource prefix="/branding">
     <file>cazy-ai.ico</file>
+    <file>down.xpm</file>
+    <file>up.xpm</file>
   </qresource>
 </RCC>

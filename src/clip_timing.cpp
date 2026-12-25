@@ -85,10 +85,20 @@ QString velocityFilter(const QList<VelocityKey>& keys, double seekMs)
         const auto& from = keys.at(i - 1);
         const auto& to = keys.at(i);
         const auto distance = QString("(%1-%2)").arg(source, numeric(from.sourceMs));
-        const auto k = numeric(slope(from, to));
-        const auto delta = qAbs(to.rate - from.rate) < 1e-8
-            ? QString("%1/%2").arg(distance, numeric(from.rate))
-            : QString("log(1+(%1)*%2/%3)/(%1)").arg(k, distance, numeric(from.rate));
+        const auto k = slope(from, to);
+        const auto change = qAbs(to.rate - from.rate);
+        QString delta;
+        if (change < 1e-8) {
+            delta = QString("%1/%2").arg(distance, numeric(from.rate));
+        } else if (change < from.rate * 1e-4) {
+            // FFmpeg has log but no log1p. On nearly flat ramps log(1+x)/k
+            // can shift a trimmed clip's first PTS by a millisecond. Evaluate
+            // log1p(x)/x through x^3 where |x| < 1e-4 over the entire segment.
+            const auto x = QString("((%1)*%2)").arg(numeric(k / from.rate), distance);
+            delta = QString("%1/%2*(1-%3*(0.5-%3*(1/3-%3/4)))").arg(distance, numeric(from.rate), x);
+        } else {
+            delta = QString("log(1+(%1)*%2/%3)/(%1)").arg(numeric(k), distance, numeric(from.rate));
+        }
         mapped = QString("if(lt(%1,%2),%3+%4,%5)").arg(source, numeric(to.sourceMs),
             numeric(velocityPosition(keys, 1, from.sourceMs)), delta, mapped);
     }

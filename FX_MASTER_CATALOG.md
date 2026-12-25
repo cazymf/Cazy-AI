@@ -1,5 +1,11 @@
 # Creative engine master catalog
 
+## Precision editing
+
+- The library contains 58 FFmpeg transitions, 12 existing expression ports and 450 existing GPU shaders. The Windows test draws all 450 shaders on one GPU. Pixel comparisons cover a subset. A 12-frame strip from the transition render supports hover playback and scrubbing.
+- Video FX exposes clip effects, Studio project effects, saved stacks and speed search shortcuts. Animated Gaussian blur changes both axes. The clip stack editor exposes only controls supported by that tool.
+- See [Precision editing](docs/PRECISION_EDITING.md) for test scope, limitations and the difference between clip motion interpolation and output frame generation.
+
 ## MMD Studio
 
 The MMD scene worker uses textured two-band shading, edge lighting, optional imported materials, a tracking camera or VMD camera, Cycles shutter blur, and rigid body baking. Transparent output uses ProRes 4444. Test fixture and limitations are described in docs/MMD_STUDIO.md.

@@ -78,7 +78,8 @@ private:
     void probeNext();
     void prepareVelocityAudio();
     void prepareStudioMotion();
-    void render();
+    void render(qsizetype firstVideoLayer = 0);
+    QStringList gpuResultInputs() const;
     void encodeWindow(QStringList arguments);
     void assemble();
     void publishOutput();
@@ -119,6 +120,7 @@ private:
     QString studioFxFFmpeg;
     qint64 glStart = 0;
     qint64 glLength = 0;
+    qsizetype glNextLayer = 0;
     std::unique_ptr<QTemporaryDir> temporary;
     std::unique_ptr<QTemporaryDir> delivery;
 };

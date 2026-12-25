@@ -525,6 +525,26 @@ int main(int argc, char** argv)
     app.setApplicationName("CazyCreativeTest");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+    if (app.arguments().value(1) == "--retime-editing-regression") {
+        extern int verifyRetimeEditing();
+        return verifyRetimeEditing();
+    }
+    if (app.arguments().value(1) == "--effect-stack-regression") {
+        extern int verifyEffectStack();
+        return verifyEffectStack();
+    }
+    if (app.arguments().value(1) == "--gpu-stack-regression") {
+        extern int verifyGpuStack();
+        return verifyGpuStack();
+    }
+    if (app.arguments().value(1) == "--catalog-hover-regression") {
+        extern int verifyCatalogHover();
+        return verifyCatalogHover();
+    }
+    if (app.arguments().value(1) == "--preview-safety-regression") {
+        extern int verifyPreviewSafety();
+        return verifyPreviewSafety();
+    }
     const auto primary = qEnvironmentVariable("CAZY_TEST_PRIMARY");
     QString storageError;
     if (!primary.isEmpty() && !saveCazyStorageConfig({primary, {}, 0}, storageError)) {

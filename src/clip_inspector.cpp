@@ -1,4 +1,5 @@
 #include "clip_inspector.h"
+#include "edit_project.h"
 
 #include <QColorDialog>
 #include <QComboBox>
@@ -21,7 +22,6 @@
 
 namespace {
 constexpr qint64 millisecondsPerSecond = 1000;
-constexpr qint64 maximumSourceDuration = 86'400'000;
 constexpr int maximumKeyframes = 256;
 enum InspectorTab { ClipTab, AudioTab, VisualTab, MotionTab };
 
@@ -67,9 +67,9 @@ QDoubleSpinBox* decimal(double minimum, double maximum, double step, int decimal
     return result;
 }
 
-QDoubleSpinBox* timeField()
+QDoubleSpinBox* timeField(qint64 maximum = EditProject::maxMediaMs)
 {
-    return decimal(0, maximumSourceDuration / double(millisecondsPerSecond), .1, 3, " s");
+    return decimal(0, maximum / double(millisecondsPerSecond), .1, 3, " s");
 }
 
 QDoubleSpinBox* percent(double minimum = 0, double maximum = 100)
@@ -177,13 +177,20 @@ void ClipInspector::buildClipTab()
     timing->addRow(tr("Source in"), sourceIn);
     timing->addRow(tr("Source out"), sourceOut);
     timing->addRow(tr("Speed"), speed);
+    speedRampButton = new QPushButton(tr("Speed ramp…"));
+    speedRampButton->setObjectName("clipSpeedRamp");
+    speedRampButton->setToolTip(tr("Change speed over time and set frame interpolation."));
+    timing->addRow(speedRampButton);
+    connect(speedRampButton, &QPushButton::clicked, this, [this] {
+        if (canEditSpeedRamp()) emit speedRampRequested();
+    });
 
     auto* group = new QGroupBox(tr("Title"));
     titleControls = group;
     layout->addWidget(group);
     auto* details = form(group);
     title = new QLineEdit;
-    title->setMaxLength(220);
+    title->setMaxLength(4096);
     title->setObjectName("titleText");
     auto* colorRow = new QWidget;
     auto* colorLayout = new QHBoxLayout(colorRow);
@@ -217,11 +224,11 @@ void ClipInspector::buildAudioTab()
 {
     auto* layout = scrollTab(tabs, tr("Audio"));
     auto* mix = section(layout, tr("Mix"));
-    volume = percent();
+    volume = percent(0, 200);
     pan = percent(-100, 100);
     pan->setToolTip(tr("−100% is left, 0% is center, and +100% is right."));
-    audioFadeIn = timeField();
-    audioFadeOut = timeField();
+    audioFadeIn = timeField(EditProject::maxTimelineMs);
+    audioFadeOut = timeField(EditProject::maxTimelineMs);
     mix->addRow(tr("Volume"), volume);
     mix->addRow(tr("Pan"), pan);
     mix->addRow(tr("Fade in"), audioFadeIn);
@@ -235,8 +242,8 @@ void ClipInspector::buildVisualTab()
     auto* composite = section(layout, tr("Compositing"));
     blend = choices({tr("Normal"), tr("Multiply"), tr("Screen"), tr("Add"), tr("Difference")});
     mask = choices({tr("None"), tr("Rectangle"), tr("Ellipse")});
-    fadeIn = timeField();
-    fadeOut = timeField();
+    fadeIn = timeField(EditProject::maxTimelineMs);
+    fadeOut = timeField(EditProject::maxTimelineMs);
     composite->addRow(tr("Blend mode"), blend);
     composite->addRow(tr("Fade in"), fadeIn);
     composite->addRow(tr("Fade out"), fadeOut);
@@ -369,6 +376,20 @@ void ClipInspector::TransformFields::setValue(const ClipTransform& transform)
     stored = transform;
 }
 
+void ClipInspector::loadNumber(QDoubleSpinBox* field, double value, double units)
+{
+    field->setValue(value * units);
+    loadedNumbers.insert(field, {value, field->value(), units});
+}
+
+double ClipInspector::number(const QDoubleSpinBox* field) const
+{
+    // Display rounding must not retime a clip or change its mix when another
+    // setting is applied. For example, 24 / 59.94 FPS displays as 0.40×.
+    const auto initial = loadedNumbers.value(field);
+    return initial.shown == field->value() ? initial.original : field->value() / initial.units;
+}
+
 void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
 {
     hasClip = true;
@@ -377,15 +398,17 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     setSourceDuration(sourceDurationMs > 0 ? sourceDurationMs : clip.sourceDurationMs);
     setMilliseconds(sourceIn, clip.startMs);
     setMilliseconds(sourceOut, clip.endMs);
-    speed->setValue(clip.speed);
+    loadNumber(speed, clip.speed, 1.);
     speed->setEnabled(clip.velocity.isEmpty());
-    speed->setToolTip(clip.velocity.isEmpty() ? QString{} : tr("This clip uses Edit → Velocity curve."));
+    speed->setToolTip(clip.velocity.isEmpty() ? tr("For gradual changes, use Speed ramp.")
+        : tr("This clip uses a speed ramp. Choose Edit → Speed ramp / Velocity curve…"));
+    speedRampButton->setText(clip.velocity.isEmpty() ? tr("Speed ramp…") : tr("Edit speed ramp…"));
     title->setText(clip.title);
     titleColor->setText(clip.titleColor);
     titleSize->setValue(clip.titleSize);
 
-    volume->setValue(clip.volume * 100);
-    pan->setValue(clip.pan * 100);
+    loadNumber(volume, clip.volume);
+    loadNumber(pan, clip.pan);
     setMilliseconds(audioFadeIn, clip.audioFadeInMs);
     setMilliseconds(audioFadeOut, clip.audioFadeOutMs);
     look->setCurrentIndex(static_cast<int>(clip.look));
@@ -395,16 +418,16 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     maskControls->setVisible(clip.mask != MaskShape::None);
     setMilliseconds(fadeIn, clip.fadeInMs);
     setMilliseconds(fadeOut, clip.fadeOutMs);
-    cropLeft->setValue(clip.cropLeft * 100);
-    cropTop->setValue(clip.cropTop * 100);
-    cropRight->setValue(clip.cropRight * 100);
-    cropBottom->setValue(clip.cropBottom * 100);
-    maskWidth->setValue(clip.maskWidth * 100);
-    maskHeight->setValue(clip.maskHeight * 100);
-    maskFeather->setValue(clip.maskFeather * 100);
-    brightness->setValue(clip.brightness * 100);
-    contrast->setValue(clip.contrast * 100);
-    saturation->setValue(clip.saturation * 100);
+    loadNumber(cropLeft, clip.cropLeft);
+    loadNumber(cropTop, clip.cropTop);
+    loadNumber(cropRight, clip.cropRight);
+    loadNumber(cropBottom, clip.cropBottom);
+    loadNumber(maskWidth, clip.maskWidth);
+    loadNumber(maskHeight, clip.maskHeight);
+    loadNumber(maskFeather, clip.maskFeather);
+    loadNumber(brightness, clip.brightness);
+    loadNumber(contrast, clip.contrast);
+    loadNumber(saturation, clip.saturation);
     motionBlur->setValue(clip.motionBlurFrames);
     placement.setValue(clip.transform);
     refreshKeyframes(keyframes.isEmpty() ? -1 : 0);
@@ -461,13 +484,19 @@ void ClipInspector::refreshClipMode()
     tabs->setTabVisible(MotionTab, !audioOnly);
     titleControls->setVisible(titleClip);
     sourceIn->setEnabled(!titleClip);
+    speedRampButton->setVisible(hasClip && !titleClip);
     trackButton->setVisible(hasClip && trackingAvailable && !audioOnly && !titleClip);
     refreshPlayhead();
 }
 
 qint64 ClipInspector::editedDuration() const
 {
-    return qRound64((milliseconds(sourceOut) - milliseconds(sourceIn)) / speed->value());
+    const auto start = milliseconds(sourceIn), end = milliseconds(sourceOut);
+    if (original.velocity.isEmpty())
+        return qRound64((end - start) / number(speed));
+    // Use the pending source trim, including partial segments of the ramp.
+    return qRound64(velocityPosition(original.velocity, original.speed, end)
+        - velocityPosition(original.velocity, original.speed, start));
 }
 
 void ClipInspector::refreshPlayhead()
@@ -519,7 +548,16 @@ void ClipInspector::addKeyframe()
         return;
     }
     const auto transform = transformAt(keyframes, localPlayhead, placement.value());
-    keyframes.insert(index, {localPlayhead, transform});
+    TransformKeyframe inserted{localPlayhead, transform};
+    if (index > 0 && index < keyframes.size() && keyframes.at(index - 1).ease != TransformEase{}) {
+        // Split the outgoing curve so adding an unchanged key keeps the
+        // existing path, just as trimming an animated clip does.
+        auto& left = keyframes[index - 1];
+        const auto fraction = (localPlayhead - left.timeMs) / double(keyframes.at(index).timeMs - left.timeMs);
+        inserted.ease = left.ease.portion(fraction, 1.);
+        left.ease = left.ease.portion(0., fraction);
+    }
+    keyframes.insert(index, inserted);
     refreshKeyframes(index);
 }
 
@@ -534,37 +572,53 @@ void ClipInspector::removeKeyframe()
 
 void ClipInspector::apply()
 {
-    if (!hasClip)
-        return;
+    EditClip edited;
+    if (!collectSettings(edited)) return;
+    edited.sourceDurationMs = sourceDuration;
+    emit settingsApplied(edited);
+}
+
+bool ClipInspector::canEditSpeedRamp()
+{
+    EditClip edited;
+    if (!hasClip || original.isTitle() || !collectSettings(edited)) return false;
+    if (edited == original) return true;
+    status->setText(tr("Apply clip settings before editing the speed ramp. Your changes are still here."));
+    status->show();
+    return false;
+}
+
+bool ClipInspector::collectSettings(EditClip& edited)
+{
+    if (!hasClip) return false;
     const auto showError = [this](const QString& message, InspectorTab tab) {
         tabs->setCurrentIndex(tab);
         status->setText(message);
         status->show();
     };
-    auto edited = original;
-    edited.sourceDurationMs = sourceDuration;
+    edited = original;
     edited.startMs = milliseconds(sourceIn);
     edited.endMs = milliseconds(sourceOut);
-    edited.speed = speed->value();
+    edited.speed = number(speed);
     const auto duration = edited.durationMs();
     const bool titleClip = edited.path.isEmpty();
     if (duration < 1 || (!titleClip && sourceDuration > 0 && edited.endMs > sourceDuration)) {
         showError(tr("Choose an out point after the in point and within the source duration."), ClipTab);
-        return;
+        return false;
     }
     if (titleClip) {
         static const QRegularExpression colorFormat("^#[0-9a-fA-F]{6}$");
-        edited.title = title->text().trimmed();
+        if (title->text() != original.title) edited.title = title->text().trimmed();
         edited.titleColor = titleColor->text().trimmed();
         edited.titleSize = titleSize->value();
         if (edited.title.isEmpty() || !colorFormat.match(edited.titleColor).hasMatch()) {
             showError(tr("Enter title text and pick a color."), ClipTab);
-            return;
+            return false;
         }
     }
 
-    edited.volume = volume->value() / 100;
-    edited.pan = pan->value() / 100;
+    edited.volume = number(volume);
+    edited.pan = number(pan);
     edited.audioFadeInMs = milliseconds(audioFadeIn);
     edited.audioFadeOutMs = milliseconds(audioFadeOut);
     const auto editedFadeExceedsClip = [duration](qint64 value, qint64 previous) {
@@ -573,7 +627,7 @@ void ClipInspector::apply()
     if (!titleClip && (editedFadeExceedsClip(edited.audioFadeInMs, original.audioFadeInMs)
                        || editedFadeExceedsClip(edited.audioFadeOutMs, original.audioFadeOutMs))) {
         showError(tr("Audio fades must fit within the edited clip."), AudioTab);
-        return;
+        return false;
     }
 
     if (edited.track >= 0) {
@@ -583,34 +637,41 @@ void ClipInspector::apply()
         edited.mask = static_cast<MaskShape>(mask->currentIndex());
         edited.fadeInMs = milliseconds(fadeIn);
         edited.fadeOutMs = milliseconds(fadeOut);
-        edited.cropLeft = cropLeft->value() / 100;
-        edited.cropTop = cropTop->value() / 100;
-        edited.cropRight = cropRight->value() / 100;
-        edited.cropBottom = cropBottom->value() / 100;
-        edited.maskWidth = maskWidth->value() / 100;
-        edited.maskHeight = maskHeight->value() / 100;
-        edited.maskFeather = maskFeather->value() / 100;
-        edited.brightness = brightness->value() / 100;
-        edited.contrast = contrast->value() / 100;
-        edited.saturation = saturation->value() / 100;
+        edited.cropLeft = number(cropLeft);
+        edited.cropTop = number(cropTop);
+        edited.cropRight = number(cropRight);
+        edited.cropBottom = number(cropBottom);
+        edited.maskWidth = number(maskWidth);
+        edited.maskHeight = number(maskHeight);
+        edited.maskFeather = number(maskFeather);
+        edited.brightness = number(brightness);
+        edited.contrast = number(contrast);
+        edited.saturation = number(saturation);
         edited.motionBlurFrames = motionBlur->value();
-        if (qMax(cropLeft->value() + cropRight->value(), cropTop->value() + cropBottom->value()) >= 95) {
-            showError(tr("Opposite crop edges must leave more than 5% of the picture."), VisualTab);
-            return;
+        if (qMax(edited.cropLeft + edited.cropRight, edited.cropTop + edited.cropBottom) > .95 + 1e-12) {
+            showError(tr("Opposite crop edges must leave at least 5% of the picture."), VisualTab);
+            return false;
         }
         if (editedFadeExceedsClip(edited.fadeInMs, original.fadeInMs)
             || editedFadeExceedsClip(edited.fadeOutMs, original.fadeOutMs)) {
             showError(tr("Video fades must fit within the edited clip."), VisualTab);
-            return;
+            return false;
         }
         saveKeyframe();
-        if (!keyframes.isEmpty() && keyframes.constLast().timeMs > duration) {
+        // The editor trims untouched tracks and maps existing transform times
+        // to their source frames on speed changes. New keys must already fit.
+        const bool trimmed = edited.startMs != original.startMs || edited.endMs != original.endMs;
+        const bool remapExisting = !titleClip && (trimmed ? keyframes == original.keyframes
+            : original.velocity.isEmpty() && edited.speed != original.speed
+                && std::equal(keyframes.cbegin(), keyframes.cend(), original.keyframes.cbegin(), original.keyframes.cend(),
+                    [](const auto& a, const auto& b) { return a.timeMs == b.timeMs; }));
+        if (!remapExisting && !keyframes.isEmpty() && keyframes.constLast().timeMs > duration) {
             showError(tr("Remove keyframes past the new clip end, or extend the clip."), MotionTab);
-            return;
+            return false;
         }
         edited.transform = placement.value();
         edited.keyframes = keyframes;
     }
     status->hide();
-    emit settingsApplied(edited);
+    return true;
 }

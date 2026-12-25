@@ -104,6 +104,10 @@ void TimelineView::setClips(const QList<EditClip>& clips)
         Block block{clip.isTitle() ? clip.title.simplified() : QFileInfo(clip.path).fileName(),
                     clip.timelineStartMs, end, clip.startMs, clip.endMs, clip.sourceDurationMs,
                     clip.speed, clip.track, 0, clip.isTitle(), {}, {}, {}, clip.velocity};
+        if (!clip.velocity.isEmpty())
+            block.label.prepend(tr("Ramp  ·  "));
+        else if (!qFuzzyCompare(clip.speed, 1.0))
+            block.label.prepend(tr("%1%  ·  ").arg(qRound(clip.speed * 100)));
         if (!clip.isTitle() && clip.builtInAudioEnabled() && clip.volume > 0) {
             block.waveformSource = clip.path;
             block.waveformKey = clip.path + QChar(0) + QString::number(clip.startMs) + ':' + QString::number(clip.endMs);
@@ -479,6 +483,22 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
         painter.restore();
     }
 
+    if (!ghost && !block.velocity.isEmpty() && rect.width() >= 22) {
+        // A speed point lives in source time. Mark it where the retimed
+        // source frame actually plays, independently of transform diamonds.
+        painter.save();
+        painter.setClipRect(rect, Qt::IntersectClip);
+        const auto origin = velocityPosition(block.velocity, block.speed, block.in);
+        painter.setBrush(QColor("#6ce9d6"));
+        painter.setPen(QPen(QColor("#174d56"), 1));
+        for (const auto& key : block.velocity) {
+            if (key.sourceMs <= block.in || key.sourceMs >= block.out) continue;
+            const auto ms = qRound64(velocityPosition(block.velocity, block.speed, key.sourceMs) - origin);
+            painter.drawEllipse(QPointF(positionAt(block.start + ms), rect.top() + 4.), 3., 3.);
+        }
+        painter.restore();
+    }
+
     if (highlighted && rect.width() >= 17 && !ghost) {
         painter.setPen(QPen(border, 2));
         painter.drawLine(QPointF(rect.left() + 4, rect.top() + 9), QPointF(rect.left() + 4, rect.bottom() - 9));
@@ -746,6 +766,17 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* event)
             auto* edit = menu.addAction(tr("Edit title generator…"));
             if (menu.exec(event->globalPos()) == edit)
                 emit editTitleRequested(index);
+            event->accept();
+            return;
+        }
+        if (index >= 0) {
+            QMenu menu(this);
+            auto* speed = menu.addAction(tr("Speed / Smooth slow motion…"));
+            auto* curve = menu.addAction(tr("Speed ramp / Velocity curve…"));
+            auto* stack = blocks.at(index).track >= 0 ? menu.addAction(tr("Edit effect stack…")) : nullptr;
+            const auto* choice = menu.exec(event->globalPos());
+            if (choice == speed || choice == curve) emit editSpeedRequested(index, choice == curve);
+            else if (stack && choice == stack) emit editEffectsRequested(index);
             event->accept();
             return;
         }

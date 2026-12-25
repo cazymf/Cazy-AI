@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Precision editing
+
+Reuses the shipped Qt 6.8.3 libraries, the pinned FFmpeg executable below and the current [GL Transitions](https://github.com/gl-transitions/gl-transitions) bundle with its existing per-file notices. No external effect packs, models or vendor UI assets were copied. The graph, retiming and stack editor are CAI implementations. See the [comparison and test notes](docs/PRECISION_EDITING.md). On Windows with RTX 4080 the shader sweep compiled and drew all 450 entries. This checks availability on one driver. Animated tiles use cached frames from the renderer.
+
 ## MMD Studio runtime
 
 [Blender MMD Tools v4.5.14](https://github.com/MMD-Blender/blender_mmd_tools/releases/tag/v4.5.14) declares GPL-3.0-or-later. The external Blender process loads the original release downloaded on demand, including its bundled OpenCC 0.1.7 wheel. The pinned SHA-256 is in mmd_job.py. Blender 5.3 Windows, the existing MediaPipe, NumPy, SciPy, OpenCV runtime and CAI FFmpeg were used for tests. No model, reference clip, dance motion or external add-on archive ships in the installer.
