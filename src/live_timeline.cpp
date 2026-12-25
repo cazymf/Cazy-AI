@@ -1,5 +1,7 @@
 #include <algorithm>
 #include "live_timeline.h"
+#include "sequence_preview.h"
+#include "studio_fx.h"
 #include "audio_peak.h"
 #include "edit_commands.h"
 #include <QAudioBufferOutput>
@@ -8,6 +10,7 @@
 #include <QAudioOutput>
 #include <QGraphicsScene>
 #include <QGraphicsVideoItem>
+#include <QGuiApplication>
 #include <QMediaPlayer>
 #include <QOpenGLWidget>
 #include <QVideoSink>
@@ -17,17 +20,27 @@
 struct LiveTimeline::Decoder {
     QAudioOutput audio;
     QMediaPlayer player;
+    PreviewFileStamp source;
+    std::optional<PreviewFileStamp> original;
     std::unique_ptr<QGraphicsVideoItem> video;
     qint64 target = 0;
     qint64 correctedAt = -1;
     std::unique_ptr<QAudioBufferOutput> probe;
     bool ready = false, started = false;
+    bool playedFrame = false;
+    // Destroy first. Queued signals from a released decoder must expire
+    // before its clip index or storage can be reused by the next seek.
+    QObject callbacks;
 };
 
 LiveTimeline::LiveTimeline(QWidget* parent) : QGraphicsView(parent)
 {
     setScene(new QGraphicsScene(this));
-    setViewport(new QOpenGLWidget);
+    // Headless Qt plugins have no widget GL paint engine. Keep their
+    // raster viewport for automated preview and export checks.
+    const auto platform = QGuiApplication::platformName();
+    if (platform != "offscreen" && platform != "minimal")
+        setViewport(new QOpenGLWidget);
     setViewportUpdateMode(FullViewportUpdate);
     setBackgroundBrush(Qt::black);
     setFrameShape(QFrame::NoFrame);
@@ -42,7 +55,7 @@ LiveTimeline::~LiveTimeline() { release(); }
 
 bool LiveTimeline::supports(const EditProject& project)
 {
-    if (project.clips.isEmpty() || !project.studioFx.isEmpty() || !project.studioMotion.isEmpty()
+    if (project.clips.isEmpty() || !project.studioFx.isEmpty() || activeStudioMotion(project.studioMotion)
         || project.canvas.mode != CanvasMode::Fit)
         return false;
     for (const auto& c : project.clips) {
@@ -61,7 +74,7 @@ bool LiveTimeline::supports(const EditProject& project)
         supported.music = c.music;
         supported.gameplayMarkers = c.gameplayMarkers;
         for (const auto& fx : c.creativeEffects) {
-            if ((fx.id != "style.mirror" && fx.id != "style.flip") || !fx.keys.isEmpty())
+            if (fx.enabled && ((fx.id != "style.mirror" && fx.id != "style.flip") || !fx.keys.isEmpty()))
                 return false;
             supported.creativeEffects.append(fx);
         }
@@ -87,16 +100,69 @@ void LiveTimeline::pause()
 void LiveTimeline::release()
 {
     pause();
+    handoff.clear();
     decoders.clear();
     sequence = {};
+}
+
+qint64 LiveTimeline::heldPosition(qint64 fallback) const
+{
+    // A single video has an unambiguous sample. Keep the common
+    // scene clock when more than one video is visible.
+    qint64 held = -1;
+    for (const auto& [index, decoder] : decoders) {
+        if (!decoder->video || !decoder->video->isVisible()) continue;
+        if (held >= 0) return fallback;
+        if (!decoder->playedFrame) return -1;
+        const auto frame = decoder->video->videoSink()->videoFrame();
+        if (!frame.isValid() || frame.startTime() < 0) return fallback;
+        const auto& clip = sequence.clips.at(index);
+        held = clip.timelineStartMs + qRound64(frame.startTime() / 1000.) - clip.startMs;
+        if (held < clip.timelineStartMs || held >= clip.timelineEndMs()) return fallback;
+    }
+    return held >= 0 ? held : fallback;
+}
+
+void LiveTimeline::holdScene()
+{
+    // Shared video samples preserve the last composition while the old
+    // players close. No CPU readback or second set of decoders is needed.
+    if (!handoff.empty()) return;
+    for (const auto& [index, decoder] : decoders) {
+        const auto& item = decoder->video;
+        if (!item || !item->isVisible() || item->opacity() <= 0) continue;
+        const auto frame = item->videoSink()->videoFrame();
+        if (!frame.isValid()) continue;
+        auto still = std::make_unique<QGraphicsVideoItem>();
+        still->setSize(item->size());
+        still->setTransform(item->sceneTransform());
+        still->setOpacity(item->effectiveOpacity());
+        still->setZValue(item->zValue());
+        scene()->addItem(still.get());
+        still->videoSink()->setVideoFrame(frame);
+        handoff.push_back(std::move(still));
+    }
 }
 
 void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
 {
     pause();
     if (sequence.clips != project.clips || sequence.canvas != project.canvas
-        || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes)
+        || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes) {
+        if (sequence.canvas == project.canvas) holdScene();
+        else handoff.clear();
         decoders.clear();
+    } else {
+        // A seek on a failed player never reopens its URL. A healthy player
+        // may also hold buffered frames after an in-place media replacement.
+        // Check only active decoders on cue, never on the playback timer.
+        std::erase_if(decoders, [](const auto& entry) {
+            const auto& decoder = *entry.second;
+            return decoder.player.mediaStatus() == QMediaPlayer::InvalidMedia
+                || decoder.player.error() != QMediaPlayer::NoError || !decoder.source.intact()
+                || (decoder.original && !decoder.original->unchanged());
+        });
+    }
     sequence = project;
     origin = position;
     limit = end;
@@ -105,12 +171,26 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
     fitInView(sceneRect(), Qt::KeepAspectRatio);
     for (auto& [i, d] : decoders) {
         const auto& c = sequence.clips[i];
-        d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+        d->playedFrame = false;
+        d->target = cuePosition(c, position);
         if (d->ready)
             d->player.setPosition(d->target);
     }
     timer.start();
     tick();
+}
+
+qint64 LiveTimeline::cuePosition(const EditClip& clip, qint64 position) const
+{
+    const auto local = qMax<qint64>(0, position - clip.timelineStartMs);
+    auto target = clip.startMs + local;
+    if (clip.track >= 0) {
+        if (!requested)
+            target = clip.startMs + pausedVideoSample(position, sequence.canvas.fps, clip.timelineStartMs);
+        else if (target > 0)
+            ++target; // Qt includes the previous frame at an exact boundary.
+    }
+    return qMin(clip.endMs - 1, target);
 }
 
 LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
@@ -121,13 +201,13 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     slot = std::make_unique<Decoder>();
     auto* d = slot.get();
     const auto& c = sequence.clips[i];
-    d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+    d->target = cuePosition(c, position);
     d->audio.setVolume(c.builtInAudioEnabled() ? c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.) : 0.);
     d->player.setAudioOutput(&d->audio);
     if (c.track < 0 || c.builtInAudioEnabled()) {
         d->probe = std::make_unique<QAudioBufferOutput>();
         d->player.setAudioBufferOutput(d->probe.get());
-        connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, this, [this,d,i](const QAudioBuffer& buffer) {
+        connect(d->probe.get(), &QAudioBufferOutput::audioBufferReceived, &d->callbacks, [this,d,i](const QAudioBuffer& buffer) {
             if (advancing && d->started && buffer.isValid()) {
                 const auto& clip = sequence.clips[i];
                 if (meterAudio)
@@ -149,9 +229,13 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         d->video->setTransformOriginPoint(sceneRect().center());
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
-        connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, this, [this,d,i](const QVideoFrame& frame) {
-                if (advancing && frame.isValid())
+        connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, &d->callbacks, [this,d,i](const QVideoFrame& frame) {
+                if (!handoff.empty() && frame.isValid() && d->video->isVisible() && d->video->opacity() > 0)
+                    handoff.clear();
+                if (advancing && frame.isValid()) {
+                    if (d->started) d->playedFrame = true;
                     emit sampleReady(i, frame.startTime(), frame.endTime() - frame.startTime());
+                }
                 if (!measure) return;
                 if (!requested && frame.isValid())
                     emit seekFrame(sequence.clips[i].timelineStartMs + frame.startTime()/1000 - sequence.clips[i].startMs);
@@ -161,20 +245,25 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
                 }
             });
     }
-    connect(&d->player, &QMediaPlayer::mediaStatusChanged, this, [d](QMediaPlayer::MediaStatus status) {
+    connect(&d->player, &QMediaPlayer::mediaStatusChanged, &d->callbacks, [d](QMediaPlayer::MediaStatus status) {
         if ((status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) && !d->ready) {
             d->ready = true;
             d->player.pause();
             d->player.setPosition(d->target);
         }
     });
-    connect(&d->player, &QMediaPlayer::errorOccurred, this, [this,i,d](QMediaPlayer::Error, const QString& message) {
-        QTimer::singleShot(0, this, [this,i,d,message] {
-            const auto found = decoders.find(i);
-            if (found != decoders.end() && found->second.get() == d) { pause(); emit failed(message); }
+    connect(&d->player, &QMediaPlayer::errorOccurred, &d->callbacks, [this,d](QMediaPlayer::Error, const QString& message) {
+        QTimer::singleShot(0, &d->callbacks, [this,message] {
+            pause();
+            handoff.clear();
+            emit failed(message);
         });
     });
-    d->player.setSource(QUrl::fromLocalFile(resolveCazyAsset(c.path, cazyStorageConfig())));
+    const auto path = resolveCazyAsset(c.path, cazyStorageConfig());
+    d->source = PreviewFileStamp::read(QFileInfo(path));
+    if (path != c.path)
+        d->original = PreviewFileStamp::read(QFileInfo(c.path));
+    d->player.setSource(QUrl::fromLocalFile(path));
     return *d;
 }
 
@@ -183,6 +272,7 @@ void LiveTimeline::tick()
     const auto position = origin + (advancing ? clock.elapsed() : 0);
     if (position >= limit) {
         pause();
+        handoff.clear();
         emit positionChanged(limit);
         emit ended();
         return;
@@ -210,6 +300,7 @@ void LiveTimeline::tick()
         advancing = true;
         clock.start();
     }
+    bool waitingForPicture = false;
     for (auto& [i, decoder] : decoders) {
         auto& d = *decoder;
         const auto& c = sequence.clips[i];
@@ -217,12 +308,16 @@ void LiveTimeline::tick()
         if (d.video) {
             d.video->setVisible(local >= 0);
             const auto t = transformAt(c, qMax<qint64>(0, local));
+            if (!handoff.empty() && local >= 0 && t.opacity > 0 && (!d.ready || d.player.hasVideo())
+                && !d.video->videoSink()->videoFrame().isValid())
+                waitingForPicture = true;
             d.video->setPos(t.x * sceneRect().width(), t.y * sceneRect().height());
             d.video->setRotation(t.rotation);
             d.video->setOpacity(t.opacity);
             d.video->setScale(t.scale);
             bool mirror = false, flip = false;
             for (const auto& fx : c.creativeEffects) {
+                if (!fx.enabled) continue;
                 if (fx.id == "style.mirror") mirror = !mirror;
                 if (fx.id == "style.flip") flip = !flip;
             }
@@ -249,6 +344,8 @@ void LiveTimeline::tick()
                 d.player.setPlaybackRate(error > 65 ? 1.015 : error < -65 ? 0.985 : 1.);
         }
     }
+    // Gaps and audio-only spans must remain empty, even while paused.
+    if (!waitingForPicture) handoff.clear();
     if (advancing)
         emit positionChanged(position);
     else if (!requested && ready)

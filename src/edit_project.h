@@ -28,9 +28,12 @@ struct EditProject {
     QJsonObject composition;
     QJsonObject templateStyle;
     QJsonObject templateRender;
+    // Muted audio tracks retain their fader level across undo, saves and recovery.
+    QHash<int, double> mutedTrackGains;
 
     qint64 firstEventMs() const;
     qint64 durationMs() const;
+    void setTrackGain(int track, double gain);
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }
     bool operator==(const EditProject&) const = default;
     bool save(const QString& path, QString& error) const;

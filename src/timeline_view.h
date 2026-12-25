@@ -3,7 +3,9 @@
 #include "edit_clip.h"
 
 #include <QAbstractScrollArea>
+#include <QImage>
 #include <QList>
+#include <QPixmap>
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -11,6 +13,7 @@
 #include <optional>
 
 class QPainter;
+class QFileSystemWatcher;
 template <typename T> class QFutureWatcher;
 
 class TimelineView final : public QAbstractScrollArea {
@@ -19,21 +22,22 @@ class TimelineView final : public QAbstractScrollArea {
 public:
     explicit TimelineView(QWidget* parent = nullptr);
     void setClips(const QList<EditClip>& clips);
+    QRectF viewportClipRect(int index) const;
     void setPlayhead(qint64 sequenceMs);
     void setSelectedClip(int index);
     void setSelectedClips(const QSet<int>& indices);
-    void setFrameRate(int fps) { frameRate = qMax(1, fps); }
+    void setFrameRate(int fps);
     void keyboardNavigation(int key, Qt::KeyboardModifiers modifiers);
     void zoomAtPlayhead(int direction);
     void setZoomPercent(int value);
-    void setTrackVolumes(const QHash<int, double>& gains) { trackGains = gains; viewport()->update(); }
+    void setTrackVolumes(const QHash<int, double>& gains) { trackGains = gains; invalidateTracks(); }
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
     void setEditRange(qint64 start, qint64 end);
     void setPreRenderedRanges(const QList<QPair<qint64, qint64>>& ranges) {
         preRenderedRanges = ranges;
-        viewport()->update();
+        invalidateTracks();
     }
     void setBeatMarkers(QList<qint64> beats);
     void setGameplayMarkers(QList<qint64> markers);
@@ -42,10 +46,15 @@ signals:
     void clipSelected(int index);
     void clipDoubleClicked(int index);
     void editTitleRequested(int index);
+    void editSpeedRequested(int index, bool ramp);
+    void editEffectsRequested(int index);
+    void pasteAttributesRequested(int index);
+    void editTransitionRequested(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void clipBoxSelectionRequested(QSet<int> indices);
     void clipFadeRequested(int index, bool fadeIn, qint64 durationMs);
     void effectDropped(int index, QString id, bool transition);
+    void impactDropped(int index, QString id, qint64 position);
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
@@ -85,11 +94,16 @@ private:
         int lane = 0;
         bool title = false;
         QList<qint64> keyframeTimes;
-        QString waveformSource;
-        QString waveformKey;
+        QString source;
+        QString mediaKey;
         QList<VelocityKey> velocity;
+        QList<qint64> speedTimes;
+        bool showAudio = false;
+        bool effects = false;
         qint64 fadeInMs = 0;
         qint64 fadeOutMs = 0;
+        qint64 transitionMs = 0;
+        qint64 transitionOffsetMs = 0;
     };
 
     struct Row {
@@ -97,6 +111,18 @@ private:
         int top = 0;
         int height = 0;
         QList<int> clips;
+        // Clips are sorted by start, but overlaps mean their end times are not.
+        QList<qint64> latestEnds;
+        int firstCandidate(qint64 time) const;
+    };
+
+    struct MediaPreview {
+        QImage poster;
+        QList<float> peaks;
+        QString resolvedPath;
+        QString originalPath;
+        bool triedPoster = false;
+        bool triedAudio = false;
     };
 
     struct Change {
@@ -125,6 +151,7 @@ private:
     QRectF bounds(const Row& row, const Block& block) const;
     qint64 snapDelta(qint64 start, std::optional<qint64> end, int skip) const;
     void drawBlock(QPainter& painter, const Block& block, const QRectF& rect, bool highlighted, bool ghost) const;
+    void revealLane(const Row& row, int lane);
     void selectTrack(int track);
     void selectAdjacentClip(int direction);
     void seek(qint64 timeMs);
@@ -136,7 +163,10 @@ private:
     void updateBoxSelection(const QPoint& position);
     qint64 fadeDurationAt(const QPoint& position) const;
     std::optional<bool> fadeHandleAt(const Block& block, const QRectF& rect, const QPointF& position) const;
-    void requestWaveforms();
+    void requestMedia();
+    void invalidateTracks();
+    void drawTracks(QPainter& painter);
+    void drawCursor(QPainter& painter) const;
 
     QList<Block> blocks;
     QList<Row> rows;
@@ -181,8 +211,12 @@ private:
     QPoint dragPosition;
     Qt::KeyboardModifiers dragModifiers = Qt::NoModifier;
     QTimer dragScroll;
-    QTimer waveDelay;
-    QFutureWatcher<QList<float>>* waveformJob = nullptr;
-    QHash<QString, QList<float>> waveforms;
-    QStringList waveOrder;
+    QPixmap trackLayer;
+    bool tracksDirty = true;
+    QTimer mediaDelay;
+    QFutureWatcher<MediaPreview>* mediaJob = nullptr;
+    QHash<QString, MediaPreview> previews;
+    QStringList previewOrder;
+    QFileSystemWatcher* mediaWatcher = nullptr;
+    quint64 mediaRevision = 0;
 };

@@ -1,7 +1,10 @@
 #include "preview_monitor.h"
+#include "sequence_preview.h"
 
 #include <QLabel>
 #include <QFontMetricsF>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStackedLayout>
@@ -16,6 +19,7 @@ namespace {
 class ImagePreview final : public QWidget {
 public:
     void setFrame(QImage next) { frame = std::move(next); update(); }
+    const QImage& picture() const { return frame; }
     void setFraming(const QSize& size, const QSizeF& unscaled, const ClipTransform& next)
     {
         if (gesture == Gesture::None) {
@@ -183,8 +187,11 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     video->setAspectRatioMode(Qt::KeepAspectRatio);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, &PreviewMonitor::showFrame);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame& frame) {
-        if (!external && !seekPending && player.isPlaying() && frame.isValid())
+        if (!external && !seekPending) emit pictureChanged();
+        if (!external && !seekPending && player.isPlaying() && frame.isValid()) {
+            playedFrame = true;
             emit sampleReady(frame.startTime(), frame.endTime() - frame.startTime());
+        }
     });
     player.setAudioOutput(&audio);
     player.setVideoOutput(video);
@@ -194,39 +201,35 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
         if (s == QMediaPlayer::LoadedMedia || s == QMediaPlayer::BufferedMedia
             || s == QMediaPlayer::BufferingMedia || s == QMediaPlayer::StalledMedia)
             cue();
-        if (s == QMediaPlayer::InvalidMedia && player.mediaStatus() == QMediaPlayer::InvalidMedia) {
-            seekPending = false;
-            if (!holdingFrame) {
-                empty->setText("Preview unavailable");
-                views->setCurrentWidget(empty);
-            }
+        if (s == QMediaPlayer::InvalidMedia) {
+            // A previous frame is useful only while the replacement loads.
+            seekPending = playPending = holdingFrame = false;
+            lastFrame = {};
+            static_cast<ImagePreview*>(image)->setFrame({});
+            empty->setText("Preview unavailable");
+            views->setCurrentWidget(empty);
             emit cueReady();
         }
     }, Qt::QueuedConnection);
     connect(&player, &QMediaPlayer::hasVideoChanged, this, [this] { setLook(look); });
 }
 
-void PreviewMonitor::load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play)
+void PreviewMonitor::load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play, int fps)
 {
     external = false;
+    playedFrame = false;
     const auto source = QUrl::fromLocalFile(path);
     const bool changeSource = player.source() != source || player.mediaStatus() == QMediaPlayer::InvalidMedia;
     seekPending = true;
     pendingPosition = position;
+    pendingFps = fps;
     playPending = play;
-    player.pause();
+    if (player.isPlaying()) player.pause();
     player.setPlaybackRate(speed);
     audio.setVolume(float(volume));
     if (changeSource) {
         images.clear();
-        const auto previous = video->videoSink()->videoFrame();
-        if (previous.isValid()) {
-            auto still = previous.toImage();
-            if (!still.isNull()) {
-                static_cast<ImagePreview*>(image)->setFrame(std::move(still));
-                holdingFrame = true;
-            }
-        }
+        holdLastFrame();
         views->setCurrentWidget(holdingFrame ? image : empty);
         player.stop();
         empty->setText("Loading preview…");
@@ -241,15 +244,27 @@ void PreviewMonitor::load(const QString& path, qint64 position, double speed, do
 void PreviewMonitor::pause()
 {
     playPending = false;
-    player.pause();
+    // Pausing a stopped player at EndOfMedia reopens its first frame.
+    if (player.isPlaying()) player.pause();
+}
+
+qint64 PreviewMonitor::heldPosition() const
+{
+    // A rapid seek followed immediately by Play/Pause can still have
+    // the previous cue's frame in the sink. Don't follow it backwards.
+    if (!playedFrame || external || holdingFrame || seekPending) return -1;
+    const auto frame = video->videoSink()->videoFrame();
+    return frame.isValid() && frame.startTime() >= 0 ? qRound64(frame.startTime() / 1000.) : -1;
 }
 
 void PreviewMonitor::showLive(QWidget* surface)
 {
     external = true;
     seekPending = playPending = holdingFrame = false;
-    player.pause();
+    lastFrame = {};
+    pause();
     views->setCurrentWidget(surface);
+    emit pictureChanged();
 }
 
 void PreviewMonitor::clear()
@@ -258,12 +273,15 @@ void PreviewMonitor::clear()
     seekPending = false;
     playPending = false;
     holdingFrame = false;
+    playedFrame = false;
+    lastFrame = {};
     images.clear();
     player.stop();
     player.setSource({});
     static_cast<ImagePreview*>(image)->setFrame({});
     empty->setText("Import a video or audio file to start");
     views->setCurrentWidget(empty);
+    emit pictureChanged();
 }
 
 void PreviewMonitor::showStill(QImage frame)
@@ -271,6 +289,41 @@ void PreviewMonitor::showStill(QImage frame)
     clear();
     static_cast<ImagePreview*>(image)->setFrame(std::move(frame));
     views->setCurrentWidget(image);
+    emit pictureChanged();
+}
+
+QImage PreviewMonitor::scopeSample() const
+{
+    // Read the displayed picture, excluding the monitor's chrome, bars
+    // and edit handles. Only requested by the visible scopes panel.
+    const QSize bounds(384, 216);
+    const auto* current = views->currentWidget();
+    if (current == empty || seekPending || framing) return {};
+    if (current == image) {
+        const auto& still = static_cast<ImagePreview*>(image)->picture();
+        return still.isNull() ? QImage{} : still.scaled(still.size().boundedTo(bounds), Qt::KeepAspectRatio);
+    }
+    if (external) {
+        const auto* live = qobject_cast<const QGraphicsView*>(current);
+        if (!live || !live->scene() || live->sceneRect().isEmpty() || live->scene()->items().isEmpty()) return {};
+        QImage result(live->sceneRect().size().toSize().scaled(bounds, Qt::KeepAspectRatio), QImage::Format_RGB32);
+        result.fill(Qt::black);
+        QPainter painter(&result);
+        live->scene()->render(&painter, QRectF(result.rect()), live->sceneRect());
+        painter.end();
+        return result;
+    }
+    auto frame = video->videoSink()->videoFrame();
+    if (!frame.isValid()) return {};
+    const bool portrait = frame.rotation() == QtVideo::Rotation::Clockwise90
+        || frame.rotation() == QtVideo::Rotation::Clockwise270;
+    const auto size = portrait ? frame.size().transposed() : frame.size();
+    QImage result(size.scaled(size.boundedTo(bounds), Qt::KeepAspectRatio), QImage::Format_RGB32);
+    result.fill(Qt::black);
+    QPainter painter(&result);
+    frame.paint(&painter, QRectF(result.rect()), {});
+    painter.end();
+    return result;
 }
 
 void PreviewMonitor::setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
@@ -327,7 +380,21 @@ void PreviewMonitor::cue()
     const bool play = playPending;
     seekPending = false;
     player.pause();
-    player.setPosition(position);
+    const auto frame = video->videoSink()->videoFrame();
+    const bool resume = play && !holdingFrame && player.hasVideo() && frame.isValid()
+        && frame.startTime() >= 0 && qRound64(frame.startTime() / 1000.) == position
+        && qAbs(player.position() - position) < 180;
+    if (!resume) {
+        auto target = position;
+        if (player.hasVideo()) {
+            if (!play && pendingFps > 0)
+                target = pausedVideoSample(position, pendingFps);
+            else if (position > 0)
+                ++target;
+            target = qMin(target, qMax<qint64>(0, player.duration() - 1));
+        }
+        player.setPosition(target);
+    }
     if (!player.hasVideo())
         holdingFrame = false;
     setLook(look);
@@ -355,10 +422,31 @@ void PreviewMonitor::setLook(ClipLook effect)
         showFrame(video->videoSink()->videoFrame());
 }
 
+void PreviewMonitor::holdLastFrame()
+{
+    if (!lastFrame.isValid() || holdingFrame) return;
+    auto* surface = static_cast<ImagePreview*>(image);
+    if (views->currentWidget() != image || surface->picture().isNull()) {
+        auto still = lastFrame.toImage();
+        if (still.isNull()) return;
+        surface->setFrame(std::move(still));
+    }
+    lastFrame = {};
+    holdingFrame = true;
+    views->setCurrentWidget(image);
+}
+
 void PreviewMonitor::showFrame(const QVideoFrame& frame)
 {
-    if (external || !frame.isValid() || seekPending)
+    if (external || seekPending)
         return;
+    if (!frame.isValid()) {
+        holdLastFrame();
+        return;
+    }
+    // Keep a shared frame reference. Read back only when Qt clears the
+    // sink at EOF or hands off to the next proxy window.
+    lastFrame = frame;
     if (holdingFrame) {
         holdingFrame = false;
         views->setCurrentWidget(look == ClipLook::Normal && !framing ? static_cast<QWidget*>(video) : image);

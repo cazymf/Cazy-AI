@@ -1,0 +1,51 @@
+# Exercise both download branches without network calls or real assets.
+$ErrorActionPreference = 'Stop'
+$WarningPreference = 'SilentlyContinue'
+$stage = [System.IO.Directory]::CreateDirectory((Join-Path ([System.IO.Path]::GetTempPath()) ("cazy-stage-" + [guid]::NewGuid()))).FullName
+$scriptFile = Join-Path $PSScriptRoot '../scripts/stage-ffmpeg.ps1'
+
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec) {
+    $mockDownload.calls++
+    if (!$UseBasicParsing -or $TimeoutSec -lt 1 -or !$Uri) { throw 'Missing download arguments.' }
+    if ($mockDownload.calls -le $mockDownload.failed) {
+        if (!$mockDownload.code) {
+            throw [Net.WebException]::new('Mock timeout', [Net.WebExceptionStatus]::Timeout)
+        }
+        $errorResponse = [Exception]::new('Mock status')
+        $errorResponse | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{StatusCode=$mockDownload.code})
+        throw $errorResponse
+    }
+    [IO.File]::WriteAllText($OutFile, 'corrupt for hash test')
+}
+function Start-Sleep($Seconds) {
+    $mockDownload.waits += $Seconds
+}
+function Assert-Download([int]$Status, [int]$Failed, [bool]$SkipTools, [string]$Expected, [array]$Waits) {
+    $mockDownload = @{ calls=0; code=$Status; failed=$Failed; waits=@() }
+    $message = ''
+    try {
+        & $scriptFile -StagePath $stage -SkipExportTools:$SkipTools -QtRootPath ''
+    } catch {
+        $message = $_.Exception.Message
+    }
+    if ($message -notlike "*$Expected*" -or $mockDownload.calls -ne $Waits.Count + 1 -or
+        ($mockDownload.waits -join ',') -ne ($Waits -join ',')) {
+        throw "Status $Status failed after $($mockDownload.calls) attempts. $message"
+    }
+}
+
+try {
+    Assert-Download 503 2 $true 'license file does not match' @(2,4)
+    Assert-Download 0 1 $false 'archive does not match' @(2)
+    Assert-Download 429 4 $false 'Mock status' @(2,4,8)
+    Assert-Download 403 1 $true 'Mock status' @()
+    Assert-Download 404 1 $false 'Mock status' @()
+    Assert-Download 200 0 $false 'archive does not match' @()
+    'Release download fallback, denial, timeout and pinned digest checks passed.'
+} finally {
+    $license = Join-Path $stage 'licenses/Qt-LGPL-3.0.txt'
+    if (Test-Path -LiteralPath $license) { Remove-Item -LiteralPath $license }
+    $licenses = Join-Path $stage 'licenses'
+    if (Test-Path -LiteralPath $licenses) { [System.IO.Directory]::Delete($licenses) }
+    [System.IO.Directory]::Delete($stage)
+}

@@ -18,7 +18,8 @@ struct CopilotContext {
 };
 
 // Bounded model context keeps original timeline indexes even when only nearby clips fit.
-QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor);
+QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor,
+                               const QString& instruction = {});
 QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext& context);
 
 class LocalEditPlanner final : public QObject {

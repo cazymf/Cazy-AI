@@ -1,5 +1,7 @@
 # Cazy AI development checkpoints
 
+For changes to timeline playback, effects or rendering, see the [editor verification workflow](.agents/skills/cazy-ai-editor/SKILL.md). If a local review library is available, use the AI project and provide only a concise problem description. Confirm each proposed fix against a real decoded export.
+
 GitHub is the source of truth. Start by reviewing the working tree, fetching the remote branches, and reading `DEVELOPMENT_LOG.md` and `ROADMAP.md`. Resume from the latest checkpoint on `development`. Preserve changes from other contributors.
 
 - Write source changes to the checkout as you work. Before a major implementation, save and checkpoint any unfinished work on `development`.

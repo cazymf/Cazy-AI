@@ -1,8 +1,11 @@
 #include "sequence_preview.h"
+#include "storage_paths.h"
+#include "studio_fx.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +19,74 @@ constexpr qint64 maximumPrefetchMs = 12'000;
 constexpr qint64 scrubPlaybackMs = 250;
 constexpr qsizetype recentLimit = 12;
 constexpr qint64 recentByteLimit = 256LL * 1024 * 1024;
+
+int renderedFps(const ProjectCanvas& canvas, const PreviewSettings& settings)
+{
+    return settings.maxFps > 0 ? qMin(canvas.fps, settings.maxFps) : canvas.fps;
+}
+}
+
+PreviewFileStamp PreviewFileStamp::read(const QFileInfo& file)
+{
+    return {file.absoluteFilePath(), file.isFile() && file.isReadable() ? file.size() : -1,
+        file.lastModified(), file.birthTime()};
+}
+
+bool PreviewFileStamp::unchanged() const
+{
+    return *this == read(QFileInfo(path));
+}
+
+qint64 pausedVideoSample(qint64 position, int fps, qint64 clipStart)
+{
+    if (fps <= 0) return qMax<qint64>(0, position - clipStart);
+    // The FFmpeg fps filter assigns the latest source sample before the
+    // output frame's half-open upper edge. Qt seeks to a frame whose end
+    // is inclusive. Seek inside that bucket, not at a rounded boundary.
+    const auto frame = qRound64(position * (fps / 1000.)) - qRound64(clipStart * (fps / 1000.));
+    return (qMax<qint64>(0, frame) * 1000 + 500) / fps;
+}
+
+PreviewSources PreviewSources::capture(const QList<EditClip>& clips, const QJsonArray& studioFx,
+                                       qint64 start, qint64 end, int fps, const ProxyOrigins& proxyOrigins)
+{
+    PreviewSources result;
+    QSet<QString> seen;
+    const auto remember = [&](const QString& path) {
+        if (path.isEmpty() || seen.contains(path)) return;
+        seen.insert(path);
+        result.files.append(PreviewFileStamp::read(QFileInfo(path)));
+    };
+    const auto storage = cazyStorageConfig();
+    // Include rounded boundary frames and collapse repeated cuts to one
+    // metadata check per file. A managed offline copy may be the only input.
+    const auto margin = (1000 + qMax(1, fps) - 1) / qMax(1, fps);
+    for (const auto& clip : clips) {
+        if (clip.path.isEmpty() || seen.contains(clip.path) || clip.timelineStartMs - margin >= end
+            || clip.timelineEndMs() <= start - margin) continue;
+        remember(clip.path);
+        remember(resolveCazyAsset(clip.path, storage));
+        // A proxy can remain byte-for-byte intact while the original is
+        // replaced during a long effects render. Keep its original stamp.
+        const auto origin = proxyOrigins.constFind(clip.path);
+        if (origin != proxyOrigins.cend() && !seen.contains(origin->path)) {
+            seen.insert(origin->path);
+            result.files.append(*origin);
+        }
+    }
+    for (const auto& effect : studioFx) {
+        const auto entry = effect.toObject();
+        if (entry.value("name") == "3D LUT Import (.cube)" && entry.value("enabled").toBool(true)
+            && entry.value("amount").toDouble(50) > 0)
+            remember(entry.value("lut").toString());
+    }
+    return result;
+}
+
+bool PreviewSources::unchanged() const
+{
+    // A missing original can remain missing when a verified copy is online.
+    return std::all_of(files.cbegin(), files.cend(), [](const auto& file) { return file.unchanged(); });
 }
 
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps)
@@ -77,41 +148,73 @@ SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     });
 }
 
+bool SequencePreview::Request::sameInputs(const Request& other) const
+{
+    // Qt's containers share their backing data on ordinary seeks. Compare
+    // complete edits (including key offsets and presets) without serializing.
+    return revision == other.revision && duration == other.duration && volume == other.volume
+        && canvas == other.canvas && previewSettings == other.previewSettings
+        && studioFx == other.studioFx && studioMotion == other.studioMotion
+        && trackVolumes == other.trackVolumes && trackAudioEffects == other.trackAudioEffects
+        && proxyOrigins == other.proxyOrigins && clips == other.clips;
+}
+
 bool SequencePreview::Range::contains(const Request& request) const
 {
-    return request.revision == revision && request.position >= start && request.position < end()
-        && (!request.play || playable);
+    if (request.revision != revision || request.position < start || request.position >= end()
+        || (request.play && !playable))
+        return false;
+    if (!playable && request.previewSettings.singleFrame) {
+        // VideoExport rounds the source position to the nearest output frame.
+        // A one-frame cache starting at 0 ms cannot also show 15 ms at 60 FPS.
+        const auto framesPerMs = renderedFps(request.canvas, request.previewSettings) / 1000.0;
+        return qRound64(start * framesPerMs) == qRound64(request.position * framesPerMs);
+    }
+    return true;
+}
+
+bool SequencePreview::Cache::intact() const
+{
+    return output.intact() && sources.unchanged();
 }
 
 void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, double volume,
     qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes, const ProjectCanvas& canvas,
     const QHash<int, TrackAudioEffect>& trackAudioEffects, const PreviewSettings& previewSettings,
-    const QJsonArray& studioFx, const QJsonObject& studioMotion)
+    const QJsonArray& studioFx, const QJsonObject& studioMotion, const PreviewSources::ProxyOrigins& proxyOrigins)
 {
     if ((latestRevision && revision < *latestRevision) || position < 0 || position >= duration)
         return;
-    if (latestRevision != revision) {
+    Request next{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, studioMotion,
+        volume, position, duration, play, revision, proxyOrigins};
+    if (!latestInputs || !latestInputs->sameInputs(next)) {
         cancel();
         discardPrefetched();
+        if (current) {
+            retiredFiles.append(current->path);
+            current.reset();
+        }
         for (const auto& cache : recent)
             retiredFiles.append(cache.path);
         recent.clear();
         cleanRetired();
         failedPrefetchAt.reset();
         latestRevision = revision;
+        latestInputs = next;
         adaptiveLongEdge = 1280;
     }
-    if (!cacheDirectory.isValid() || !VideoExport::isAvailable()) {
+    // VideoExport resolves both executables on a cache miss. A hit can
+    // play immediately without scanning PATH or launching a tool.
+    if (!cacheDirectory.isValid()) {
         cancel();
-        emit unavailable(tr("The bundled preview tools or preview cache could not be opened."));
+        emit unavailable(tr("The preview cache could not be opened."));
         return;
     }
 
     prefetchDelay.stop();
     idleDelay.stop();
     idle.reset();
-    waiting = Request{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, studioMotion,
-        volume, position, duration, play, revision};
+    waiting = std::move(next);
     drive();
 }
 
@@ -148,7 +251,7 @@ void SequencePreview::drive()
         schedulePrefetch();
         return;
     }
-    if (current && current->range.contains(*waiting) && QFile::exists(current->path)) {
+    if (current && current->range.contains(*waiting) && current->intact()) {
         if (job && (!waiting->play || !job->prefetch || job->range.start != current->range.end()
                     || job->range.revision != waiting->revision))
             cancelJob();
@@ -156,7 +259,7 @@ void SequencePreview::drive()
         present(*current);
         return;
     }
-    if (prefetched && prefetched->range.contains(*waiting) && QFile::exists(prefetched->path)) {
+    if (prefetched && prefetched->range.contains(*waiting) && prefetched->intact()) {
         cancelJob();
         ++reuseCount;
         present(std::exchange(prefetched, std::nullopt).value());
@@ -170,7 +273,7 @@ void SequencePreview::drive()
         return;
     }
     if (job) {
-        if (job->cancelled || !job->range.contains(*waiting)) {
+        if (job->cancelled || !job->range.contains(*waiting) || !job->sources.unchanged()) {
             cancelJob();
         } else if (!job->announced) {
             job->announced = true;
@@ -189,7 +292,7 @@ void SequencePreview::drive()
     // before the first frame. Full-quality Shift+B remains available.
     const bool expensiveMotion = std::any_of(waiting->clips.cbegin(), waiting->clips.cend(), [](const EditClip& clip) {
         return clip.motionInterpolation || clip.velocityShutter > 0 || !clip.velocity.isEmpty();
-    }) || !waiting->studioMotion.isEmpty();
+    }) || activeStudioMotion(waiting->studioMotion);
     if (waiting->play && waiting->previewSettings.continuous && !expensiveMotion)
         requestedLength = waiting->duration - waiting->position;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
@@ -213,8 +316,7 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     }
     settings.width = qMax(16, settings.width);
     settings.height = qMax(16, settings.height);
-    settings.fps = request.previewSettings.maxFps > 0
-        ? qMin(request.canvas.fps, request.previewSettings.maxFps) : request.canvas.fps;
+    settings.fps = renderedFps(request.canvas, request.previewSettings);
     settings.canvas = request.canvas;
     settings.trackAudioEffects = request.trackAudioEffects;
     settings.studioFx = request.studioFx;
@@ -228,7 +330,9 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     const auto clips = request.clips;
     const auto destination = cacheDirectory.filePath(QString("preview-%1.mp4").arg(++renderId));
 
-    job = Job{range, {}, prefetch, false, !prefetch, request.play && request.previewSettings.adaptive};
+    auto sources = PreviewSources::capture(clips, request.studioFx, range.start, range.end(),
+        settings.fps, request.proxyOrigins);
+    job = Job{range, std::move(sources), {}, prefetch, false, !prefetch, request.play && request.previewSettings.adaptive};
     job->elapsed.start();
     if (!prefetch)
         emit rendering();
@@ -251,8 +355,19 @@ void SequencePreview::renderFinished(bool success, const QString& result)
         && playback->revision == completed.range.revision && current->range.end() == completed.range.start;
     const bool warmed = currentRevision && completed.prefetch && idle && !waiting
         && completed.range.contains(*idle) && warmOnPause;
-    if (success && (foreground || upcoming || warmed)) {
-        Cache cache{result, completed.range, completed.elapsed.elapsed()};
+    const bool wanted = foreground || upcoming || warmed;
+    const auto output = success && wanted ? PreviewFileStamp::read(QFileInfo(result)) : PreviewFileStamp{};
+    if (success && wanted && (output.bytes <= 0 || !completed.sources.unchanged())) {
+        retiredFiles.append(result);
+        if (foreground) {
+            waiting.reset();
+            playback.reset();
+            emit unavailable(tr("The media or LUT changed during preview. Try again."));
+        } else if (upcoming) {
+            failedPrefetchAt = completed.range.start;
+        }
+    } else if (success && wanted) {
+        Cache cache{result, completed.range, completed.elapsed.elapsed(), output, completed.sources};
         if (completed.adaptive && cache.range.duration >= 1000) {
             if (cache.renderMs > cache.range.duration * .78)
                 adaptiveLongEdge = adaptiveLongEdge > 1280 ? 1280 : adaptiveLongEdge > 854 ? 854
@@ -302,7 +417,7 @@ bool SequencePreview::wantsPrefetch() const
     auto next = *playback;
     next.position = start;
     return recentIndex(next) < 0 && failedPrefetchAt != start && (!prefetched || prefetched->range.start != start
-        || prefetched->range.revision != playback->revision || !QFile::exists(prefetched->path));
+        || prefetched->range.revision != playback->revision || !prefetched->intact());
 }
 
 void SequencePreview::schedulePrefetch()
@@ -361,7 +476,7 @@ qsizetype SequencePreview::recentIndex(const Request& request) const
 {
     for (auto i = recent.size(); i > 0; --i) {
         const auto& cache = recent.at(i - 1);
-        if (cache.range.contains(request) && QFile::exists(cache.path))
+        if (cache.range.contains(request) && cache.intact())
             return i - 1;
     }
     return -1;
@@ -369,13 +484,17 @@ qsizetype SequencePreview::recentIndex(const Request& request) const
 
 void SequencePreview::remember(Cache cache)
 {
+    if (!cache.intact()) {
+        retiredFiles.append(cache.path);
+        return;
+    }
     recent.append(std::move(cache));
     qint64 bytes = 0;
     for (const auto& entry : recent)
-        bytes += QFileInfo(entry.path).size();
+        bytes += entry.output.bytes;
     while (recent.size() > recentLimit || bytes > recentByteLimit) {
         const auto oldest = recent.takeFirst();
-        bytes -= QFileInfo(oldest.path).size();
+        bytes -= oldest.output.bytes;
         retiredFiles.append(oldest.path);
     }
 }

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/cazy">
+        <file>radial_fx.cl</file>
+    </qresource>
+</RCC>

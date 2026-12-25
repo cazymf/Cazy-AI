@@ -11,8 +11,9 @@ import threading
 import time
 
 import engine
+import install_ai_addons
 import quality_engine as quality
-from quality_compat import normalize_motion, prepare_destination
+from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports, require_sdr_input
 
 
 def emit(event, **data):
@@ -50,8 +51,23 @@ def publish(source, target, cancelled):
             staged.unlink(missing_ok=True)
 
 
+def timeline_presets(fps):
+    """Return the pinned engine's defaults without opening or rendering any media."""
+    if type(fps) is not int or not 1 <= fps <= 240:
+        raise ValueError("A timeline preset requires a project frame rate between 1 and 240.")
+    info = engine.MediaInfo(fps=fps)
+    return {name: quality.encode_settings(quality.suggested_settings(info, name))
+            for name in quality.PRESETS}
+
+
 def main():
     request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    if request.get("mode") == "timelinePresets":
+        # The pinned preset policy reads only the project's output rate.
+        # Do not probe a source file or build a throwaway edited master.
+        fps = request.get("fps")
+        emit("timelinePresets", fps=fps, defaults=timeline_presets(fps))
+        return
     ffmpeg = request["ffmpeg"]
     ffprobe = request["ffprobe"]
     engine.get_ffmpeg = lambda: ffmpeg
@@ -61,15 +77,31 @@ def main():
     tempfile.tempdir = str(scratch)
     studio_state = Path(request["privateState"])
     os.environ["LOCALAPPDATA"] = str(studio_state)
-    legacy = request.get("legacyFFmpeg")
-    if legacy:
-        cached_legacy = Path(legacy)
-        quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
     mode = request["mode"]
+    legacy = request.get("legacyFFmpeg")
+    available = install_ai_addons.verified_media_tool(legacy)
+    if legacy and not available and mode not in ("preflight", "setup"):
+        raise RuntimeError("FFmpeg 7.1 verification failed. Open Advanced → Media tools to repair it.")
+    if available:
+        cached_legacy = Path(legacy)
+        # A job can supply both binaries. The verified Studio package
+        # provides the grade filters (including eq) for every encoder.
+        engine.get_ffmpeg = lambda: str(cached_legacy)
+        quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
+    # Studio's original NVENC fallback downloads a wheel automatically.
+    # In CAI, only a separately confirmed setup action may fetch a binary.
+    def local_media_only(status=None, cancel=None):
+        if available:
+            return str(cached_legacy)
+        raise RuntimeError("Install the optional compatible FFmpeg from Advanced → Media tools.")
+
+    quality._ensure_legacy_ffmpeg = local_media_only
     values = request.get("settings", {})
     if mode == "preflight":
         addons = quality.local_addons(root)
-        report = [f"{name}: {'available' if addons.get(name) else 'setup required'}" for name in ("RIFE", "Real-ESRGAN")]
+        media = "verified" if available else ("verification failed" if legacy else "optional, not installed")
+        report = ["FFmpeg 7.1: " + media]
+        report.extend(f"{name}: {'available' if addons.get(name) else 'setup required'}" for name in ("RIFE", "Real-ESRGAN"))
         model = values.get("restoration_model", "Off")
         if model != "Off":
             setup = quality.creative_vsr_preflight(model, values.get("restoration_repo", ""),
@@ -80,8 +112,19 @@ def main():
     cancelled = threading.Event()
     threading.Thread(target=cancellation, args=(cancelled,), daemon=True).start()
     if mode == "setup":
-        import install_ai_addons
         selection = request.get("output")
+        if selection == "FFmpeg":
+            if request.get("mediaApproved") is not True:
+                raise ValueError("Confirm the media tools installation before downloading.")
+            if available:
+                emit("preflight", text=f"FFmpeg 7.1 is already verified at {cached_legacy}")
+                return
+            result = install_ai_addons.install_media_tools(
+                request["mediaRoot"], request["mediaLicense"], cancelled,
+                status=lambda text: emit("status", text=text),
+                progress=lambda pct: emit("progress", percent=pct, text="Installing FFmpeg 7.1"))
+            emit("preflight", text=result)
+            return
         tools = ("RIFE", "RealESRGAN") if selection == "Both" else (selection,)
         for index, tool in enumerate(tools):
             install_ai_addons.install_addon(root, tool, cancelled,
@@ -102,6 +145,8 @@ def main():
             raise ValueError("Edited timeline master does not match the project canvas.")
         if abs(info.duration - contract["durationMs"] / 1000) > max(.25, 3 / max(1, info.fps)):
             raise ValueError("Edited timeline master duration does not match the requested range.")
+    elif mode in ("inspect", "compare", "render"):
+        require_sdr_input(ffprobe, source)
     opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
     merged = {**quality.encode_settings(opts), **values}
     if contract:
@@ -181,17 +226,6 @@ def main():
             return creative_run(arguments, *args, **kwargs)
 
         quality._creative_run = run_realbasicvsr_compatible
-    if legacy:
-        if opts.encoder == "CPU x264":
-            engine.get_ffmpeg = lambda: str(cached_legacy)
-        else:
-            select_encoder = quality._select_nvenc_ffmpeg
-
-            def select_with_local_fallback(ffmpeg, encoder, status=None, cancel=None):
-                executable, usable, note = select_encoder(ffmpeg, encoder, status=status, cancel=cancel)
-                return (executable, usable, note) if usable else (str(cached_legacy), False, note)
-
-            quality._select_nvenc_ffmpeg = select_with_local_fallback
     # The bundled LGPL FFmpeg lacks libx264. Auto H.264 can use OpenH264
     # when GPU encoding is unavailable; explicit codec requests remain unchanged.
     if opts.encoder == "Auto / NVIDIA NVENC":
@@ -221,6 +255,7 @@ def main():
                  elapsed=engine.export_clock(elapsed),
                  remaining=engine.export_clock(remaining) if remaining is not None else None)
 
+        protect_temporal_exports(quality)
         quality.render_quality(str(source), str(intermediate), opts,
             status=lambda text: emit("status", text=text), cancel=cancelled,
             root=str(root), sample=request.get("sample", False),

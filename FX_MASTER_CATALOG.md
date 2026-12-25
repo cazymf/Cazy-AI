@@ -1,5 +1,35 @@
 # Creative engine master catalog
 
+## Precision editing
+
+- **Ultra with Anime / Vibrant** preserves the last numbered RIFE sample after grade and before Temporal mix. Tested all six filters with 60 generated pictures and an NVENC encode. Fractional source trims use the source picture before the boundary, excluding an outside marker.
+
+- **Proxy conversion** shares timeline HDR checks and display conversion before resizing. Preview encodes can still use NVENC. Exports retain the original source.
+- **Audio at 1×** skips the tempo filter. Tested timed impulses including the last 12 ms and compared native and retimed H.264 streams.
+
+- **HDR input to SDR timeline** uses linear light, a fixed Möbius highlight roll-off and BT.709 output for declared PQ and HLG inputs. Checked neutral patches, mixed transitions, saturated primaries, SDR preservation and metadata. Use Optical flow on these sources. Direct Quality Lab and clip RIFE need SDR.
+- **Character Replacement shot boundaries** protect pose history and background estimation from unrelated shots in a new capture. Use a separate capture when a cut or performer assignment is uncertain. This is independent from the timeline transition picker.
+
+- **Title generator** adds direct placement and timed inspection, key-preserving text edits, track styling and a rendered layer check. Existing title fields and effects are unchanged on disk. [Title workflow](docs/PRECISION_EDITING.md#titles-and-short-exports).
+- The GPU effects path now normalizes the frame clock for a RIFE intermediate before the next animation control stream. Short Studio and Quality Lab exports bound interpolation to the retained source. Optional [media tools](THIRD_PARTY_CATALOG.md#precision-editing) add filters for recipes that cannot run with only the bundled binaries.
+
+- 41 registered clip effects include six OpenCL passes. New controls are `style.focus_lines` and `distort.prism` (0–100%) plus `distort.shockwave` (0–100 progress). The ring expands once, with clear endpoints for consecutive hits. Center values range from 0 to 1 in the effect input. The last clip transform can reposition the whole result.
+- Seven impact recipes include `impact.manga` and `impact.wave` with optional flashes and single-peak or beat-synchronized placement. Every hit remains editable. Search for “speed lines” for the graphic and “slow motion” for time controls. [Workflow and reference links](docs/PRECISION_EDITING.md#directing-the-viewers-eye).
+
+- Effects and Transitions use responsive preview tiles. Search, categories, favorites, hover playback and drag to timeline still use the same preset IDs. Ctrl+Shift+P searches existing menu commands, including speed, effects, impact and scopes. The inspector, viewer, timeline and Quality Lab share the new editor theme. [Workspace guide and checks](docs/PRECISION_EDITING.md).
+
+- Paste attributes transfers selected layers and keyed settings to a group. Choose between retaining timing or fitting each clip, and appending or replacing effects. Windows tests cover saved results, atomic rejection, grouped history, alpha edges around radial passes, held color changes, easing and duration boundaries. See [usage and measurements](docs/PRECISION_EDITING.md).
+
+- Zoom Blur, Spin Blur and Light Rays use the current FFmpeg OpenCL path with fixed center and animatable strength. Require an OpenCL GPU for enabled layers. Windows tests cover 24/60 fps, transparency, separate centers, render windows, device errors and cancellation.
+- Layer switches survive projects and presets. The stack supports silent before/after preview. Impact designer can distribute ordinary layers across locally analyzed beats, bass hits or transients. Placement accounts for the selected sound source and clip time. The [workflow notes](docs/PRECISION_EDITING.md) include limits and checks.
+
+- Impact designer offers Impact punch, Prismatic burst, Camera recoil, Rush focus and Dream bloom. Each is a short editable layer sequence. The renderer supports punch zoom, shake with overscan, highlight bloom, warm halation and lens streaks. Silent loop comparison, drag placement, preset and project reload, title overlays, alpha coverage, range rendering and trimmed phase have Windows regression coverage.
+- Clip RIFE, Optical flow and optional Vector Motion are separate stages. Per-clip RIFE can interpolate a changing rate against original presentation timestamps. Four monitor scopes are available under Workspace for sampled SDR preview analysis.
+
+- The 529 transitions comprise 58 FFmpeg styles, 12 expression ports, 3 new RGB expressions, 450 bundled GPU shaders and 6 CAI signature shaders. The GPU designs are Whip Pan, Punch Zoom, Film Leak, Glass Prism, Ink Bloom and Focus Pull. Dip to black, Dip to white and Soft Dissolve run on the CPU. The Windows sweep drew all 456 shaders on one RTX 4080. All 73 software styles rendered. Pixel comparisons cover a subset. A cached strip supports hover playback and scrubbing. The transition editor uses the current pair of clips for its own preview.
+- Video FX exposes clip effects, Studio project effects, saved stacks and speed search shortcuts. Animated Gaussian blur changes both axes. The clip stack editor exposes only controls supported by that tool.
+- See [Precision editing](docs/PRECISION_EDITING.md) for test scope, limitations and the difference between clip motion interpolation and output frame generation.
+
 ## MMD Studio
 
 The MMD scene worker uses textured two-band shading, edge lighting, optional imported materials, a tracking camera or VMD camera, Cycles shutter blur, and rigid body baking. Transparent output uses ProRes 4444. Test fixture and limitations are described in docs/MMD_STUDIO.md.

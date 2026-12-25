@@ -1,4 +1,5 @@
 #include "composition_editor.h"
+#include "editor_number_field.h"
 #include "composition_engine.h"
 #include "ollama_request.h"
 #include "video_export.h"
@@ -282,13 +283,13 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     middle->addWidget(clock);
     auto *transport = new QPushButton("Play");
     middle->addWidget(transport);
-    auto *duration = new QSpinBox;
+    auto *duration = new EditorNumberField<QSpinBox>;
     duration->setRange(1, 180);
     duration->setSuffix(" s");
     auto *form = new QFormLayout;
     middle->addLayout(form);
     form->addRow("Composition duration", duration);
-    auto *blurSamples = new QSpinBox;
+    auto *blurSamples = new EditorNumberField<QSpinBox>;
     blurSamples->setRange(1, 8);
     form->addRow("Motion blur samples", blurSamples);
     auto *right = new QVBoxLayout;
@@ -312,7 +313,7 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     QList<QDoubleSpinBox *> values;
     for (const auto &field : fields)
     {
-        auto *control = new QDoubleSpinBox;
+        auto *control = new EditorNumberField<QDoubleSpinBox>;
         control->setRange(field.min, field.max);
         control->setDecimals(3);
         control->setSingleStep(field.key == QString("scale") || field.key == QString("opacity") ? .1 : 5);

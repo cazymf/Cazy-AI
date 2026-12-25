@@ -2,6 +2,7 @@
 
 #include "edit_clip.h"
 
+#include <QHash>
 #include <QWidget>
 
 class QComboBox;
@@ -12,6 +13,7 @@ class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QTabWidget;
+class QToolButton;
 
 class ClipInspector final : public QWidget {
     Q_OBJECT
@@ -23,13 +25,23 @@ public:
     void setSourceDuration(qint64 sourceDurationMs);
     void setLocalPlayhead(qint64 timeMs);
     void setTrackingAvailable(bool available);
+    bool canEditSpeedRamp();
+    bool hasDraft() const { return dirty; }
+    bool editing(const EditClip& clip) const { return hasClip && original == clip; }
+    bool readDraft(EditClip& edited, bool feedback) const;
+    void showDraftError(const QString& message) const;
     void clear();
 
 signals:
+    void draftChanged(bool pending);
     void settingsApplied(const EditClip& settings);
+    void speedRampRequested();
     void trackRequested();
 
 private:
+    class RampOverview;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void elideHeading();
     struct TransformFields {
         QDoubleSpinBox* x = nullptr;
         QDoubleSpinBox* y = nullptr;
@@ -51,6 +63,7 @@ private:
     void buildVisualTab();
     void buildMotionTab();
     void refreshClipMode();
+    void refreshTimingSummary();
     void refreshPlayhead();
     void refreshKeyframes(int index);
     void selectKeyframe(int index);
@@ -58,25 +71,49 @@ private:
     void addKeyframe();
     void removeKeyframe();
     void apply();
+    void refreshDraft();
+    void setDirty(bool pending);
+    bool collectSettings(EditClip& edited, bool feedback) const;
+    void loadNumber(QDoubleSpinBox* field, double value, double units = 100.);
+    double number(const QDoubleSpinBox* field) const;
     qint64 editedDuration() const;
     static TransformFields buildTransformFields(QFormLayout* layout);
 
+    struct DisplayValue {
+        double original = 0;
+        double shown = 0;
+        double units = 1;
+    };
+    QHash<const QDoubleSpinBox*, DisplayValue> loadedNumbers;
     EditClip original;
     QList<TransformKeyframe> keyframes;
     qint64 sourceDuration = 0;
     qint64 localPlayhead = -1;
     int activeKeyframe = -1;
     bool hasClip = false;
+    bool loading = false;
+    bool dirty = false;
     bool trackingAvailable = false;
 
     QLabel* heading = nullptr;
+    QLabel* durationLabel = nullptr;
+    QLabel* timingSummary = nullptr;
     QLabel* status = nullptr;
     QLabel* keyframePosition = nullptr;
+    QWidget* emptyState = nullptr;
+    QWidget* editor = nullptr;
     QTabWidget* tabs = nullptr;
     QPushButton* applyButton = nullptr;
+    QPushButton* revertButton = nullptr;
+    QPushButton* speedRampButton = nullptr;
+    RampOverview* rampOverview = nullptr;
     QPushButton* addKeyframeButton = nullptr;
     QPushButton* removeKeyframeButton = nullptr;
     QPushButton* trackButton = nullptr;
+    QWidget* keyframeNavigation = nullptr;
+    QToolButton* previousKey = nullptr;
+    QToolButton* nextKey = nullptr;
+    QFormLayout* timing = nullptr;
     QWidget* titleControls = nullptr;
     QWidget* maskControls = nullptr;
     QWidget* baseTransformControls = nullptr;

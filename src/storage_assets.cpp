@@ -1,16 +1,22 @@
 #include "storage_paths.h"
 
+#include <QCache>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFuture>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMutex>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStorageInfo>
+#include <QThreadPool>
+#include <memory>
 
 namespace {
 QString sourceCacheFolder(const CazyStorageConfig& config)
@@ -20,7 +26,11 @@ QString sourceCacheFolder(const CazyStorageConfig& config)
 
 QString sourceIndexPath(const QString& folder, const QFileInfo& source)
 {
-    const auto id = QCryptographicHash::hash(source.canonicalFilePath().toUtf8(), QCryptographicHash::Sha256).toHex();
+    // canonicalFilePath is empty when an archive drive is detached. Only
+    // try the original absolute path, never a match by basename.
+    auto path = source.canonicalFilePath();
+    if (path.isEmpty()) path = QDir::cleanPath(source.absoluteFilePath());
+    const auto id = QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex();
     return QDir(folder).filePath(QString::fromLatin1(id) + ".source.json");
 }
 
@@ -32,17 +42,73 @@ QJsonObject sourceStamp(const QFileInfo& source)
 bool recordSource(const QString& folder, const QFileInfo& source, const QString& cached)
 {
     auto record = sourceStamp(source);
-    record.insert("cached", QFileInfo(cached).fileName());
+    const QFileInfo copy(cached);
+    if (!copy.isFile() || copy.isSymLink() || copy.size() != source.size()) return false;
+    record.insert("cached", copy.fileName());
+    record.insert("cachedModified", copy.lastModified().toMSecsSinceEpoch());
     const auto bytes = QJsonDocument(record).toJson(QJsonDocument::Compact);
     QSaveFile index(sourceIndexPath(folder, source));
     return index.open(QIODevice::WriteOnly) && index.write(bytes) == bytes.size() && index.commit();
 }
+
+// Old indexes lack a timestamp for the verified copy. Check their recorded
+// digest once per file generation. Large online assets can use the original
+// while the local copy is checked, without blocking playback or launching
+// duplicate reads for every preview request.
+bool verifyCachedCopy(const QFileInfo& copy, const QString& digest, bool online, bool& pending)
+{
+    struct Checks {
+        QMutex lock;
+        QCache<QString, QFuture<bool>> entries{256};
+        QThreadPool worker;
+        Checks() { worker.setMaxThreadCount(1); }
+    };
+    static Checks checks;
+    const auto generation = copy.absoluteFilePath() + '\n' + QString::number(copy.size())
+        + '\n' + QString::number(copy.lastModified().toMSecsSinceEpoch());
+    QFuture<bool> result;
+    std::shared_ptr<QPromise<bool>> task;
+    {
+        QMutexLocker guard(&checks.lock);
+        if (const auto* known = checks.entries.object(generation)) {
+            result = *known;
+        } else {
+            task = std::make_shared<QPromise<bool>>();
+            task->start();
+            result = task->future();
+            checks.entries.insert(generation, new QFuture<bool>(result));
+        }
+    }
+    if (task) {
+        auto verify = [task, copy, digest] {
+            QFile file(copy.absoluteFilePath());
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            bool ok = file.open(QIODevice::ReadOnly);
+            while (ok && !file.atEnd()) {
+                if (QCoreApplication::closingDown()) { ok = false; break; }
+                const auto data = file.read(4 * 1024 * 1024);
+                ok = !data.isEmpty();
+                hash.addData(data);
+            }
+            const QFileInfo current(copy.absoluteFilePath());
+            task->addResult(ok && file.error() == QFileDevice::NoError && !current.isSymLink()
+                && sourceStamp(current) == sourceStamp(copy) && hash.result().toHex() == digest.toLatin1());
+            task->finish();
+        };
+        if (online && copy.size() > 1024 * 1024) checks.worker.start(std::move(verify));
+        else verify();
+    }
+    pending = online && !result.isFinished();
+    return !pending && result.result();
 }
 
-QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config)
+QString resolveAsset(const QString& path, const CazyStorageConfig& config, bool& pending)
 {
     const QFileInfo original(path);
-    if (config.primary.isEmpty() || !original.isFile() || original.isSymLink())
+    if (path.isEmpty() || config.primary.isEmpty() || original.isSymLink())
+        return path;
+    const bool online = original.isFile();
+    if (!online && (!original.isAbsolute() || original.exists()))
         return path;
     const auto folder = sourceCacheFolder(config);
     QFile index(sourceIndexPath(folder, original));
@@ -50,14 +116,29 @@ QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config)
         return path;
     auto record = QJsonDocument::fromJson(index.readAll()).object();
     const auto cachedName = record.take("cached").toString();
+    const auto checked = record.take("cachedModified");
     const auto hash = QFileInfo(cachedName).completeBaseName();
     static const QRegularExpression validHash("^[0-9a-f]{64}$");
-    if (record != sourceStamp(original) || QFileInfo(cachedName).fileName() != cachedName
+    if ((online && record != sourceStamp(original)) || record.size() != 2
+        || record.value("modified").toInteger(-1) < 0 || QFileInfo(cachedName).fileName() != cachedName
         || !validHash.match(hash).hasMatch())
         return path;
     const QFileInfo cached(QDir(folder).filePath(cachedName));
-    return cached.isFile() && !cached.isSymLink() && cached.isReadable() && cached.size() == original.size()
-        ? cached.absoluteFilePath() : path;
+    if (!cached.isFile() || cached.isSymLink() || !cached.isReadable()
+        || cached.size() != record.value("bytes").toInteger(-1))
+        return path;
+    if (checked.toInteger(-1) == cached.lastModified().toMSecsSinceEpoch())
+        return cached.absoluteFilePath();
+    if ((!online || checked.isUndefined()) && verifyCachedCopy(cached, hash, online, pending))
+        return cached.absoluteFilePath();
+    return path;
+}
+}
+
+QString resolveCazyAsset(const QString& path, const CazyStorageConfig& config)
+{
+    bool pending = false;
+    return resolveAsset(path, config, pending);
 }
 
 bool cazyArchiveAsset(const QString& path, const CazyStorageConfig& config)
@@ -78,9 +159,10 @@ bool cazyArchiveAsset(const QString& path, const CazyStorageConfig& config)
         return false;
     const QStorageInfo primary(config.primary);
     const QStorageInfo archive(root);
+    bool pending = false;
     return primary.isValid() && archive.isValid() && primary.isReady() && archive.isReady()
         && !primary.isReadOnly() && primary.rootPath().compare(archive.rootPath(), pathCase) != 0
-        && resolveCazyAsset(path, config) == path;
+        && resolveAsset(path, config, pending) == path && !pending;
 }
 
 CazyStagedAsset stageCazyAsset(const QString& path, const CazyStorageConfig& config,

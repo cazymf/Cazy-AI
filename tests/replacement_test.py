@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "motion-studio"))
-from replace import prepare, selected_samples, bridge_details
+from replace import prepare, selected_samples, bridge_details, sample_indices, shot_boundaries, frames
 from vision import Camera, foreground_mask, unique_target
 
 
@@ -69,6 +69,105 @@ class Replacement(unittest.TestCase):
         job["assignments"].append({"tracks": [2]})
         with self.assertRaises(ValueError):
             selected_samples(data, job)
+
+    def test_confirm_shot_boundaries(self):
+        rng = np.random.default_rng(71)
+        a = rng.integers(18, 98, (96, 160, 3), dtype=np.uint8)
+        b = rng.integers(142, 222, a.shape, dtype=np.uint8)
+        def cuts(images):
+            return shot_boundaries((image, i*33) for i, image in enumerate(images))
+        pan = [np.roll(a, 5*i, axis=1) for i in range(18)]
+        self.assertEqual(cuts(pan), [])
+        self.assertEqual(cuts(pan[:8] + [b]*10), [(8, 264)])
+        self.assertEqual(cuts([a]*8 + [a + 105]*10), [])  # exposure only
+        for length in (1, 2):
+            self.assertEqual(cuts([a]*8 + [b]*length + [a]*8), [])
+            # Upsampled low-rate sources repeat some frames.
+            seq = [a]*8 + [b]*length + [a]*8
+            repeated = [(image, i*42) for i, image in enumerate(seq) for _ in range(2)]
+            self.assertEqual(shot_boundaries(repeated), [])
+
+    def test_texture_changes_and_abrupt_zoom(self):
+        rng = np.random.default_rng(432)
+        def room():
+            low = rng.integers(12, 150, (24, 40, 3), dtype=np.uint8)
+            return cv2.resize(low, (160, 96), interpolation=cv2.INTER_CUBIC)
+        a, b = room(), room()
+        zoom = cv2.getRotationMatrix2D((80, 48), 12, 1.4)
+        lit = cv2.add(cv2.warpAffine(a, zoom, (160, 96)), np.full_like(a, 70))
+        covered = cv2.rectangle(a.copy(), (35, 0), (124, 95), (25, 5, 5), -1)
+        for image, expected in ((b, [(6, 200)]), (lit, []), (covered, [])):
+            images = [a]*6 + [image]*6
+            self.assertEqual(shot_boundaries((im, round(i*1000/30)) for i, im in enumerate(images)), expected)
+
+    def test_output_frame_and_source_time(self):
+        rng = np.random.default_rng(19)
+        a = rng.integers(15, 85, (96, 160, 3), dtype=np.uint8)
+        b = rng.integers(155, 225, a.shape, dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as folder:
+            for rate, cut in ((24, 10), (30, 12), (60, 23)):
+                video = Path(folder) / f"{rate}.avi"
+                with self.subTest(rate=rate):
+                    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), rate, (160, 96))
+                    self.assertTrue(writer.isOpened())
+                    try:
+                        for n in range(rate):
+                            writer.write(a if n < cut else b)
+                    finally:
+                        writer.release()
+                    events = shot_boundaries(frames(video, (160, 96), 30, timestamps=True))
+                    self.assertEqual(events, [(12, 417 if rate == 24 else 400)])
+
+    def test_only_same_shot_neighbors(self):
+        times = [0, 33, 100, 200, 233, 266]
+        self.assertEqual(sample_indices(times, 9, [(4, 133)])[4], 3)
+        # All global samples are within 110 ms, but no sample covers the new shot.
+        self.assertEqual(sample_indices([0, 33, 67], 5, [])[-1], 2)
+        with self.assertRaisesRegex(ValueError, "Missing dancer"):
+            sample_indices([0, 33, 67], 5, [(3, 100)])
+        values = {"0": {"face": {"jawOpen": .1}, "left": [[0., 0., 0.]]}, "33": {},
+                  "67": {"face": {"jawOpen": .9}, "left": [[1., 1., 1.]]}}
+        bridge_details(values, [67])
+        self.assertEqual(values["33"], {})
+
+    def test_background_and_camera_reset(self):
+        rng = np.random.default_rng(103)
+        rooms = [rng.integers(v-15, v+16, (180, 320, 3), dtype=np.uint8) for v in (42, 191)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            video = root / "joined.avi"
+            writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30, (320, 180))
+            self.assertTrue(writer.isOpened())
+            samples = []
+            try:
+                for i in range(18):
+                    shot, local = divmod(i, 9)
+                    frame = np.roll(rooms[shot], 2*local, axis=1)
+                    x = 32 + 14*local if not shot else 242 - 14*local
+                    frame[50:130, x:x+25] = (5, 5, 251)
+                    writer.write(frame)
+                    mask = np.zeros(frame.shape[:2], np.uint8)
+                    mask[50:130, x:x+25] = 255
+                    name = f"mask-{i}.png"
+                    (root / name).write_bytes(cv2.imencode(".png", mask)[1].tobytes())
+                    samples.append({"ms": round(i*1000/30), "mask": name})
+            finally:
+                writer.release()
+            capture = root / "capture.json"
+            capture.write_text(json.dumps({"duration_ms": 600, "aspect": 16/9,
+                                           "tracks": [{"id": 1, "samples": samples}]}))
+            job = root / "job.json"
+            job.write_text(json.dumps({"capture": str(capture), "reference": str(video),
+                                       "assignments": [{"tracks": [1]}], "cameraTracking": True}))
+            prepare(job)
+            result = json.loads(job.read_text())
+            self.assertEqual(result["shotBoundaries"], [[9, 300]])
+            self.assertGreater(abs(result["cameraKeys"][8][2]), .03)
+            self.assertEqual(result["cameraKeys"][9], [1., 0., 0., 0.])
+            for n, x, level in ((9, 156, 42), (10, 254, 191)):
+                path = root / "background" / f"frame-{n:04d}.png"
+                image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+                self.assertLess(abs(float(image[360, 4*x].mean()) - level), 12)
 
     def test_background_and_missing_pose(self):
         with tempfile.TemporaryDirectory() as folder:

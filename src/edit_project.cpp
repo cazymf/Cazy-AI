@@ -49,6 +49,11 @@ bool validProjectSettings(const EditProject& project)
         if (!project.containsTrack(volume.key()) || !between(volume.value(), 0, 2))
             return false;
     }
+    for (auto gain = project.mutedTrackGains.cbegin(); gain != project.mutedTrackGains.cend(); ++gain) {
+        if (gain.key() >= 0 || !project.containsTrack(gain.key())
+            || project.trackVolumes.value(gain.key(), 1.) != 0. || !(gain.value() > 0. && gain.value() <= 2.))
+            return false;
+    }
     for (auto effect = project.trackAudioEffects.cbegin(); effect != project.trackAudioEffects.cend(); ++effect)
         if (!project.containsTrack(effect.key()) || effect.value() < TrackAudioEffect::BassBoost
             || effect.value() > TrackAudioEffect::Compressor)
@@ -103,6 +108,10 @@ QJsonObject encodeClip(const EditClip& clip)
     }
     if (clip.motionInterpolation)
         result.insert("motionInterpolation", true);
+    if (clip.rifeInterpolation)
+        result.insert("rifeInterpolation", true);
+    if (clip.sampleOffsetMs)
+        result.insert("sampleOffsetMs", clip.sampleOffsetMs);
     if (clip.velocityShutter)
         result.insert("velocityShutter", clip.velocityShutter);
     if (!clip.gameplayMarkers.isEmpty()) {
@@ -129,6 +138,8 @@ QJsonObject encodeClip(const EditClip& clip)
     recordFade("videoOut", clip.videoOutFade);
     recordFade("audioIn", clip.audioInFade);
     recordFade("audioOut", clip.audioOutFade);
+    if (clip.audioInFade.fromTransition) result.insert("autoAudioIn", true);
+    if (clip.audioOutFade.fromTransition) result.insert("autoAudioOut", true);
     if (!fadeAnchors.isEmpty())
         result.insert("fadeAnchors", fadeAnchors);
     QJsonArray stack;
@@ -139,9 +150,12 @@ QJsonObject encodeClip(const EditClip& clip)
             for (const auto& key : effect.keys)
                 keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}, {"easing", key.easing}});
             entry.insert("keys", keys);
-            if (effect.keyOffsetMs)
-                entry.insert("keyOffsetMs", effect.keyOffsetMs);
         }
+        if (effect.keyOffsetMs)
+            entry.insert("keyOffsetMs", effect.keyOffsetMs);
+        if (effect.centerX != .5) entry.insert("centerX", effect.centerX);
+        if (effect.centerY != .5) entry.insert("centerY", effect.centerY);
+        if (!effect.enabled) entry.insert("enabled", false);
         stack.append(entry);
     }
     if (!stack.isEmpty())
@@ -179,6 +193,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         return clip;
     }
     clip.timelineStartMs = integer("timelineMs", -1);
+    if (data.contains("sampleOffsetMs"))
+        clip.sampleOffsetMs = data.value("sampleOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
     if (data.contains("audioGainKeys")) {
         const auto points = data.value("audioGainKeys");
         if (!points.isArray() || points.toArray().size() > EditClip::maxAudioGainKeys) {
@@ -207,7 +223,9 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     }
     const auto interpolation = data.value("motionInterpolation");
     clip.motionInterpolation = interpolation.toBool();
-    if (!interpolation.isUndefined() && !interpolation.isBool())
+    const auto rife = data.value("rifeInterpolation");
+    clip.rifeInterpolation = rife.toBool();
+    if ((!interpolation.isUndefined() && !interpolation.isBool()) || (!rife.isUndefined() && !rife.isBool()))
         clip.velocityShutter = -1;
     else
         clip.velocityShutter = data.contains("velocityShutter") ? data.value("velocityShutter").toInt(-1) : 0;
@@ -257,6 +275,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     clip.videoOutFade = readFade("videoOut");
     clip.audioInFade = readFade("audioIn");
     clip.audioOutFade = readFade("audioOut");
+    clip.audioInFade.fromTransition = data.value("autoAudioIn").toBool();
+    clip.audioOutFade.fromTransition = data.value("autoAudioOut").toBool();
     clip.motionBlurFrames = data.value("motionBlurFrames").toInt(1);
     clip.blend = static_cast<BlendMode>(data.value("blend").toInt());
     clip.mask = static_cast<MaskShape>(data.value("mask").toInt());
@@ -279,7 +299,14 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
                 const auto item = entry.toObject();
                 CreativeEffect effect{item.value("id").toString(), item.value("value").toDouble(qQNaN())};
                 const auto keys = item.value("keys");
-                effect.keyOffsetMs = item.value("keyOffsetMs").toInteger();
+                if (item.contains("keyOffsetMs"))
+                    effect.keyOffsetMs = item.value("keyOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
+                if (item.contains("centerX")) effect.centerX = item.value("centerX").toDouble(qQNaN());
+                if (item.contains("centerY")) effect.centerY = item.value("centerY").toDouble(qQNaN());
+                if (item.contains("enabled")) {
+                    if (!item.value("enabled").isBool()) effect.value = qQNaN();
+                    effect.enabled = item.value("enabled").toBool();
+                }
                 if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128))
                     effect.value = qQNaN();
                 else
@@ -360,6 +387,9 @@ bool validClip(const EditClip& c, const EditProject& project)
         || !between(style.shearX, -1, 1)))
         return false;
     if (!validVelocityKeys(c.velocity) || c.velocityShutter < 0 || c.velocityShutter > 360
+        || c.sampleOffsetMs < -EditProject::maxTimelineMs || c.sampleOffsetMs > EditProject::maxTimelineMs
+        || (c.sampleOffsetMs && c.isTitle())
+        || (c.rifeInterpolation && !c.motionInterpolation)
         || ((c.motionInterpolation || c.velocityShutter) && (c.isTitle() || c.track < 0))
         || (c.isTitle() && !c.velocity.isEmpty())
         || !validLibraryTransition(c) || !validAudioLink(c.audioLink) || (c.isTitle() && !c.audioLink.isEmpty()))
@@ -406,7 +436,7 @@ bool validClip(const EditClip& c, const EditProject& project)
         if (value < 0 || value > duration)
             return false;
         if (anchor.spanMs == 0)
-            return anchor.offsetMs == 0;
+            return anchor.offsetMs == 0 && !anchor.fromTransition;
         return anchor.spanMs > 0 && anchor.spanMs <= EditProject::maxTimelineMs
             && anchor.offsetMs >= -EditProject::maxTimelineMs && anchor.offsetMs <= EditProject::maxTimelineMs
             && value == qBound<qint64>(0, anchor.spanMs - anchor.offsetMs, duration);
@@ -434,6 +464,20 @@ bool validClip(const EditClip& c, const EditProject& project)
     }
     return true;
 }
+}
+
+void EditProject::setTrackGain(int track, double gain)
+{
+    const double previous = trackVolumes.value(track, 1.);
+    if (!containsTrack(track) || !between(gain, 0, 2) || previous == gain) return;
+    if (track < 0 && gain == 0. && previous != 1.)
+        mutedTrackGains.insert(track, previous);
+    else
+        mutedTrackGains.remove(track);
+    if (gain == 1.)
+        trackVolumes.remove(track);
+    else
+        trackVolumes.insert(track, gain);
 }
 
 qint64 EditProject::firstEventMs() const
@@ -481,9 +525,14 @@ bool EditProject::save(const QString& path, QString& error) const
             error = "The Director history has too many entries.";
             return false;
         }
-        for (const auto& message : directorHistory)
+        for (const auto& message : directorHistory) {
+            if (!message.valid()) {
+                error = "A Director message or attachment is invalid. The previous project file was preserved.";
+                return false;
+            }
             messages.append(QJsonObject{{"role", message.role}, {"text", message.text},
                 {"attachments", QJsonArray::fromStringList(message.attachments)}});
+        }
         object.insert("directorHistory", messages);
     }
     QJsonObject volumes;
@@ -493,6 +542,12 @@ bool EditProject::save(const QString& path, QString& error) const
     }
     if (!volumes.isEmpty())
         object.insert("trackVolumes", volumes);
+    if (!mutedTrackGains.isEmpty()) {
+        QJsonObject gains;
+        for (auto gain = mutedTrackGains.cbegin(); gain != mutedTrackGains.cend(); ++gain)
+            gains.insert(QString::number(gain.key()), gain.value());
+        object.insert("mutedTrackGains", gains);
+    }
     if (!trackAudioEffects.isEmpty()) {
         QJsonObject effects;
         for (auto effect = trackAudioEffects.cbegin(); effect != trackAudioEffects.cend(); ++effect)
@@ -508,9 +563,18 @@ bool EditProject::save(const QString& path, QString& error) const
         object.insert("templateStyle", templateStyle);
     if (!templateRender.isEmpty())
         object.insert("templateRender", templateRender);
-    const auto bytes = QJsonDocument(object).toJson();
+    // Legacy timelines gain many explicit defaults on their first save.
+    // Keep readable JSON when it fits and drop only whitespace before
+    // rejecting a large project. Normal saves and recovery share this path.
+    const QJsonDocument document(object);
+    auto bytes = document.toJson();
     if (bytes.size() > projectFileLimit) {
-        error = "Project exceeds the 16 MB project file limit.";
+        bytes.clear();
+        bytes = document.toJson(QJsonDocument::Compact);
+    }
+    if (bytes.size() > projectFileLimit) {
+        error = "This project exceeds the 16 MB limit even in compact form. Remove unused clips or keyframes "
+                "or split the timeline across projects, then save again. No file was replaced.";
         return false;
     }
     QSaveFile file(path);
@@ -530,7 +594,7 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         return false;
     }
     if (file.size() > projectFileLimit) {
-        error = "Project exceeds the 16 MB project file limit.";
+        error = "This project exceeds the 16 MB limit. Open a smaller version or a recovery copy.";
         return false;
     }
     const auto object = QJsonDocument::fromJson(file.readAll()).object();
@@ -566,6 +630,17 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             if (gain != 1.0)
                 loaded.trackVolumes.insert(track, gain);
         }
+        const auto remembered = object.value("mutedTrackGains");
+        if (!remembered.isUndefined() && !remembered.isObject())
+            return false;
+        const auto gains = remembered.toObject();
+        for (auto gain = gains.constBegin(); gain != gains.constEnd(); ++gain) {
+            bool ok = false;
+            const auto track = gain.key().toInt(&ok);
+            if (!ok || QString::number(track) != gain.key())
+                return false;
+            loaded.mutedTrackGains.insert(track, gain.value().toDouble(-1));
+        }
         const auto effectsValue = object.value("trackAudioEffects");
         if (!effectsValue.isUndefined() && !effectsValue.isObject())
             return false;
@@ -596,9 +671,9 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             return false;
         loaded.templateStyle = templateStyle.toObject();
         loaded.templateRender = templateRender.toObject();
-        if (!validProjectSettings(loaded))
-            return false;
     }
+    if (!validProjectSettings(loaded))
+        return false;
     for (const auto& source : object.value("media").toArray()) {
         if (source.isString() && !source.toString().isEmpty() && !loaded.media.contains(source.toString()))
             loaded.media.append(source.toString());
@@ -627,15 +702,13 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             const auto role = item.value("role").toString();
             const auto text = item.value("text").toString();
             const auto files = item.value("attachments");
-            if ((role != "user" && role != "assistant") || text.isEmpty() || text.size() > DirectorMessage::maxText
-                || !files.isArray() || files.toArray().size() > DirectorMessage::maxAttachments)
+            if (!files.isArray() || files.toArray().size() > DirectorMessage::maxAttachments)
                 return false;
             DirectorMessage message{role, text};
-            for (const auto& attachment : files.toArray()) {
-                if (!attachment.isString() || attachment.toString().isEmpty() || attachment.toString().size() > 4096)
-                    return false;
+            for (const auto& attachment : files.toArray())
                 message.attachments.append(attachment.toString());
-            }
+            if (!message.valid())
+                return false;
             loaded.directorHistory.append(std::move(message));
         }
     }

@@ -11,3 +11,4 @@ bool validAudioLink(const QString& link);
 int detachGameplayAudio(EditProject& project, int index);
 int relinkGameplayAudio(EditProject& project, int index);
 void removeClip(EditProject& project, int index, bool ripple);
+void removeTimelineClips(EditProject& project, const QList<int>& indices, bool ripple);

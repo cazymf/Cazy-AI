@@ -1,35 +1,52 @@
 #include "clip_inspector.h"
+#include "editor_number_field.h"
+#include "edit_project.h"
+#include "media_types.h"
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr qint64 millisecondsPerSecond = 1000;
-constexpr qint64 maximumSourceDuration = 86'400'000;
 constexpr int maximumKeyframes = 256;
 enum InspectorTab { ClipTab, AudioTab, VisualTab, MotionTab };
 
 QFormLayout* form(QWidget* parent)
 {
     auto* layout = new QFormLayout(parent);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    layout->setVerticalSpacing(7);
+    layout->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    layout->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    layout->setHorizontalSpacing(9);
+    layout->setVerticalSpacing(6);
     return layout;
 }
 
@@ -40,36 +57,42 @@ QVBoxLayout* scrollTab(QTabWidget* tabs, const QString& name)
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto* content = new QWidget;
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(10, 11, 10, 12);
+    layout->setSpacing(16);
     scroll->setWidget(content);
     tabs->addTab(scroll, name);
-    auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(4, 8, 4, 8);
-    layout->setSpacing(9);
     return layout;
 }
 
 QFormLayout* section(QVBoxLayout* layout, const QString& title)
 {
-    auto* group = new QGroupBox(title);
+    auto* group = new QWidget;
     layout->addWidget(group);
-    return form(group);
+    auto* fields = form(group);
+    auto* heading = new QLabel(title);
+    heading->setProperty("role", "section");
+    fields->addRow(heading);
+    return fields;
 }
 
 QDoubleSpinBox* decimal(double minimum, double maximum, double step, int decimals, const QString& suffix = {})
 {
-    auto* result = new QDoubleSpinBox;
+    auto* result = new EditorNumberField<QDoubleSpinBox>;
     result->setDecimals(decimals);
     result->setRange(minimum, maximum);
     result->setSingleStep(step);
     result->setSuffix(suffix);
-    result->setKeyboardTracking(false);
+    result->setAlignment(Qt::AlignRight);
+    // A Save shortcut can arrive before focus leaves the numeric editor.
+    result->setKeyboardTracking(true);
     result->setAccelerated(true);
     return result;
 }
 
-QDoubleSpinBox* timeField()
+QDoubleSpinBox* timeField(qint64 maximum = EditProject::maxMediaMs)
 {
-    return decimal(0, maximumSourceDuration / double(millisecondsPerSecond), .1, 3, " s");
+    return decimal(0, maximum / double(millisecondsPerSecond), .1, 3, " s");
 }
 
 QDoubleSpinBox* percent(double minimum = 0, double maximum = 100)
@@ -77,10 +100,89 @@ QDoubleSpinBox* percent(double minimum = 0, double maximum = 100)
     return decimal(minimum, maximum, 1.0, 1, "%");
 }
 
+// A short horizontal drag adjusts the value without opening another dialog.
+// Always write through the spin box so draft tracking and validation agree.
+class ValueLabel final : public QLabel {
+public:
+    ValueLabel(const QString& name, QDoubleSpinBox* input) : QLabel(name), field(input)
+    {
+        setBuddy(input);
+        setCursor(Qt::SizeHorCursor);
+        setToolTip(tr("Drag left or right to adjust. Hold Shift for finer steps."));
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (!field->isEnabled() || event->button() != Qt::LeftButton) return;
+        lastX = event->globalPosition().x();
+        movement = 0;
+        initial = field->value();
+        dragging = false;
+        field->setFocus(Qt::MouseFocusReason);
+        field->selectAll();
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (!field->isEnabled() || !(event->buttons() & Qt::LeftButton)) return;
+        const auto distance = event->globalPosition().x() - lastX;
+        if (!dragging && qAbs(distance) < QApplication::startDragDistance()) return;
+        dragging = true;
+        lastX = event->globalPosition().x();
+        movement += distance * (event->modifiers() & Qt::ShiftModifier ? .1 : 1.);
+        field->setValue(initial + movement * field->singleStep() / 3.);
+        event->accept();
+    }
+
+private:
+    QDoubleSpinBox* field;
+    double lastX = 0;
+    double movement = 0;
+    double initial = 0;
+    bool dragging = false;
+};
+
+void numericRow(QFormLayout* layout, const QString& name, QDoubleSpinBox* input, bool slider = false)
+{
+    auto* label = new ValueLabel(name, input);
+    input->setAccessibleName(name);
+    if (!slider) {
+        layout->addRow(label, input);
+        return;
+    }
+    // The slider is an alternate input for the existing precise value.
+    // Programmatic updates must never round a stored transform or gain.
+    auto* track = new QSlider(Qt::Horizontal);
+    track->setAccessibleName(name);
+    track->setFocusPolicy(Qt::NoFocus);
+    track->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    track->setMinimumWidth(34);
+    track->setRange(qRound(input->minimum() * 10), qRound(input->maximum() * 10));
+    track->setValue(qRound(input->value() * 10));
+    track->setSingleStep(10);
+    track->setPageStep(100);
+    QObject::connect(input, &QDoubleSpinBox::valueChanged, track, [track](double value) {
+        const QSignalBlocker block(track);
+        track->setValue(qRound(value * 10));
+    });
+    QObject::connect(track, &QSlider::valueChanged, input, [input](int ticks) { input->setValue(ticks / 10.); });
+    auto* row = new QHBoxLayout;
+    row->setSpacing(8);
+    input->setMinimumWidth(108);
+    row->addWidget(track, 1);
+    row->addWidget(input);
+    layout->addRow(label, row);
+}
+
 QComboBox* choices(const QStringList& labels)
 {
     auto* result = new QComboBox;
     result->addItems(labels);
+    result->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    result->setMinimumContentsLength(4);
+    result->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     return result;
 }
 
@@ -129,62 +231,264 @@ ClipTransform transformAt(const QList<TransformKeyframe>& keys, qint64 time, con
 }
 }
 
+// Read the current trim directly. Source time is horizontal and normal speed
+// divides slow motion from fast motion, just as in the full curve editor.
+class ClipInspector::RampOverview final : public QAbstractButton {
+public:
+    explicit RampOverview(const ClipInspector& owner) : panel(owner)
+    {
+        setObjectName("clipSpeedOverview");
+        setAccessibleName(tr("Open speed curve"));
+        setToolTip(tr("Speed by source time. Click to edit the curve."));
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus); // The adjacent button is the same keyboard action.
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+
+    QSize sizeHint() const override { return {160, 82}; }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        const auto& keys = panel.original.velocity;
+        const auto first = milliseconds(panel.sourceIn), last = milliseconds(panel.sourceOut);
+        const auto inset = fontMetrics().horizontalAdvance("400%") + 10;
+        const QRectF plot = QRectF(rect()).adjusted(inset, 12, -8, -12);
+        if (keys.isEmpty() || last <= first || plot.width() < 1) return;
+        const auto x = [&](double t) { return plot.left() + plot.width() * (t - first) / (last - first); };
+        const auto y = [&](double v) { return plot.center().y() - plot.height() * .5 * (v - 1.) / (v > 1. ? 3. : .9); };
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QColor mint("#57E3BF");
+        p.setBrush(QColor("#111419"));
+        p.setPen(underMouse() ? mint : QColor("#363C48"));
+        p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 5, 5);
+        for (double rate : {4., 1., .1}) {
+            p.setPen(QColor("#363C48"));
+            p.drawLine(QPointF(plot.left(), y(rate)), QPointF(plot.right(), y(rate)));
+            p.setPen(rate == 1. ? mint : QColor("#ABB3BF"));
+            p.drawText(QRectF(1, y(rate) - 10, inset - 6, 20), Qt::AlignVCenter | Qt::AlignRight,
+                       QString::number(qRound(rate * 100)) + "%");
+        }
+        // A trim can start or end between two keys. Clip those segments
+        // analytically, including the bend at the graph's 100% scale change.
+        QPainterPath path;
+        auto a = keys.first();
+        if (a.sourceMs > first) a.sourceMs = first;
+        for (qsizetype i = 0; i <= keys.size(); ++i) {
+            const auto b = i < keys.size() ? keys.at(i) : VelocityKey{last, keys.last().rate};
+            const auto lo = qMax(first, a.sourceMs), hi = qMin(last, b.sourceMs);
+            if (lo < hi) {
+                const auto at = [&](qint64 t) {
+                    return std::lerp(a.rate, b.rate, double(t - a.sourceMs) / (b.sourceMs - a.sourceMs));
+                };
+                const auto v0 = at(lo), v1 = at(hi);
+                if (path.isEmpty()) path.moveTo(x(lo), y(v0));
+                if ((v0 - 1) * (v1 - 1) < 0)
+                    path.lineTo(std::lerp(x(lo), x(hi), (1 - v0) / (v1 - v0)), y(1.));
+                path.lineTo(x(hi), y(v1));
+            }
+            if (b.sourceMs >= last) break;
+            a = b;
+        }
+        auto fill = path;
+        fill.lineTo(plot.bottomRight());
+        fill.lineTo(plot.bottomLeft());
+        p.fillPath(fill, QColor(87, 227, 191, 28));
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(mint, 2));
+        p.drawPath(path);
+        if (panel.localPlayhead >= 0 && panel.localPlayhead < panel.editedDuration()) {
+            const auto pos = x(velocitySource(keys, 1., velocityPosition(keys, 1., first) + panel.localPlayhead));
+            p.setPen(QPen(QColor("#FF796E"), 1.5));
+            p.drawLine(QPointF(pos, plot.top()), QPointF(pos, plot.bottom()));
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#F1F3F7"));
+        for (const auto& key : keys)
+            if (key.sourceMs >= first && key.sourceMs <= last)
+                p.drawEllipse(QPointF(x(key.sourceMs), y(key.rate)), 2.7, 2.7);
+    }
+
+private:
+    const ClipInspector& panel;
+};
+
 ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(8);
+    layout->setSpacing(0);
+    emptyState = new QWidget;
+    auto* emptyLayout = new QVBoxLayout(emptyState);
+    emptyLayout->setContentsMargins(20, 18, 20, 18);
+    emptyLayout->addStretch();
+    auto* emptyTitle = new QLabel(tr("Select a clip"));
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyTitle->setProperty("role", "section");
+    auto* emptyHint = new QLabel(tr("Choose a clip in the timeline to adjust timing, sound and motion."));
+    emptyHint->setAlignment(Qt::AlignCenter);
+    emptyHint->setWordWrap(true);
+    emptyHint->setProperty("role", "muted");
+    emptyLayout->addWidget(emptyTitle);
+    emptyLayout->addWidget(emptyHint);
+    emptyLayout->addStretch();
+    layout->addWidget(emptyState, 1);
+
+    editor = new QWidget;
+    auto* body = new QVBoxLayout(editor);
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(6);
+    layout->addWidget(editor, 1);
+    auto* header = new QHBoxLayout;
+    header->setContentsMargins(10, 8, 10, 0);
+    header->setSpacing(10);
     heading = new QLabel;
-    heading->setWordWrap(true);
+    heading->setObjectName("inspectorClipName");
+    heading->setProperty("role", "section");
+    heading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     heading->setTextFormat(Qt::PlainText);
     heading->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(heading);
+    heading->installEventFilter(this);
+    durationLabel = new QLabel;
+    durationLabel->setObjectName("inspectorDuration");
+    durationLabel->setProperty("role", "muted");
+    durationLabel->setAccessibleName(tr("Timeline duration"));
+    durationLabel->setToolTip(tr("Timeline length after trimming and speed changes."));
+    header->addWidget(heading, 1);
+    header->addWidget(durationLabel);
+    body->addLayout(header);
 
     tabs = new QTabWidget;
+    tabs->setObjectName("inspectorTabs");
     tabs->setDocumentMode(true);
-    layout->addWidget(tabs, 1);
+    tabs->tabBar()->setExpanding(true);
+    tabs->tabBar()->setDrawBase(false);
+    body->addWidget(tabs, 1);
     buildClipTab();
     buildAudioTab();
     buildVisualTab();
     buildMotionTab();
 
     status = new QLabel;
+    status->setObjectName("inspectorFeedback");
     status->setWordWrap(true);
     status->setTextFormat(Qt::PlainText);
-    status->setStyleSheet("color:#f4bd95;");
-    layout->addWidget(status);
+    status->setProperty("role", "muted");
+    status->setContentsMargins(10, 0, 10, 0);
+    body->addWidget(status);
 
-    applyButton = new QPushButton(tr("Apply clip settings"));
+    applyButton = new QPushButton(tr("Apply changes"));
+    applyButton->setObjectName("applyClipSettings");
     applyButton->setProperty("primary", true);
-    layout->addWidget(applyButton);
+    applyButton->setToolTip(tr("Apply changes to this clip (Ctrl+Enter)."));
+    revertButton = new QPushButton(tr("Revert"));
+    revertButton->setObjectName("revertClipSettings");
+    revertButton->setToolTip(tr("Discard unapplied changes to this clip."));
+    auto* actions = new QHBoxLayout;
+    actions->setContentsMargins(10, 0, 10, 9);
+    actions->setSpacing(8);
+    actions->addWidget(revertButton);
+    actions->addWidget(applyButton, 1);
+    body->addLayout(actions);
+    for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        auto* shortcut = new QShortcut(QKeySequence(Qt::CTRL | key), editor);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated, applyButton, &QPushButton::click);
+    }
     connect(applyButton, &QPushButton::clicked, this, &ClipInspector::apply);
+    connect(revertButton, &QPushButton::clicked, this, [this] {
+        if (hasClip) setClip(original, sourceDuration);
+    });
+    for (auto* field : findChildren<QDoubleSpinBox*>())
+        connect(field, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : findChildren<QSpinBox*>())
+        connect(field, &QSpinBox::valueChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : findChildren<QAbstractSpinBox*>()) {
+        if (auto* line = field->findChild<QLineEdit*>())
+            connect(line, &QLineEdit::textEdited, this, &ClipInspector::refreshDraft);
+        connect(field, &QAbstractSpinBox::editingFinished, this, &ClipInspector::refreshDraft);
+    }
+    for (auto* field : findChildren<QComboBox*>())
+        if (field != keyframeList)
+            connect(field, &QComboBox::currentIndexChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : {title, titleColor})
+        connect(field, &QLineEdit::textChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : tabs->findChildren<QWidget*>()) {
+        if (qobject_cast<QAbstractSpinBox*>(field) || qobject_cast<QComboBox*>(field)
+            || qobject_cast<QSlider*>(field)) {
+            if (!qobject_cast<QSlider*>(field)) field->setFocusPolicy(Qt::StrongFocus);
+            field->installEventFilter(this);
+        }
+    }
     connect(sourceIn, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
     connect(sourceOut, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
+    connect(sourceIn, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshTimingSummary);
+    connect(sourceOut, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshTimingSummary);
     connect(speed, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
     clear();
+}
+
+void ClipInspector::elideHeading()
+{
+    const auto text = heading->accessibleName();
+    heading->setText(heading->fontMetrics().elidedText(text,
+        original.isTitle() ? Qt::ElideRight : Qt::ElideMiddle, heading->contentsRect().width()));
+}
+
+bool ClipInspector::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == heading) {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::FontChange) elideHeading();
+    } else if (event->type() == QEvent::Wheel) {
+        // Scrolling a long inspector should not change every field beneath
+        // the pointer. Explicitly focused numeric editors still accept wheels.
+        auto* field = qobject_cast<QWidget*>(watched);
+        if (field && !field->hasFocus()) {
+            event->ignore();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ClipInspector::buildClipTab()
 {
     auto* layout = scrollTab(tabs, tr("Clip"));
-    auto* timing = section(layout, tr("Timing"));
+    timing = section(layout, tr("Timing"));
     sourceIn = timeField();
     sourceIn->setObjectName("sourceIn");
     sourceOut = timeField();
     sourceOut->setObjectName("sourceOut");
     speed = decimal(.10, 4, .05, 2, "×");
     speed->setObjectName("clipSpeed");
-    timing->addRow(tr("Source in"), sourceIn);
-    timing->addRow(tr("Source out"), sourceOut);
-    timing->addRow(tr("Speed"), speed);
+    numericRow(timing, tr("Source in"), sourceIn);
+    numericRow(timing, tr("Source out"), sourceOut);
+    numericRow(timing, tr("Speed"), speed);
+    rampOverview = new RampOverview(*this);
+    timing->addRow(rampOverview);
+    speedRampButton = new QPushButton;
+    speedRampButton->setObjectName("clipSpeedRamp");
+    timing->addRow(speedRampButton);
+    timingSummary = new QLabel;
+    timingSummary->setObjectName("clipTimingSummary");
+    timingSummary->setProperty("role", "muted");
+    timingSummary->setWordWrap(true);
+    // Keep the variable-height summary outside the form. A wrapped QLabel
+    // can otherwise take height from the curve on the first tab switch.
+    layout->addWidget(timingSummary);
+    connect(rampOverview, &QAbstractButton::clicked, speedRampButton, &QPushButton::click);
+    connect(speedRampButton, &QPushButton::clicked, this, [this] {
+        if (canEditSpeedRamp()) emit speedRampRequested();
+    });
 
-    auto* group = new QGroupBox(tr("Title"));
-    titleControls = group;
-    layout->addWidget(group);
-    auto* details = form(group);
+    auto* details = section(layout, tr("Title"));
+    titleControls = details->parentWidget();
     title = new QLineEdit;
-    title->setMaxLength(220);
+    title->setMaxLength(4096);
     title->setObjectName("titleText");
+    title->setPlaceholderText(tr("Title text"));
     auto* colorRow = new QWidget;
     auto* colorLayout = new QHBoxLayout(colorRow);
     colorLayout->setContentsMargins(0, 0, 0, 0);
@@ -194,19 +498,39 @@ void ClipInspector::buildClipTab()
     titleColor->setMaxLength(7);
     titleColor->setPlaceholderText("#RRGGBB");
     auto* chooseColor = new QPushButton(tr("Pick…"));
+    chooseColor->setObjectName("pickTitleColor");
     chooseColor->setAccessibleName(tr("Pick title color"));
     colorLayout->addWidget(titleColor, 1);
     colorLayout->addWidget(chooseColor);
+    connect(titleColor, &QLineEdit::textChanged, chooseColor, [chooseColor](const QString& text) {
+        const QColor color(text);
+        if (!color.isValid()) {
+            chooseColor->setIcon({});
+            return;
+        }
+        QPixmap swatch(28, 28);
+        swatch.fill(Qt::transparent);
+        swatch.setDevicePixelRatio(2);
+        QPainter p(&swatch);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QColor(255, 255, 255, 100));
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(.5, .5, 13, 13), 3, 3);
+        p.end();
+        chooseColor->setIcon(QIcon(swatch));
+    });
     connect(chooseColor, &QPushButton::clicked, this, [this] {
         const QColor old(titleColor->text());
         const auto chosen = QColorDialog::getColor(old.isValid() ? old : Qt::white, this, tr("Title color"));
         if (chosen.isValid())
             titleColor->setText(chosen.name());
     });
-    titleSize = new QSpinBox;
+    titleSize = new EditorNumberField<QSpinBox>;
+    titleSize->setObjectName("titleSize");
+    titleSize->setAlignment(Qt::AlignRight);
     titleSize->setRange(8, 300);
     titleSize->setSuffix(" px");
-    titleSize->setKeyboardTracking(false);
+    titleSize->setKeyboardTracking(true);
     details->addRow(tr("Text"), title);
     details->addRow(tr("Color"), colorRow);
     details->addRow(tr("Size"), titleSize);
@@ -216,16 +540,19 @@ void ClipInspector::buildClipTab()
 void ClipInspector::buildAudioTab()
 {
     auto* layout = scrollTab(tabs, tr("Audio"));
-    auto* mix = section(layout, tr("Mix"));
-    volume = percent();
+    auto* mix = section(layout, tr("Clip mix"));
+    volume = percent(0, 200);
+    volume->setObjectName("clipVolume");
     pan = percent(-100, 100);
+    pan->setObjectName("clipPan");
     pan->setToolTip(tr("−100% is left, 0% is center, and +100% is right."));
-    audioFadeIn = timeField();
-    audioFadeOut = timeField();
-    mix->addRow(tr("Volume"), volume);
-    mix->addRow(tr("Pan"), pan);
-    mix->addRow(tr("Fade in"), audioFadeIn);
-    mix->addRow(tr("Fade out"), audioFadeOut);
+    audioFadeIn = timeField(EditProject::maxTimelineMs);
+    audioFadeOut = timeField(EditProject::maxTimelineMs);
+    numericRow(mix, tr("Volume"), volume, true);
+    numericRow(mix, tr("Pan"), pan, true);
+    auto* fades = section(layout, tr("Audio fades"));
+    numericRow(fades, tr("Fade in"), audioFadeIn);
+    numericRow(fades, tr("Fade out"), audioFadeOut);
     layout->addStretch();
 }
 
@@ -235,11 +562,12 @@ void ClipInspector::buildVisualTab()
     auto* composite = section(layout, tr("Compositing"));
     blend = choices({tr("Normal"), tr("Multiply"), tr("Screen"), tr("Add"), tr("Difference")});
     mask = choices({tr("None"), tr("Rectangle"), tr("Ellipse")});
-    fadeIn = timeField();
-    fadeOut = timeField();
+    fadeIn = timeField(EditProject::maxTimelineMs);
+    fadeOut = timeField(EditProject::maxTimelineMs);
     composite->addRow(tr("Blend mode"), blend);
-    composite->addRow(tr("Fade in"), fadeIn);
-    composite->addRow(tr("Fade out"), fadeOut);
+    numericRow(composite, tr("Fade in"), fadeIn);
+    numericRow(composite, tr("Fade out"), fadeOut);
+    mask->setObjectName("clipMask");
     composite->addRow(tr("Mask"), mask);
     maskControls = new QWidget;
     auto* maskForm = form(maskControls);
@@ -247,9 +575,9 @@ void ClipInspector::buildVisualTab()
     maskWidth = percent(1, 100);
     maskHeight = percent(1, 100);
     maskFeather = percent();
-    maskForm->addRow(tr("Width"), maskWidth);
-    maskForm->addRow(tr("Height"), maskHeight);
-    maskForm->addRow(tr("Feather"), maskFeather);
+    numericRow(maskForm, tr("Width"), maskWidth, true);
+    numericRow(maskForm, tr("Height"), maskHeight, true);
+    numericRow(maskForm, tr("Feather"), maskFeather, true);
     composite->addRow(maskControls);
     connect(mask, &QComboBox::currentIndexChanged, this, [this](int index) {
         maskControls->setVisible(index != static_cast<int>(MaskShape::None));
@@ -260,10 +588,10 @@ void ClipInspector::buildVisualTab()
     cropTop = percent(0, 95);
     cropRight = percent(0, 95);
     cropBottom = percent(0, 95);
-    crop->addRow(tr("Left"), cropLeft);
-    crop->addRow(tr("Top"), cropTop);
-    crop->addRow(tr("Right"), cropRight);
-    crop->addRow(tr("Bottom"), cropBottom);
+    numericRow(crop, tr("Left"), cropLeft);
+    numericRow(crop, tr("Right"), cropRight);
+    numericRow(crop, tr("Top"), cropTop);
+    numericRow(crop, tr("Bottom"), cropBottom);
 
     auto* color = section(layout, tr("Color"));
     look = choices({tr("Original"), tr("Monochrome"), tr("Warm")});
@@ -271,13 +599,14 @@ void ClipInspector::buildVisualTab()
     contrast = percent(0, 300);
     saturation = percent(0, 300);
     color->addRow(tr("Look"), look);
-    color->addRow(tr("Brightness"), brightness);
-    color->addRow(tr("Contrast"), contrast);
-    color->addRow(tr("Saturation"), saturation);
+    numericRow(color, tr("Brightness"), brightness, true);
+    numericRow(color, tr("Contrast"), contrast, true);
+    numericRow(color, tr("Saturation"), saturation, true);
 
     auto* effects = section(layout, tr("Effects"));
     effect = choices({tr("None"), tr("Vignette"), tr("Sharpen"), tr("Edge glow")});
-    motionBlur = new QSpinBox;
+    motionBlur = new EditorNumberField<QSpinBox>;
+    motionBlur->setAlignment(Qt::AlignRight);
     motionBlur->setRange(1, 8);
     motionBlur->setSpecialValueText(tr("Off"));
     motionBlur->setSuffix(tr(" frames"));
@@ -289,33 +618,71 @@ void ClipInspector::buildVisualTab()
 void ClipInspector::buildMotionTab()
 {
     auto* layout = scrollTab(tabs, tr("Motion"));
-    auto* baseForm = section(layout, tr("Base transform"));
+    auto* baseForm = section(layout, tr("Transform"));
     baseTransformControls = baseForm->parentWidget();
     baseTransformControls->setToolTip(tr("Used when this clip has no transform keyframes."));
     placement = buildTransformFields(baseForm);
+    placement.scale->setObjectName("clipScale");
 
-    auto* animation = section(layout, tr("Transform keyframes"));
+    auto* animation = section(layout, tr("Keyframes"));
     keyframePosition = new QLabel;
+    keyframePosition->setObjectName("transformPlayhead");
+    keyframePosition->setProperty("role", "muted");
+    keyframePosition->setWordWrap(true);
     addKeyframeButton = new QPushButton(tr("Add at playhead"));
     addKeyframeButton->setObjectName("addTransformKeyframe");
+    addKeyframeButton->setToolTip(tr("Add a transform keyframe at the playhead, or select the one already there."));
+    keyframeNavigation = new QWidget;
+    auto* navigation = new QHBoxLayout(keyframeNavigation);
+    navigation->setContentsMargins(0, 0, 0, 0);
+    navigation->setSpacing(5);
+    const auto arrow = [](Qt::ArrowType direction, const QString& name) {
+        auto* button = new QToolButton;
+        button->setArrowType(direction);
+        button->setToolTip(name);
+        button->setAccessibleName(name);
+        button->setAutoRepeat(true);
+        button->setFixedWidth(32);
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+        return button;
+    };
+    previousKey = arrow(Qt::LeftArrow, tr("Select previous keyframe"));
+    nextKey = arrow(Qt::RightArrow, tr("Select next keyframe"));
+    previousKey->setObjectName("previousTransformKey");
+    nextKey->setObjectName("nextTransformKey");
     keyframeList = choices({});
     keyframeList->setObjectName("transformKeyframes");
     keyframeList->setAccessibleName(tr("Transform keyframes"));
-    removeKeyframeButton = new QPushButton(tr("Remove selected"));
+    navigation->addWidget(previousKey);
+    navigation->addWidget(keyframeList, 1);
+    navigation->addWidget(nextKey);
+    removeKeyframeButton = new QPushButton(tr("Remove key"));
+    removeKeyframeButton->setObjectName("removeTransformKey");
+    removeKeyframeButton->setToolTip(tr("Remove the selected transform keyframe."));
     animation->addRow(keyframePosition);
-    animation->addRow(addKeyframeButton);
-    animation->addRow(keyframeList);
-    animation->addRow(removeKeyframeButton);
+    auto* actions = new QHBoxLayout;
+    actions->setSpacing(6);
+    actions->addWidget(addKeyframeButton, 1);
+    actions->addWidget(removeKeyframeButton);
+    animation->addRow(actions);
+    animation->addRow(keyframeNavigation);
     keyframeControls = new QWidget;
     auto* keyFields = form(keyframeControls);
     keyFields->setContentsMargins(0, 0, 0, 0);
     keyPlacement = buildTransformFields(keyFields);
+    keyPlacement.scale->setObjectName("keyframeScale");
     animation->addRow(keyframeControls);
     trackButton = new QPushButton(tr("Track motion…"));
     animation->addRow(trackButton);
     layout->addStretch();
 
     connect(keyframeList, &QComboBox::currentIndexChanged, this, &ClipInspector::selectKeyframe);
+    connect(previousKey, &QToolButton::clicked, this, [this] {
+        if (activeKeyframe > 0) keyframeList->setCurrentIndex(activeKeyframe - 1);
+    });
+    connect(nextKey, &QToolButton::clicked, this, [this] {
+        if (activeKeyframe + 1 < keyframes.size()) keyframeList->setCurrentIndex(activeKeyframe + 1);
+    });
     connect(addKeyframeButton, &QPushButton::clicked, this, &ClipInspector::addKeyframe);
     connect(removeKeyframeButton, &QPushButton::clicked, this, &ClipInspector::removeKeyframe);
     connect(trackButton, &QPushButton::clicked, this, &ClipInspector::trackRequested);
@@ -332,11 +699,11 @@ ClipInspector::TransformFields ClipInspector::buildTransformFields(QFormLayout* 
     const auto positionHint = tr("Offset from the center, as a percentage of the canvas.");
     fields.x->setToolTip(positionHint);
     fields.y->setToolTip(positionHint);
-    layout->addRow(tr("Position X"), fields.x);
-    layout->addRow(tr("Position Y"), fields.y);
-    layout->addRow(tr("Scale"), fields.scale);
-    layout->addRow(tr("Rotation"), fields.rotation);
-    layout->addRow(tr("Opacity"), fields.opacity);
+    numericRow(layout, tr("Position X"), fields.x);
+    numericRow(layout, tr("Position Y"), fields.y);
+    numericRow(layout, tr("Scale"), fields.scale, true);
+    numericRow(layout, tr("Rotation"), fields.rotation);
+    numericRow(layout, tr("Opacity"), fields.opacity, true);
     return fields;
 }
 
@@ -369,23 +736,39 @@ void ClipInspector::TransformFields::setValue(const ClipTransform& transform)
     stored = transform;
 }
 
+void ClipInspector::loadNumber(QDoubleSpinBox* field, double value, double units)
+{
+    field->setValue(value * units);
+    loadedNumbers.insert(field, {value, field->value(), units});
+}
+
+double ClipInspector::number(const QDoubleSpinBox* field) const
+{
+    // Display rounding must not retime a clip or change its mix when another
+    // setting is applied. For example, 24 / 59.94 FPS displays as 0.40×.
+    const auto initial = loadedNumbers.value(field);
+    return initial.shown == field->value() ? initial.original : field->value() / initial.units;
+}
+
 void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
 {
+    const QScopedValueRollback<bool> guard(loading, true);
     hasClip = true;
     original = clip;
     keyframes = clip.keyframes;
     setSourceDuration(sourceDurationMs > 0 ? sourceDurationMs : clip.sourceDurationMs);
     setMilliseconds(sourceIn, clip.startMs);
     setMilliseconds(sourceOut, clip.endMs);
-    speed->setValue(clip.speed);
+    loadNumber(speed, clip.speed, 1.);
     speed->setEnabled(clip.velocity.isEmpty());
-    speed->setToolTip(clip.velocity.isEmpty() ? QString{} : tr("This clip uses Edit → Velocity curve."));
+    speed->setToolTip(clip.velocity.isEmpty() ? tr("For gradual changes, use Speed ramp.")
+        : tr("This clip uses a speed ramp. Choose Edit → Speed ramp / Velocity curve…"));
     title->setText(clip.title);
     titleColor->setText(clip.titleColor);
     titleSize->setValue(clip.titleSize);
 
-    volume->setValue(clip.volume * 100);
-    pan->setValue(clip.pan * 100);
+    loadNumber(volume, clip.volume);
+    loadNumber(pan, clip.pan);
     setMilliseconds(audioFadeIn, clip.audioFadeInMs);
     setMilliseconds(audioFadeOut, clip.audioFadeOutMs);
     look->setCurrentIndex(static_cast<int>(clip.look));
@@ -395,27 +778,28 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     maskControls->setVisible(clip.mask != MaskShape::None);
     setMilliseconds(fadeIn, clip.fadeInMs);
     setMilliseconds(fadeOut, clip.fadeOutMs);
-    cropLeft->setValue(clip.cropLeft * 100);
-    cropTop->setValue(clip.cropTop * 100);
-    cropRight->setValue(clip.cropRight * 100);
-    cropBottom->setValue(clip.cropBottom * 100);
-    maskWidth->setValue(clip.maskWidth * 100);
-    maskHeight->setValue(clip.maskHeight * 100);
-    maskFeather->setValue(clip.maskFeather * 100);
-    brightness->setValue(clip.brightness * 100);
-    contrast->setValue(clip.contrast * 100);
-    saturation->setValue(clip.saturation * 100);
+    loadNumber(cropLeft, clip.cropLeft);
+    loadNumber(cropTop, clip.cropTop);
+    loadNumber(cropRight, clip.cropRight);
+    loadNumber(cropBottom, clip.cropBottom);
+    loadNumber(maskWidth, clip.maskWidth);
+    loadNumber(maskHeight, clip.maskHeight);
+    loadNumber(maskFeather, clip.maskFeather);
+    loadNumber(brightness, clip.brightness);
+    loadNumber(contrast, clip.contrast);
+    loadNumber(saturation, clip.saturation);
     motionBlur->setValue(clip.motionBlurFrames);
     placement.setValue(clip.transform);
     refreshKeyframes(keyframes.isEmpty() ? -1 : 0);
     refreshClipMode();
     status->hide();
+    setDirty(false);
 }
 
 void ClipInspector::setSourceDuration(qint64 sourceDurationMs)
 {
     sourceDuration = qMax<qint64>(0, sourceDurationMs);
-    const auto help = sourceDuration > 0 ? tr("Source duration: %1").arg(timestamp(sourceDuration)) : QString{};
+    const auto help = sourceDuration > 0 ? tr("Source length  %1").arg(timestamp(sourceDuration)) : QString{};
     sourceIn->setToolTip(help);
     sourceOut->setToolTip(help);
 }
@@ -442,50 +826,98 @@ void ClipInspector::clear()
     sourceDuration = 0;
     refreshClipMode();
     status->hide();
+    setDirty(false);
 }
 
 void ClipInspector::refreshClipMode()
 {
     const bool titleClip = hasClip && original.path.isEmpty();
     const bool audioOnly = hasClip && original.track < 0;
-    if (!hasClip)
-        heading->setText(tr("Select a timeline clip"));
-    else if (titleClip)
-        heading->setText(original.title.trimmed().left(100));
-    else
-        heading->setText(QFileInfo(original.path).fileName());
+    const bool still = hasClip && !audioOnly && isStillImage(original.path);
+    const auto name = titleClip ? original.title.trimmed() : QFileInfo(original.path).fileName();
+    heading->setAccessibleName(name);
+    heading->setToolTip(QStringLiteral("<qt>%1</qt>").arg(name.toHtmlEscaped()));
+    elideHeading();
+    emptyState->setVisible(!hasClip);
+    editor->setVisible(hasClip);
     tabs->setEnabled(hasClip);
     applyButton->setEnabled(hasClip);
-    tabs->setTabVisible(AudioTab, !titleClip);
+    tabs->setTabVisible(AudioTab, !titleClip && !still);
     tabs->setTabVisible(VisualTab, !audioOnly);
     tabs->setTabVisible(MotionTab, !audioOnly);
     titleControls->setVisible(titleClip);
     sourceIn->setEnabled(!titleClip);
+    timing->setRowVisible(sourceIn, !titleClip);
+    speedRampButton->setVisible(hasClip && !titleClip && !still);
+    timingSummary->setVisible(hasClip && !titleClip && !still);
+    const bool ramp = !original.velocity.isEmpty();
+    timing->setRowVisible(speed, !ramp);
+    speedRampButton->setText(audioOnly ? (ramp ? tr("Edit speed ramp…") : tr("Speed ramp…"))
+                                       : tr("Speed ramp and interpolation…"));
+    speedRampButton->setToolTip(audioOnly ? tr("Change clip speed over time.")
+        : tr("Edit the speed curve, choose Optical Flow or RIFE and adjust motion blur."));
     trackButton->setVisible(hasClip && trackingAvailable && !audioOnly && !titleClip);
+    refreshTimingSummary();
     refreshPlayhead();
+}
+
+void ClipInspector::refreshTimingSummary()
+{
+    QStringList summary;
+    const auto first = milliseconds(sourceIn), last = milliseconds(sourceOut);
+    const auto& keys = original.velocity;
+    rampOverview->setVisible(!keys.isEmpty() && first < last && !speedRampButton->isHidden());
+    if (!keys.isEmpty()) {
+        const auto shown = std::count_if(keys.cbegin(), keys.cend(), [=](const auto& point) {
+            return first <= point.sourceMs && point.sourceMs <= last;
+        });
+        summary << (shown == keys.size() ? tr("%1 speed points").arg(shown)
+                                         : tr("%1 of %2 points in range").arg(shown).arg(keys.size()));
+    }
+    if (original.track >= 0) {
+        summary << (original.rifeInterpolation ? tr("RIFE GPU")
+                  : original.motionInterpolation ? tr("Optical Flow") : tr("Native frames"));
+        if (original.velocityShutter) summary << tr("%1° shutter").arg(original.velocityShutter);
+    }
+    if (summary.isEmpty()) summary << tr("Constant speed");
+    timingSummary->setText(summary.join(tr("  ·  ")));
 }
 
 qint64 ClipInspector::editedDuration() const
 {
-    return qRound64((milliseconds(sourceOut) - milliseconds(sourceIn)) / speed->value());
+    const auto start = milliseconds(sourceIn), end = milliseconds(sourceOut);
+    if (original.velocity.isEmpty())
+        return qRound64((end - start) / number(speed));
+    // Use the pending source trim, including partial segments of the ramp.
+    return qRound64(velocityPosition(original.velocity, original.speed, end)
+        - velocityPosition(original.velocity, original.speed, start));
 }
 
 void ClipInspector::refreshPlayhead()
 {
-    const bool insideClip = hasClip && localPlayhead >= 0 && localPlayhead < editedDuration();
-    keyframePosition->setText(insideClip ? tr("At %1 within clip").arg(timestamp(localPlayhead))
-        : tr("Move the playhead into this clip"));
-    addKeyframeButton->setEnabled(insideClip && keyframes.size() < maximumKeyframes);
+    const auto duration = hasClip ? editedDuration() : 0;
+    if (!original.velocity.isEmpty()) rampOverview->update();
+    durationLabel->setText(duration > 0 ? timestamp(duration) : QStringLiteral("—"));
+    const bool insideClip = localPlayhead >= 0 && localPlayhead < duration;
+    keyframePosition->setText(insideClip ? tr("Playhead  %1").arg(timestamp(localPlayhead))
+                                         : tr("Move the playhead into this clip."));
+    const bool existing = insideClip && std::any_of(keyframes.cbegin(), keyframes.cend(),
+        [this](const auto& key) { return key.timeMs == localPlayhead; });
+    addKeyframeButton->setText(existing ? tr("Select key") : tr("Add at playhead"));
+    addKeyframeButton->setEnabled(insideClip && (existing || keyframes.size() < maximumKeyframes));
 }
 
 void ClipInspector::refreshKeyframes(int index)
 {
     const QSignalBlocker blocker(keyframeList);
     keyframeList->clear();
+    int n = 0;
     for (const auto& key : keyframes)
-        keyframeList->addItem(timestamp(key.timeMs));
+        keyframeList->addItem(tr("%1   ·   %2").arg(++n).arg(timestamp(key.timeMs)));
     keyframeList->setCurrentIndex(index);
     baseTransformControls->setVisible(keyframes.isEmpty());
+    keyframeNavigation->setVisible(!keyframes.isEmpty());
+    removeKeyframeButton->setVisible(!keyframes.isEmpty());
     activeKeyframe = -1;
     selectKeyframe(index);
     refreshPlayhead();
@@ -493,9 +925,12 @@ void ClipInspector::refreshKeyframes(int index)
 
 void ClipInspector::selectKeyframe(int index)
 {
+    const QScopedValueRollback<bool> guard(loading, true);
     saveKeyframe();
     activeKeyframe = index;
     const bool valid = index >= 0 && index < keyframes.size();
+    previousKey->setEnabled(valid && index > 0);
+    nextKey->setEnabled(valid && index + 1 < keyframes.size());
     keyframeControls->setVisible(valid);
     removeKeyframeButton->setEnabled(valid);
     if (valid)
@@ -519,8 +954,9 @@ void ClipInspector::addKeyframe()
         return;
     }
     const auto transform = transformAt(keyframes, localPlayhead, placement.value());
-    keyframes.insert(index, {localPlayhead, transform});
+    insertTransformKey(keyframes, index, {localPlayhead, transform});
     refreshKeyframes(index);
+    refreshDraft();
 }
 
 void ClipInspector::removeKeyframe()
@@ -530,41 +966,102 @@ void ClipInspector::removeKeyframe()
     const auto removed = activeKeyframe;
     keyframes.removeAt(removed);
     refreshKeyframes(qMin(removed, int(keyframes.size()) - 1));
+    refreshDraft();
+}
+
+void ClipInspector::setDirty(bool pending)
+{
+    revertButton->setEnabled(pending);
+    if (dirty == pending) return;
+    dirty = pending;
+    emit draftChanged(dirty);
+}
+
+void ClipInspector::refreshDraft()
+{
+    if (loading || !hasClip) return;
+    EditClip edited;
+    setDirty(!collectSettings(edited, false) || edited != original);
+    if (dirty) {
+        if (!status->styleSheet().isEmpty()) status->setStyleSheet({});
+        status->setText(tr("Changes pending"));
+        status->setToolTip(tr("Changes also apply when you play, save, export or select another clip."));
+        status->show();
+    } else
+        status->hide();
+}
+
+void ClipInspector::showDraftError(const QString& message) const
+{
+    status->setStyleSheet("color:#FFC38B;");
+    status->setText(message);
+    status->setToolTip({});
+    status->show();
+}
+
+bool ClipInspector::readDraft(EditClip& edited, bool feedback) const
+{
+    if (!collectSettings(edited, feedback)) return false;
+    // Older generated titles may retain the old title duration as source
+    // metadata. Unlike file-backed clips, title text has no physical limit.
+    edited.sourceDurationMs = edited.isTitle() && edited.endMs > sourceDuration ? 0 : sourceDuration;
+    return true;
 }
 
 void ClipInspector::apply()
 {
-    if (!hasClip)
-        return;
-    const auto showError = [this](const QString& message, InspectorTab tab) {
+    EditClip edited;
+    if (readDraft(edited, true)) emit settingsApplied(edited);
+}
+
+bool ClipInspector::canEditSpeedRamp()
+{
+    EditClip edited;
+    if (!hasClip || original.isTitle() || !collectSettings(edited, true)) return false;
+    if (edited == original) return true;
+    showDraftError(tr("Apply or revert your changes before editing the speed ramp."));
+    return false;
+}
+
+bool ClipInspector::collectSettings(EditClip& edited, bool feedback) const
+{
+    if (!hasClip) return false;
+    const auto showError = [this, feedback](const QString& message, InspectorTab tab, QWidget* field) {
+        if (!feedback) return;
         tabs->setCurrentIndex(tab);
-        status->setText(message);
-        status->show();
+        field->setFocus(Qt::OtherFocusReason);
+        if (auto* scroll = qobject_cast<QScrollArea*>(tabs->currentWidget()))
+            scroll->ensureWidgetVisible(field, 8, 82);
+        showDraftError(message);
     };
-    auto edited = original;
-    edited.sourceDurationMs = sourceDuration;
+    const auto* active = qobject_cast<QAbstractSpinBox*>(focusWidget());
+    if (active && active->hasFocus() && !active->hasAcceptableInput()) {
+        if (feedback) showDraftError(tr("Finish the number before applying your changes."));
+        return false;
+    }
+    edited = original;
     edited.startMs = milliseconds(sourceIn);
     edited.endMs = milliseconds(sourceOut);
-    edited.speed = speed->value();
+    edited.speed = number(speed);
     const auto duration = edited.durationMs();
     const bool titleClip = edited.path.isEmpty();
     if (duration < 1 || (!titleClip && sourceDuration > 0 && edited.endMs > sourceDuration)) {
-        showError(tr("Choose an out point after the in point and within the source duration."), ClipTab);
-        return;
+        showError(tr("Choose an out point after the in point and within the source duration."), ClipTab, sourceOut);
+        return false;
     }
     if (titleClip) {
         static const QRegularExpression colorFormat("^#[0-9a-fA-F]{6}$");
-        edited.title = title->text().trimmed();
+        if (title->text() != original.title) edited.title = title->text().trimmed();
         edited.titleColor = titleColor->text().trimmed();
         edited.titleSize = titleSize->value();
         if (edited.title.isEmpty() || !colorFormat.match(edited.titleColor).hasMatch()) {
-            showError(tr("Enter title text and pick a color."), ClipTab);
-            return;
+            showError(tr("Enter title text and pick a color."), ClipTab, edited.title.isEmpty() ? title : titleColor);
+            return false;
         }
     }
 
-    edited.volume = volume->value() / 100;
-    edited.pan = pan->value() / 100;
+    edited.volume = number(volume);
+    edited.pan = number(pan);
     edited.audioFadeInMs = milliseconds(audioFadeIn);
     edited.audioFadeOutMs = milliseconds(audioFadeOut);
     const auto editedFadeExceedsClip = [duration](qint64 value, qint64 previous) {
@@ -572,8 +1069,9 @@ void ClipInspector::apply()
     };
     if (!titleClip && (editedFadeExceedsClip(edited.audioFadeInMs, original.audioFadeInMs)
                        || editedFadeExceedsClip(edited.audioFadeOutMs, original.audioFadeOutMs))) {
-        showError(tr("Audio fades must fit within the edited clip."), AudioTab);
-        return;
+        showError(tr("Audio fades must fit within the edited clip."), AudioTab,
+                  editedFadeExceedsClip(edited.audioFadeInMs, original.audioFadeInMs) ? audioFadeIn : audioFadeOut);
+        return false;
     }
 
     if (edited.track >= 0) {
@@ -583,34 +1081,44 @@ void ClipInspector::apply()
         edited.mask = static_cast<MaskShape>(mask->currentIndex());
         edited.fadeInMs = milliseconds(fadeIn);
         edited.fadeOutMs = milliseconds(fadeOut);
-        edited.cropLeft = cropLeft->value() / 100;
-        edited.cropTop = cropTop->value() / 100;
-        edited.cropRight = cropRight->value() / 100;
-        edited.cropBottom = cropBottom->value() / 100;
-        edited.maskWidth = maskWidth->value() / 100;
-        edited.maskHeight = maskHeight->value() / 100;
-        edited.maskFeather = maskFeather->value() / 100;
-        edited.brightness = brightness->value() / 100;
-        edited.contrast = contrast->value() / 100;
-        edited.saturation = saturation->value() / 100;
+        edited.cropLeft = number(cropLeft);
+        edited.cropTop = number(cropTop);
+        edited.cropRight = number(cropRight);
+        edited.cropBottom = number(cropBottom);
+        edited.maskWidth = number(maskWidth);
+        edited.maskHeight = number(maskHeight);
+        edited.maskFeather = number(maskFeather);
+        edited.brightness = number(brightness);
+        edited.contrast = number(contrast);
+        edited.saturation = number(saturation);
         edited.motionBlurFrames = motionBlur->value();
-        if (qMax(cropLeft->value() + cropRight->value(), cropTop->value() + cropBottom->value()) >= 95) {
-            showError(tr("Opposite crop edges must leave more than 5% of the picture."), VisualTab);
-            return;
+        if (qMax(edited.cropLeft + edited.cropRight, edited.cropTop + edited.cropBottom) > .95 + 1e-12) {
+            showError(tr("Opposite crop edges must leave at least 5% of the picture."), VisualTab,
+                      edited.cropLeft + edited.cropRight > .95 + 1e-12 ? cropRight : cropBottom);
+            return false;
         }
         if (editedFadeExceedsClip(edited.fadeInMs, original.fadeInMs)
             || editedFadeExceedsClip(edited.fadeOutMs, original.fadeOutMs)) {
-            showError(tr("Video fades must fit within the edited clip."), VisualTab);
-            return;
+            showError(tr("Video fades must fit within the edited clip."), VisualTab,
+                      editedFadeExceedsClip(edited.fadeInMs, original.fadeInMs) ? fadeIn : fadeOut);
+            return false;
         }
-        saveKeyframe();
-        if (!keyframes.isEmpty() && keyframes.constLast().timeMs > duration) {
-            showError(tr("Remove keyframes past the new clip end, or extend the clip."), MotionTab);
-            return;
+        // Reading a draft (including recovery) must not alter the user's edits.
+        edited.keyframes = keyframes;
+        if (activeKeyframe >= 0 && activeKeyframe < edited.keyframes.size())
+            edited.keyframes[activeKeyframe].transform = keyPlacement.value();
+        // The editor trims untouched tracks and maps existing transform times
+        // to their source frames on speed changes. New keys must already fit.
+        const bool trimmed = edited.startMs != original.startMs || edited.endMs != original.endMs;
+        const bool remapExisting = !titleClip && (trimmed ? edited.keyframes == original.keyframes
+            : original.velocity.isEmpty() && edited.speed != original.speed
+                && std::equal(edited.keyframes.cbegin(), edited.keyframes.cend(), original.keyframes.cbegin(), original.keyframes.cend(),
+                    [](const auto& a, const auto& b) { return a.timeMs == b.timeMs; }));
+        if (!remapExisting && !edited.keyframes.isEmpty() && edited.keyframes.constLast().timeMs > duration) {
+            showError(tr("Remove keyframes past the new clip end, or extend the clip."), MotionTab, keyframeList);
+            return false;
         }
         edited.transform = placement.value();
-        edited.keyframes = keyframes;
     }
-    status->hide();
-    emit settingsApplied(edited);
+    return true;
 }

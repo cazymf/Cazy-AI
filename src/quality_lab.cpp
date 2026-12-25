@@ -1,9 +1,14 @@
 #include "quality_lab.h"
+#include "editor_number_field.h"
+#include "editor_style.h"
+#include "editor_viewport.h"
 #include "render_complete_dialog.h"
 #include "storage_paths.h"
+#include "studio_fx.h"
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QCheckBox>
 #include <QDesktopServices>
@@ -19,18 +24,24 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSettings>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSlider>
 #include <QPainter>
 #include <QStandardPaths>
+#include <QTabWidget>
 #include <QTemporaryFile>
 #include <QVBoxLayout>
 #include <utility>
@@ -39,6 +50,88 @@
 #endif
 
 namespace {
+// Draw both images into the same aspect-correct rectangle. Moving the
+// divider only repaints this widget, even when comparing a 4K export.
+class StillComparison final : public QWidget {
+public:
+    StillComparison(QPixmap before, QPixmap after, QSlider* divider, QWidget* parent)
+        : QWidget(parent), original(std::move(before)), processed(std::move(after)), split(divider)
+    {
+        setObjectName("qualitySplitPreview");
+        setMinimumSize(160, 128);
+        setCursor(Qt::SplitHCursor);
+        setToolTip("Drag to compare. Double-click to center the divider.");
+        connect(split, &QSlider::valueChanged, this, [this] { update(); });
+    }
+
+    QSize sizeHint() const override { return processed.size().scaled(872, 700, Qt::KeepAspectRatio); }
+
+private:
+    QRect frame() const
+    {
+        QRect area(QPoint(), processed.size().scaled(size(), Qt::KeepAspectRatio));
+        area.moveCenter(rect().center());
+        return area;
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        const auto area = frame();
+        const auto edge = qRound(area.width() * split->value() / 100.);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawPixmap(area, processed);
+        painter.setClipRect(area.left(), area.top(), edge, area.height());
+        painter.drawPixmap(area, original);
+        painter.setClipping(false);
+        if (edge > 0 && edge < area.width())
+            painter.fillRect(area.left() + edge - 1, area.top(), 2, area.height(), Qt::white);
+    }
+
+    void moveDivider(const QMouseEvent* event)
+    {
+        const auto area = frame();
+        if (area.width() > 0 && event->buttons().testFlag(Qt::LeftButton))
+            split->setValue(qRound((event->position().x() - area.left()) * 100. / area.width()));
+    }
+    void mousePressEvent(QMouseEvent* event) override { moveDivider(event); }
+    void mouseMoveEvent(QMouseEvent* event) override { moveDivider(event); }
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton) split->setValue(50);
+    }
+
+    QPixmap original, processed;
+    QSlider* split;
+};
+
+QLabel* labLabel(const QString& text, const char* role, QWidget* parent)
+{
+    auto* label = new QLabel(text, parent);
+    label->setTextFormat(Qt::PlainText);
+    label->setProperty("role", role);
+    return label;
+}
+
+QFormLayout* settingsPage(QTabWidget* tabs, const QString& name, EditorStyle::Symbol icon)
+{
+    auto* scroll = new QScrollArea(tabs);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setFocusPolicy(Qt::NoFocus);
+    auto* page = new QWidget;
+    auto* form = new QFormLayout(page);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setContentsMargins(2, 16, 12, 8);
+    form->setVerticalSpacing(10);
+    form->setHorizontalSpacing(18);
+    scroll->setWidget(page);
+    tabs->addTab(scroll, EditorStyle::icon(icon), name);
+    return form;
+}
+
 bool motionConflict(const QJsonObject& values)
 {
     return values.value("motion_blur_mode").toString().startsWith("Cazy Fluid Motion")
@@ -72,16 +165,21 @@ QString workerDirectory()
     return QDir(scratch.isEmpty() ? QDir::tempPath() : scratch).filePath("cazy-quality-worker-XXXXXX");
 }
 
-QString legacyFFmpeg()
+QString workerError(const QString& detail)
 {
-    const auto primary = cazyStorageConfig().primary;
-    const auto own = QDir(primary).filePath("Dependencies/QualityLab/ffmpeg-win-x86_64-v7.1.exe");
-    const auto studio = QDir(qEnvironmentVariable("LOCALAPPDATA"))
-        .filePath("CazyStudio/ffmpeg-compat/ffmpeg-win-x86_64-v7.1.exe");
-    for (const auto& path : {own, studio})
-        if (QDir::isAbsolutePath(path) && QFileInfo(path).isFile())
-            return path;
-    return {};
+    // The editor's smaller FFmpeg distribution may lack filters or encoders
+    // used by a recipe. Preserve the original diagnostics, and only suggest
+    // the compatibility tool when we know that it's actually missing.
+    if ((detail.contains("No such filter", Qt::CaseInsensitive)
+         || detail.contains("hqdn3d=", Qt::CaseInsensitive)
+         || detail.contains("Filter not found", Qt::CaseInsensitive)
+         || detail.contains("Unknown encoder", Qt::CaseInsensitive)
+         || detail.contains("Encoder not found", Qt::CaseInsensitive))
+        && studioCompatibilityFFmpeg().isEmpty())
+        return "This recipe needs additional FFmpeg filters or encoders. Open Advanced → Media tools to install FFmpeg 7.1, then retry.\n" + detail;
+    if (detail.contains("AI Addons Setup"))
+        return "Open Advanced → Set up or repair AI to install missing tools.\n" + detail;
+    return detail;
 }
 
 QJsonObject managedRealBasicVsr(const CazyStorageConfig& storage)
@@ -102,163 +200,307 @@ QJsonObject managedRealBasicVsr(const CazyStorageConfig& storage)
 QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirectory())
 {
     setWindowTitle("Quality Lab");
-    resize(670, 760);
+    EditorViewport::fit(this, {962, 686});
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(18, 16, 18, 14);
+    layout->setSpacing(9);
     controls = new QWidget(this);
     auto* options = new QVBoxLayout(controls);
-    auto* open = new QPushButton("Choose source video…", controls);
-    open->setObjectName("qualityLabSource");
-    options->addWidget(open);
-    media = new QLabel("Choose a video to see its source dimensions and frame rate.", controls);
-    media->setWordWrap(true);
-    media->setTextFormat(Qt::PlainText);
-    options->addWidget(media);
-    scope = new QComboBox(controls);
-    scope->setObjectName("qualityTimelineScope");
-    scope->addItems({"Entire edited timeline", "Marked timeline range", "Selected clip time span"});
-    scope->hide();
-    options->addWidget(scope);
-    connect(scope, &QComboBox::currentIndexChanged, this, [this] {
-        if (describeTimeline) media->setText(describeTimeline());
-    });
-    preserveCanvas = new QCheckBox("Preserve edited canvas (no second crop or resize)", controls);
-    preserveCanvas->setChecked(true);
-    preserveCanvas->hide();
-    options->addWidget(preserveCanvas);
-    auto* container = new QWidget(controls);
-    auto* form = new QFormLayout(container);
-    auto* scroll = new QScrollArea(controls);
-    scroll->setWidgetResizable(true);
-    scroll->setWidget(container);
-    options->addWidget(scroll, 1);
-    const auto combo = [this, form, container](const QString& caption, const QString& key, const QStringList& list) {
-        auto* box = new QComboBox(container);
-        box->setObjectName("qualityLab_" + key);
+    options->setContentsMargins(0, 0, 0, 0);
+    options->setSpacing(10);
+    layout->addWidget(controls, 1);
+
+    const auto button = [this](const QString& text, const char* name) {
+        auto* action = new QPushButton(text, controls);
+        action->setObjectName(name);
+        action->setAutoDefault(false);
+        return action;
+    };
+    const auto addField = [this](QFormLayout* form, const QString& caption, const QString& key, QWidget* field) {
+        field->setObjectName("qualityLab_" + key);
+        field->setAccessibleName(caption);
+        fields.insert(key, field);
+        if (form) form->addRow(caption, field);
+    };
+    const auto combo = [&](QFormLayout* form, const QString& caption, const QString& key, const QStringList& list) {
+        auto* box = new QComboBox(controls);
         box->addItems(list);
-        fields.insert(key, box);
-        form->addRow(caption, box);
+        addField(form, caption, key, box);
         return box;
     };
-    const auto integer = [this, form, container](const QString& caption, const QString& key, int min, int max) {
-        auto* spin = new QSpinBox(container);
+    const auto integer = [&](QFormLayout* form, const QString& caption, const QString& key, int min, int max) {
+        auto* spin = new EditorNumberField<QSpinBox>(controls);
         spin->setRange(min, max);
-        fields.insert(key, spin);
-        form->addRow(caption, spin);
+        if (!min) spin->setSpecialValueText("Off");
+        addField(form, caption, key, spin);
+        return spin;
     };
-    const auto number = [this, form, container](const QString& caption, const QString& key) {
-        auto* spin = new QDoubleSpinBox(container);
+
+    using Icon = EditorStyle::Symbol;
+    auto* header = new QHBoxLayout;
+    auto* title = labLabel("Quality Lab", "section", controls);
+    auto titleFont = title->font();
+    titleFont.setPixelSize(21);
+    title->setFont(titleFont);
+    header->addWidget(title);
+    header->addStretch();
+    auto* open = button("Choose source video…", "qualityLabSource");
+    EditorStyle::decorate(open, Icon::Open, "Choose an original video file");
+    header->addWidget(open);
+    scope = new QComboBox(controls);
+    scope->setObjectName("qualityTimelineScope");
+    scope->setAccessibleName("Timeline export range");
+    scope->addItems({"Entire edited timeline", "Marked timeline range", "Selected clip time span"});
+    scope->hide();
+    header->addWidget(scope);
+    header->addSpacing(10);
+    auto* preset = combo(nullptr, "Quality preset", "preset", {"Clean", "Smooth", "Ultra", "TikTok Master"});
+    preset->setCurrentText("TikTok Master");
+    auto* presetLabel = labLabel("Base preset", "muted", controls);
+    presetLabel->setBuddy(preset);
+    header->addWidget(presetLabel);
+    header->addWidget(preset);
+    auto* presets = button("Saved presets", "qualitySavedPresets");
+    auto* presetMenu = new QMenu(presets);
+    auto* savePreset = presetMenu->addAction("Save preset…");
+    auto* loadPreset = presetMenu->addAction("Load preset…");
+    auto* importPreset = presetMenu->addAction("Import Studio presets…");
+    presetMenu->addSeparator();
+    auto* deletePreset = presetMenu->addAction("Delete preset…");
+    presets->setMenu(presetMenu);
+    header->addWidget(presets);
+    options->addLayout(header);
+    media = labLabel("Choose a video to see its dimensions and frame rate.", "muted", controls);
+    media->setObjectName("qualitySourceInfo");
+    media->setWordWrap(true);
+    media->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    options->addWidget(media);
+    connect(scope, &QComboBox::currentIndexChanged, this, [this] {
+        if (describeTimeline) media->setText(describeTimeline());
+        refreshRecipe();
+    });
+
+    auto* body = new QHBoxLayout;
+    body->setSpacing(16);
+    auto* tabs = new QTabWidget(controls);
+    tabs->setObjectName("qualityTabs");
+    tabs->setAccessibleName("Quality settings");
+    tabs->setToolTip("Switch sections with Ctrl+Tab or Ctrl+Shift+Tab. Alt+O, M, P or A opens a section.");
+    tabs->setIconSize({17, 17});
+    tabs->setMinimumSize(360, 185);
+    body->addWidget(tabs, 1);
+    options->addLayout(body, 1);
+    // Qt normally handles these only inside the tab pane. Make them work
+    // from the source chooser, export buttons and status area as well.
+    const auto cycleSection = [tabs](int step) {
+        if (!tabs->isEnabled()) return;
+        tabs->setCurrentIndex((tabs->currentIndex() + tabs->count() + step) % tabs->count());
+        tabs->setFocus(Qt::ShortcutFocusReason);
+    };
+    new QShortcut(QKeySequence("Ctrl+Tab"), this, [cycleSection] { cycleSection(1); });
+    new QShortcut(QKeySequence("Ctrl+Shift+Tab"), this, [cycleSection] { cycleSection(-1); });
+
+    auto* output = settingsPage(tabs, "&Output", Icon::Export);
+    preserveCanvas = new QCheckBox("Keep the edited canvas size and framing", controls);
+    preserveCanvas->setObjectName("qualityPreserveCanvas");
+    preserveCanvas->setChecked(true);
+    preserveCanvas->setToolTip("Clear this to change the resolution or crop again after the timeline is rendered.");
+    preserveCanvas->hide();
+    output->addRow(preserveCanvas);
+    combo(output, "Resolution", "resolution", {"Source", "1080p Landscape", "1440p Landscape", "4K Landscape",
+        "1080p TikTok 9:16", "1440p Vertical 9:16", "4K Vertical 9:16"});
+    combo(output, "Frame fitting", "fit", {"Fill / crop", "Fit / black bars"});
+    combo(output, "Frame rate", "fps", {"Source", "30", "60", "120", "240"});
+    combo(output, "Encoder", "encoder", {"Auto / NVIDIA NVENC", "CPU x264", "HEVC / NVIDIA NVENC", "AV1 / NVIDIA NVENC"});
+    combo(output, "Encoding quality", "quality", {"High", "Maximum", "Balanced"});
+    sourceTrim = new QWidget(controls);
+    auto* trim = new QHBoxLayout(sourceTrim);
+    trim->setContentsMargins(0, 0, 0, 0);
+    const auto seconds = [&](const QString& caption, const QString& key) {
+        auto* spin = new EditorNumberField<QDoubleSpinBox>(sourceTrim);
         spin->setRange(0, 86400);
         spin->setDecimals(3);
         spin->setSuffix(" s");
-        fields.insert(key, spin);
-        form->addRow(caption, spin);
+        if (key == "duration") spin->setSpecialValueText("To end");
+        addField(nullptr, caption, key, spin);
+        auto* label = labLabel(caption, "muted", sourceTrim);
+        label->setBuddy(spin);
+        trim->addWidget(label);
+        trim->addWidget(spin, 1);
     };
-    const auto path = [this, form, container](const QString& caption, const QString& key, bool directory) {
-        auto* row = new QWidget(container);
-        auto* rowLayout = new QHBoxLayout(row);
-        rowLayout->setContentsMargins(0, 0, 0, 0);
-        auto* edit = new QLineEdit(row);
-        auto* browse = new QPushButton("Browse…", row);
-        rowLayout->addWidget(edit, 1);
-        rowLayout->addWidget(browse);
-        fields.insert(key, edit);
-        form->addRow(caption, row);
-        connect(browse, &QPushButton::clicked, row, [this, edit, directory] {
-            const auto chosen = directory ? QFileDialog::getExistingDirectory(this, "Choose folder", edit->text())
-                : QFileDialog::getOpenFileName(this, "Choose local file", edit->text());
-            if (!chosen.isEmpty())
-                edit->setText(chosen);
-        });
-    };
-
-    auto* preset = combo("Quality preset", "preset", {"Clean", "Smooth", "Ultra", "TikTok Master"});
-    preset->setCurrentText("TikTok Master");
-    combo("Resolution", "resolution", {"Source", "1080p Landscape", "1440p Landscape", "4K Landscape",
-        "1080p TikTok 9:16", "1440p Vertical 9:16", "4K Vertical 9:16"});
-    combo("Output frame rate", "fps", {"Source", "30", "60", "120", "240"});
-    combo("Frame generation", "frame_method", {"Native / Duplicate", "Optical Flow", "RIFE AI"});
-    combo("Upscaling", "upscale", {"Lanczos", "Real-ESRGAN Anime", "Real-ESRGAN General"});
-    combo("Frame fitting", "fit", {"Fill / crop", "Fit / black bars"});
-    integer("Denoise", "denoise", 0, 3);
-    integer("Sharpening", "sharpen", 0, 100);
-    integer("Motion blur", "motion_blur", 0, 3);
-    integer("Contrast (%)", "contrast", 80, 130);
-    integer("Saturation (%)", "saturation", 80, 150);
-    combo("Encoder", "encoder", {"Auto / NVIDIA NVENC", "CPU x264", "HEVC / NVIDIA NVENC", "AV1 / NVIDIA NVENC"});
-    combo("Encoding quality", "quality", {"High", "Maximum", "Balanced"});
-    combo("AI sampling", "ai_speed", {"Fast (30 FPS)", "Balanced (60 FPS)", "Every output frame"});
-    combo("Temporal effect", "motion_blur_mode", {"Temporal mix", "Adaptive temporal smoothing",
-        "Cazy Fluid Motion", "Cazy Fluid Motion / Optical Flow", "Cazy Fluid Motion / RIFE GPU"});
-    combo("Virtual shutter", "fluid_shutter", {"90", "180", "270", "360"});
-    combo("GPU motion quality", "fluid_gpu_quality", {"Fast", "Balanced", "Maximum"});
-    combo("Scene-cut protection", "fluid_scene_guard", {"On", "Off"});
-    combo("Restoration model", "restoration_model", {"Off", "RealBasicVSR", "EGVSR"});
-    path("Restoration repository", "restoration_repo", true);
-    path("Restoration weights", "restoration_weights", false);
-    path("Restoration Python", "restoration_python", false);
-    path("Scratch folder (optional)", "customScratch", true);
-    number("Start", "start");
-    number("Duration (0 = rest of source)", "duration");
+    seconds("Start", "start");
+    seconds("Duration", "duration");
+    output->addRow(sourceTrim);
+    useTimelineTrim = new QCheckBox("Use selected timeline clip trim", controls);
+    useTimelineTrim->hide();
+    output->addRow(useTimelineTrim);
+    connect(useTimelineTrim, &QCheckBox::toggled, this, [this](bool enabled) {
+        setSettings({{"start", enabled ? timelineStart : 0.}, {"duration", enabled ? timelineDuration : 0.}});
+    });
     connect(preserveCanvas, &QCheckBox::toggled, this, [this](bool keep) {
         if (!timelineProvider) return;
         fields.value("resolution")->setEnabled(!keep);
         fields.value("fit")->setEnabled(!keep);
         if (keep) setSettings({{"resolution", "Source"}});
+        else refreshRecipe();
     });
 
-    auto* actions = new QHBoxLayout;
-    auto* savePreset = new QPushButton("Save preset…", controls);
-    auto* loadPreset = new QPushButton("Load preset…", controls);
-    auto* importPreset = new QPushButton("Import Studio presets…", controls);
-    auto* preflight = new QPushButton("Check AI setup", controls);
-    auto* setupAddons = new QPushButton("AI addons setup / repair…", controls);
-    auto* recipeLabel = new QLabel(controls);
-    recipeLabel->setWordWrap(true);
-    recipeLabel->setTextFormat(Qt::PlainText);
-    options->addWidget(recipeLabel);
-    const auto updateRecipe = [this, recipeLabel] {
-        const auto values = settings();
-        recipeLabel->setText(QString("%1 · %2 FPS · %3 · %4 · %5\nAI sampling: %6 · Encoder: %7")
-            .arg(values.value("resolution").toString())
-            .arg(values.value("fps").toInt() ? QString::number(values.value("fps").toInt()) : QString("Source"))
-            .arg(values.value("upscale").toString(), values.value("frame_method").toString(),
-                values.value("motion_blur_mode").toString(), values.value("ai_speed").toString(),
-                values.value("encoder").toString()));
-    };
-    auto* inspect = new QPushButton("Quality inspector", controls);
-    auto* deletePreset = new QPushButton("Delete preset…", controls);
-    openOutput = new QPushButton("Open last export", controls);
-    auto* compare = new QPushButton("Compare stills", controls);
-    auto* sample = new QPushButton("Render sample…", controls);
-    auto* exportVideo = new QPushButton("Render video…", controls);
-    exportVideo->setProperty("primary", true);
-    auto* saved = new QHBoxLayout;
-    for (auto* button : {savePreset, loadPreset, deletePreset, importPreset, preflight, inspect, setupAddons})
-        saved->addWidget(button);
-    for (auto* button : {compare, sample, exportVideo, openOutput})
-        actions->addWidget(button);
-    options->addLayout(saved);
-    options->addLayout(actions);
+    auto* motion = settingsPage(tabs, "&Motion", Icon::Clock);
+    combo(motion, "Frame generation", "frame_method", {"Native / Duplicate", "Optical Flow", "RIFE AI"});
+    combo(motion, "Temporal effect", "motion_blur_mode", {"Temporal mix", "Adaptive temporal smoothing",
+        "Cazy Fluid Motion", "Cazy Fluid Motion / Optical Flow", "Cazy Fluid Motion / RIFE GPU"});
+    integer(motion, "Motion blur", "motion_blur", 0, 3);
+    combo(motion, "Shutter angle (°)", "fluid_shutter", {"90", "180", "270", "360"});
+    combo(motion, "GPU motion quality", "fluid_gpu_quality", {"Fast", "Balanced", "Maximum"});
+    combo(motion, "Scene-cut protection", "fluid_scene_guard", {"On", "Off"});
+    auto* motionTip = labLabel("Fluid Motion uses its own sampling. Selecting it sets frame generation to "
+        "Native / Duplicate and upscaling to Lanczos.", "muted", controls);
+    motionTip->setWordWrap(true);
+    motion->addRow(motionTip);
+
+    auto* picture = settingsPage(tabs, "&Picture", Icon::Color);
+    combo(picture, "Upscaling", "upscale", {"Lanczos", "Real-ESRGAN Anime", "Real-ESRGAN General"});
+    combo(picture, "AI sampling", "ai_speed", {"Fast (30 FPS)", "Balanced (60 FPS)", "Every output frame"})
+        ->setToolTip("Caps Real-ESRGAN sampling. Interpolation uses the source rate instead.");
+    integer(picture, "Denoise", "denoise", 0, 3);
+    integer(picture, "Sharpening", "sharpen", 0, 100);
+    integer(picture, "Contrast", "contrast", 80, 130)->setSuffix("%");
+    integer(picture, "Saturation", "saturation", 80, 150)->setSuffix("%");
     useEditorEffects = new QCheckBox("Apply the current project's Studio Visual FX", controls);
     useEditorEffects->hide();
-    options->addWidget(useEditorEffects);
-    useTimelineTrim = new QCheckBox("Use selected timeline clip trim", controls);
-    useTimelineTrim->hide();
-    options->addWidget(useTimelineTrim);
-    connect(useTimelineTrim, &QCheckBox::toggled, this, [this](bool enabled) {
-        setSettings({{"start", enabled ? timelineStart : 0.}, {"duration", enabled ? timelineDuration : 0.}});
-    });
-    layout->addWidget(controls, 1);
-    status = new QLabel("Ready", this);
+    picture->addRow(useEditorEffects);
+
+    auto* advanced = settingsPage(tabs, "&Advanced", Icon::Settings);
+    combo(advanced, "Restoration model", "restoration_model", {"Off", "RealBasicVSR", "EGVSR"});
+    const auto pathField = [&](const QString& caption, const QString& key, bool directory) {
+        auto* row = new QWidget(controls);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        auto* edit = new QLineEdit(row);
+        auto* browse = new QPushButton("Browse…", row);
+        browse->setAutoDefault(false);
+        browse->setAccessibleName("Browse for " + caption.toLower());
+        if (key == "customScratch") edit->setPlaceholderText("Default workspace");
+        rowLayout->addWidget(edit, 1);
+        rowLayout->addWidget(browse);
+        addField(nullptr, caption, key, edit);
+        auto* label = labLabel(caption, "section", row);
+        label->setBuddy(edit);
+        advanced->addRow(label, row);
+        connect(browse, &QPushButton::clicked, row, [this, edit, directory] {
+            const auto chosen = directory ? QFileDialog::getExistingDirectory(this, "Choose folder", edit->text())
+                : QFileDialog::getOpenFileName(this, "Choose local file", edit->text());
+            if (!chosen.isEmpty()) edit->setText(chosen);
+        });
+    };
+    pathField("Model repository", "restoration_repo", true);
+    pathField("Model weights", "restoration_weights", false);
+    pathField("Python runtime", "restoration_python", false);
+    pathField("Scratch folder", "customScratch", true);
+    auto* tools = new QHBoxLayout;
+    tools->setSpacing(8);
+    auto* preflight = button("Check tools", "qualityCheckAI");
+    auto* mediaTools = button("Media tools…", "qualityMediaTools");
+    mediaTools->setToolTip("Install or repair the optional FFmpeg 7.1 filters and encoders.");
+    auto* setupAddons = button("Set up or repair AI…", "qualitySetupAI");
+    tools->addWidget(preflight);
+    tools->addWidget(mediaTools);
+    tools->addWidget(setupAddons);
+    tools->addStretch();
+    advanced->addRow(tools);
+    auto* setupHint = labLabel("Media tools add color, denoise and Studio Visual FX support. Leave all three model paths "
+        "empty to use managed RealBasicVSR. The scratch folder stores temporary files.", "muted", controls);
+    setupHint->setWordWrap(true);
+    advanced->addRow(setupHint);
+
+    auto* rail = new QScrollArea(controls);
+    rail->setObjectName("qualitySummary");
+    rail->setFocusPolicy(Qt::NoFocus);
+    rail->setMinimumWidth(316);
+    rail->setFrameShape(QFrame::NoFrame);
+    rail->setWidgetResizable(true);
+    auto* card = new QWidget;
+    card->setBackgroundRole(QPalette::Base);
+    rail->setWidget(card);
+    auto* recipeBox = new QVBoxLayout(card);
+    recipeBox->setContentsMargins(16, 14, 16, 14);
+    recipeBox->setSpacing(11);
+    recipeBox->addWidget(labLabel("Export recipe", "section", card));
+    recipeTitle = labLabel({}, "accent", card);
+    recipeTitle->setObjectName("qualityRecipeTitle");
+    recipeTitle->setWordWrap(true);
+    recipeBox->addWidget(recipeTitle);
+    auto* summary = new QFormLayout;
+    summary->setLabelAlignment(Qt::AlignLeft | Qt::AlignTop);
+    summary->setVerticalSpacing(8);
+    summary->setHorizontalSpacing(12);
+    for (const auto& [name, caption] : QList<QPair<QString, QString>>{
+            {"quality", "Quality"}, {"encoder", "Encoder"}, {"fit", "Framing"}, {"frame_method", "Frames"},
+            {"motion_blur_mode", "Motion"}, {"upscale", "Upscale"}, {"ai_speed", "Sampling"},
+            {"restoration_model", "Restore"}}) {
+        auto* value = new QLabel(card);
+        value->setTextFormat(Qt::PlainText);
+        value->setObjectName("qualitySummary_" + name);
+        value->setWordWrap(true);
+        summary->addRow(labLabel(caption, "muted", card), value);
+        recipeRows.insert(name, value);
+    }
+    recipeBox->addLayout(summary);
+    recipeBox->addStretch();
+    recipeHint = labLabel({}, "muted", card);
+    recipeHint->setObjectName("qualityRecipeHint");
+    recipeHint->setWordWrap(true);
+    recipeBox->addWidget(recipeHint);
+    body->addWidget(rail);
+
+    auto* inspect = button("Quality inspector", "qualityInspector");
+    auto* compare = button("Compare stills", "qualityCompare");
+    openOutput = button("Open last export", "qualityOpenOutput");
+    auto* sample = button("Render sample…", "qualitySample");
+    auto* exportVideo = button("Render video…", "qualityExport");
+    exportVideo->setProperty("primary", true);
+    EditorStyle::decorate(exportVideo, Icon::Export, "Choose a destination and render the video as MP4");
+    EditorStyle::decorate(sample, Icon::Play, "Render up to three seconds with the current settings");
+    compare->setToolTip("Compare a still image before and after spatial processing. Excludes neural and temporal effects.");
+    inspect->setToolTip("Check source details and requested output settings before rendering.");
+    auto* actions = new QHBoxLayout;
+    actions->addWidget(inspect);
+    actions->addWidget(compare);
+    actions->addStretch();
+    actions->addWidget(openOutput);
+    actions->addWidget(sample);
+    actions->addWidget(exportVideo);
+    options->addLayout(actions);
+
+    auto* messageArea = new QScrollArea(this);
+    messageArea->setObjectName("qualityMessages");
+    messageArea->setWidgetResizable(true);
+    messageArea->setFrameShape(QFrame::NoFrame);
+    messageArea->setFixedHeight(fontMetrics().lineSpacing() * 3 + 4);
+    status = labLabel("Ready", "muted", messageArea);
     status->setObjectName("qualityLabStatus");
     status->setWordWrap(true);
-    status->setTextFormat(Qt::PlainText);
-    layout->addWidget(status);
+    status->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    status->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    // A long, unbreakable file path must be reachable via scroll or copy.
+    status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    messageArea->setWidget(status);
+    layout->addWidget(messageArea);
     progress = new QProgressBar(this);
     progress->setRange(0, 100);
-    layout->addWidget(progress);
-    timing = new QLabel(this);
-    timing->setTextFormat(Qt::PlainText);
+    progress->setObjectName("qualityProgress");
+    progress->hide();
+    cancel = new QPushButton("Cancel processing", this);
+    cancel->setObjectName("qualityCancel");
+    cancel->setAutoDefault(false);
+    cancel->setEnabled(false);
+    cancel->hide();
+    auto* progressRow = new QHBoxLayout;
+    progressRow->addWidget(progress, 1);
+    progressRow->addWidget(cancel);
+    layout->addLayout(progressRow);
+    timing = labLabel({}, "muted", this);
+    timing->setWordWrap(true);
     timing->hide();
     layout->addWidget(timing);
     timingExpiry.setInterval(1000);
@@ -274,10 +516,6 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             stale ? " · Waiting for next processing update" : ""));
         timing->show();
     });
-    cancel = new QPushButton("Cancel processing", this);
-    cancel->setEnabled(false);
-    layout->addWidget(cancel);
-
 #ifdef Q_OS_WIN
     worker.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* process) {
         process->flags |= CREATE_NO_WINDOW;
@@ -285,6 +523,26 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
     connect(preflight, &QPushButton::clicked, this, [this] { start("preflight"); });
+    connect(mediaTools, &QPushButton::clicked, this, [this] {
+        const auto root = studioMediaRoot();
+        if (root.isEmpty()) {
+            status->setText("Choose a local primary folder in Settings → Storage and Resources first.");
+            return;
+        }
+        QMessageBox prompt(QMessageBox::Question, "Quality Lab media tools",
+            "Install or repair FFmpeg 7.1 for Quality Lab and Studio Visual FX?",
+            QMessageBox::Yes | QMessageBox::No, this);
+        prompt.setTextFormat(Qt::PlainText);
+        QString details = "CAI checks existing tools first. If needed, it downloads imageio-ffmpeg 0.6.0 from PyPI "
+            "(31 MB download, 88 MB installed) and verifies the separate GPL 3.0 or later executable. "
+            "An existing damaged copy will be backed up.\n\n";
+        if (cazyStorageConfig().primary.isEmpty())
+            details += "No primary folder is set. To pick a data drive, choose No and open Settings → Storage and Resources.\n\n";
+        details += QDir::toNativeSeparators(QDir(root).filePath("Dependencies/QualityLab"));
+        prompt.setInformativeText(details);
+        prompt.setDefaultButton(QMessageBox::No);
+        if (prompt.exec() == QMessageBox::Yes && studioMediaRoot() == root) start("setup", "FFmpeg");
+    });
     connect(setupAddons, &QPushButton::clicked, this, [this] {
         bool accepted = false;
         const auto name = QInputDialog::getItem(this, "AI addons setup / repair", "Download official upstream package",
@@ -296,7 +554,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         start("setup", name);
     });
     connect(inspect, &QPushButton::clicked, this, [this] { start("inspect"); });
-    connect(deletePreset, &QPushButton::clicked, this, [this] {
+    connect(deletePreset, &QAction::triggered, this, [this] {
         QSettings store;
         store.beginGroup("qualityLab/presets");
         QStringList names;
@@ -308,7 +566,27 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (accepted && QMessageBox::question(this, "Delete preset", "Delete " + name + "?") == QMessageBox::Yes)
             store.remove(QString::fromLatin1(name.toUtf8().toHex()));
     });
-    connect(preset, &QComboBox::activated, this, [this] {
+    connect(preset, &QComboBox::activated, this, [this, preset] {
+        const int fps = timelineProvider && timelineRate ? timelineRate() : 0;
+        if (fps >= 1 && fps <= 240) {
+            // Keep the current recipe and name together until a complete
+            // response arrives. A failed lookup must leave the edit intact.
+            requestedPreset = preset->currentText();
+            {
+                const QSignalBlocker blocked(preset);
+                preset->setCurrentText(appliedPreset);
+            }
+            progress->hide();
+            timing->hide();
+            if (timelinePresets.value("fps").toInt() == fps) applyTimelinePreset();
+            else {
+                timelinePresets = {};
+                start("timelinePresets");
+            }
+            return;
+        }
+        // File inputs and providers without a known rate still use the
+        // regular probe, including all timeline master safeguards.
         if (!source.isEmpty() || timelineProvider)
             start("probe", {}, false, true);
         else
@@ -323,6 +601,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     connect(exportVideo, &QPushButton::clicked, this, [this] { chooseDestination(false); });
     connect(cancel, &QPushButton::clicked, this, [this] {
         worker.write("cancel\n");
+        timingExpiry.stop();
         status->setText("Cancelling Quality Lab processing…");
         timing->hide();
         cancel->setEnabled(false);
@@ -349,10 +628,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             ramWatch.stop();
             ramJob.close();
             timingExpiry.stop();
+            timing->hide();
             progress->setFormat("Failed");
             status->setText(worker.errorString());
             controls->setEnabled(true);
             cancel->setEnabled(false);
+            cancel->hide();
             customScratch.reset();
             if (timelineCompletion) {
                 auto done = std::exchange(timelineCompletion, {});
@@ -369,16 +650,25 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (!ramFailure.isEmpty())
             status->setText(ramFailure);
         else if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
-            status->setText(diagnostics.right(1500));
+            status->setText(workerError(diagnostics.right(1500)));
         if (code != 0 || exit != QProcess::NormalExit || renderFailed || !ramFailure.isEmpty()) {
-            progress->setFormat("Stopped · %p%");
+            const bool cancelled = status->text() == "Cancelled by user." || status->text() == "Quality Lab render cancelled."
+                || status->text() == "Media tool setup cancelled." || status->text() == "AI addon setup cancelled.";
+            progress->setFormat(cancelled ? "Cancelled · %p%" : "Stopped · %p%");
             timing->setText("Processing stopped. See the error above.");
-            timing->show();
+            timing->setVisible(!cancelled);
         }
         timingExpiry.stop();
         customScratch.reset();
         controls->setEnabled(true);
         cancel->setEnabled(false);
+        cancel->hide();
+        if (currentMode == "timelinePresets") {
+            if (code == 0 && exit == QProcess::NormalExit && !renderFailed && ramFailure.isEmpty())
+                applyTimelinePreset();
+            else
+                timelinePresets = {};
+        }
         if (timelineCompletion) {
             auto done = std::exchange(timelineCompletion, {});
             forcedRecipe = {};
@@ -389,7 +679,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             showRenderComplete(this, "Quality Lab render complete", timelineResult);
         }
     });
-    connect(savePreset, &QPushButton::clicked, this, [this] {
+    connect(savePreset, &QAction::triggered, this, [this] {
         bool accepted = false;
         const auto name = QInputDialog::getText(this, "Save Quality Lab preset", "Preset name", QLineEdit::Normal, {}, &accepted).trimmed();
         if (!accepted || name.isEmpty())
@@ -402,7 +692,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         store.setValue(QString::fromLatin1(name.toUtf8().toHex()), QJsonDocument(recipe).toJson(QJsonDocument::Compact));
         status->setText("Quality Lab preset saved.");
     });
-    connect(loadPreset, &QPushButton::clicked, this, [this] {
+    connect(loadPreset, &QAction::triggered, this, [this] {
         QSettings store;
         store.beginGroup("qualityLab/presets");
         QStringList names;
@@ -422,7 +712,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             hasRecipe = true;
         }
     });
-    connect(importPreset, &QPushButton::clicked, this, [this] {
+    connect(importPreset, &QAction::triggered, this, [this] {
         const auto original = QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("CazyStudio/render_presets.json");
         QFile file(QFileDialog::getOpenFileName(this, "Import Quality Lab presets", original, "JSON (*.json)"));
         if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024)
@@ -439,13 +729,17 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             }
         status->setText(QString("Imported %1 Quality Lab presets.").arg(studio.size()));
     });
-    const QSettings store;
-    auto recipe = QJsonDocument::fromJson(store.value("qualityLab/lastRecipe").toByteArray()).object();
-    recipe.remove("start");
-    recipe.remove("duration");
-    hasRecipe = !recipe.isEmpty();
-    setSettings(recipe);
-    lastOutput = store.value("qualityLab/lastOutput").toString();
+    const QSettings savedSettings;
+    auto restored = QJsonDocument::fromJson(savedSettings.value("qualityLab/lastRecipe").toByteArray()).object();
+    restored.remove("start");
+    restored.remove("duration");
+    hasRecipe = !restored.isEmpty();
+    // A first timeline export does not go through a file probe. Never use
+    // the minimum contrast and saturation of the spin boxes as a grade.
+    setSettings({{"contrast", 100}, {"saturation", 100}, {"fluid_shutter", 180},
+                 {"fluid_gpu_quality", "Balanced"}, {"ai_speed", "Balanced (60 FPS)"}});
+    setSettings(restored);
+    lastOutput = savedSettings.value("qualityLab/lastOutput").toString();
     openOutput->setEnabled(QFileInfo(lastOutput).isFile());
     recipeAutosave.setSingleShot(true);
     recipeAutosave.setInterval(350);
@@ -457,7 +751,10 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         QSettings store;
         store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
     });
-    const auto changed = [this, updateRecipe] { recipeAutosave.start(); updateRecipe(); };
+    const auto changed = [this] {
+        recipeAutosave.start();
+        if (!applyingSettings) refreshRecipe();
+    };
     for (const auto* name : {"frame_method", "upscale", "motion_blur_mode"}) {
         auto* box = qobject_cast<QComboBox*>(fields.value(name));
         const bool temporal = box == fields.value("motion_blur_mode");
@@ -470,12 +767,11 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             connect(choice, &QComboBox::currentIndexChanged, this, changed);
         else if (auto* spin = qobject_cast<QSpinBox*>(field))
             connect(spin, &QSpinBox::valueChanged, this, changed);
-        else if (auto* spin = qobject_cast<QDoubleSpinBox*>(field))
-            connect(spin, &QDoubleSpinBox::valueChanged, this, changed);
+        else if (auto* decimal = qobject_cast<QDoubleSpinBox*>(field))
+            connect(decimal, &QDoubleSpinBox::valueChanged, this, changed);
         else if (auto* edit = qobject_cast<QLineEdit*>(field))
             connect(edit, &QLineEdit::textChanged, this, changed);
     }
-    updateRecipe();
 }
 
 QualityLab::~QualityLab()
@@ -498,16 +794,30 @@ int QualityLab::timelineScope() const
     return scope->currentIndex();
 }
 
+void QualityLab::changeEvent(QEvent* event)
+{
+    QDialog::changeEvent(event);
+    // A nonmodal Lab can outlive an edit. Refresh from read-only callbacks,
+    // never from the expensive timeline preparation or commit callbacks.
+    if (event->type() == QEvent::ActivationChange && isActiveWindow() && timelineProvider && !isBusy()) {
+        if (describeTimeline) media->setText(describeTimeline());
+        refreshRecipe();
+    }
+}
+
 void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
-    std::function<QJsonObject()> expectedMaster)
+    std::function<QJsonObject()> expectedMaster, std::function<int()> frameRate)
 {
     if (isBusy()) return;
     timelineProvider = std::move(provider);
     describeTimeline = std::move(describe);
     expectedTimelineMaster = std::move(expectedMaster);
+    timelineRate = std::move(frameRate);
+    sourceRate = 0;
     timelineInput = true;
     scope->show();
     preserveCanvas->show();
+    sourceTrim->hide();
     preserveCanvas->setChecked(true);
     setSettings({{"resolution", "Source"}, {"start", 0}, {"duration", 0}});
     for (const auto* key : {"start", "duration", "resolution", "fit"})
@@ -558,7 +868,7 @@ bool QualityLab::verifyEditorTimelineRender(const QString& output)
     return progress->value() == 100;
 }
 
-bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)
+bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore, bool clean)
 {
     persist = false;
     if (!effects.isEmpty()) {
@@ -576,7 +886,7 @@ bool QualityLab::verifyRender(const QString& input, const QString& output, const
         return !isBusy() && worker.exitCode() == 0;
     };
     source = input;
-    setSettings({{"preset", restore ? "Clean" : "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
+    setSettings({{"preset", (restore || clean) ? "Clean" : "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
     start("probe", {}, false, true);
     if (!wait())
         return false;
@@ -635,7 +945,33 @@ void QualityLab::setSettings(const QJsonObject& values)
         else if (auto* path = qobject_cast<QLineEdit*>(widget))
             path->setText(item.value().toString());
     }
+    appliedPreset = qobject_cast<QComboBox*>(fields.value("preset"))->currentText();
     reconcileMotion(false);
+    refreshRecipe();
+}
+
+void QualityLab::applyTimelinePreset()
+{
+    auto values = timelinePresets.value("defaults").toObject().value(requestedPreset).toObject();
+    bool complete = true;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+        if (it.key() == "customScratch" || it.key() == "start" || it.key() == "duration") continue;
+        if (!values.contains(it.key())) { complete = false; break; }
+    }
+    if (!complete || values.value("preset").toString() != requestedPreset || !timelineRate
+        || timelinePresets.value("fps").toInt() != timelineRate()) {
+        timelinePresets = {};
+        status->setText("Could not match the preset to the current timeline. Choose the preset again.");
+        return;
+    }
+    if (preserveCanvas->isChecked()) {
+        values.insert("resolution", "Source");
+        values.insert("fit", "Fit / black bars");
+    }
+    setSettings(values);
+    hasRecipe = true;
+    if (describeTimeline) media->setText(describeTimeline());
+    status->setText(requestedPreset + " applied. Timeline edits will be included when rendering.");
 }
 
 void QualityLab::reconcileMotion(bool preferFluid)
@@ -650,6 +986,66 @@ void QualityLab::reconcileMotion(bool preferFluid)
         qobject_cast<QComboBox*>(fields.value("motion_blur_mode"))->setCurrentText("Temporal mix");
         status->setText("Switched to Temporal mix to keep your frame generation and upscaling settings.");
     }
+}
+
+void QualityLab::refreshRecipe()
+{
+    const auto values = settings();
+    const auto method = values.value("frame_method").toString();
+    const auto temporal = values.value("motion_blur_mode").toString();
+    const bool fluid = temporal.startsWith("Cazy Fluid Motion");
+    const bool fluidGpu = fluid && temporal.endsWith("RIFE GPU");
+    fields.value("motion_blur")->setEnabled(!fluid);
+    fields.value("fluid_shutter")->setEnabled(fluid);
+    fields.value("fluid_scene_guard")->setEnabled(fluid);
+    fields.value("fluid_gpu_quality")->setEnabled(fluidGpu);
+
+    const bool locked = timelineProvider && preserveCanvas->isChecked();
+    QString size = locked ? QString("Edited canvas") : values.value("resolution").toString();
+    if (size == "Source") size = "Original size";
+    const auto input = timelineRate ? double(timelineRate()) : sourceRate;
+    const auto fps = values.value("fps").toInt();
+    const auto target = fps > 0 ? fps : qRound(input);
+    const auto rate = target > 0 ? QString::number(target) + " fps" : QString("Source fps");
+    recipeTitle->setText(size + "  ·  " + rate + "  ·  MP4");
+    for (auto row = recipeRows.cbegin(); row != recipeRows.cend(); ++row)
+        row.value()->setText(values.value(row.key()).toString());
+    if (locked) recipeRows.value("fit")->setText("Edited canvas");
+    const bool aiUpscale = values.value("upscale").toString() != "Lanczos";
+    const bool interpolating = method != "Native / Duplicate" && input > 0
+        && target > input + (method == "RIFE AI" ? .5 : .4);
+    fields.value("ai_speed")->setEnabled(aiUpscale && !interpolating);
+    if (!aiUpscale) recipeRows.value("ai_speed")->setText("Off");
+    else if (interpolating) recipeRows.value("ai_speed")->setText("All source frames");
+    if (!fluid) {
+        const auto amount = values.value("motion_blur").toInt();
+        recipeRows.value("motion_blur_mode")->setText(amount ? temporal + "  ·  " + QString::number(amount) : "Off");
+    }
+
+    // Explain the worker's applicable mode without changing the recipe or
+    // rendering a timeline master to find its FPS.
+    QString hint;
+    frameRateIssue.clear();
+    if (fluid && input > 0 && target > input * (fluidGpu ? 2. : 1.) + .1) {
+        frameRateIssue = fluidGpu ? "GPU Fluid Motion needs an output rate no higher than double the input rate."
+                                  : "Fluid Motion needs an output rate at or below the input rate.";
+        frameRateIssue += " Lower the frame rate or choose Temporal mix.";
+    } else if (fluid && input > 240 && temporal.endsWith("Optical Flow")) {
+        frameRateIssue = "Fluid Motion with Optical Flow supports sources up to 240 fps. Choose another temporal effect.";
+    } else if (fluid) {
+        hint = QString("Fluid Motion uses a %1° shutter and controls its own sampling.")
+            .arg(values.value("fluid_shutter").toInt());
+    } else if (method != "Native / Duplicate") {
+        hint = !fps || (input > 0 && !interpolating)
+            ? "Frame generation is idle at this rate. Choose a higher output frame rate to create new frames."
+            : (method == "RIFE AI" ? "RIFE generates extra frames on the GPU when output FPS is higher."
+                                  : "Optical Flow generates extra frames on the CPU when output FPS is higher.");
+    } else if (input > 0 && target > input + .5) {
+        hint = "Extra frames will repeat. Choose Optical Flow or RIFE AI in Motion to generate new frames.";
+    } else {
+        hint = "Render a sample to check up to three seconds with this recipe.";
+    }
+    recipeHint->setText(frameRateIssue.isEmpty() ? hint : "Check frame rate\n" + frameRateIssue);
 }
 
 void QualityLab::chooseSource()
@@ -670,6 +1066,7 @@ void QualityLab::loadInput(const QString& path, double startSeconds, double dura
     if (isBusy() || path.isEmpty() || (timelineProvider && !edited))
         return;
     timelineInput = edited;
+    sourceRate = 0;
     useEditorEffects->setChecked(false);
     useEditorEffects->setVisible(bool(editorEffects) && !timelineInput);
     source = path;
@@ -723,6 +1120,15 @@ void QualityLab::chooseDestination(bool sample)
         status->setText("Choose a source video first.");
         return;
     }
+    refreshRecipe();
+    // The timeline callback returns the actual master FPS. An original
+    // file's text summary is rounded, so only warn in that case.
+    if (timelineRate && !frameRateIssue.isEmpty()) {
+        progress->hide();
+        timing->hide();
+        status->setText(frameRateIssue);
+        return;
+    }
     const auto baseName = timelineProvider ? QString("Edited timeline") : QFileInfo(source).completeBaseName();
     auto target = QFileDialog::getSaveFileName(this, "Save Quality Lab render", QDir(cazyExportsDirectory()).filePath(
         baseName + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
@@ -734,22 +1140,23 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
+    if (!preparedInput) {
+        progress->hide();
+        timing->hide();
+    }
     if (mode == "render" && !preparedInput) {
         timelineSucceeded = false;
         timelineResult.clear();
-        progress->setValue(0);
-        progress->setFormat("%p%");
-        timing->hide();
         const auto error = sourceGuard && sourceGuard(destination)
             ? tr("Choose an output different from the original footage.")
             : prepareOutput(destination, source);
         if (!error.isEmpty()) {
             status->setText(error);
-            progress->setFormat("Export not started");
             return;
         }
     }
-    if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
+    const bool defaultsOnly = mode == "timelinePresets";
+    if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight" && !defaultsOnly) {
         masterContract = expectedTimelineMaster ? expectedTimelineMaster() : QJsonObject{};
         preparingTimeline = true;
         media->setText(describeTimeline());
@@ -791,13 +1198,15 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         status->setText(pressure);
         return;
     }
-    if ((source.isEmpty() && mode != "preflight" && mode != "setup") || !workspace.isValid() || !VideoExport::isAvailable()) {
+    if (!workspace.isValid() || (!defaultsOnly && (!VideoExport::isAvailable()
+        || (source.isEmpty() && mode != "preflight" && mode != "setup")))) {
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;
     }
-    const auto python = QStandardPaths::findExecutable("python");
+    const auto python = studioPython();
     if (python.isEmpty()) {
-        status->setText("Quality Lab needs the local Python runtime on PATH.");
+        status->setText("Quality Lab needs Python. Install Python 3.11 or newer with Add to PATH enabled, "
+                        "or repair the Vector Motion runtime. Restart CAI afterward.");
         return;
     }
 
@@ -808,7 +1217,12 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             return;
         }
     }
-    const auto state = QDir(cazyCacheDirectory()).filePath("QualityLab");
+    if (defaultsOnly) {
+        launchWorker(python, mode, {{"mode", mode}, {"fps", timelineRate()}});
+        return;
+    }
+    const bool mediaSetup = mode == "setup" && destination == "FFmpeg";
+    const auto state = mediaSetup ? workspace.path() : QDir(cazyCacheDirectory()).filePath("QualityLab");
     if (!QDir().mkpath(state)) {
         status->setText("Could not create the Quality Lab cache folder.");
         return;
@@ -851,14 +1265,24 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         }
         scratchPath = customScratch->path();
     }
-    const auto compatibilityTool = legacyFFmpeg();
+    const auto compatibilityTool = studioCompatibilityFFmpeg();
     const auto effects = !timelineInput && editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
-    const QJsonObject request{{"timelineMaster", editorJob ? masterContract : QJsonObject{}},
+    QJsonObject request{{"timelineMaster", editorJob ? masterContract : QJsonObject{}},
         {"preserveCanvas", editorJob && preserveCanvas->isChecked()}, {"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
         {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
         {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
+    if (mediaSetup) {
+        request.insert("mediaApproved", true);
+        request.insert("mediaRoot", studioMediaRoot());
+        request.insert("mediaLicense", QDir(QCoreApplication::applicationDirPath()).filePath("licenses/GPL-3.0.txt"));
+    }
+    launchWorker(python, mode, request);
+}
+
+void QualityLab::launchWorker(const QString& python, const QString& mode, const QJsonObject& request)
+{
     QSaveFile job(workspace.filePath("job.json"));
     const auto bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
     if (!job.open(QIODevice::WriteOnly) || job.write(bytes) != bytes.size() || !job.commit()) {
@@ -869,14 +1293,16 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     buffer.clear();
     controls->setEnabled(false);
     cancel->setEnabled(mode == "render" || mode == "setup");
+    cancel->setVisible(cancel->isEnabled());
+    progress->setVisible(mode == "render" || mode == "setup");
     progress->setValue(0);
     progress->setFormat("0% · ETA estimating…");
     renderClock.start();
     lastProgressClock.start();
     timing->setText("Elapsed 00:00:00 · ETA estimating…");
-    timing->show();
+    timing->setVisible(mode == "render" || mode == "setup" || mode == "compare");
     if (mode == "render" || mode == "setup" || mode == "compare") timingExpiry.start();
-    status->setText("Starting Quality Lab…");
+    status->setText(mode == "timelinePresets" ? "Loading timeline presets…" : "Starting Quality Lab…");
     worker.setWorkingDirectory(workspace.path());
     worker.start(python, {"-B", workspace.filePath("quality_worker.py"), workspace.filePath("job.json")});
 }
@@ -894,12 +1320,26 @@ void QualityLab::readResults()
 void QualityLab::handleResult(const QJsonObject& response)
 {
     const auto event = response.value("event").toString();
+    if (currentMode == "timelinePresets" && event != "error") {
+        if (event == "timelinePresets") timelinePresets = response;
+        return;
+    }
     if (event == "preflight") {
         status->setText(response.value("text").toString());
+        if (currentMode == "setup") {
+            timingExpiry.stop();
+            timing->hide();
+            progress->setValue(100);
+            progress->setFormat("100% · Installed");
+        }
     } else if (event == "inspect") {
         QMessageBox::information(this, "Video quality inspector", response.value("text").toString());
         status->setText("Quality inspection complete.");
     } else if (event == "probe") {
+        // The worker's human-readable summary is advisory only. Unknown
+        // rates fall back to a source label and never affect encoding.
+        static const QRegularExpression rate(R"(([0-9]+(?:\.[0-9]+)?)\s+source FPS)");
+        sourceRate = rate.match(response.value("info").toString()).captured(1).toDouble();
         auto recipe = response.value("settings").toObject();
         recipe.remove("start");
         recipe.remove("duration");
@@ -931,7 +1371,8 @@ void QualityLab::handleResult(const QJsonObject& response)
         timing->setText(QString("Elapsed %1 · ETA %2").arg(elapsed, eta));
         timing->show();
     } else if (event == "status" || event == "error" || event == "delivery") {
-        status->setText(response.value("text").toString());
+        const auto text = response.value("text").toString();
+        status->setText(event == "error" ? workerError(text) : text);
         if (event == "error") {
             renderFailed = true;
             progress->setFormat("Failed · %p%");
@@ -955,46 +1396,34 @@ void QualityLab::handleResult(const QJsonObject& response)
         timing->setText(QString("Render time %1").arg(response.value("elapsed").toString()));
         timing->show();
     } else if (event == "compare") {
+        timingExpiry.stop();
+        timing->hide();
+        const QPixmap original(response.value("original").toString());
+        const QPixmap enhanced(response.value("enhanced").toString());
+        if (original.isNull() || enhanced.isNull()) {
+            status->setText("Could not read both comparison stills. Check the workspace and try again.");
+            return;
+        }
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle("Quality Lab spatial comparison");
         auto* columns = new QVBoxLayout(dialog);
-        auto* label = new QLabel("Original ← drag to compare → Enhanced", dialog);
-        columns->addWidget(label);
-        auto* image = new QLabel(dialog);
-        image->setAlignment(Qt::AlignCenter);
-        columns->addWidget(image);
+        auto* labels = new QHBoxLayout;
+        labels->addWidget(labLabel("Original", "section", dialog));
+        labels->addStretch();
+        labels->addWidget(labLabel("Enhanced", "accent", dialog));
+        columns->addLayout(labels);
         auto* split = new QSlider(Qt::Horizontal, dialog);
+        split->setAccessibleName("Original image percentage");
         split->setRange(0, 100);
         split->setValue(50);
+        columns->addWidget(new StillComparison(original, enhanced, split, dialog), 1);
         columns->addWidget(split);
-        auto* note = new QLabel("Still-frame comparison: temporal and neural models are excluded.", dialog);
+        auto* note = labLabel("Drag the divider or use the arrow keys. This still excludes temporal and neural effects.",
+                              "muted", dialog);
         note->setWordWrap(true);
         columns->addWidget(note);
-        const QPixmap original(response.value("original").toString());
-        const QPixmap enhanced(response.value("enhanced").toString());
-        const auto size = enhanced.size().scaled(780, 640, Qt::KeepAspectRatio);
-        const auto update = [=](int position) {
-            if (size.isEmpty() || original.isNull() || enhanced.isNull())
-                return;
-            QPixmap result(size);
-            result.fill(Qt::black);
-            QPainter painter(&result);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.drawPixmap(QRect(QPoint{}, size), enhanced);
-            const auto edge = size.width() * position / 100;
-            painter.setClipRect(0, 0, edge, size.height());
-            painter.drawPixmap(QRect(QPoint{}, size), original);
-            painter.setClipping(false);
-            if (position > 0 && position < 100) {
-                painter.setPen(QPen(Qt::white, 2));
-                painter.drawLine(edge, 0, edge, size.height());
-            }
-            painter.end();
-            image->setPixmap(result);
-        };
-        connect(split, &QSlider::valueChanged, dialog, update);
-        update(50);
+        EditorViewport::fit(dialog, dialog->sizeHint().expandedTo({360, 240}));
         dialog->show();
         status->setText("Spatial preview ready.");
     }

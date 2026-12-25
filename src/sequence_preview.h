@@ -2,7 +2,9 @@
 
 #include "video_export.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QSize>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -18,8 +20,32 @@ struct PreviewSettings {
     bool operator==(const PreviewSettings&) const = default;
 };
 
+// Reusing a path does not mean the source, proxy or rendered output
+// still belongs to the same generation. No media bytes are read on hits.
+struct PreviewFileStamp {
+    QString path;
+    qint64 bytes = -1;
+    QDateTime modified;
+    QDateTime created;
+    static PreviewFileStamp read(const QFileInfo& file);
+    bool unchanged() const;
+    bool intact() const { return bytes > 0 && unchanged(); }
+    bool operator==(const PreviewFileStamp&) const = default;
+};
+
+class PreviewSources {
+public:
+    using ProxyOrigins = QHash<QString, PreviewFileStamp>;
+    static PreviewSources capture(const QList<EditClip>& clips, const QJsonArray& studioFx,
+                                  qint64 start, qint64 end, int fps, const ProxyOrigins& proxyOrigins = {});
+    bool unchanged() const;
+private:
+    QList<PreviewFileStamp> files;
+};
+
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps);
 int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPixels);
+qint64 pausedVideoSample(qint64 position, int fps, qint64 clipStart = 0);
 
 class SequencePreview final : public QObject {
     Q_OBJECT
@@ -29,7 +55,8 @@ public:
     void request(const QList<EditClip>& clips, qint64 duration, double volume,
         qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {}, const ProjectCanvas& canvas = {},
         const QHash<int, TrackAudioEffect>& trackAudioEffects = {}, const PreviewSettings& previewSettings = {},
-        const QJsonArray& studioFx = {}, const QJsonObject& studioMotion = {});
+        const QJsonArray& studioFx = {}, const QJsonObject& studioMotion = {},
+        const PreviewSources::ProxyOrigins& proxyOrigins = {});
     void cancel();
     bool warmOnPause = false;
     void stopWarming();
@@ -56,6 +83,8 @@ private:
         qint64 duration;
         bool play;
         quint64 revision;
+        PreviewSources::ProxyOrigins proxyOrigins;
+        bool sameInputs(const Request& other) const;
     };
     struct Range {
         qint64 start;
@@ -70,9 +99,14 @@ private:
         QString path;
         Range range;
         qint64 renderMs;
+        PreviewFileStamp output;
+        PreviewSources sources;
+
+        bool intact() const;
     };
     struct Job {
         Range range;
+        PreviewSources sources;
         QElapsedTimer elapsed;
         bool prefetch;
         bool cancelled = false;
@@ -99,6 +133,7 @@ private:
     QTimer prefetchDelay;
     QTimer idleDelay;
     std::optional<Request> idle;
+    std::optional<Request> latestInputs;
     std::optional<quint64> latestRevision;
     std::optional<Request> waiting;
     std::optional<Request> playback;

@@ -1,0 +1,239 @@
+#include "title_editor.h"
+#include "creative_tools.h"
+#include "edit_commands.h"
+#include "video_export.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QEventLoop>
+#include <QKeyEvent>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QSlider>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <cstdio>
+
+namespace {
+#define TITLE_CHECK(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "Title editor regression at line %d: %s\n", __LINE__, #expr); return 1; \
+} } while (false)
+
+void openEditor(TitleEditorDialog& dialog)
+{
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.show();
+    QApplication::processEvents();
+}
+
+QImage actualFrame(EditClip clip, ProjectCanvas canvas, qint64 localMs)
+{
+    QTemporaryDir temp;
+    if (!temp.isValid()) return {};
+    const auto output = temp.filePath("test.mp4");
+    VideoExport renderer;
+    QEventLoop wait;
+    bool success = false;
+    QObject::connect(&renderer, &VideoExport::finished, &wait, [&](bool ok, const QString& detail) {
+        if (!ok) std::fprintf(stderr, "Title export: %s\n", qPrintable(detail));
+        success = ok;
+        wait.quit();
+    });
+    ExportSettings settings{canvas.width, canvas.height, canvas.fps, 12, false};
+    settings.canvas = canvas;
+    settings.rangeStartMs = clip.timelineStartMs + localMs;
+    settings.rangeDurationMs = 1;
+    QTimer::singleShot(20000, &wait, &QEventLoop::quit);
+    renderer.start({clip}, output, settings);
+    if (renderer.isRunning()) wait.exec();
+    if (!success) return {};
+    QProcess decode;
+    decode.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-i", output,
+        "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"});
+    if (!decode.waitForFinished(10000) || decode.exitCode()) return {};
+    return QImage::fromData(decode.readAllStandardOutput(), "png");
+}
+
+QRectF ink(const QImage& source)
+{
+    auto image = source.convertToFormat(QImage::Format_RGB32);
+    QRect bounds;
+    for (int y = 0; y < image.height(); ++y) {
+        const auto* scan = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+            if (qGray(scan[x]) > 105) bounds |= QRect(x, y, 1, 1);
+    }
+    if (!bounds.isValid()) return {};
+    return {bounds.x() / double(image.width()), bounds.y() / double(image.height()),
+        bounds.width() / double(image.width()), bounds.height() / double(image.height())};
+}
+
+QImage preview(TitleEditorDialog& dialog, const ProjectCanvas& canvas)
+{
+    dialog.findChild<QCheckBox*>("titleGrid")->setChecked(false);
+    dialog.findChild<QCheckBox*>("titleGuides")->setChecked(false);
+    QApplication::processEvents();
+    auto* view = dialog.findChild<QWidget*>("titleStage");
+    const auto size = QSize(canvas.width, canvas.height).scaled(view->size() - QSize(12, 12), Qt::KeepAspectRatio);
+    QRect area(QPoint(), size);
+    area.moveCenter(view->rect().center());
+    return view->grab(area).toImage();
+}
+}
+
+int verifyTitleEditor()
+{
+    EditClip first;
+    first.title = "Title A";
+    first.titleStyle.family = "QA missing font 80954";
+    first.titleStyle.leading = 1.0234567;
+    first.titleStyle.shearX = .025678;
+    first.endMs = 2500;
+    first.keyframes = {{0, {.1023, .05, 1.08, 8, .9}, {.17, .75}}, {2500, {-.055, -.15, 1.2, -7.9, .9}}};
+    EditClip second = first;
+    second.title = "Title B";
+    second.timelineStartMs = 2600;
+    second.titleStyle.revealMs = 675;
+    second.transform.y = .17;
+    EditClip third = second;
+    third.title = "Different track";
+    third.track = 1;
+    EditProject project;
+    project.clips = {first, second, third};
+    project.canvas = {640, 360, 60};
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
+        dialog.accept();
+        TITLE_CHECK(dialog.result() == QDialog::Accepted && dialog.editedProject() == project);
+    }
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
+        auto* text = dialog.findChild<QPlainTextEdit*>("generatorText");
+        const auto before = preview(dialog, project.canvas);
+        text->setPlainText("A different title");
+        TITLE_CHECK(before != preview(dialog, project.canvas));
+        auto expected = project;
+        expected.clips.first().title = text->toPlainText();
+        dialog.accept();
+        TITLE_CHECK(dialog.editedProject() == expected);
+    }
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
+        auto* x = dialog.findChild<QDoubleSpinBox*>("titleX");
+        x->setValue(.331);
+        dialog.findChild<QDoubleSpinBox*>("titleY")->setValue(-.2);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(x, &enter);
+        TITLE_CHECK(dialog.isVisible());
+        auto* transition = dialog.findChild<QComboBox*>("titleAnimation");
+        transition->setCurrentIndex(transition->findData("pop"));
+        dialog.findChild<QSpinBox*>("titleSize")->setValue(129);
+        dialog.findChild<QSpinBox*>("titleRevealMs")->setValue(322);
+        dialog.findChild<QCheckBox*>("titleApplyAppearance")->setChecked(true);
+        auto* confirm = dialog.findChild<QCheckBox*>("titleReplaceMotion");
+        auto* apply = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        TITLE_CHECK(confirm->isVisible() && !apply->isEnabled());
+        dialog.accept();
+        TITLE_CHECK(dialog.isVisible() && dialog.editedProject() == project);
+        confirm->click();
+        TITLE_CHECK(apply->isEnabled());
+        apply->click();
+        const auto& after = dialog.editedProject().clips;
+        auto resting = transformAt(first, 347);
+        resting.x = .331;
+        resting.y = -.2;
+        TITLE_CHECK(after[0].transform == resting && after[0].keyframes == titleAnimationKeys(after[0], "pop"));
+        TITLE_CHECK(after[0].titleSize == 129 && after[0].titleStyle.revealMs == 322);
+        auto expected = second;
+        expected.titleSize = 129;
+        TITLE_CHECK(after[1] == expected && after[2] == third);
+    }
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
+        auto* transition = dialog.findChild<QComboBox*>("titleAnimation");
+        transition->setCurrentIndex(transition->findData("rise"));
+        dialog.findChild<QDoubleSpinBox*>("titleX")->setValue(-.16);
+        transition->setCurrentIndex(0);
+        dialog.accept();
+        const auto& changed = dialog.editedProject().clips.first();
+        TITLE_CHECK(changed.keyframes.size() == 3 && transformAt(changed, 347).x == -.16);
+        for (int t = 0; t <= 2500; t += 37) {
+            const auto a = transformAt(first, t), b = transformAt(changed, t);
+            TITLE_CHECK(qAbs(a.y - b.y) < 1e-8 && qAbs(a.rotation - b.rotation) < 1e-8);
+        }
+    }
+    {
+        TitleEditorDialog dialog(project, 0, 347);
+        openEditor(dialog);
+        dialog.findChild<QPlainTextEdit*>("generatorText")->setPlainText("Cancelled change");
+        dialog.reject();
+        TITLE_CHECK(dialog.editedProject() == project);
+    }
+    {
+        auto edited = project;
+        int focus = 0;
+        QString error;
+        const QJsonArray animate{QJsonObject{{"tool", "text.style"},
+            {"parameters", QJsonObject{{"animation", "rise"}, {"wholeTrack", true}}}}};
+        TITLE_CHECK(!applyCreativeBatch(edited, focus, animate, error) && edited == project && !error.isEmpty());
+        auto lyric = first;
+        auto opening = lyric.transform;
+        opening.scale = .88;
+        opening.opacity = .55;
+        lyric.keyframes = {{0, opening}, {100, lyric.transform}};
+        edited.clips = {lyric};
+        TITLE_CHECK(applyCreativeBatch(edited, focus, animate, error));
+        TITLE_CHECK(edited.clips.first().keyframes == titleAnimationKeys(lyric, "rise"));
+        TITLE_CHECK(applyCreativeBatch(edited, focus, animate, error));
+        edited.clips.first().keyframes[1].ease = {.1, .8};
+        TITLE_CHECK(!applyCreativeBatch(edited, focus, animate, error));
+    }
+    {
+        EditClip title;
+        title.title = "THE QUALITY...";
+        title.titleSize = 120;
+        title.titleStyle.revealMs = 1200;
+        title.titleStyle.backgroundAlpha = 255;
+        title.endMs = 2600;
+        title.keyframes = {{0, {-.04, .05, 1}}, {2600, {.06, -.05, .95}}};
+        trimClip(title, 100, 2400, 113);
+        project.clips = {title};
+        TitleEditorDialog dialog(project, 0, title.timelineStartMs + 103);
+        openEditor(dialog);
+        const auto early = ink(preview(dialog, project.canvas));
+        dialog.findChild<QSlider*>("titleTimeline")->setValue(1500);
+        const auto late = ink(preview(dialog, project.canvas));
+        TITLE_CHECK(!early.isEmpty() && late.width() > early.width() * 2);
+        const auto exported = ink(actualFrame(title, project.canvas, 103));
+        TITLE_CHECK(!exported.isEmpty() && qAbs(exported.x() - early.x()) < .02
+            && qAbs(exported.y() - early.y()) < .02 && qAbs(exported.width() - early.width()) < .02);
+        dialog.accept();
+        TITLE_CHECK(dialog.editedProject() == project);
+    }
+    {
+        EditClip caption;
+        caption.title = "A long caption to check the wrapping of portrait titles";
+        caption.titleSize = 56;
+        caption.titleStyle.outlineWidth = 2;
+        caption.endMs = 3000;
+        project.clips = {caption};
+        project.canvas = {360, 640, 60};
+        TitleEditorDialog dialog(project, 0, 350);
+        openEditor(dialog);
+        const auto shown = ink(preview(dialog, project.canvas));
+        const auto exported = ink(actualFrame(caption, project.canvas, 350));
+        TITLE_CHECK(!shown.isEmpty() && !exported.isEmpty() && qAbs(exported.height() - shown.height()) < .025
+            && qAbs(exported.width() - shown.width()) < .025);
+    }
+    return 0;
+}
+#undef TITLE_CHECK

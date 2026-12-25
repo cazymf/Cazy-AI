@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from decimal import Decimal, ROUND_HALF_UP
+from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -111,9 +113,30 @@ for label, opts in [
     if not events or events[-1]["event"] != "complete" or not events[-1].get("elapsed"):
         raise RuntimeError(f"{label}: the worker did not report completion time.")
     first, second = decoded(left), decoded(right)
-    if first != second or metrics(left) != metrics(right):
+    reference = left
+    if opts.frame_method == "Optical Flow" and opts.fps > info.fps + .4:
+        # Pinned Studio loses minterpolate's tail. Keep that unmodified run
+        # as the baseline, but compare *every* decoded output frame against
+        # a second Studio render with one full second of safe lookahead.
+        duration = min(opts.duration or info.duration, info.duration - opts.start)
+        expected = int((Decimal(str(duration)) * opts.fps).to_integral_value(rounding=ROUND_HALF_UP))
+        if second[1] != expected:
+            raise RuntimeError(f"{label}: expected {expected} frames, decoded {second[1]}.")
+        reference = work / f"studio-bounded-{label}.mp4"
+        original = quality._filter_chain
+
+        def with_context(*args, **kwargs):
+            filters = original(*args, **kwargs)
+            return [f"trim=end={duration:.5f}", "tpad=stop_mode=clone:stop_duration=1",
+                    *filters, f"fps={opts.fps}:start_time=0", f"trim=end_frame={expected}"]
+
+        print(f"{label}: pinned Studio decoded {first[1]}/{expected}. Checking bounded reference.", flush=True)
+        with patch.object(quality, "_filter_chain", with_context):
+            quality.render_quality(str(source), str(reference), opts)
+        first = decoded(reference)
+    if first != second or metrics(reference) != metrics(right):
         raise RuntimeError(f"{label}: output differs from the pinned Studio processing.")
-    print(f"{label}: identical decoded frames ({first[1]}); {metrics(right)}; "
+    print(f"{label}: identical decoded frames to {reference.name} ({first[1]}); {metrics(right)}; "
           f"{left.stat().st_size}/{right.stat().st_size} bytes; Studio {baseline_time:.2f}s / Cazy AI {elapsed:.2f}s",
           flush=True)
 

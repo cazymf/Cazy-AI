@@ -12,7 +12,9 @@ from tkinter import filedialog, messagebox, ttk, simpledialog
 from PIL import Image, ImageDraw, ImageTk
 import quality_engine as quality
 import engine
-from quality_compat import normalize_motion, prepare_destination
+from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports
+
+protect_temporal_exports(quality)
 
 BG='#0b101c';CARD='#141d2d';CARD2='#1c273a';TEXT='#edf3ff';MUTED='#92a4bd';ACCENT='#9b7cff';ACCENT2='#5abacb';GREEN='#50d2a3'
 

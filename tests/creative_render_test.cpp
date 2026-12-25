@@ -1,4 +1,5 @@
 #include "creative_tools.h"
+#include "radial_fx.h"
 #include "audio_waveform.h"
 #include "edit_project.h"
 #include "edit_commands.h"
@@ -518,6 +519,14 @@ int main(int argc, char** argv)
         || automaticPreviewLongEdge(initial, {3840, 2160}) != 1920)
         return 1;
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == "--timeline-focus-regression") {
+        extern int verifyTimelineFocus();
+        return verifyTimelineFocus();
+    }
+    if (app.arguments().value(1) == "--quality-preset-regression") {
+        extern int verifyQualityPresets();
+        return verifyQualityPresets();
+    }
     if (!VideoExport::isAvailable())
         return 77;
     QTemporaryDir settingsDirectory;
@@ -525,6 +534,94 @@ int main(int argc, char** argv)
     app.setApplicationName("CazyCreativeTest");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+    if (app.arguments().value(1) == "--retime-editing-regression") {
+        extern int verifyRetimeEditing();
+        return verifyRetimeEditing();
+    }
+    if (app.arguments().value(1) == "--effect-stack-regression") {
+        extern int verifyEffectStack();
+        return verifyEffectStack();
+    }
+    if (app.arguments().value(1) == "--attribute-regression") {
+        extern int verifyAttributePaste();
+        return verifyAttributePaste();
+    }
+    if (app.arguments().value(1) == "--color-key-regression") {
+        extern int verifyColorKey();
+        return verifyColorKey();
+    }
+    if (app.arguments().value(1) == "--hdr-delivery-regression") {
+        extern int verifyHdrDelivery();
+        return verifyHdrDelivery();
+    }
+    if (app.arguments().value(1) == "--video-scopes-regression") {
+        extern int verifyVideoScopes();
+        return verifyVideoScopes();
+    }
+    if (app.arguments().value(1) == "--impact-regression") {
+        extern int verifyImpacts();
+        return verifyImpacts();
+    }
+    if (app.arguments().value(1) == "--rhythm-regression") {
+        extern int verifyImpactSync();
+        return verifyImpactSync();
+    }
+    if (app.arguments().value(1) == "--radial-regression") {
+        extern int verifyRadialFx();
+        return verifyRadialFx();
+    }
+    if (app.arguments().value(1) == "--gpu-stack-regression") {
+        extern int verifyGpuStack();
+        return verifyGpuStack();
+    }
+    if (app.arguments().value(1) == "--crop-clock-regression") {
+        extern int verifyCropClock();
+        return verifyCropClock();
+    }
+    if (app.arguments().value(1) == "--split-clock-regression") {
+        extern int verifySplitClock();
+        return verifySplitClock();
+    }
+    if (app.arguments().value(1) == "--title-editor-regression") {
+        extern int verifyTitleEditor();
+        return verifyTitleEditor();
+    }
+    if (app.arguments().value(1) == "--transition-edit-regression") {
+        extern int verifyTransitionEdit();
+        return verifyTransitionEdit();
+    }
+    if (app.arguments().value(1) == "--trim-phase-regression") {
+        extern int verifyTrimPhase();
+        return verifyTrimPhase();
+    }
+    if (app.arguments().value(1) == "--vector-clock-regression") {
+        extern int verifyVectorClock();
+        return verifyVectorClock();
+    }
+    if (app.arguments().value(1) == "--velocity-seek-regression") {
+        extern int verifyVelocitySeek();
+        return verifyVelocitySeek();
+    }
+    if (app.arguments().value(1) == "--velocity-audio-regression") {
+        extern int verifyVelocityAudio();
+        return verifyVelocityAudio();
+    }
+    if (app.arguments().value(1) == "--light-pass-regression") {
+        extern int verifyLightPass();
+        return verifyLightPass();
+    }
+    if (app.arguments().value(1) == "--rife-retime-regression" || app.arguments().value(1) == "--rife-radial-regression") {
+        extern int verifyClipRife(bool);
+        return verifyClipRife(app.arguments().value(1) == "--rife-radial-regression");
+    }
+    if (app.arguments().value(1) == "--catalog-hover-regression") {
+        extern int verifyCatalogHover();
+        return verifyCatalogHover();
+    }
+    if (app.arguments().value(1) == "--preview-safety-regression") {
+        extern int verifyPreviewSafety();
+        return verifyPreviewSafety();
+    }
     const auto primary = qEnvironmentVariable("CAZY_TEST_PRIMARY");
     QString storageError;
     if (!primary.isEmpty() && !saveCazyStorageConfig({primary, {}, 0}, storageError)) {
@@ -1238,14 +1335,55 @@ int main(int argc, char** argv)
         QStringLiteral("add a text on top of the clip says \"hutao back in 2022\""), overlayContext);
     QString overlayError;
     const auto selectedSource = dense.clips.at(120);
-    const auto packed = localPlanningContext(dense, 120, overlayContext);
+    const auto packed = localPlanningContext(dense, 120, overlayContext, "Use a cross warp transition");
     const auto packedObject = QJsonDocument::fromJson(packed).object();
     bool selectedVisible = false;
     for (const auto& entry : packedObject.value("timeline").toArray())
         selectedVisible |= entry.toObject().value("clipIndex").toInt(-1) == 120;
-    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible
-        || !packedObject.value("timelineIsPartial").toBool())
+    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible || !packed.contains("gpu.CrossWarp")
+        || !packedObject.value("timelineIsPartial").toBool()) {
+        qWarning() << "Dense planning context invalid. Bytes" << packed.size() << "selected" << selectedVisible;
         return 67;
+    }
+    // Pressure the UTF-8 budget with real metadata, including an off-screen
+    // selection. The model still needs the ranges and IDs it can actually use.
+    {
+        auto loaded = dense;
+        auto& chosen = loaded.clips[247];
+        chosen.path = QString(100, QChar(0x96EA)) + ".mp4";
+        chosen.creativeEffects.append({"distort.shockwave", 37});
+        chosen.rifeInterpolation = true;
+        for (int i = 0; i < 24; ++i)
+            chosen.velocity.append({chosen.startMs + 20 * i, i == 12 ? .2 : 1.});
+        for (auto& clip : loaded.clips)
+            clip.music.beats = {clip.startMs, clip.startMs + 100, clip.startMs + 200};
+        auto state = overlayContext;
+        state.rangeStartMs = 240000;
+        state.rangeEndMs = 244000;
+        state.conversation.append(QString(12000, QChar(0x96EA)));
+        state.attachments = {chosen.path};
+        const auto bytes = localPlanningContext(loaded, 247, state, "apply CAI Glass Prism");
+        const auto input = QJsonDocument::fromJson(bytes).object();
+        const auto visible = input.value("timeline").toArray();
+        const auto target = visible.isEmpty() ? QJsonObject{} : visible.first().toObject();
+        const auto tools = input.value("registry").toObject().value("tools").toArray();
+        QJsonObject shock;
+        for (const auto& item : tools)
+            if (item.toObject().value("id") == QStringLiteral("distort.shockwave"))
+                shock = item.toObject();
+        const auto fields = shock.value("parameters").toObject();
+        if (bytes.size() > 24000 || visible.size() < 3 || target.value("clipIndex").toInt(-1) != 247
+            || target.value("asset").toString() != chosen.path || !target.value("rifeInterpolation").toBool()
+            || target.value("velocity").toArray().size() != 24 || !input.contains("selectedRange")
+            || !input.contains("detectedBeatTimesMs") || !bytes.contains("gpu.CAIGlassPrism")
+            || tools.size() != creativeManifest().value("tools").toArray().size()
+            || shock.value("keyframeParameter").toString() != "progress"
+            || !fields.value("progress").toString().contains("[0,100]")
+            || !fields.value("centerX").toString().contains("[0,1]")) {
+            qWarning() << "Planner lost selected clip or tool metadata:" << bytes.size() << visible.size() << shock;
+            return 67;
+        }
+    }
     if (!validateCopilotPlan(dense, 120, overlayActions, overlayError))
         return 68;
     int titleSelection = 120;
@@ -1346,8 +1484,11 @@ int main(int argc, char** argv)
         }
     }
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
+    // The GPU suite drives each radial operator with alpha masks and
+    // independent keyframes. Keep the CPU export runnable without OpenCL.
     for (const auto& tool : creativeTools())
-        if (!expandedLooks.contains(tool.id) && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
+        if (!expandedLooks.contains(tool.id) && !isRadialEffect({tool.id})
+            && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;

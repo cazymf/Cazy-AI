@@ -3,12 +3,17 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFile>
 #include <QFuture>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QThread>
 #include <limits>
 
 int main(int argc, char** argv)
@@ -94,6 +99,41 @@ int main(int argc, char** argv)
     if (!writeFixture(QDir(blobs).filePath("sha256-" + QString::fromLatin1(digest)), "bad")
         || cazyDiskModels({primary.path(), archive.path()}).last().status != "Missing or incomplete files")
         return 17;
+
+    // Build an older, timestamp-free copy index on one volume. Large
+    // generations use the original while the first integrity check runs.
+    const auto source = archive.filePath("legacy.bin");
+    const QByteArray content(2 * 1024 * 1024, 'A');
+    const auto folder = primary.filePath("Cache/ManagedAssets");
+    const auto sha = [](const QByteArray& bytes) {
+        return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    };
+    const auto copy = QDir(folder).filePath(sha(content) + ".bin");
+    if (!QDir().mkpath(folder) || !writeFixture(source, content) || !writeFixture(copy, content)) return 21;
+    const QFileInfo original(source);
+    const auto index = QDir(folder).filePath(sha(original.canonicalFilePath().toUtf8()) + ".source.json");
+    QJsonObject record{{"cached", QFileInfo(copy).fileName()}, {"bytes", original.size()},
+        {"modified", original.lastModified().toMSecsSinceEpoch()}};
+    const CazyStorageConfig local{primary.path(), archive.path(), 0};
+    if (!writeFixture(index, QJsonDocument(record).toJson())) return 22;
+    QElapsedTimer wait;
+    wait.start();
+    while (resolveCazyAsset(source, local) != copy && wait.elapsed() < 5000) QThread::msleep(2);
+    if (resolveCazyAsset(source, local) != copy || !QFile::rename(source, source + ".offline")
+        || resolveCazyAsset(source, local) != copy || resolveCazyAsset(archive.filePath("other/legacy.bin"), local) == copy)
+        return 23;
+    const auto verifiedTime = QFileInfo(copy).lastModified();
+    record.insert("cachedModified", verifiedTime.toMSecsSinceEpoch());
+    if (!writeFixture(index, QJsonDocument(record).toJson()) || resolveCazyAsset(source, local) != copy)
+        return 24;
+    if (!writeFixture(copy, QByteArray(content.size(), 'X'))) return 25;
+    QFile changed(copy);
+    if (!changed.open(QIODevice::ReadWrite)
+        || !changed.setFileTime(verifiedTime.addSecs(3), QFileDevice::FileModificationTime)) return 26;
+    changed.close();
+    if (resolveCazyAsset(source, local) != source || !QFile::rename(source + ".offline", source)
+        || resolveCazyAsset(source, local) != source || !QFile::exists(copy)) return 27;
+
     const auto outside = qEnvironmentVariable("CAZY_TEST_SECONDARY");
     if (!outside.isEmpty()) {
         QTemporaryDir external(QDir(outside).filePath("storage-test-XXXXXX"));
@@ -127,6 +167,20 @@ int main(int argc, char** argv)
         const CazyStorageConfig config{primary.path(), archive.path(), 0};
         if (resolveCazyAsset(originalPath, config) != first.file || cazyArchiveAsset(originalPath, archivePolicy))
             return 11;
+        if (!QFile::rename(originalPath, originalPath + ".offline")
+            || resolveCazyAsset(originalPath, config) != first.file
+            || !QFile::rename(originalPath + ".offline", originalPath)) return 28;
+        if (!writeFixture(first.file, QByteArray(16, '!'))) return 29;
+        QFile damaged(first.file);
+        if (!damaged.open(QIODevice::ReadWrite)
+            || !damaged.setFileTime(QDateTime::currentDateTimeUtc().addSecs(5), QFileDevice::FileModificationTime))
+            return 30;
+        damaged.close();
+        if (resolveCazyAsset(originalPath, config) != originalPath || !cazyArchiveAsset(originalPath, archivePolicy))
+            return 31;
+        const auto repaired = stageCazyAsset(originalPath, archivePolicy);
+        if (!repaired.error.isEmpty() || repaired.reused || resolveCazyAsset(originalPath, config) != first.file)
+            return 32;
         if (!writeFixture(originalPath, "edited source") || resolveCazyAsset(originalPath, config) != originalPath)
             return 12;
     }

@@ -44,9 +44,15 @@ public:
     static bool isAvailable();
     static QString ffmpegExecutable();
     static QString ffprobeExecutable();
+    // An empty filter with no error means the input is already display-ready.
+    static QString sourceDisplayFilter(const QJsonObject& stream, QString& error);
     bool isRunning() const;
     void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
+    // Private preview pipeline for radial origin placement. A single still
+    // is returned in memory via effectInput() after a successful finished().
+    void startEffectInput(const EditClip& clip, int beforeLayer, qint64 localMs, const ProjectCanvas& canvas);
+    QImage effectInput() const { return inputImage; }
     void cancel();
 
 signals:
@@ -55,9 +61,21 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, PrepareStudioFx, Probe, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
-        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
-    struct Streams { int video = -1; int audio = -1; bool still = false; int width = 0; int height = 0; int audioChannels = 0; };
+    enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
+        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput };
+    enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
+    struct Streams {
+        int video = -1;
+        int audio = -1;
+        bool still = false;
+        int width = 0;
+        int height = 0;
+        int audioChannels = 0;
+        bool coarseAudio = false;
+        bool alpha = false;
+        QString displayFilter;
+        QString displayError;
+    };
     struct Layer {
         EditClip clip;
         qint64 firstFrame = 0;
@@ -69,16 +87,22 @@ private:
         QString velocityAudio;
         QString stereoAudio;
         qint64 stereoSourceStartMs = 0;
+        qint64 audioHandleMs = 0;
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
+    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, bool inputOnly);
     qint64 frameAt(qint64 milliseconds) const;
     void planRenderWindows();
     void boundGpuWindows();
     void probeNext();
+    bool convertsHdr() const;
     void prepareVelocityAudio();
     void prepareStudioMotion();
-    void render();
+    void render(qsizetype firstVideoLayer = 0);
+    QStringList gpuResultInputs() const;
+    QStringList colorRefreshOptions(RenderWindow window) const;
+    QStringList deliveryEncoderSettings() const;
     void encodeWindow(QStringList arguments);
     void assemble();
     void publishOutput();
@@ -100,6 +124,8 @@ private:
     QList<RenderWindow> windows;
     QHash<QString, Streams> streamCache;
     ExportSettings settings;
+    bool inputStill = false;
+    QImage inputImage;
     QString ffmpeg;
     QString ffprobe;
     QString destination;
@@ -108,6 +134,7 @@ private:
     qsizetype probeIndex = 0;
     qsizetype velocityIndex = 0;
     QString rubberBand;
+    StretchTool stretchTool = StretchTool::Unchecked;
     qsizetype renderIndex = 0;
     qint64 totalFrames = 0;
     qsizetype encoderIndex = 0;
@@ -119,6 +146,7 @@ private:
     QString studioFxFFmpeg;
     qint64 glStart = 0;
     qint64 glLength = 0;
+    qsizetype glNextLayer = 0;
     std::unique_ptr<QTemporaryDir> temporary;
     std::unique_ptr<QTemporaryDir> delivery;
 };

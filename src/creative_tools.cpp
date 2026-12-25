@@ -1,5 +1,9 @@
 #include "creative_tools.h"
+#include "impact_fx.h"
+#include "impact_sync.h"
+#include "radial_fx.h"
 #include "edit_commands.h"
+#include "retime.h"
 #include "gl_transition_renderer.h"
 #include "lyrics_analysis.h"
 #include "reference_style.h"
@@ -7,6 +11,7 @@
 #include <QJsonArray>
 #include <QMap>
 #include <QRegularExpression>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -22,6 +27,14 @@ const QMap<QString, QString>& glPorts()
 
 QString libraryTransitionExpression(const QString& style)
 {
+    // FFmpeg's xfade custom progress runs backwards (A=1 → B=0).
+    // Work on the RGB planes. Give the dip a short fully neutral center.
+    if (style == "cai.DipToBlack")
+        return "if(gt(P,0.5),A,B)*clip((abs(2*P-1)-0.1)/0.9,0,1)";
+    if (style == "cai.DipToWhite")
+        return "255-(255-if(gt(P,0.5),A,B))*clip((abs(2*P-1)-0.1)/0.9,0,1)";
+    if (style == "cai.SoftDissolve")
+        return "sqrt(max(0,B*B+(A*A-B*B)*P*P*(3-2*P)))";
     return glPorts().value(style);
 }
 
@@ -39,7 +52,9 @@ QStringList libraryTransitions()
             name.prepend("gpu.");
         return names;
     }();
-    return styles + glPorts().keys() + gpuStyles;
+    static const QStringList catalog = QStringList{"fade", "cai.DipToBlack", "cai.DipToWhite", "cai.SoftDissolve"}
+        + styles.mid(1) + glPorts().keys() + gpuStyles;
+    return catalog;
 }
 
 bool validLibraryTransition(const EditClip& clip)
@@ -50,15 +65,42 @@ bool validLibraryTransition(const EditClip& clip)
         && clip.transitionOffsetMs >= -EditProject::maxTimelineMs && clip.transitionOffsetMs <= EditProject::maxTimelineMs;
 }
 
+QList<TransformKeyframe> titleAnimationKeys(const EditClip& clip, const QString& animation)
+{
+    const auto duration = clip.durationMs();
+    if (duration < 12 || (animation != "fade" && animation != "pop" && animation != "rise")) return {};
+    auto entrance = clip.transform;
+    entrance.opacity *= .2;
+    if (animation == "pop") entrance.scale = qMax(.05, entrance.scale * .76);
+    if (animation == "rise") entrance.y = qMin(2.0, entrance.y + .065);
+    const auto enterMs = qMin(160LL, duration / 3);
+    const auto exitMs = qMin(120LL, duration / 4);
+    auto exit = clip.transform;
+    exit.opacity = 0;
+    return {{0, entrance}, {enterMs, clip.transform}, {duration - exitMs, clip.transform}, {duration, exit}};
+}
+
 const QList<CreativeTool>& creativeTools()
 {
     static const QList<CreativeTool> tools{
-        {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1"},
-        {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=%1:sigmaV=0"},
+        // gblur only inherits sigmaV from sigma at init. Update both for each key.
+        {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1:sigmaV=%1"},
+        {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0, 30, 6, "gblur=sigma=%1:sigmaV=0"},
         {"blur.vertical", "Vertical directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=0:sigmaV=%1"},
+        {"blur.zoom", "Radial zoom blur", "GPU motion", "percent", 0, 65, 24, ""},
+        {"blur.spin", "Spin blur", "GPU motion", "degrees", -45, 45, 14, ""},
+        {"light.rays", "Light rays", "GPU light", "strength", 0, 1.5, .65, ""},
+        {"style.focus_lines", "Anime focus lines", "GPU motion", "percent", 0, 100, 58, ""},
+        {"distort.shockwave", "Shockwave", "GPU motion", "progress", 0, 100, 40, ""},
+        {"distort.prism", "Prism dispersion", "GPU light", "percent", 0, 100, 36, ""},
         {"distort.chroma", "Chroma displacement", "Distortion", "pixels", 1, 32, 6, "chromashift=cbh=%1:crh=-%1", true},
         {"distort.lens", "Lens distortion", "Distortion", "coefficient", -0.5, 0.5, 0.18, "lenscorrection=k1=%1"},
-        {"retro.rgb", "RGB split", "Retro", "pixels", 1, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
+        {"retro.rgb", "RGB split", "Retro", "pixels", 0, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
+        {"camera.zoom", "Punch zoom", "Motion", "percent", 0, 55, 12, ""},
+        {"camera.shake", "Camera shake", "Motion", "percent", 0, 6, 1.2, ""},
+        {"light.bloom", "Highlight bloom", "Light", "strength", 0, 1, .62, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
+        {"light.halation", "Warm halation", "Light", "strength", 0, 1, .5, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
+        {"light.streak", "Lens streaks", "Light", "strength", 0, 1, .78, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
         {"retro.grain", "Film grain", "Retro", "strength", 1, 40, 12, "noise=all_seed=4271:all_strength=%1:all_flags=u", true},
         {"color.cas", "Contrast adaptive sharpening", "Color", "strength", 0, 1, 0.45, "cas=strength=%1"},
         {"color.deband", "Debanding", "Color", "threshold", 0.002, 0.12, 0.02, "deband=1thr=%1:2thr=%1:3thr=%1"},
@@ -99,44 +141,12 @@ bool applyTransition(EditProject& project, int& selection, int target, const QJs
 {
     const auto style = settings.value("style").toString();
     const auto duration = settings.value("durationMs").toInteger();
-    auto& incoming = project.clips[target];
-    int prior = -1;
-    for (int i = 0; i < project.clips.size(); ++i) {
-        const auto& candidate = project.clips[i];
-        if (candidate.track == incoming.track && candidate.timelineStartMs < incoming.timelineStartMs
-            && (prior < 0 || candidate.timelineStartMs > project.clips[prior].timelineStartMs))
-            prior = i;
-    }
-    if (settings.size() != 2 || !libraryTransitions().contains(style) || duration < 100 || duration > 10000
-        || prior < 0 || incoming.track < 0
-        || duration > qMin(incoming.durationMs(), project.clips[prior].durationMs()) / 2) {
-        error = "Choose a library transition and a duration between 100 and 10,000 ms, no longer than half either adjacent clip.";
+    if (settings.size() != 2 || style.isEmpty()) {
+        error = "Choose a valid library transition and duration.";
         return false;
     }
-    auto& outgoing = project.clips[prior];
-    const auto start = outgoing.timelineEndMs() - duration;
-    if (start > EditProject::maxTimelineMs - incoming.durationMs()) {
-        error = "The transition would extend beyond the timeline.";
-        return false;
-    }
-    incoming.timelineStartMs = start;
-    incoming.transitionStyle = style;
-    incoming.transitionMs = duration;
-    incoming.transitionOffsetMs = 0;
-    incoming.fadeInMs = 0;
-    incoming.videoInFade = {};
-    incoming.audioFadeInMs = duration;
-    incoming.audioInFade = {};
-    outgoing.audioFadeOutMs = duration;
-    outgoing.audioOutFade = {};
-    if (target < prior) {
-        project.clips.move(target, prior);
-        if (selection == target)
-            selection = prior;
-        else if (selection > target && selection <= prior)
-            --selection;
-    }
-    return true;
+    const bool audio = project.clips.at(target).transitionStyle.isEmpty() || hasAutomaticCrossfade(project, target);
+    return editTransition(project, selection, target, {style, duration, audio}, error);
 }
 
 bool canAnimate(const QString& id)
@@ -171,7 +181,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion };
+    MotionBlur, TransitionDuration, RemoveTransition, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact, RhythmImpact };
 
 struct EditParameter {
     const char* name;
@@ -179,6 +189,7 @@ struct EditParameter {
     qint64 maximum;
     QJsonValue fallback;
     bool flag = false;
+    bool normalized = false;
 };
 
 struct EditTool {
@@ -190,7 +201,8 @@ struct EditTool {
 
 const QList<EditTool>& editingTools()
 {
-    static const QList<EditTool> tools{
+    static const QList<EditTool> tools = [] {
+    QList<EditTool> commands{
         {"clip.move", "Move a clip to a timeline position and track", EditOperation::Move,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"track", -EditProject::maxTracks, EditProject::maxTracks - 1, QJsonValue::Null}}},
@@ -212,13 +224,16 @@ const QList<EditTool>& editingTools()
             EditOperation::BeatRamp, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
                 {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450},
                 {"bassHit", 0, 0, false, true}}},
-        {"clip.velocityMotion", "Set motion-compensated frame interpolation or vector-directed motion blur. The shutter is measured in degrees; zero disables blur.",
+        {"clip.velocityMotion", "Interpolate source frames before compositing. Set rife true to use local RIFE GPU or interpolate true for optical flow. Shutter degrees control vector blur, with 0 disabling blur.",
             EditOperation::VelocityMotion, {{"interpolate", 0, 0, QJsonValue::Null, true},
+                {"rife", 0, 0, QJsonValue::Null, true},
                 {"shutter", 0, 360, QJsonValue::Null}}},
         {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
         {"transition.duration", "Change the duration of the clip's existing library transition",
             EditOperation::TransitionDuration, {{"durationMs", 100, 10000, QJsonValue::Undefined}}},
+        {"transition.remove", "Remove the selected clip's transition and restore a cut",
+            EditOperation::RemoveTransition, {}},
         {"clip.split", "Split a clip at a timeline position", EditOperation::Split,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.duplicate", "Insert a copy after the target, shifting later clips on its track", EditOperation::Duplicate, {}},
@@ -226,6 +241,25 @@ const QList<EditTool>& editingTools()
             {{"ripple", 0, 0, false, true}}},
         {"effects.clear", "Clear the registered effect stack", EditOperation::ClearEffects, {}},
     };
+    for (const auto& style : impactStyles()) {
+        commands.append({style.id, style.description + ". Place the peak at a timeline time.", EditOperation::Impact,
+            {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+             {"durationMs", 120, 3000, style.durationMs}, {"strength", 1, 200, 100}, {"flash", 0, 0, true, true}}});
+        commands.append({style.id + ".sync",
+            style.description + ". Repeat on markers from one analyzed audio clip. Use rhythm 1 for beats, 2 for bass, "
+            "3 for transients. Count every Nth marker after skipping the first K, where K is less than N.",
+            EditOperation::RhythmImpact,
+            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, 3, 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
+             {"gapMs", 20, 5000, 150}, {"durationMs", 120, 3000, style.durationMs},
+             {"strength", 1, 200, 100}, {"flash", 0, 0, false, true}}});
+        if (style.hasCenter) {
+            for (const qsizetype i : {commands.size()-2, commands.size()-1})
+                for (const auto* axis : {"centerX","centerY"})
+                    commands[i].parameters.append({axis,0,1,.5,false,true});
+        }
+    }
+    return commands;
+    }();
     return tools;
 }
 
@@ -273,34 +307,8 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
 
 bool setVelocity(EditProject& project, int target, const QList<VelocityKey>& keys, qint64 position, QString& error)
 {
-    auto& original = project.clips[target];
-    if (original.isTitle() || !original.audioLink.isEmpty() || !original.transitionStyle.isEmpty()
-        || !validVelocityKeys(keys)) {
-        error = "Use ordered velocity points on a media clip without a library transition or linked detached audio.";
-        return false;
-    }
-    auto updated = original;
-    updated.velocity = keys;
-    updated.timelineStartMs = position;
-    if (position < 0 || updated.durationMs() < 1 || updated.timelineEndMs() > EditProject::maxTimelineMs) {
-        error = "The ramp would place the clip outside the usable timeline.";
-        return false;
-    }
-    for (int i = 0; i < project.clips.size(); ++i) {
-        const auto& other = project.clips.at(i);
-        if (i == target || other.track != updated.track || other.timelineStartMs >= updated.timelineEndMs()
-            || other.timelineEndMs() <= updated.timelineStartMs)
-            continue;
-        if (qMax(other.timelineStartMs, updated.timelineStartMs) < qMax(other.timelineStartMs, original.timelineStartMs)
-            || qMin(other.timelineEndMs(), updated.timelineEndMs()) > qMin(other.timelineEndMs(), original.timelineEndMs())
-            || !other.transitionStyle.isEmpty()) {
-            error = "The ramp would overlap another clip or affect a library transition. Make room on the track first.";
-            return false;
-        }
-    }
-    preserveClipFades(original, updated);
-    original = std::move(updated);
-    return true;
+    return retimeClip(project, target, project.clips.at(target).speed, keys, position,
+                      FollowMode::RequireSpace, error);
 }
 
 bool setVelocityAction(EditProject& project, int target, const QJsonObject& settings, QString& error)
@@ -363,6 +371,16 @@ bool addTextOverlay(EditProject& project, int& selection, int target, const QJso
     return true;
 }
 
+QList<TransformKeyframe> lyricOpeningKeys(const EditClip& title, const QString& animation)
+{
+    if (animation == "none") return {};
+    auto opening = title.transform;
+    opening.opacity = animation == "pop" ? .55 : 0;
+    if (animation == "pop") opening.scale = .88;
+    if (animation == "rise") opening.y += .05;
+    return {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
+}
+
 bool placeLyrics(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
 {
     const auto source = project.clips.at(target);
@@ -414,13 +432,7 @@ bool placeLyrics(EditProject& project, int& selection, int target, const QJsonOb
             title.transform.y = layout.value("y").toDouble();
             title.blend = style.value("blend") == "difference" ? BlendMode::Difference : BlendMode::Normal;
         }
-        if (animation != "none") {
-            auto opening = title.transform;
-            opening.opacity = animation == "pop" ? .55 : 0;
-            if (animation == "pop") opening.scale = .88;
-            if (animation == "rise") opening.y += .05;
-            title.keyframes = {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
-        }
+        title.keyframes = lyricOpeningKeys(title, animation);
         titles.append(std::move(title));
         previous = end;
     }
@@ -459,6 +471,18 @@ QJsonArray titleStyleParameters()
     add("size", 8, 300);
     parameters.append(QJsonObject{{"name", "wholeTrack"}, {"type", "boolean"}, {"default", false}});
     return parameters;
+}
+
+bool customTitleMotion(const EditClip& clip)
+{
+    if (clip.keyframes.isEmpty()) return false;
+    // Old projects have no preset provenance. Recognize only exact matches,
+    // including every transform channel, key time and easing handle.
+    for (const auto* name : {"fade", "rise", "pop"}) {
+        if (clip.keyframes == titleAnimationKeys(clip, name) || clip.keyframes == lyricOpeningKeys(clip, name))
+            return false;
+    }
+    return true;
 }
 
 bool styleTitle(EditProject& project, int target, const QJsonObject& settings, QString& error)
@@ -515,24 +539,44 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
         const auto animation = settings.value("animation").toString();
         if (animation.isEmpty())
             continue;
-        clip.keyframes.clear();
-        if (animation == "none" || clip.durationMs() < 12)
-            continue;
-        auto entrance = clip.transform;
-        entrance.opacity *= .2;
-        if (animation == "pop")
-            entrance.scale = qMax(.05, entrance.scale * .76);
-        if (animation == "rise")
-            entrance.y = qMin(2.0, entrance.y + .065);
-        const auto duration = clip.durationMs();
-        const auto enterMs = qMin(160LL, duration / 3);
-        const auto exitMs = qMin(120LL, duration / 4);
-        clip.keyframes = {{0, entrance}, {enterMs, clip.transform}, {duration - exitMs, clip.transform}};
-        auto exit = clip.transform;
-        exit.opacity = 0;
-        clip.keyframes.append({duration, exit});
+        if (customTitleMotion(clip)) {
+            error = "A title has custom transform keys. Keep the current motion or replace it in Title generator.";
+            return false;
+        }
+        clip.keyframes = titleAnimationKeys(clip, animation);
     }
     return true;
+}
+
+// Match the timeline's linked A/V edit semantics. Work from the back so
+// inserts and erases cannot invalidate the remaining original indices.
+QList<int> linkedDescending(const EditProject& project, int index)
+{
+    auto group = linkedClipGroup(project, index);
+    std::sort(group.begin(), group.end(), std::greater<int>());
+    return group;
+}
+
+bool splitLinked(EditProject& project, int& target, int& selection, qint64 position)
+{
+    const auto group = linkedDescending(project, target);
+    const auto id = group.size() > 1 ? QUuid::createUuid().toString(QUuid::Id128) : QString{};
+    for (const auto peer : group) {
+        if (!splitClip(project, peer, position)) return false;
+        if (!id.isEmpty()) project.clips[peer + 1].audioLink = id;
+        if (selection > peer) ++selection;
+        if (target > peer) ++target;
+    }
+    return true;
+}
+
+void removeLinked(EditProject& project, int target, int& selection, bool ripple)
+{
+    const auto peers = linkedDescending(project, target);
+    removeTimelineClips(project, peers, ripple);
+    for (const auto peer : peers) {
+        if (selection >= peer) selection = selection == peer ? -1 : selection - 1;
+    }
 }
 
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
@@ -544,7 +588,10 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         if (value.isUndefined() && !parameter.fallback.isUndefined())
             continue;
         const auto numeric = value.toInteger(parameter.minimum - 1);
-        if (parameter.flag ? !value.isBool() : numeric < parameter.minimum || numeric > parameter.maximum) {
+        const bool invalid = parameter.flag ? !value.isBool()
+            : parameter.normalized ? !(value.toDouble(-1.) >= 0. && value.toDouble(-1.) <= 1.)
+            : numeric < parameter.minimum || numeric > parameter.maximum;
+        if (invalid) {
             error = QString("Invalid or missing parameter: %1").arg(parameter.name);
             return false;
         }
@@ -555,7 +602,31 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         return false;
     }
     auto& clip = project.clips[target];
+    const QPointF impactCenter(settings.value("centerX").toDouble(.5),settings.value("centerY").toDouble(.5));
     switch (tool.operation) {
+    case EditOperation::RhythmImpact: {
+        const auto* style = findImpactStyle(tool.id.chopped(5));
+        const auto candidates = impactSources(project, target);
+        const int source = settings.value("sourceIndex").toInt(-1);
+        const int index = source < 0 ? candidates.value(0, -1) : source;
+        if (!style || !candidates.contains(index)) {
+            error = "Choose an overlapping soundtrack in the impact designer.";
+            return false;
+        }
+        const RhythmTiming timing{RhythmSource(settings.value("rhythm").toInt(1)), settings.value("every").toInt(1),
+            settings.value("skip").toInt(0), settings.value("gapMs").toInt(150)};
+        ImpactSchedule schedule;
+        if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        return applyImpactSeries(clip, style->id, schedule.localPeaks, settings.value("durationMs").toInt(style->durationMs),
+            settings.value("strength").toInt(100), settings.value("flash").toBool(false), error, impactCenter);
+    }
+    case EditOperation::Impact: {
+        const auto* style = findImpactStyle(tool.id);
+        if (!style) { error = "Unknown impact type."; return false; }
+        return applyImpact(clip, tool.id, settings.value("impactMs").toInteger() - clip.timelineStartMs,
+            settings.value("durationMs").toInt(style->durationMs), settings.value("strength").toInt(100),
+            settings.value("flash").toBool(true), error, impactCenter);
+    }
     case EditOperation::Move: {
         const auto position = settings.value("timelineMs").toInteger();
         const auto track = settings.value("track").toInt(clip.track);
@@ -565,6 +636,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The clip cannot be placed on that track or at that position.";
             return false;
         }
+        for (const auto peer : linkedClipGroup(project, target))
+            project.clips[peer].timelineStartMs = position;
         clip.track = track;
         clip.timelineStartMs = position;
         break;
@@ -574,11 +647,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto out = settings.value("outMs").toInteger();
         const auto bound = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.endMs;
         if (out - in < 40 || out > bound
-            || clip.timelineStartMs + qRound64(clip.localTimeForSource(out) - clip.localTimeForSource(in)) > EditProject::maxTimelineMs) {
+            || clip.timelineStartMs + qRound64(clip.sourceSpan(in, out)) > EditProject::maxTimelineMs) {
             error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
             return false;
         }
-        trimClip(clip, in, out, clip.timelineStartMs);
+        for (const auto peer : linkedClipGroup(project, target)) {
+            auto& item = project.clips[peer];
+            trimClip(item, in, out, item.timelineStartMs);
+        }
         break;
     }
     case EditOperation::TrimRange:
@@ -598,7 +674,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         if (tool.operation == EditOperation::TrimRange) {
-            trimClip(clip, in, out, start);
+            for (int peer : linkedClipGroup(project, target))
+                trimClip(project.clips[peer], in, out, start);
             break;
         }
         const bool keepLeft = start > origin;
@@ -608,20 +685,25 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         if (!keepLeft && !keepRight) {
-            removeClip(project, target, false);
-            if (selection >= target)
-                selection = selection == target ? -1 : selection - 1;
-        } else if (keepLeft && keepRight) {
-            auto right = clip;
-            trimClip(right, out, right.endMs, end);
-            trimClip(clip, clip.startMs, in, origin);
-            project.clips.insert(target + 1, std::move(right));
-            if (selection > target)
-                ++selection;
-        } else if (keepLeft) {
-            trimClip(clip, clip.startMs, in, origin);
+            removeLinked(project, target, selection, false);
         } else {
-            trimClip(clip, out, clip.endMs, end);
+            const auto group = linkedDescending(project, target);
+            const auto id = group.size() > 1 ? QUuid::createUuid().toString(QUuid::Id128) : QString{};
+            for (int peer : group) {
+                auto& item = project.clips[peer];
+                if (keepLeft && keepRight) {
+                    auto right = item;
+                    trimClip(right, out, right.endMs, end);
+                    if (!id.isEmpty()) right.audioLink = id;
+                    trimClip(item, item.startMs, in, origin);
+                    project.clips.insert(peer + 1, std::move(right));
+                    if (selection > peer) ++selection;
+                } else if (keepLeft) {
+                    trimClip(item, item.startMs, in, origin);
+                } else {
+                    trimClip(item, out, item.endMs, end);
+                }
+            }
         }
         break;
     }
@@ -641,13 +723,11 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         for (auto beat = beats.crbegin(); beat != beats.crend(); ++beat) {
-            if (!splitClip(project, target, *beat)) {
+            if (!splitLinked(project, target, selection, *beat)) {
                 error = "A detected beat would leave a fragment shorter than 40 source milliseconds.";
                 return false;
             }
         }
-        if (selection > target)
-            selection += int(beats.size());
         break;
     }
     case EditOperation::AlignImpact: {
@@ -665,7 +745,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The nearest beat would place the clip outside the timeline.";
             return false;
         }
-        clip.timelineStartMs = start;
+        for (int peer : linkedClipGroup(project, target))
+            project.clips[peer].timelineStartMs = start;
         break;
     }
     case EditOperation::BeatRamp: {
@@ -705,7 +786,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "Select a video clip and choose interpolation, a shutter angle, or both.";
             return false;
         }
-        clip.motionInterpolation = settings.value("interpolate").toBool(clip.motionInterpolation);
+        if (settings.value("rife").toBool() && !settings.value("interpolate").toBool(true)) {
+            error = "RIFE requires frame interpolation.";
+            return false;
+        }
+        if (settings.contains("interpolate") || settings.contains("rife")) {
+            clip.rifeInterpolation = settings.value("rife").toBool();
+            clip.motionInterpolation = clip.rifeInterpolation || settings.value("interpolate").toBool(clip.motionInterpolation);
+        }
         clip.velocityShutter = settings.value("shutter").toInt(clip.velocityShutter);
         break;
     case EditOperation::MotionBlur:
@@ -715,6 +803,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         clip.motionBlurFrames = settings.value("frames").toInt();
         break;
+    case EditOperation::RemoveTransition:
+        return editTransition(project, selection, target, {}, error);
     case EditOperation::TransitionDuration:
         if (clip.transitionStyle.isEmpty() || clip.transitionOffsetMs != 0) {
             error = "Choose an incoming clip with an intact library transition.";
@@ -723,27 +813,24 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         return applyTransition(project, selection, target, {{"style", clip.transitionStyle},
             {"durationMs", settings.value("durationMs")}}, error);
     case EditOperation::Split:
-        if (!splitClip(project, target, settings.value("timelineMs").toInteger())) {
+        if (!splitLinked(project, target, selection, settings.value("timelineMs").toInteger())) {
             error = "Split inside the clip with at least 40 source milliseconds on either side.";
             return false;
         }
-        if (selection > target)
-            ++selection;
         break;
-    case EditOperation::Duplicate:
-        if (!duplicateClip(project, target)) {
-            error = "The duplicate or a following clip would extend past the timeline limit.";
-            return false;
-        }
-        if (selection >= target)
-            ++selection;
+    case EditOperation::Duplicate: {
+        QSet<int> copies;
+        const auto track = clip.track;
+        if (!duplicateTimelineGroup(project, {target}, copies, error)) return false;
+        if (selection == target) {
+            for (int copy : copies)
+                if (project.clips.at(copy).track == track) selection = copy;
+        } else if (!copies.isEmpty() && selection >= *std::min_element(copies.cbegin(), copies.cend()))
+            selection += int(copies.size());
         break;
+    }
     case EditOperation::Remove:
-        removeClip(project, target, settings.value("ripple").toBool());
-        if (selection == target)
-            selection = -1;
-        else if (selection > target)
-            --selection;
+        removeLinked(project, target, selection, settings.value("ripple").toBool());
         break;
     case EditOperation::ClearEffects:
         clip.creativeEffects.clear();
@@ -753,6 +840,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
 }
 }
 
+bool hasCustomTitleMotion(const EditClip& clip) { return customTitleMotion(clip); }
+
 QJsonObject creativeManifest()
 {
     QJsonArray tools;
@@ -761,15 +850,24 @@ QJsonObject creativeManifest()
         if (*tool.parameter)
             parameter = {{"name", tool.parameter}, {"minimum", tool.minimum}, {"maximum", tool.maximum},
                 {"default", tool.defaultValue}, {"type", tool.integral ? "integer" : "number"}};
-        tools.append(QJsonObject{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
+        const bool radial = isRadialEffect({tool.id});
+        QJsonArray center;
+        if (radial)
+            for (const auto* name : {"centerX", "centerY"})
+                center.append(QJsonObject{{"name", name}, {"type", "number"}, {"minimum", 0}, {"maximum", 1},
+                        {"default", .5}, {"required", false}});
+        QJsonObject entry{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
             {"parameter", parameter}, {"input", "Video or still-image clip"}, {"output", "Ordered clip effect"},
-            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", canAnimate(tool.id)},
-            {"easing", canAnimate(tool.id) ? QJsonArray::fromStringList(easingNames()) : QJsonArray{}}, {"undo", true}});
+            {"renderer", radial ? "FFmpeg OpenCL GPU, normalized image center" : "Shared FFmpeg preview and export"},
+            {"keyframes", canAnimate(tool.id)},
+            {"easing", canAnimate(tool.id) ? QJsonArray::fromStringList(easingNames()) : QJsonArray{}}, {"undo", true}};
+        if (radial) entry.insert("parameters", center);
+        tools.append(entry);
     }
     for (const auto& tool : editingTools()) {
         QJsonArray parameters;
         for (const auto& definition : tool.parameters) {
-            QJsonObject value{{"name", definition.name}, {"type", definition.flag ? "boolean" : "integer"},
+            QJsonObject value{{"name", definition.name}, {"type", definition.flag ? "boolean" : definition.normalized ? "number" : "integer"},
                 {"required", definition.fallback.isUndefined()}};
             if (!definition.flag) {
                 value.insert("minimum", definition.minimum);
@@ -887,6 +985,7 @@ QJsonObject creativeActionSchema()
             const QJsonObject parameters{{"type", "object"}, {"properties", fields}, {"required", fieldRequired},
                 {"additionalProperties", false}};
             properties.insert("parameters", parameters);
+            if (findTool(id)) properties.insert("enabled", QJsonObject{{"type", "boolean"}});
             if (!fieldRequired.isEmpty())
                 required.append("parameters");
             if (tool.value("keyframes").toBool()) {
@@ -959,8 +1058,14 @@ bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& 
     return true;
 }
 
+bool creativeCanAnimate(const QString& id) { return canAnimate(id); }
+QStringList creativeEasings() { return easingNames(); }
+
 bool validCreativeEffect(const CreativeEffect& effect)
 {
+    if ((effect.centerX != .5 || effect.centerY != .5)
+        && (!isRadialEffect(effect) || !(effect.centerX >= 0 && effect.centerX <= 1
+                                      && effect.centerY >= 0 && effect.centerY <= 1))) return false;
     const auto* tool = findTool(effect.id);
     if (!tool || (!effect.keys.isEmpty() && !canAnimate(effect.id)) || effect.keys.size() > 128
         || effect.keyOffsetMs < -EditProject::maxTimelineMs || effect.keyOffsetMs > EditProject::maxTimelineMs)
@@ -996,33 +1101,47 @@ double creativeValueAt(const CreativeEffect& effect, qint64 timeMs)
     return left.value;
 }
 
+QString creativeEnvelope(const CreativeEffect& effect, const QString& localSeconds)
+{
+    const auto number = [](double v) { return QString::number(v, 'f', 9); };
+    if (effect.keys.isEmpty()) return number(effect.value);
+    if (effect.keys.size() == 1) return number(effect.keys.first().value);
+    // Compare on the same integral millisecond clock as creativeValueAt.
+    const auto time = QStringLiteral("floor((%1)*1000+(%2)+0.500001)").arg(localSeconds).arg(effect.keyOffsetMs);
+    // A balanced decision tree bounds evaluator depth for long curves.
+    const auto range = [&](auto&& self, int first, int last) -> QString {
+        if (last == first + 1) {
+            const auto& a = effect.keys.at(first);
+            const auto& b = effect.keys.at(last);
+            if (a.value == b.value) return number(a.value);
+            const auto phase = QStringLiteral("clip((%1-%2)/%3,0,1)").arg(time).arg(a.timeMs).arg(b.timeMs - a.timeMs);
+            return QStringLiteral("(%1+(%2)*(%3))").arg(number(a.value), number(b.value - a.value),
+                                                       easedExpression(phase, b.easing));
+        }
+        const auto mid = (first + last) / 2;
+        return QStringLiteral("if(lt(%1,%2),%3,%4)").arg(time).arg(effect.keys.at(mid).timeMs)
+            .arg(self(self, first, mid), self(self, mid, last));
+    };
+    return range(range, 0, int(effect.keys.size()) - 1);
+}
+
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
 {
-    if (!validCreativeEffect(effect))
+    if (!validCreativeEffect(effect) || isCameraEffect(effect) || isRadialEffect(effect))
         return {};
     const auto& tool = *findTool(effect.id);
     const QString filter = QString::fromLatin1(tool.filter);
     if (!*tool.parameter)
         return filter;
     if (!effect.keys.isEmpty() && expressionAnimation(effect.id)) {
-        const auto number = [](double v) { return QString::number(v, 'f', 9); };
-        const QString time = QStringLiteral("(t+(%1))").arg(number(offsetSeconds + effect.keyOffsetMs / 1000.0));
-        QString expr = number(effect.keys.first().value);
-        for (int i = 1; i < effect.keys.size(); ++i) {
-            const auto& a = effect.keys[i - 1];
-            const auto& b = effect.keys[i];
-            const auto phase = QStringLiteral("clip((%1-%2)/%3,0,1)")
-                .arg(time, number(a.timeMs / 1000.0), number((b.timeMs - a.timeMs) / 1000.0));
-            expr += QStringLiteral("+(%1)*(%2)").arg(number(b.value - a.value), easedExpression(phase, b.easing));
-        }
-        return filter.arg("'" + expr + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
+        const QString time = QStringLiteral("(t+(%1))").arg(offsetSeconds, 0, 'f', 10);
+        return filter.arg("'" + creativeEnvelope(effect, time) + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
     }
     return tool.integral ? filter.arg(qRound(effect.value)) : filter.arg(effect.value, 0, 'f', 6);
 }
-
 QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance)
 {
-    if (!validCreativeEffect(effect))
+    if (!validCreativeEffect(effect) || isRadialEffect(effect))
         return {};
     if (effect.keys.isEmpty() || expressionAnimation(effect.id))
         return {creativeFilter(effect, firstFrame / double(fps))};
@@ -1066,13 +1185,25 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
         return false;
     }
     const auto parameters = action.value("parameters");
-    const auto requested = parameters.toObject();
+    auto requested = parameters.toObject();
+    CreativeEffect effect{id, tool->defaultValue};
+    if (action.contains("enabled")) {
+        if (!action.value("enabled").isBool()) {
+            error = "The effect's enabled setting must be true or false.";
+            return false;
+        }
+        effect.enabled = action.value("enabled").toBool();
+    }
+    if (isRadialEffect(effect)) {
+        if (requested.contains("centerX")) effect.centerX = requested.take("centerX").toDouble(qQNaN());
+        if (requested.contains("centerY")) effect.centerY = requested.take("centerY").toDouble(qQNaN());
+    }
     if ((!parameters.isUndefined() && !parameters.isObject()) || requested.size() > 1
         || (!requested.isEmpty() && (!*tool->parameter || !requested.value(tool->parameter).isDouble()))) {
         error = "The action contains an unsupported parameter.";
         return false;
     }
-    CreativeEffect effect{id, requested.value(tool->parameter).toDouble(tool->defaultValue)};
+    effect.value = requested.value(tool->parameter).toDouble(tool->defaultValue);
     const auto keys = action.value("keyframes");
     if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128)) {
         error = "Keyframes must be an array of at most 128 points.";
@@ -1083,8 +1214,8 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
         effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN()),
             key.value("easing").toString("linear")});
     }
-    if (!keys.toArray().isEmpty())
-        effect.keyOffsetMs = action.value("keyOffsetMs").toInteger();
+    if (action.contains("keyOffsetMs"))
+        effect.keyOffsetMs = action.value("keyOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
     if (!validCreativeEffect(effect)) {
         error = "The effect parameter is out of range or has the wrong numeric type.";
         return false;
@@ -1167,13 +1298,17 @@ QJsonObject creativePreset(const EditClip& clip)
         QJsonObject parameters;
         if (*tool->parameter)
             parameters.insert(tool->parameter, effect.value);
-        actions.append(QJsonObject{{"tool", effect.id}, {"parameters", parameters}});
-        if (!effect.keys.isEmpty()) {
+        if (effect.centerX != .5) parameters.insert("centerX", effect.centerX);
+        if (effect.centerY != .5) parameters.insert("centerY", effect.centerY);
+        QJsonObject settings{{"tool", effect.id}, {"parameters", parameters}};
+        if (!effect.enabled) settings.insert("enabled", false);
+        actions.append(settings);
+        if (!effect.keys.isEmpty() || effect.keyOffsetMs != 0) {
             auto action = actions.last().toObject();
             QJsonArray keys;
             for (const auto& key : effect.keys)
                 keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}, {"easing", key.easing}});
-            action.insert("keyframes", keys);
+            if (!keys.isEmpty()) action.insert("keyframes", keys);
             if (effect.keyOffsetMs)
                 action.insert("keyOffsetMs", effect.keyOffsetMs);
             actions[actions.size() - 1] = action;
