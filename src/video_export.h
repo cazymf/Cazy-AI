@@ -47,6 +47,10 @@ public:
     bool isRunning() const;
     void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
+    // Private preview pipeline for radial origin placement. A single still
+    // is returned in memory via effectInput() after a successful finished().
+    void startEffectInput(const EditClip& clip, int beforeLayer, qint64 localMs, const ProjectCanvas& canvas);
+    QImage effectInput() const { return inputImage; }
     void cancel();
 
 signals:
@@ -56,7 +60,7 @@ signals:
 
 private:
     enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
-        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
+        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
     struct Streams {
         int video = -1;
@@ -83,6 +87,7 @@ private:
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
+    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, bool inputOnly);
     qint64 frameAt(qint64 milliseconds) const;
     void planRenderWindows();
     void boundGpuWindows();
@@ -113,6 +118,8 @@ private:
     QList<RenderWindow> windows;
     QHash<QString, Streams> streamCache;
     ExportSettings settings;
+    bool inputStill = false;
+    QImage inputImage;
     QString ffmpeg;
     QString ffprobe;
     QString destination;

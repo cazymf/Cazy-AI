@@ -37,6 +37,16 @@ bool PreviewFileStamp::unchanged() const
     return *this == read(QFileInfo(path));
 }
 
+qint64 pausedVideoSample(qint64 position, int fps, qint64 clipStart)
+{
+    if (fps <= 0) return qMax<qint64>(0, position - clipStart);
+    // The FFmpeg fps filter assigns the latest source sample before the
+    // output frame's half-open upper edge. Qt seeks to a frame whose end
+    // is inclusive. Seek inside that bucket, not at a rounded boundary.
+    const auto frame = qRound64(position * (fps / 1000.)) - qRound64(clipStart * (fps / 1000.));
+    return (qMax<qint64>(0, frame) * 1000 + 500) / fps;
+}
+
 PreviewSources PreviewSources::capture(const QList<EditClip>& clips, const QJsonArray& studioFx,
                                        qint64 start, qint64 end, int fps, const ProxyOrigins& proxyOrigins)
 {

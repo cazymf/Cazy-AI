@@ -45,6 +45,7 @@ private:
 
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps);
 int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPixels);
+qint64 pausedVideoSample(qint64 position, int fps, qint64 clipStart = 0);
 
 class SequencePreview final : public QObject {
     Q_OBJECT

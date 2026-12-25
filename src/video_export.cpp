@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -859,8 +860,48 @@ qint64 VideoExport::frameAt(qint64 milliseconds) const
 
 void VideoExport::start(const QList<EditClip>& input, const QString& target, const ExportSettings& options)
 {
+    begin(input, target, options, false);
+}
+
+void VideoExport::startEffectInput(const EditClip& source, int beforeLayer, qint64 localMs, const ProjectCanvas& canvas)
+{
+    if (isRunning()) return;
+    inputImage = {};
+    if (beforeLayer < 0 || beforeLayer > source.creativeEffects.size() || source.track < 0
+        || canvas.width < 16 || canvas.height < 16 || canvas.fps < 1 || canvas.fps > 240
+        || source.timelineStartMs < 0 || source.timelineStartMs > EditProject::maxTimelineMs
+        || localMs < 0 || localMs > EditProject::maxTimelineMs) {
+        emit finished(false, tr("Choose a valid video layer and clip time to set the effect center."));
+        return;
+    }
+    EditClip clip = source;
+    clip.track = 0;
+    clip.volume = 0;
+    clip.transitionStyle.clear();
+    clip.transitionMs = clip.transitionOffsetMs = 0;
+    // Transform blur is a post-effect operation, even when the camera layer
+    // that requested it lies after the layer currently being positioned.
+    if (clip.keyframes.size() > 1 || std::any_of(clip.creativeEffects.cbegin(), clip.creativeEffects.cend(),
+        [](const auto& effect) { return effect.enabled && isCameraEffect(effect); }))
+        clip.motionBlurFrames = 1;
+    clip.creativeEffects.resize(beforeLayer);
+    const auto factor = qMin(1., 960. / qMax(canvas.width, canvas.height));
+    const auto size = [factor](int n) { return qMax(16, 2 * qRound(n * factor / 2)); };
+    ExportSettings view{size(canvas.width), size(canvas.height), canvas.fps, 16, false};
+    view.canvas = canvas;
+    if (view.canvas.mode == CanvasMode::Blurred) view.canvas.mode = CanvasMode::Fit;
+    view.preview = true;
+    view.rangeStartMs = clip.timelineStartMs + localMs;
+    view.rangeDurationMs = 1; // one output sample even at 240 fps
+    begin({clip}, {}, view, true);
+}
+
+void VideoExport::begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, bool inputOnly)
+{
     if (isRunning())
         return;
+    inputStill = inputOnly;
+    inputImage = {};
     ramFailure.clear();
     motionPrepared = false;
     motionProgress = -1;
@@ -870,7 +911,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         emit finished(false, pressure);
         return;
     }
-    if (input.isEmpty() || target.isEmpty()) {
+    if (input.isEmpty() || (target.isEmpty() && !inputStill)) {
         emit finished(false, tr("Add at least one clip and choose an MP4 destination."));
         return;
     }
@@ -989,13 +1030,14 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
                      [](const Layer& a, const Layer& b) { return a.clip.track < b.clip.track; });
 
     const auto scratch = cazyTempDirectory();
-    temporary = std::make_unique<QTemporaryDir>((scratch.isEmpty() ? output.dir() : QDir(scratch)).filePath(".CazyAI-export-XXXXXX"));
+    const auto base = scratch.isEmpty() ? (inputStill ? QDir::temp() : output.dir()) : QDir(scratch);
+    temporary = std::make_unique<QTemporaryDir>(base.filePath(".CazyAI-export-XXXXXX"));
     delivery.reset();
     if (!temporary->isValid()) {
         finish(false, tr("Could not create a temporary folder in the export location."));
         return;
     }
-    destination = output.absoluteFilePath();
+    destination = inputStill ? QString() : output.absoluteFilePath();
     probeIndex = 0;
     velocityIndex = 0;
     renderIndex = 0;
@@ -1457,6 +1499,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
     const auto canvas = QStringLiteral("s=%1:r=%2,trim=end_frame=%3").arg(size, fps).arg(renderFrames);
     const auto upload = gpuComposite ? QStringLiteral(",hwupload") : QString();
     bool radialGpu = false;
+    bool inputReady = false;
     QString base = label("base", 0);
     QStringList graph;
     if (resumeGpu) {
@@ -1639,7 +1682,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 inputVideo = QString("[%1:v:0]").arg(inputIndex + 1);
                 filters = motionFilters;
             }
-            const bool radial = std::any_of(effects.cbegin(), effects.cend(), isRadialEffect);
+            const bool radial = inputStill || std::any_of(effects.cbegin(), effects.cend(), isRadialEffect);
             const bool coveredRadial = radial && (streams.alpha || clip.isTitle() || clip.mask != MaskShape::None);
             const bool resizeAlpha = radial && streams.alpha && (streams.width != settings.width
                 || streams.height != settings.height || clip.cropLeft + clip.cropRight > 0.
@@ -1719,6 +1762,13 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 graph << (rgb + color.join(',') + painted);
                 inputVideo = painted + matte;
                 filters = {"alphamerge", "format=gbrap"};
+            }
+            if (inputStill) {
+                // The selected radial stage reads these pixels. Preserve its
+                // true aspect and alpha without canvas padding or placement.
+                graph << (inputVideo + filters.join(',') + ",format=rgba[inputStill]");
+                inputReady = true;
+                break;
             }
             // Split/merge planes require a stable size. Camera and transform
             // keyframes can change dimensions on every subsequent frame.
@@ -1953,6 +2003,13 @@ void VideoExport::render(qsizetype firstVideoLayer)
                                                "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
                                       .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
 
+    if (inputStill) {
+        if (!inputReady || renderLayers.size() != 1 || renderFrames != 1 || !glShader.isEmpty()) {
+            finish(false, tr("No input image was available for this video layer."));
+            return;
+        }
+        graph << "[v]nullsink" << "[a]anullsink";
+    }
     if (radialGpu) {
         QString error;
         args += radialDeviceOptions(error);
@@ -1972,6 +2029,12 @@ void VideoExport::render(qsizetype firstVideoLayer)
     }
 
     args += {"-filter_complex_script", "compose.ffgraph"};
+    if (inputStill) {
+        args += {"-map", "[inputStill]", "-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba",
+                 "-update", "1", "-f", "image2", "effect-input.png"};
+        launch(Step::EffectInput, ffmpeg, args);
+        return;
+    }
     if (!glShader.isEmpty()) {
         args += {"-map", "[glfrom]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-before.rgba",
             "-map", "[glto]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-after.rgba"};
@@ -2255,6 +2318,20 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    if (step == Step::EffectInput) {
+        {
+            QImageReader reader(temporary->filePath("effect-input.png"), "png");
+            const auto size = reader.size();
+            if (!size.isEmpty() && size.width() <= settings.width && size.height() <= settings.height)
+                inputImage = reader.read();
+        }
+        if (inputImage.isNull()) {
+            finish(false, tr("Could not read the effect input frame."));
+            return;
+        }
+        finish(true, {});
+        return;
+    }
     if (step == Step::PrepareStudioFx) {
         QFile graph(temporary->filePath("studio-fx.ffgraph"));
         if (!graph.open(QIODevice::ReadOnly) || graph.size() > 1024 * 1024) {

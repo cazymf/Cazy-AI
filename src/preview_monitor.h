@@ -6,12 +6,12 @@
 #include <QImage>
 #include <QAudioOutput>
 #include <QMediaPlayer>
+#include <QVideoFrame>
 #include <QWidget>
 
 class QLabel;
 class QImage;
 class QStackedLayout;
-class QVideoFrame;
 class QVideoWidget;
 
 class PreviewMonitor final : public QWidget {
@@ -21,7 +21,7 @@ public:
     QMediaPlayer* transport() { return &player; }
     qsizetype cachedBytes() const { return images.totalCost(); }
     quint64 cacheHits() const { return hits; }
-    void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
+    void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play, int fps = 0);
     void showStill(QImage frame);
     QImage scopeSample() const;
     void clear();
@@ -32,6 +32,7 @@ public:
         const QSize& sourceSize = {});
     void clearFraming();
     bool isLoading() const { return seekPending; }
+    qint64 heldPosition() const;
 
 signals:
     void sampleReady(qint64 timestamp, qint64 duration);
@@ -45,6 +46,7 @@ protected:
 
 private:
     void cue();
+    void holdLastFrame();
     void setLook(ClipLook effect);
     void showFrame(const QVideoFrame& frame);
 
@@ -52,15 +54,18 @@ private:
     quint64 hits = 0;
     QAudioOutput audio;
     QMediaPlayer player;
+    QVideoFrame lastFrame;
     QVideoWidget* video;
     QWidget* image;
     QLabel* empty;
     QStackedLayout* views;
     ClipLook look = ClipLook::Normal;
     qint64 pendingPosition = 0;
+    int pendingFps = 0;
     bool seekPending = false;
     bool playPending = false;
     bool external = false;
     bool framing = false;
     bool holdingFrame = false;
+    bool playedFrame = false;
 };

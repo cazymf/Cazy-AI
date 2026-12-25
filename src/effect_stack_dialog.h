@@ -39,6 +39,7 @@ private:
     void replaceEffect(const CreativeEffect& effect, int key);
     void editJson();
     void gesture(bool active);
+    qint64 previewFocus() const;
     void updatePreview();
     void relocate(double x, double y);
 
@@ -62,6 +63,8 @@ private:
     QDoubleSpinBox *centerX, *centerY;
     QCheckBox* enabled;
     QPushButton *watch, *compare;
+    qint64 previewStart = -1;
+    QList<CreativeEffect> previewStack;
     RenderLoop* preview;
     ClipEffectCurve* curve;
 };

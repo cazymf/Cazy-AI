@@ -1,4 +1,6 @@
 #include "impact_dialog.h"
+#include "editor_number_field.h"
+#include "effect_center_dialog.h"
 #include "editor_viewport.h"
 #include "impact_fx.h"
 #include "render_loop.h"
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -119,7 +122,7 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     slider->setRange(1, 200);
     slider->setValue(100);
     slider->setAccessibleName("Impact strength");
-    strength = new QSpinBox(this);
+    strength = new EditorNumberField<QSpinBox>(this);
     strength->setObjectName("impactStrength");
     strength->setRange(1, 200);
     strength->setValue(100);
@@ -127,7 +130,7 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     amount->addWidget(slider, 1);
     amount->addWidget(strength);
     fields->addRow("Strength", amount);
-    length = new QSpinBox(this);
+    length = new EditorNumberField<QSpinBox>(this);
     length->setObjectName("impactDuration");
     length->setRange(120, 3000);
     length->setSingleStep(30);
@@ -147,7 +150,7 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     auto* axes = new QHBoxLayout(origin);
     axes->setContentsMargins(0,0,0,0);
     const auto coordinate = [axes](const char* name, const QString& label) {
-        auto* spin = new QSpinBox;
+        auto* spin = new EditorNumberField<QDoubleSpinBox>;
         spin->setObjectName(name);
         spin->setAccessibleName("Effect center " + label);
         spin->setRange(0,100);
@@ -158,7 +161,11 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         axes->addWidget(spin,1);
         return spin;
     };
-    axes->addWidget(new QLabel("Center"));
+    pickCenter = new QPushButton("Pick center…");
+    pickCenter->setAutoDefault(false);
+    pickCenter->setObjectName("impactPickCenter");
+    pickCenter->setToolTip("Set the center directly on the cropped image at this hit.");
+    axes->addWidget(pickCenter);
     originX = coordinate("impactCenterX","X");
     originY = coordinate("impactCenterY","Y");
     auto* recenter = new QPushButton("Recenter");
@@ -193,7 +200,7 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     sourceRow->addWidget(analyze);
     pattern->addLayout(sourceRow);
     const auto number = [](const char* name, const QString& label, int low, int high, int value) {
-        auto* n = new QSpinBox;
+        auto* n = new EditorNumberField<QSpinBox>;
         n->setObjectName(name);
         n->setAccessibleName(label);
         n->setRange(low, high);
@@ -241,8 +248,21 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     connect(strength, &QSpinBox::valueChanged, this, &ImpactDialog::updateControls);
     connect(length, &QSpinBox::valueChanged, this, &ImpactDialog::updateControls);
     connect(flash, &QCheckBox::toggled, this, &ImpactDialog::updateControls);
-    connect(originX,&QSpinBox::valueChanged,this,&ImpactDialog::updateControls);
-    connect(originY,&QSpinBox::valueChanged,this,&ImpactDialog::updateControls);
+    connect(originX, &QDoubleSpinBox::valueChanged, this, &ImpactDialog::updateControls);
+    connect(originY, &QDoubleSpinBox::valueChanged, this, &ImpactDialog::updateControls);
+    connect(pickCenter, &QPushButton::clicked, this, [this] {
+        if (schedule.localPeaks.isEmpty()) return;
+        preview->reset("Picking the effect center…");
+        EffectCenterDialog picker(original, int(original.creativeEffects.size()), at, draft.canvas,
+                                  {originX->value() / 100., originY->value() / 100.}, this);
+        if (picker.exec() == QDialog::Accepted) {
+            const auto point = picker.center();
+            const QSignalBlocker lockX(originX), lockY(originY);
+            originX->setValue(100. * point.x());
+            originY->setValue(100. * point.y());
+        }
+        updateControls();
+    });
     connect(recenter,&QPushButton::clicked,this,[this] {
         const QSignalBlocker lockX(originX), lockY(originY);
         originX->setValue(50);
@@ -374,6 +394,7 @@ void ImpactDialog::updateControls()
         applyImpactSeries(edited, styles->currentData().toString(), schedule.localPeaks,
                           length->value(), strength->value(), flash->isChecked(), error,
                           QPointF(originX->value()/100.,originY->value()/100.));
+    pickCenter->setEnabled(error.isEmpty() && !schedule.localPeaks.isEmpty());
     if (!error.isEmpty()) {
         strip->updatePeaks({}, original.durationMs(), 0);
         counter->clear();

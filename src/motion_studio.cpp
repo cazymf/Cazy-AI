@@ -1,4 +1,5 @@
 #include "motion_studio.h"
+#include "editor_number_field.h"
 #ifdef Q_OS_WIN
 #include "motion_viewport.h"
 #endif
@@ -264,12 +265,12 @@ MotionStudio::MotionStudio(QWidget* parent)
     auto* detectorBudget = new QHBoxLayout;
     advancedLayout->addLayout(detectorBudget);
     detectorBudget->addWidget(new QLabel("Simultaneous pose candidates"));
-    maxPoses = new QSpinBox;
+    maxPoses = new EditorNumberField<QSpinBox>;
     maxPoses->setRange(1, 64);
     maxPoses->setValue(8);
     maxPoses->setToolTip("Increase for crowded scenes. Detect performers again to apply.");
     detectorBudget->addWidget(maxPoses);
-    padding = new QSpinBox;
+    padding = new EditorNumberField<QSpinBox>;
     padding->setRange(0, 100);
     padding->setValue(24);
     padding->setPrefix("Mask padding: ");
@@ -280,7 +281,7 @@ MotionStudio::MotionStudio(QWidget* parent)
     auto* replacementOptions = new QHBoxLayout;
     advancedLayout->addLayout(replacementOptions);
     replacementOptions->addWidget(padding);
-    foreground = new QSpinBox;
+    foreground = new EditorNumberField<QSpinBox>;
     foreground->setRange(0, 80);
     foreground->setPrefix("Keep original bottom: ");
     foreground->setSuffix("%");

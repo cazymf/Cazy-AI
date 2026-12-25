@@ -27,6 +27,7 @@ struct LiveTimeline::Decoder {
     qint64 correctedAt = -1;
     std::unique_ptr<QAudioBufferOutput> probe;
     bool ready = false, started = false;
+    bool playedFrame = false;
     // Destroy first. Queued signals from a released decoder must expire
     // before its clip index or storage can be reused by the next seek.
     QObject callbacks;
@@ -103,6 +104,24 @@ void LiveTimeline::release()
     sequence = {};
 }
 
+qint64 LiveTimeline::heldPosition(qint64 fallback) const
+{
+    // A single video has an unambiguous sample. Keep the common
+    // scene clock when more than one video is visible.
+    qint64 held = -1;
+    for (const auto& [index, decoder] : decoders) {
+        if (!decoder->video || !decoder->video->isVisible()) continue;
+        if (held >= 0) return fallback;
+        if (!decoder->playedFrame) return -1;
+        const auto frame = decoder->video->videoSink()->videoFrame();
+        if (!frame.isValid() || frame.startTime() < 0) return fallback;
+        const auto& clip = sequence.clips.at(index);
+        held = clip.timelineStartMs + qRound64(frame.startTime() / 1000.) - clip.startMs;
+        if (held < clip.timelineStartMs || held >= clip.timelineEndMs()) return fallback;
+    }
+    return held >= 0 ? held : fallback;
+}
+
 void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
 {
     pause();
@@ -128,12 +147,26 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
     fitInView(sceneRect(), Qt::KeepAspectRatio);
     for (auto& [i, d] : decoders) {
         const auto& c = sequence.clips[i];
-        d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+        d->playedFrame = false;
+        d->target = cuePosition(c, position);
         if (d->ready)
             d->player.setPosition(d->target);
     }
     timer.start();
     tick();
+}
+
+qint64 LiveTimeline::cuePosition(const EditClip& clip, qint64 position) const
+{
+    const auto local = qMax<qint64>(0, position - clip.timelineStartMs);
+    auto target = clip.startMs + local;
+    if (clip.track >= 0) {
+        if (!requested)
+            target = clip.startMs + pausedVideoSample(position, sequence.canvas.fps, clip.timelineStartMs);
+        else if (target > 0)
+            ++target; // Qt includes the previous frame at an exact boundary.
+    }
+    return qMin(clip.endMs - 1, target);
 }
 
 LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
@@ -144,7 +177,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     slot = std::make_unique<Decoder>();
     auto* d = slot.get();
     const auto& c = sequence.clips[i];
-    d->target = c.startMs + qMax<qint64>(0, position - c.timelineStartMs);
+    d->target = cuePosition(c, position);
     d->audio.setVolume(c.builtInAudioEnabled() ? c.volume * sequence.masterVolume * sequence.trackVolumes.value(c.track, 1.) : 0.);
     d->player.setAudioOutput(&d->audio);
     if (c.track < 0 || c.builtInAudioEnabled()) {
@@ -173,8 +206,10 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
         connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, &d->callbacks, [this,d,i](const QVideoFrame& frame) {
-                if (advancing && frame.isValid())
+                if (advancing && frame.isValid()) {
+                    if (d->started) d->playedFrame = true;
                     emit sampleReady(i, frame.startTime(), frame.endTime() - frame.startTime());
+                }
                 if (!measure) return;
                 if (!requested && frame.isValid())
                     emit seekFrame(sequence.clips[i].timelineStartMs + frame.startTime()/1000 - sequence.clips[i].startMs);

@@ -1,4 +1,5 @@
 #include "clip_inspector.h"
+#include "editor_number_field.h"
 #include "edit_project.h"
 #include "media_types.h"
 
@@ -77,7 +78,7 @@ QFormLayout* section(QVBoxLayout* layout, const QString& title)
 
 QDoubleSpinBox* decimal(double minimum, double maximum, double step, int decimals, const QString& suffix = {})
 {
-    auto* result = new QDoubleSpinBox;
+    auto* result = new EditorNumberField<QDoubleSpinBox>;
     result->setDecimals(decimals);
     result->setRange(minimum, maximum);
     result->setSingleStep(step);
@@ -524,7 +525,7 @@ void ClipInspector::buildClipTab()
         if (chosen.isValid())
             titleColor->setText(chosen.name());
     });
-    titleSize = new QSpinBox;
+    titleSize = new EditorNumberField<QSpinBox>;
     titleSize->setObjectName("titleSize");
     titleSize->setAlignment(Qt::AlignRight);
     titleSize->setRange(8, 300);
@@ -604,7 +605,7 @@ void ClipInspector::buildVisualTab()
 
     auto* effects = section(layout, tr("Effects"));
     effect = choices({tr("None"), tr("Vignette"), tr("Sharpen"), tr("Edge glow")});
-    motionBlur = new QSpinBox;
+    motionBlur = new EditorNumberField<QSpinBox>;
     motionBlur->setAlignment(Qt::AlignRight);
     motionBlur->setRange(1, 8);
     motionBlur->setSpecialValueText(tr("Off"));

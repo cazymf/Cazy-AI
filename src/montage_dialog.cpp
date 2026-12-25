@@ -1,4 +1,5 @@
 #include "montage_dialog.h"
+#include "editor_number_field.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -224,7 +225,7 @@ MontageDialog::MontageDialog(QWidget* parent) : QDialog(parent)
     mode->addItems({"Faithful", "Adaptive", "Creative", "Maximum Quality"});
     form->addRow("Mode", mode);
     auto spin = [form](const QString& label, int low, int high, int value) {
-        auto* field = new QSpinBox;
+        auto* field = new EditorNumberField<QSpinBox>;
         field->setRange(low, high);
         if (high >= 100) field->setSuffix("%");
         field->setValue(value);

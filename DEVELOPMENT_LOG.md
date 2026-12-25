@@ -1,5 +1,12 @@
 # Development log
 
+## Precision editing checkpoint 8 · 0.8.0 development
+
+- Reworked native preview pause and media handoff, invalidated changed file stamps on repeat clicks in the media browser and corrected paused sampling in live and direct paths. Retain a valid end frame and avoid restarting a stopped player. In isolated native QA, frame disagreement fell from 104/168 to 0/168 across 14 generated sources. Confirmed 110 keyboard steps, 96 resumes, 48 rapid alternating seeks, changed PNG and MP4 thumbnails and frame 359 at the end of a six-second sample. A live seek between two different videos can still show a short black frame during decoder startup.
+- The effect stack and impact designer can pick a point from the cropped, unpadded image at the relevant stage of the actual render graph. Added a single-frame VideoExport path, hold jump drawing and release-only slider refresh. Revised number fields throughout the editor to consume Return after committing the entry. The separate title generator still requires its own fix. [Regression ledger](docs/EDITOR_QA_080.md).
+- Isolated Windows specialist passes covered six display configurations, center alignment on rotated and anamorphic sources, cancel and restart, and known ramps. Independently repeated 12 focused integration checks and the full staged Windows suite. 55/55 passed in 161.94 s. Confirmed no sensitive assets or paths in the staged code. Prior development CI passed for 2c316cd. DevCore reviewer 111 proposed subtracting an unnormalized full-frame pixel sum for cut detection. Rejected the formula because frame size dominates its luminance term. No new shot detector in this build.
+- Next integrate and test the live decoder change, title edits, short export endpoints and optional codec provisioning. The development updater remains on the previous stable release.
+
 ## Precision editing checkpoint 7 · 0.8.0 development
 
 - Added Anime focus lines, Shockwave, Prism dispersion and two editable GPU impact recipes with optional beat sync. Updated the OpenCL kernels, render loop, catalog search and hovering, impact designer, timeline and Director. A repeated ring holds its end before the next hit. Lower overlap lanes reveal on selection without fighting manual scrolling. See [controls and sources](docs/PRECISION_EDITING.md#directing-the-viewers-eye).

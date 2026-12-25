@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -187,6 +188,9 @@ int verifyTransitionEdit()
     CHECK_CUT(accept->isEnabled() && list->currentItem()->text().contains("Zoom", Qt::CaseInsensitive));
     query->setText("dip to black");
     frames->setValue(24);
+    QKeyEvent finishNumber(QEvent::KeyPress, Qt::Key_Enter, Qt::KeypadModifier);
+    QApplication::sendEvent(frames, &finishNumber);
+    CHECK_CUT(finishNumber.isAccepted() && dialog.isVisible());
     CHECK_CUT(duration->value() == 400 && dialog.editedProject().clips[1].transitionStyle == "cai.DipToBlack");
     audio->click();
     CHECK_CUT(!hasAutomaticCrossfade(dialog.editedProject(), 1));

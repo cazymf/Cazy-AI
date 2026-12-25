@@ -3,6 +3,7 @@
 #include "editor_style.h"
 #include "media_types.h"
 #include "preview_monitor.h"
+#include "sequence_preview.h"
 #include "storage_paths.h"
 
 #include <QCache>
@@ -104,6 +105,8 @@ int mediaKind(const QString& path)
 // Request only painted entries. The worker never captures a QWidget or a
 // project. Scrolling, relinking or closing a project can retire any request.
 class MediaRows final : public QStyledItemDelegate {
+    struct Thumbnail { QImage image; PreviewFileStamp file; };
+    struct Cached { QPixmap pixmap; PreviewFileStamp file; };
 public:
     explicit MediaRows(QListWidget* list) : QStyledItemDelegate(list), view(list)
     {
@@ -111,9 +114,11 @@ public:
         connect(&pending,&QTimer::timeout,this,&MediaRows::next);
         connect(&job,&QFutureWatcher<QImage>::finished,this,[this] {
             if (active.isValid() && version == generation) {
-                const auto frame = job.result();
+                const auto result = job.result();
                 const auto path = active.data(Qt::UserRole).toString();
-                cache.insert(path,new QPixmap(frame.isNull() ? QPixmap{} : QPixmap::fromImage(frame)));
+                cache.insert(path,new Cached{QPixmap::fromImage(result.image),result.file});
+                view->viewport()->update(view->visualRect(active));
+            } else if (active.isValid()) {
                 view->viewport()->update(view->visualRect(active));
             }
             active = QPersistentModelIndex{};
@@ -129,6 +134,15 @@ public:
         cache.clear();
         view->viewport()->update();
     }
+    void validate(const QString& path, const PreviewFileStamp& media)
+    {
+        if (active.isValid() && active.data(Qt::UserRole).toString() == path)
+            ++generation;
+        if (const auto* cached = cache.object(path); cached && cached->file != media) {
+            cache.remove(path);
+            view->viewport()->update();
+        }
+    }
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override
     {
         return {136,qMax(55,option.fontMetrics.height()*2+16)};
@@ -137,7 +151,8 @@ public:
     {
         const int kind = idx.data(KindRole).toInt();
         const auto path = idx.data(Qt::UserRole).toString();
-        const auto* photo = cache.object(path);
+        const auto* cached = cache.object(path);
+        const auto* photo = cached ? &cached->pixmap : nullptr;
         if (!photo && kind != Audio && active != idx && !waiting.contains(idx)) {
             if (waiting.size() >= 64) waiting.removeFirst();
             waiting.append(idx);
@@ -201,7 +216,9 @@ private:
             decoding = true;
             version = generation;
             job.setFuture(QtConcurrent::run([path] {
-                return thumbnail(resolveCazyAsset(path,cazyStorageConfig()));
+                const auto resolved = resolveCazyAsset(path,cazyStorageConfig());
+                const auto stamp = PreviewFileStamp::read(QFileInfo(resolved));
+                return Thumbnail{thumbnail(resolved), stamp};
             }));
             return;
         }
@@ -209,11 +226,11 @@ private:
     }
 
     QListWidget* view;
-    QFutureWatcher<QImage> job;
+    QFutureWatcher<Thumbnail> job;
     mutable QTimer pending;
     mutable QList<QPersistentModelIndex> waiting;
     QPersistentModelIndex active;
-    QCache<QString,QPixmap> cache{96};
+    QCache<QString,Cached> cache{96};
     quint64 generation = 0, version = 0;
     bool decoding = false;
 };
@@ -257,6 +274,11 @@ void ProjectMedia::clearFilters()
 void ProjectMedia::invalidateThumbnails()
 {
     static_cast<MediaRows*>(itemDelegate())->reset();
+}
+
+void ProjectMedia::validateThumbnail(const QString& path, const PreviewFileStamp& media)
+{
+    static_cast<MediaRows*>(itemDelegate())->validate(path, media);
 }
 
 void ProjectMedia::sync(const EditProject& project, bool reset)

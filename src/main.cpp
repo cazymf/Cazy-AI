@@ -3,6 +3,7 @@
 #include <initializer_list>
 #include <memory>
 #include "build_config.h"
+#include "editor_number_field.h"
 #include "live_timeline.h"
 #include <QStackedLayout>
 #include <QScreen>
@@ -620,6 +621,13 @@ public:
         addMedia({dawn,night});
         if (!append->isEnabled() || library->currentRow() != 0 || previewedSource != dawn)
             return fail("source readiness");
+        QImage replacement(192, 108, QImage::Format_RGB32);
+        replacement.fill(Qt::blue);
+        if (!replacement.save(dawn)) return fail("replace selected plate");
+        library->itemClicked(library->currentItem());
+        const auto updated = monitor->scopeSample();
+        if (!append->isEnabled() || updated.isNull() || updated.pixelColor(10, 10) != QColor(Qt::blue))
+            return fail("same-source reactivation");
         filter->setText("NIGHT");
         if (!library->isRowHidden(0) || library->isRowHidden(1) || library->currentRow() >= 0 || append->isEnabled())
             return fail("filter selection");
@@ -3150,7 +3158,7 @@ private:
         framingButton = new QPushButton("Move / Zoom clip");
         framingButton->setCheckable(true);
         EditorStyle::decorate(framingButton, Symbol::Transform, "Move or resize the selected clip in the viewer",true);
-        canvasZoom = new QDoubleSpinBox(body);
+        canvasZoom = new EditorNumberField<QDoubleSpinBox>(body);
         canvasZoom->setObjectName("canvasForegroundZoom");
         canvasZoom->setRange(5, 400);
         canvasZoom->setDecimals(1);
@@ -3529,8 +3537,11 @@ private:
                 append->setEnabled(false);
         });
         connect(library, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-            if (!sourceMode)
-                previewSource(item->data(Qt::UserRole).toString());
+            const auto path = item->data(Qt::UserRole).toString();
+            if (!sourceMode || path != previewedSource || !previewedFile.intact()
+                || (previewedOriginal && !previewedOriginal->unchanged())
+                || (isStillImage(path) ? stillSource != path : monitor->transport()->error() != QMediaPlayer::NoError))
+                previewSource(path);
         });
         connect(library, &QListWidget::itemDoubleClicked, this, [this] { appendClip(); });
         library->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -4116,13 +4127,13 @@ private:
         auto* secondary = new QLineEdit(current.secondary, &dialog);
         auto* automatic = new QCheckBox("Stage archive media used on the timeline", &dialog);
         automatic->setChecked(current.autoCache);
-        auto* minimum = new QSpinBox(&dialog);
+        auto* minimum = new EditorNumberField<QSpinBox>(&dialog);
         minimum->setRange(0, 2 * 1024 * 1024);
         minimum->setValue(int(qMin<qint64>(minimum->maximum(), current.minimumCacheBytes / (1024LL * 1024))));
         minimum->setSuffix(" MiB");
         minimum->setEnabled(current.autoCache);
         connect(automatic, &QCheckBox::toggled, minimum, &QSpinBox::setEnabled);
-        auto* reserve = new QSpinBox(&dialog);
+        auto* reserve = new EditorNumberField<QSpinBox>(&dialog);
         reserve->setRange(0, 100000);
         reserve->setValue(int(qMin<qint64>(100000, current.reserveBytes / (1024LL * 1024 * 1024))));
         reserve->setSuffix(" GiB");
@@ -5554,7 +5565,7 @@ private:
         auto* controls = new QHBoxLayout;
         auto* previous = new QPushButton("Previous source frame", &dialog);
         auto* next = new QPushButton("Next source frame", &dialog);
-        auto* stamp = new QSpinBox(&dialog);
+        auto* stamp = new EditorNumberField<QSpinBox>(&dialog);
         stamp->setRange(int(gameplayClip.startMs), int(gameplayClip.endMs - 1));
         stamp->setSuffix(" ms source");
         auto* confirm = new QPushButton("Confirm timing", &dialog);
@@ -6342,6 +6353,15 @@ private:
         previewTitle->setText("Source · " + QFileInfo(path).fileName());
         previewedSource = path;
         previewedMedia = resolveCazyAsset(path, cazyStorageConfig());
+        const auto media = PreviewFileStamp::read(QFileInfo(previewedMedia));
+        library->validateThumbnail(path, media);
+        auto* player = monitor->transport();
+        if (player->source().toLocalFile() == previewedMedia
+            && (previewedFile != media || player->error() != QMediaPlayer::NoError))
+            monitor->clear();
+        previewedFile = media;
+        previewedOriginal.reset();
+        if (path != previewedMedia) previewedOriginal = PreviewFileStamp::read(QFileInfo(path));
         if (isStillImage(path)) {
             QImageReader reader(previewedMedia);
             reader.setAutoTransform(true);
@@ -6913,7 +6933,7 @@ private:
         QDialog dialog(this);
         dialog.setWindowTitle("Speed / Smooth slow motion");
         auto* form = new QFormLayout(&dialog);
-        auto* speed = new QSpinBox(&dialog);
+        auto* speed = new EditorNumberField<QSpinBox>(&dialog);
         speed->setRange(10, 400);
         speed->setSuffix("%");
         speed->setValue(qRound(clip.speed * 100));
@@ -6955,7 +6975,7 @@ private:
         form->addRow(setupHint);
         auto* rippleAfter = new QCheckBox("Ripple following clips and their linked audio", &dialog);
         form->addRow(rippleAfter);
-        auto* shutter = new QSpinBox(&dialog);
+        auto* shutter = new EditorNumberField<QSpinBox>(&dialog);
         shutter->setRange(0, 360);
         shutter->setSpecialValueText("Off");
         shutter->setSuffix("°");
@@ -7370,7 +7390,7 @@ private:
         controls->setWidget(channels);
         panel->addWidget(controls, 1);
         auto gain = [form, channels](const QString& name, double value) {
-            auto* field = new QSpinBox(channels);
+            auto* field = new EditorNumberField<QSpinBox>(channels);
             field->setRange(0, 200);
             field->setSingleStep(5);
             field->setValue(qRound(value * 100));
@@ -7480,8 +7500,8 @@ private:
             QMessageBox::information(this, "Track a point", "Add a title or clip on a higher track overlapping this clip.");
             return;
         }
-        auto* x = new QSpinBox(&dialog);
-        auto* y = new QSpinBox(&dialog);
+        auto* x = new EditorNumberField<QSpinBox>(&dialog);
+        auto* y = new EditorNumberField<QSpinBox>(&dialog);
         for (auto* coordinate : {x, y}) {
             coordinate->setRange(5, 95);
             coordinate->setValue(50);
@@ -7683,9 +7703,36 @@ private:
             else if (!monitor->isLoading())
                 player->play();
         } else if (playback) {
-            const bool keepDecodedPreview = (player->isPlaying() || (live && live->running()))
+            bool keepDecodedPreview = (player->isPlaying() || (live && live->running()))
                 && pausedQuality == -3 && pausedFps < 0;
+            const bool holdLive = keepDecodedPreview && live && live->running();
+            const bool holdVideo = keepDecodedPreview && timelineTransport && !monitor->isLoading()
+                && player->isPlaying() && player->hasVideo() && !monitor->showingLive();
             stopPlayback();
+            // The media player's position notifications can lag the
+            // displayed frame several ticks. Resume the frame we held.
+            if (holdLive || holdVideo) {
+                qint64 held = -1;
+                if (holdLive) {
+                    held = live->heldPosition(playhead);
+                } else {
+                    const auto offset = monitor->heldPosition();
+                    if (offset >= 0 && offset < proxyDuration) held = proxyStart + offset;
+                }
+                const auto first = loopingRange() || playSelectedRange ? copilotContext.rangeStartMs : 0;
+                // Reject late samples from an older seek. Allow up to
+                // two display periods for rounding and decoder buffering.
+                const int cap = holdVideo && previewSettings.maxFps > 0 ? previewSettings.maxFps : project.canvas.fps;
+                const auto fps = qMax(1, qMin(project.canvas.fps, cap));
+                const auto tolerance = (2000 + fps - 1) / fps;
+                if (held >= first && held < previewPlaybackEnd() && playbackClock.isValid()
+                    && held >= playbackOrigin - tolerance && held <= playbackOrigin + playbackClock.elapsed() + tolerance) {
+                    playhead = held;
+                    timeline->setPlayhead(playhead);
+                } else {
+                    keepDecodedPreview = false;
+                }
+            }
             previewTitle->setText("Timeline preview paused");
             if (!keepDecodedPreview)
                 scrub.start();
@@ -8125,7 +8172,7 @@ private:
         proxyStart = 0;
         proxyDuration = previousEnd;
         timelineTransport = true;
-        monitor->load(path, playhead, 1, gain, ClipLook::Normal, playing);
+        monitor->load(path, playhead, 1, gain, ClipLook::Normal, playing, project.canvas.fps);
         previewTitle->setText(playing ? "Timeline playback" : "Timeline preview paused");
         return true;
     }
@@ -8134,6 +8181,10 @@ private:
     {
         wantedDirectProbe.clear();
         timelineTransport = false;
+        if (playing) {
+            playbackOrigin = playhead;
+            playbackClock.start();
+        }
         auto end = playing ? previewPlaybackEnd() : timelineDuration;
         if (!sourceMode && playhead < end) {
             if (useManualPreview(playing, end))
@@ -8523,7 +8574,7 @@ private:
         QHash<QString, QDoubleSpinBox*> fields;
         for (const auto& field : QList<QPair<QString, QString>>{{"amount", "Amount"}, {"red", "Red midpoint"},
                  {"green", "Green midpoint"}, {"blue", "Blue midpoint"}, {"shadows", "Shadows"}, {"highlights", "Highlights"}}) {
-            auto* spin = new QDoubleSpinBox(parameters);
+            auto* spin = new EditorNumberField<QDoubleSpinBox>(parameters);
             spin->setDecimals(2);
             spin->setRange(field.first == "amount" ? 0 : -100, 100);
             fields.insert(field.first, spin);
@@ -8762,7 +8813,7 @@ private:
         for (const auto& spec : {Field{"amount", "Amount (%)", 0, 200}, Field{"shutter", "Shutter (degrees)", 0, 360},
                  Field{"sensitivity", "Sensitivity (%)", 0, 100}, Field{"max_distance", "Maximum distance", 1, 120},
                  Field{"ghost_guard", "Ghost guard (%)", 0, 100}}) {
-            auto* field = new QDoubleSpinBox(&dialog);
+            auto* field = new EditorNumberField<QDoubleSpinBox>(&dialog);
             field->setDecimals(2);
             field->setRange(spec.minimum, spec.maximum);
             fields.insert(spec.key, field);
@@ -8867,8 +8918,8 @@ private:
             chosen = size->count() - 1;
         }
         size->setCurrentIndex(chosen);
-        auto* width = new QSpinBox(&dialog);
-        auto* height = new QSpinBox(&dialog);
+        auto* width = new EditorNumberField<QSpinBox>(&dialog);
+        auto* height = new EditorNumberField<QSpinBox>(&dialog);
         width->setRange(16, 7680);
         height->setRange(16, 4320);
         width->setSingleStep(2);
@@ -8886,16 +8937,16 @@ private:
         auto* fit = new QComboBox(&dialog);
         fit->addItems({"Normal / Black (fit)", "Fill / Crop", "Auto Fill / Blurred video"});
         fit->setCurrentIndex(int(project.canvas.mode));
-        auto* rate = new QSpinBox(&dialog);
+        auto* rate = new EditorNumberField<QSpinBox>(&dialog);
         rate->setRange(1, 240);
         rate->setValue(project.canvas.fps);
-        auto* blur = new QSpinBox(&dialog);
+        auto* blur = new EditorNumberField<QSpinBox>(&dialog);
         blur->setRange(0, 100);
         blur->setValue(project.canvas.blur);
-        auto* brightness = new QSpinBox(&dialog);
+        auto* brightness = new EditorNumberField<QSpinBox>(&dialog);
         brightness->setRange(0, 150);
         brightness->setValue(project.canvas.brightness);
-        auto* foreground = new QSpinBox(&dialog);
+        auto* foreground = new EditorNumberField<QSpinBox>(&dialog);
         foreground->setRange(5, 400);
         foreground->setSuffix("%");
         auto targets = canvasForegroundSelection();
@@ -10660,6 +10711,8 @@ private:
     QString stillSource;
     QString previewedSource;
     QString previewedMedia;
+    PreviewFileStamp previewedFile;
+    std::optional<PreviewFileStamp> previewedOriginal;
     QString transferringAsset;
     QStringList pendingArchiveAssets;
     QFutureWatcher<CazyStagedAsset>* assetTransfer = nullptr;
@@ -10721,6 +10774,8 @@ private:
     int trackedTarget = -1;
     qint64 playhead = 0;
     qint64 proxyStart = 0;
+    qint64 playbackOrigin = 0;
+    QElapsedTimer playbackClock;
     qint64 proxyDuration = 0;
     qint64 trackedReferenceStart = 0;
     quint64 revision = 0;

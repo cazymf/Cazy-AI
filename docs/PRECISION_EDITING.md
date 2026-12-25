@@ -10,6 +10,10 @@
 - **Quality Lab** separates Output, Motion, Picture and Advanced controls. Ctrl+Tab and Ctrl+Shift+Tab switch pages. Check the export recipe, render a short sample, then render the video. In a still comparison, drag the divider or use the arrows. Double-click restores the midpoint. If a required media component is missing, the status shows the expected tool and the original error.
 - **AI Director** shows the proposed changes before Apply and Reject. In long chats, load earlier messages from the history panel. Sending and cancelling are separate states of the same control. Shift+Enter adds a line break.
 
+Press Enter to finish a number without closing a tool. Use the confirmation button when the draft is ready. Re-select a file after replacing it externally to refresh the source and thumbnail. A paused video uses the same frame selection boundary as the export. The previous image may remain briefly while a replacement decoder starts.
+
+In **Impact designer** or the **Effect stack**, use **Pick center** for a GPU layer. Click the visible subject, drag the crosshair or move it with the arrow keys. The input includes earlier layers and cropping. The final transform and canvas padding happen later. Reset to the midpoint with **Recenter**. If the frame cannot be built, the percentages are still editable. [Regression checklist](EDITOR_QA_080.md).
+
 ## Getting started
 
 1. Choose a video clip. Search Video FX for **slow**, **flow**, **speed ramp** or **RIFE**, or use the clip's context menu. For a constant speed, set 20% and choose interpolation. For a burst, place the timeline cursor at the action, open **Speed ramp** and choose **20% burst**. **20% → 100%** starts slow and accelerates to normal.

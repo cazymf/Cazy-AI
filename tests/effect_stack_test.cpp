@@ -1,4 +1,5 @@
 #include "effect_stack_dialog.h"
+#include "effect_center_dialog.h"
 #include "creative_tools.h"
 #include "edit_project.h"
 #include "video_export.h"
@@ -8,6 +9,9 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -41,10 +45,126 @@ void mouse(QWidget* graph, QEvent::Type type, const QPointF& point)
         type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(graph, &event);
 }
+
+int verifyEffectInput()
+{
+    QTemporaryDir temp;
+    QImage frame(160, 90, QImage::Format_RGBA8888);
+    for (int y = 0; y < frame.height(); ++y)
+        for (int x = 0; x < frame.width(); ++x)
+            frame.setPixelColor(x, y, x < 80 ? QColor(230, 10, 0, y < 45 ? 128 : 255) : QColor(0, 25, 225));
+    EditClip clip;
+    clip.path = temp.filePath("original.png");
+    CHECK_FX(temp.isValid() && frame.save(clip.path));
+    clip.endMs = clip.sourceDurationMs = 1000;
+    clip.timelineStartMs = 187;
+    clip.cropLeft = .125;
+    clip.cropRight = .25;
+    clip.creativeEffects = {{"style.mirror"}, {"distort.prism", 60}, {"style.flip"}};
+    const ProjectCanvas canvas{320, 180, 60};
+    VideoExport render;
+    auto run = [&](const EditClip& source, int layer, CanvasMode mode) {
+        auto view = canvas;
+        view.mode = mode;
+        QEventLoop loop;
+        bool success = false;
+        QObject::connect(&render, &VideoExport::finished, &loop, [&](bool ok, const QString&) {
+            success = ok;
+            loop.quit();
+        });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        render.startEffectInput(source, layer, 490, view);
+        if (render.isRunning()) loop.exec();
+        return success ? render.effectInput() : QImage{};
+    };
+    const auto cropped = run(clip, 0, CanvasMode::Fit);
+    // No canvas bars in the picked area. The earlier mirror participates,
+    // the target's GPU implementation and subsequent flip do not.
+    CHECK_FX(cropped.size() == QSize(200, 180));
+    CHECK_FX(qAbs(cropped.pixelColor(20, 20).alpha() - 128) < 3);
+    clip.transform = {.15, -.1, 1.7, 27};
+    const auto saved = clip;
+    const auto mirrored = run(clip, 1, CanvasMode::Blurred);
+    CHECK_FX(mirrored == cropped.mirrored(true, false) && clip == saved);
+    CHECK_FX(run(clip, 1, CanvasMode::Fill).size() == QSize(320, 180));
+    CHECK_FX(run(clip, 5, CanvasMode::Fit).isNull() && render.effectInput().isNull());
+
+    EffectStackDialog stack(clip, 490, nullptr, canvas);
+    stack.setAttribute(Qt::WA_DontShowOnScreen);
+    stack.show();
+    stack.findChild<QListWidget*>("fxStack")->setCurrentRow(1);
+    // Committing a numeric field should leave the editor and its draft open.
+    auto* x = field(stack, "fxCenterX");
+    x->setFocus();
+    x->selectAll();
+    QKeyEvent type(QEvent::KeyPress, Qt::Key_3, Qt::NoModifier, "3");
+    QApplication::sendEvent(x, &type);
+    QKeyEvent commit(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(x, &commit);
+    CHECK_FX(stack.isVisible() && stack.effects().at(1).centerX == .03);
+    button(stack, "fxUndo")->click();
+    CHECK_FX(stack.effects() == saved.creativeEffects);
+    auto* pick = button(stack, "fxPickCenter");
+    CHECK_FX(pick && !pick->isHidden());
+    bool interacted = false;
+    QTimer poll;
+    QElapsedTimer clock;
+    clock.start();
+    QObject::connect(&poll, &QTimer::timeout, &stack, [&] {
+        auto* dialog = stack.findChild<QDialog*>("fxInputDialog");
+        if (!dialog) {
+            if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+            return;
+        }
+        if (clock.elapsed() > 15000) { dialog->reject(); return; }
+        auto* box = dialog->findChild<QDialogButtonBox*>();
+        auto* view = dialog->findChild<QWidget*>("fxInputView");
+        if (!box || !view) { dialog->reject(); return; }
+        auto* ok = box->button(QDialogButtonBox::Ok);
+        if (!ok->isEnabled()) return;
+        // A crop that does not fill the view has side margins. Drag on the
+        // actual pixels and verify coordinates irrespective of display DPI.
+        auto size = QSizeF(mirrored.size()).scaled(QSizeF(view->size()) - QSizeF(16, 16), Qt::KeepAspectRatio);
+        const QPointF start(view->width() / 2., view->height() / 2.);
+        const auto target = start + QPointF(size.width() / 4, -size.height() / 4);
+        mouse(view, QEvent::MouseButtonPress, start);
+        mouse(view, QEvent::MouseMove, target);
+        mouse(view, QEvent::MouseButtonRelease, target);
+        mouse(view, QEvent::MouseButtonPress, {1, 1});
+        mouse(view, QEvent::MouseButtonRelease, {1, 1});
+        interacted = true;
+        ok->click();
+    });
+    poll.start(25);
+    pick->click();
+    poll.stop();
+    auto expected = saved.creativeEffects;
+    expected[1].centerX = .75;
+    expected[1].centerY = .25;
+    CHECK_FX(interacted && qAbs(stack.effects().at(1).centerX - .75) < 1e-9
+        && qAbs(stack.effects().at(1).centerY - .25) < 1e-9);
+    expected[1].centerX = stack.effects().at(1).centerX;
+    expected[1].centerY = stack.effects().at(1).centerY;
+    CHECK_FX(stack.effects() == expected);
+    button(stack, "fxUndo")->click();
+    CHECK_FX(stack.effects() == saved.creativeEffects);
+    button(stack, "fxRedo")->click();
+    CHECK_FX(stack.effects() == expected);
+    QTimer::singleShot(0, &stack, [&] {
+        if (auto* modal = stack.findChild<QDialog*>("fxInputDialog")) modal->reject();
+    });
+    pick->click();
+    CHECK_FX(stack.effects() == expected && clip == saved);
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(x, &escape);
+    CHECK_FX(!stack.isVisible() && stack.result() == QDialog::Rejected && stack.effects() == saved.creativeEffects);
+    return 0;
+}
 }
 
 int verifyEffectStack()
 {
+    CHECK_FX(verifyEffectInput() == 0);
     // A single frozen source frame isolates animated blur from motion.
     // A keyed change should match rendering directly from the second key.
     const auto blurFrame = [](qint64 start, int frames) {
@@ -180,6 +300,7 @@ int verifyEffectStack()
     mouse(plot, QEvent::MouseButtonPress, center);
     mouse(plot, QEvent::MouseMove, center + QPointF(15, -10));
     mouse(plot, QEvent::MouseMove, center + QPointF(40, -25));
+    CHECK_FX(graph.findChild<QLabel*>("fxCurveReadout")->text().contains("Key 1"));
     mouse(plot, QEvent::MouseButtonRelease, center + QPointF(40, -25));
     effect = graph.effects().first();
     CHECK_FX(effect.keys.first().timeMs > added.keys.first().timeMs);
@@ -251,6 +372,8 @@ int verifyEffectStack()
             CHECK_FX(x->value() == 50 && y->value() == 50);
         }
         if (*tool.parameter) {
+            field(empty, "fxValue")->setValue(tool.minimum);
+            CHECK_FX(empty.effects().first().value == tool.minimum);
             field(empty, "fxValue")->setValue(tool.maximum);
             CHECK_FX(empty.effects().first().value == tool.maximum);
             button(empty, "fxReset")->click();

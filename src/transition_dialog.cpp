@@ -1,4 +1,5 @@
 #include "transition_dialog.h"
+#include "editor_number_field.h"
 #include "editor_viewport.h"
 #include "catalog_search.h"
 #include "creative_tools.h"
@@ -101,7 +102,7 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     preview = new RenderLoop("transition", this);
     inspector->addWidget(preview, 1);
     auto* timing = new QHBoxLayout;
-    duration = new QSpinBox;
+    duration = new EditorNumberField<QSpinBox>;
     duration->setObjectName("transitionDuration");
     duration->setRange(100, qMax(100, maximum));
     duration->setValue(int(hasStyle ? original.transitionMs : qMin(400, maximum)));
@@ -109,7 +110,7 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     duration->setSuffix(" ms");
     duration->setSingleStep(25);
     duration->setAccessibleName("Transition in milliseconds");
-    frames = new QSpinBox;
+    frames = new EditorNumberField<QSpinBox>;
     frames->setObjectName("transitionFrames");
     frames->setRange(qMax(1, qRound(100 * fps / 1000.)), qMax(1, qRound(maximum * fps / 1000.)));
     frames->setValue(qRound(duration->value() * fps / 1000.));

@@ -17,6 +17,9 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QKeyEvent>
+#include <QTimer>
 #include <QThread>
 
 namespace {
@@ -402,16 +405,28 @@ int verifyImpacts()
     auto* pos = dialog.findChild<QSlider*>("impactPosition");
     auto* monitor = dialog.findChild<QLabel*>("impactMonitor");
     CHECK_HIT(style && flash && value && compare && apply && play && pos && monitor);
-    auto* cx = dialog.findChild<QSpinBox*>("impactCenterX");
-    auto* cy = dialog.findChild<QSpinBox*>("impactCenterY");
+    auto* cx = dialog.findChild<QDoubleSpinBox*>("impactCenterX");
+    auto* cy = dialog.findChild<QDoubleSpinBox*>("impactCenterY");
     auto* home = dialog.findChild<QPushButton*>("impactRecenter");
-    CHECK_HIT(cx && cy && home && !cx->isVisible());
+    auto* pick = dialog.findChild<QPushButton*>("impactPickCenter");
+    CHECK_HIT(cx && cy && home && pick && !cx->isVisible() && !pick->isVisible());
     style->setCurrentIndex(style->findData("impact.manga"));
     CHECK_HIT(cx->isVisible() && cy->isVisible());
     cx->setValue(27);
     cy->setValue(75);
     const auto custom = dialog.resultClip();
     CHECK_HIT(custom.creativeEffects.at(2).centerX == .27 && custom.creativeEffects.at(3).centerY == .75);
+    QKeyEvent confirm(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(value, &confirm);
+    CHECK_HIT(dialog.isVisible() && confirm.isAccepted() && pick->isEnabled());
+    bool opened = false;
+    QTimer::singleShot(0, &dialog, [&] {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        opened = modal && modal->objectName() == "fxInputDialog";
+        if (modal) modal->reject();
+    });
+    pick->click();
+    CHECK_HIT(opened && dialog.resultClip() == custom);
     home->click();
     CHECK_HIT(dialog.resultClip().creativeEffects.at(2).centerX == .5 && cy->value() == 50);
     const auto ready = [&] {

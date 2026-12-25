@@ -18,6 +18,7 @@ public:
     static bool supports(const EditProject& project);
     void cue(const EditProject& project, qint64 position, qint64 end, bool play);
     void pause();
+    qint64 heldPosition(qint64 fallback) const;
     void release();
     bool measure = false;
     bool meterAudio = false;
@@ -34,6 +35,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 private:
     struct Decoder;
+    qint64 cuePosition(const EditClip& clip, qint64 position) const;
     void tick();
     Decoder& prepare(int index, qint64 position);
     EditProject sequence;

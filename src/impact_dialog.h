@@ -12,6 +12,7 @@ class QLabel;
 class QPushButton;
 class QComboBox;
 class QSpinBox;
+class QDoubleSpinBox;
 class QCheckBox;
 
 class ImpactDialog final : public QDialog {
@@ -35,7 +36,8 @@ private:
     RenderLoop* preview;
     QComboBox *styles, *placement, *sources;
     QSpinBox *length, *strength, *step, *phase, *gap;
-    QSpinBox *originX, *originY;
+    QDoubleSpinBox *originX, *originY;
+    QPushButton* pickCenter;
     QCheckBox* flash;
     QLabel *message, *description, *counter;
     QPushButton *apply, *before, *analyze;

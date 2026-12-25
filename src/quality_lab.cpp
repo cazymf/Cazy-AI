@@ -1,4 +1,5 @@
 #include "quality_lab.h"
+#include "editor_number_field.h"
 #include "editor_style.h"
 #include "editor_viewport.h"
 #include "render_complete_dialog.h"
@@ -242,7 +243,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         return box;
     };
     const auto integer = [&](QFormLayout* form, const QString& caption, const QString& key, int min, int max) {
-        auto* spin = new QSpinBox(controls);
+        auto* spin = new EditorNumberField<QSpinBox>(controls);
         spin->setRange(min, max);
         if (!min) spin->setSpecialValueText("Off");
         addField(form, caption, key, spin);
@@ -330,7 +331,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* trim = new QHBoxLayout(sourceTrim);
     trim->setContentsMargins(0, 0, 0, 0);
     const auto seconds = [&](const QString& caption, const QString& key) {
-        auto* spin = new QDoubleSpinBox(sourceTrim);
+        auto* spin = new EditorNumberField<QDoubleSpinBox>(sourceTrim);
         spin->setRange(0, 86400);
         spin->setDecimals(3);
         spin->setSuffix(" s");

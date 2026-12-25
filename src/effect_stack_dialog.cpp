@@ -1,4 +1,6 @@
 #include "effect_stack_dialog.h"
+#include "effect_center_dialog.h"
+#include "editor_number_field.h"
 #include "editor_viewport.h"
 #include "radial_fx.h"
 #include "render_loop.h"
@@ -70,10 +72,7 @@ QString easeName(const QString& id)
 QLabel* heading(const QString& text)
 {
     auto* label = new QLabel(text);
-    auto font = label->font();
-    font.setBold(true);
-    if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() + 2);
-    label->setFont(font);
+    label->setProperty("role", "section");
     return label;
 }
 
@@ -102,12 +101,13 @@ public:
         setMinimumSize(290, 126);
         setMouseTracking(true);
         setAccessibleName("Effect value over clip time");
-        setToolTip("Click to place the time marker. Double-click to add a key. Drag a diamond to move it.");
+        setAccessibleDescription("Click to place the time marker. Double-click to add a key. Drag a diamond to move it.");
     }
     std::function<void(qint64)> positionChanged;
     std::function<void(int)> selected;
     std::function<void(qint64, double)> inserted, moved;
     std::function<void(bool)> gesture;
+    std::function<void(const QString&)> readout;
     CreativeEffect effect;
     const CreativeTool* tool = nullptr;
     int current = -1;
@@ -155,6 +155,20 @@ private:
         }
         return nearest;
     }
+    void inspect(QPointF at)
+    {
+        const int key = moving ? current : hit(at);
+        if (key < 0 && !plot().contains(at)) return readout({});
+        const auto t = key < 0 ? timeAt(at.x()) : effect.keys.at(key).timeMs - effect.keyOffsetMs;
+        const auto value = creativeValueAt(effect, t);
+        auto text = seconds(t) + "  ·  " + QString::fromUtf8(tool->parameter) + " " + QString::number(value, 'g', 6);
+        if (key >= 0) {
+            text += QString("  ·  Key %1").arg(key + 1);
+            if (key > 0) text += "  ·  " + easeName(effect.keys.at(key).easing) + " from previous key";
+        }
+        readout(text);
+    }
+    void leaveEvent(QEvent*) override { readout({}); }
     void paintEvent(QPaintEvent*) override
     {
         if (!tool || tool->maximum <= tool->minimum) return;
@@ -188,21 +202,26 @@ private:
         if (area.width() > 300)
             p.drawText(labels, Qt::AlignHCenter, seconds(duration / 2));
         // A short pulse on a long clip can fit between two display pixels.
-        // Include every visible knot and the instant before each held jump.
-        QList<qint64> times;
+        // Include every visible knot and draw held edges as true steps.
+        QList<qint64> times, jumps;
         times.reserve(qCeil(area.width()) + 2 * effect.keys.size() + 1);
         for (int i = 1; i < area.width(); ++i) times.append(timeAt(area.left() + i));
         for (const auto& key : effect.keys) {
             const auto t = key.timeMs - effect.keyOffsetMs;
             if (t < 0 || t > duration) continue;
-            if (t > 0 && key.easing == "hold") times.append(t - 1);
+            if (t > 0 && key.easing == "hold") jumps.append(t);
             times.append(t);
         }
         times.append(duration);
         std::sort(times.begin(), times.end());
         QPainterPath path;
         path.moveTo(x(0), y(creativeValueAt(effect, 0)));
-        for (const auto t : std::as_const(times)) path.lineTo(x(t), y(creativeValueAt(effect, t)));
+        times.erase(std::unique(times.begin(), times.end()), times.end());
+        for (const auto t : std::as_const(times)) {
+            if (std::binary_search(jumps.cbegin(), jumps.cend(), t))
+                path.lineTo(x(t), y(creativeValueAt(effect, t - 1)));
+            path.lineTo(x(t), y(creativeValueAt(effect, t)));
+        }
         p.setPen(QPen(accent, 2));
         p.setBrush(Qt::NoBrush);
         p.drawPath(path);
@@ -232,9 +251,9 @@ private:
         const int row = hit(e->position());
         if (row >= 0) {
             dragOffset = point(row) - e->position();
-            selected(row);
             moving = true;
             gesture(true);
+            selected(row);
         } else if (plot().contains(e->position())) {
             positionChanged(timeAt(e->position().x()));
         }
@@ -248,6 +267,7 @@ private:
         } else {
             setCursor(hit(e->position()) >= 0 ? Qt::SizeAllCursor : Qt::CrossCursor);
         }
+        inspect(e->position());
     }
     void mouseReleaseEvent(QMouseEvent*) override
     {
@@ -309,13 +329,16 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     setSizeGripEnabled(true);
     EditorViewport surface(this, {975, 664});
     auto* layout = surface.body;
-    surface.frame->setContentsMargins(16, 16, 16, 14);
-    layout->setSpacing(12);
+    const bool compact = height() < 550;
+    surface.frame->setContentsMargins(compact ? QMargins(10, 10, 10, 8) : QMargins(16, 16, 16, 14));
+    layout->setSpacing(6);
     auto* body = new QHBoxLayout;
     body->setSpacing(18);
     layout->addLayout(body, 1);
     auto* left = new QVBoxLayout;
     auto* right = new QVBoxLayout;
+    left->setSpacing(compact ? 6 : 8);
+    right->setSpacing(compact ? 5 : 7);
     body->addLayout(left, 4);
     body->addLayout(right, 6);
     const auto button = [](const char* text, const char* id) {
@@ -343,6 +366,9 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     list->setTextElideMode(Qt::ElideRight);
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list->setMinimumHeight(84);
+    // The list's preferred height must not force the entire dialog to
+    // scroll when the silent loop is opened on a short display.
+    list->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
     list->setAlternatingRowColors(true);
     left->addWidget(list, 1);
     auto* order = new QHBoxLayout;
@@ -371,6 +397,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     nameRow->addWidget(enabled);
     right->addLayout(nameRow);
     hint = new QLabel;
+    hint->setProperty("role", "muted");
     hint->setWordWrap(true);
     right->addWidget(hint);
     valueRow = new QWidget;
@@ -381,7 +408,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     slider->setRange(0, 1000);
     slider->setObjectName("fxSlider");
     amount->addWidget(slider, 1);
-    value = new QDoubleSpinBox;
+    value = new EditorNumberField<QDoubleSpinBox>;
     value->setObjectName("fxValue");
     value->setKeyboardTracking(false);
     amount->addWidget(value);
@@ -391,10 +418,12 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     origin = new QWidget;
     auto* centerRow = new QHBoxLayout(origin);
     centerRow->setContentsMargins(0, 0, 0, 0);
-    centerRow->addWidget(new QLabel("Center"));
+    auto* pick = button("Pick center…", "fxPickCenter");
+    pick->setToolTip("Choose a point on the cropped input at the selected key or playhead, before transforms.");
+    centerRow->addWidget(pick);
     centerRow->addWidget(pad = new CenterPad);
     const auto coordinate = [&](const QString& axis) {
-        auto* field = new QDoubleSpinBox;
+        auto* field = new EditorNumberField<QDoubleSpinBox>;
         field->setObjectName("fxCenter" + axis);
         field->setAccessibleName("Effect center " + axis);
         field->setDecimals(2);
@@ -414,11 +443,11 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     animation = new QWidget;
     auto* panel = new QVBoxLayout(animation);
     panel->setContentsMargins(0, 4, 0, 0);
-    panel->setSpacing(8);
+    panel->setSpacing(compact ? 5 : 6);
     curve = new ClipEffectCurve(duration, playhead);
     panel->addWidget(curve, 1);
     const auto timeField = [this](const char* id, const char* title) {
-        auto* field = new QDoubleSpinBox;
+        auto* field = new EditorNumberField<QDoubleSpinBox>;
         field->setObjectName(id);
         field->setAccessibleName(title);
         field->setDecimals(3);
@@ -465,8 +494,14 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     keys->addWidget(removeKey = button("Delete key", "fxRemoveKey"), 1, 3);
     keys->setColumnStretch(0, 1);
     panel->addLayout(keys);
-    auto* tip = new QLabel("Drag a diamond to move it. Double-click the graph to add a key.");
-    tip->setWordWrap(true);
+    const QString instructions = "Drag a diamond to move it. Double-click the graph to add a key.";
+    auto* tip = new QLabel(instructions);
+    tip->setObjectName("fxCurveReadout");
+    tip->setProperty("role", "muted");
+    tip->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    curve->readout = [tip, instructions](const QString& text) {
+        tip->setText(text.isEmpty() ? instructions : text);
+    };
     panel->addWidget(tip);
     right->addWidget(animation, 1);
     right->addStretch(0);
@@ -499,7 +534,11 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
         preview->setVisible(on);
         compare->setEnabled(on);
         if (on) updatePreview();
-        else preview->reset({});
+        else {
+            previewStart = -1;
+            previewStack.clear();
+            preview->reset({});
+        }
     });
     connect(compare, &QPushButton::toggled, this, &EffectStackDialog::updatePreview);
     connect(enabled, &QCheckBox::toggled, this, [this](bool active) {
@@ -510,6 +549,14 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     });
     pad->gesture = [this](bool active) { gesture(active); };
     pad->point = [this](double x, double y) { relocate(x, y); };
+    connect(pick, &QPushButton::clicked, this, [this] {
+        if (state.row < 0) return;
+        auto clip = source;
+        clip.creativeEffects = state.stack;
+        const auto& fx = clip.creativeEffects.at(state.row);
+        EffectCenterDialog picker(clip, state.row, previewFocus(), canvas, {fx.centerX, fx.centerY}, this);
+        if (picker.exec() == QDialog::Accepted) relocate(picker.center().x(), picker.center().y());
+    });
     connect(recenter, &QPushButton::clicked, this, [this] { relocate(.5, .5); });
     connect(centerX, &QDoubleSpinBox::valueChanged, this, [this](double x) {
         if (!updating && state.row >= 0) relocate(x / 100, state.stack.at(state.row).centerY);
@@ -714,21 +761,31 @@ void EffectStackDialog::refresh(bool rebuild)
     }
 }
 
-void EffectStackDialog::updatePreview()
+qint64 EffectStackDialog::previewFocus() const
 {
-    if (!watch->isChecked()) return;
-    auto clip = source;
-    clip.track = 0;
-    clip.transitionStyle.clear();
-    clip.transitionMs = clip.transitionOffsetMs = 0;
-    clip.creativeEffects = compare->isChecked() ? QList<CreativeEffect>{} : state.stack;
     auto focus = playhead >= 0 && playhead < duration ? playhead : duration / 2;
     if (state.row >= 0 && state.key >= 0) {
         const auto& fx = state.stack.at(state.row);
         focus = qBound<qint64>(0, fx.keys.at(state.key).timeMs - fx.keyOffsetMs, duration);
     }
+    return focus;
+}
+
+void EffectStackDialog::updatePreview()
+{
+    if (!watch->isChecked() || dragging) return;
+    const auto focus = previewFocus();
     const auto length = qMin<qint64>(duration, 1400);
     const auto start = qBound<qint64>(0, focus - length/2, duration - length);
+    const auto layers = compare->isChecked() ? QList<CreativeEffect>{} : state.stack;
+    if (start == previewStart && layers == previewStack) return;
+    previewStart = start;
+    previewStack = layers;
+    auto clip = source;
+    clip.track = 0;
+    clip.transitionStyle.clear();
+    clip.transitionMs = clip.transitionOffsetMs = 0;
+    clip.creativeEffects = layers;
     preview->request({clip}, canvas, clip.timelineStartMs + start, length);
 }
 
@@ -782,6 +839,7 @@ void EffectStackDialog::gesture(bool active)
 {
     dragging = active;
     grouped = false;
+    if (!dragging) updatePreview();
 }
 
 void EffectStackDialog::restore(QList<State>& from, QList<State>& to)

@@ -15,6 +15,7 @@ configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
+  src/effect_center_dialog.cpp src/effect_center_dialog.h src/editor_number_field.h
   src/attribute_dialog.cpp src/attribute_dialog.h src/paste_attributes.cpp src/paste_attributes.h
   src/impact_sync.cpp src/impact_sync.h src/editor_viewport.h src/relink_media.h
   src/radial_fx.cpp src/radial_fx.h src/radial_fx.qrc src/radial_fx.cl

@@ -1,4 +1,5 @@
 #include "mmd_dialog.h"
+#include "editor_number_field.h"
 
 #include <QAudioOutput>
 #include <QCheckBox>
@@ -132,12 +133,12 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     auto tuning = new QFormLayout;
     tuning->setRowWrapPolicy(QFormLayout::WrapLongRows);
     options->addLayout(tuning);
-    duration = new QDoubleSpinBox;
+    duration = new EditorNumberField<QDoubleSpinBox>;
     duration->setRange(0, 3600);
     duration->setSpecialValueText("Full motion");
     duration->setSuffix(" s");
     tuning->addRow("Duration", duration);
-    samples = new QSpinBox;
+    samples = new EditorNumberField<QSpinBox>;
     samples->setRange(1, 128);
     samples->setValue(16);
     tuning->addRow("Render samples", samples);
@@ -161,11 +162,11 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     feet = option(capture, "Stabilize planted feet");
     expression = option(capture, "Use facial and finger motion");
     auto range = new QFormLayout;
-    reviewStart = new QDoubleSpinBox;
+    reviewStart = new EditorNumberField<QDoubleSpinBox>;
     reviewStart->setRange(0, 86400);
     reviewStart->setSuffix(" s");
     range->addRow("Shot start", reviewStart);
-    reviewLength = new QDoubleSpinBox;
+    reviewLength = new EditorNumberField<QDoubleSpinBox>;
     reviewLength->setRange(.1, 20);
     reviewLength->setValue(4);
     reviewLength->setSuffix(" s");

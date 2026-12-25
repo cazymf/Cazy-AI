@@ -1,4 +1,5 @@
 #include "speed_ramp.h"
+#include "editor_number_field.h"
 #include "editor_viewport.h"
 
 #include "retime.h"
@@ -549,7 +550,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     outer->addWidget(guide);
     auto* point = new QHBoxLayout;
     point->addWidget(new QLabel(tr("Source"), this));
-    auto* time = new QDoubleSpinBox(this);
+    auto* time = new EditorNumberField<QDoubleSpinBox>(this);
     time->setObjectName("rampTime");
     time->setSuffix(tr(" s"));
     time->setDecimals(3);
@@ -557,7 +558,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     time->setKeyboardTracking(false);
     point->addWidget(time);
     point->addWidget(new QLabel(tr("Speed"), this));
-    auto* rate = new QDoubleSpinBox(this);
+    auto* rate = new EditorNumberField<QDoubleSpinBox>(this);
     rate->setObjectName("rampRate");
     rate->setRange(10., 400.);
     rate->setDecimals(2);
@@ -579,7 +580,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     const bool rifeReady = visual >= 0 && !studioRifeExecutable().isEmpty() && !studioMotionPython().isEmpty();
     method->addItems({tr("Optical flow"), rifeReady ? tr("RIFE AI · GPU") : tr("RIFE AI · Setup needed")});
     method->setToolTip(tr("Reconstruct between source frames before applying titles and effects. RIFE needs the local Quality Lab and Vector Motion runtimes."));
-    auto* shutter = new QSpinBox(this);
+    auto* shutter = new EditorNumberField<QSpinBox>(this);
     shutter->setRange(0, 360);
     shutter->setSuffix("°");
     shutter->setSpecialValueText(tr("Off"));

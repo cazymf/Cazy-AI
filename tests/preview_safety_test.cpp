@@ -50,6 +50,50 @@ bool failedSourceDoesNotKeepOldImage(const QString& path)
         && !player->isPlaying() && static_cast<QStackedLayout*>(monitor.layout())->currentWidget() != label;
 }
 
+bool decoderFrameTiming(const QString& path)
+{
+    PreviewMonitor monitor;
+    auto* player = monitor.transport();
+    auto* sink = player->videoSink();
+    const auto exactFrame = [](const QVideoFrame& frame, int index) {
+        return frame.isValid() && qRound64(frame.startTime() * 60. / 1'000'000.) == index;
+    };
+    // Integer-ms seeks to frame boundaries previously repeated a sample
+    // or skipped one, including when stepping backward.
+    for (int i : {30, 31, 32, 33, 32, 31, 30}) {
+        monitor.load(path, qRound64(i * 1000. / 60.), 1, 0, ClipLook::Normal, false, 60);
+        if (!waitFor([&] { return !monitor.isLoading() && exactFrame(sink->videoFrame(), i); }, 2000))
+            return false;
+    }
+    monitor.load(path, 500, 1, 0, ClipLook::Normal, true, 60);
+    if (!waitFor([&] { return monitor.heldPosition() >= 550; }, 2000)) return false;
+    monitor.pause();
+    const auto held = monitor.heldPosition();
+    if (held < 550 || player->isPlaying()) return false;
+    monitor.load(path, held, 1, 0, ClipLook::Normal, true, 60);
+    if (!waitFor([&] { return player->mediaStatus() == QMediaPlayer::EndOfMedia; }, 3000)) return false;
+    monitor.pause();
+    QApplication::processEvents();
+    const auto image = monitor.scopeSample();
+    if (player->position() < 980 || image.isNull() || image.pixelColor(10, 10).red() < 190)
+        return false;
+
+    EditClip clip;
+    clip.volume = 0;
+    clip.path = path;
+    clip.startMs = 316;
+    clip.endMs = clip.sourceDurationMs = 1000;
+    EditProject project;
+    project.canvas = {320, 180, 60};
+    project.clips = {clip};
+    LiveTimeline live(nullptr);
+    live.cue(project, 200, project.durationMs(), false);
+    return waitFor([&] {
+        const auto items = live.scene()->items();
+        return !items.isEmpty() && exactFrame(static_cast<QGraphicsVideoItem*>(items.first())->videoSink()->videoFrame(), 31);
+    }, 2000);
+}
+
 bool decoderNotificationsExpire(const QString& path)
 {
     EditClip clip;
@@ -308,6 +352,7 @@ int verifyPreviewSafety()
         return 2;
     }
     int failures = 0;
+    if (!decoderFrameTiming(movie)) { qWarning() << "Incorrect decoder frame stepping or EOF"; ++failures; }
     if (!failedSourceDoesNotKeepOldImage(movie)) { qWarning() << "Preview did not clear failed source"; ++failures; }
     if (!decoderNotificationsExpire(movie)) { qWarning() << "Released decoder still delivered frames"; ++failures; }
     if (!liveSourceCanRecover(directory.path(), movie)) { qWarning() << "Live preview did not reopen restored media"; ++failures; }
