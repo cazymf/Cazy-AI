@@ -84,6 +84,10 @@ Choose **Straight cut** and then **Remove transition** to close the overlap and 
 
 ## Choosing motion processing
 
+**For a frame check** open the preview settings beside the viewer. Set **Paused quality** to **Native — project resolution** and **Paused frame rate** to **Project frame rate**. Auto preview is useful for playback. It can display a nearby frame on dense edits. Allow the new picture to arrive. The previous picture can stay visible during a seek.
+
+**For repeat playback** select the affected clips or mark a range and use **Playback → Pre-render selected clips / range** (Shift+B). Once the range is green, seek through the cached version. A full-resolution pass with RIFE and animated effects can take longer than the clip. Changes to the source or edit can invalidate the cache. Check the final export separately.
+
 | Setting | Intended use | Requirements and limits |
 | --- | --- | --- |
 | Native samples | Fast work, intentional holds and strobing | Repeats or drops source frames. |
