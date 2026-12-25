@@ -110,6 +110,8 @@ QJsonObject encodeClip(const EditClip& clip)
         result.insert("motionInterpolation", true);
     if (clip.rifeInterpolation)
         result.insert("rifeInterpolation", true);
+    if (clip.sampleOffsetMs)
+        result.insert("sampleOffsetMs", clip.sampleOffsetMs);
     if (clip.velocityShutter)
         result.insert("velocityShutter", clip.velocityShutter);
     if (!clip.gameplayMarkers.isEmpty()) {
@@ -136,6 +138,8 @@ QJsonObject encodeClip(const EditClip& clip)
     recordFade("videoOut", clip.videoOutFade);
     recordFade("audioIn", clip.audioInFade);
     recordFade("audioOut", clip.audioOutFade);
+    if (clip.audioInFade.fromTransition) result.insert("autoAudioIn", true);
+    if (clip.audioOutFade.fromTransition) result.insert("autoAudioOut", true);
     if (!fadeAnchors.isEmpty())
         result.insert("fadeAnchors", fadeAnchors);
     QJsonArray stack;
@@ -186,6 +190,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         return clip;
     }
     clip.timelineStartMs = integer("timelineMs", -1);
+    if (data.contains("sampleOffsetMs"))
+        clip.sampleOffsetMs = data.value("sampleOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
     if (data.contains("audioGainKeys")) {
         const auto points = data.value("audioGainKeys");
         if (!points.isArray() || points.toArray().size() > EditClip::maxAudioGainKeys) {
@@ -266,6 +272,8 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
     clip.videoOutFade = readFade("videoOut");
     clip.audioInFade = readFade("audioIn");
     clip.audioOutFade = readFade("audioOut");
+    clip.audioInFade.fromTransition = data.value("autoAudioIn").toBool();
+    clip.audioOutFade.fromTransition = data.value("autoAudioOut").toBool();
     clip.motionBlurFrames = data.value("motionBlurFrames").toInt(1);
     clip.blend = static_cast<BlendMode>(data.value("blend").toInt());
     clip.mask = static_cast<MaskShape>(data.value("mask").toInt());
@@ -370,6 +378,8 @@ bool validClip(const EditClip& c, const EditProject& project)
         || !between(style.shearX, -1, 1)))
         return false;
     if (!validVelocityKeys(c.velocity) || c.velocityShutter < 0 || c.velocityShutter > 360
+        || c.sampleOffsetMs < -EditProject::maxTimelineMs || c.sampleOffsetMs > EditProject::maxTimelineMs
+        || (c.sampleOffsetMs && c.isTitle())
         || (c.rifeInterpolation && !c.motionInterpolation)
         || ((c.motionInterpolation || c.velocityShutter) && (c.isTitle() || c.track < 0))
         || (c.isTitle() && !c.velocity.isEmpty())
@@ -417,7 +427,7 @@ bool validClip(const EditClip& c, const EditProject& project)
         if (value < 0 || value > duration)
             return false;
         if (anchor.spanMs == 0)
-            return anchor.offsetMs == 0;
+            return anchor.offsetMs == 0 && !anchor.fromTransition;
         return anchor.spanMs > 0 && anchor.spanMs <= EditProject::maxTimelineMs
             && anchor.offsetMs >= -EditProject::maxTimelineMs && anchor.offsetMs <= EditProject::maxTimelineMs
             && value == qBound<qint64>(0, anchor.spanMs - anchor.offsetMs, duration);

@@ -50,6 +50,8 @@ struct TransformKeyframe {
 struct ClipFade {
     qint64 spanMs = 0;
     qint64 offsetMs = 0;
+    // Only these audio anchors may be replaced or removed automatically.
+    bool fromTransition = false;
 
     ClipFade withDefault(qint64 durationMs) const { return spanMs > 0 ? *this : ClipFade{durationMs, 0}; }
     bool active() const { return spanMs > 0 && offsetMs < spanMs; }
@@ -189,6 +191,9 @@ struct EditClip {
     ClipFade videoOutFade;
     ClipFade audioInFade;
     ClipFade audioOutFade;
+    // Signed timeline advance from a sequence-preserving front trim. Keep
+    // it in milliseconds so each output rate can recover its own sample grid.
+    qint64 sampleOffsetMs = 0;
 
     double localTimeForSource(double sourceMs) const {
         return velocity.isEmpty() ? (sourceMs - startMs) / speed

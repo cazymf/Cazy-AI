@@ -45,6 +45,7 @@ signals:
     void editTitleRequested(int index);
     void editSpeedRequested(int index, bool ramp);
     void editEffectsRequested(int index);
+    void editTransitionRequested(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void clipBoxSelectionRequested(QSet<int> indices);
     void clipFadeRequested(int index, bool fadeIn, qint64 durationMs);
@@ -94,6 +95,8 @@ private:
         QList<VelocityKey> velocity;
         qint64 fadeInMs = 0;
         qint64 fadeOutMs = 0;
+        qint64 transitionMs = 0;
+        qint64 transitionOffsetMs = 0;
     };
 
     struct Row {

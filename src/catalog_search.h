@@ -2,6 +2,7 @@
 #include "catalog_grid.h"
 
 QString transitionLabel(QString id);
+QString transitionCategory(const QString& id);
 QString catalogKeywords(const CatalogTile& tile);
 bool matchesCatalogQuery(const QString& keywords, QString query);
 bool isSpeedQuery(const QString& query);

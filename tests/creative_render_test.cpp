@@ -553,6 +553,22 @@ int main(int argc, char** argv)
         extern int verifySplitClock();
         return verifySplitClock();
     }
+    if (app.arguments().value(1) == "--transition-edit-regression") {
+        extern int verifyTransitionEdit();
+        return verifyTransitionEdit();
+    }
+    if (app.arguments().value(1) == "--trim-phase-regression") {
+        extern int verifyTrimPhase();
+        return verifyTrimPhase();
+    }
+    if (app.arguments().value(1) == "--vector-clock-regression") {
+        extern int verifyVectorClock();
+        return verifyVectorClock();
+    }
+    if (app.arguments().value(1) == "--velocity-seek-regression") {
+        extern int verifyVelocitySeek();
+        return verifyVelocitySeek();
+    }
     if (app.arguments().value(1) == "--velocity-audio-regression") {
         extern int verifyVelocityAudio();
         return verifyVelocityAudio();

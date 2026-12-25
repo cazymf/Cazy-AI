@@ -3,6 +3,7 @@
 #include "sequence_preview.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGraphicsScene>
@@ -82,6 +83,53 @@ bool decoderNotificationsExpire(const QString& path)
     return !stale;
 }
 
+bool liveSourceCanRecover(const QString& directory, const QString& movie)
+{
+    EditClip clip;
+    clip.path = QDir(directory).filePath("restored.mp4");
+    clip.startMs = 30;
+    clip.endMs = 950;
+    clip.sourceDurationMs = 1000;
+    clip.volume = 0;
+    EditProject project;
+    project.clips = {clip};
+    project.canvas = {320, 180, 60};
+    if (!LiveTimeline::supports(project)) return false;
+    LiveTimeline live(nullptr);
+    int failures = 0, frames = 0;
+    QObject::connect(&live, &LiveTimeline::failed, &live, [&] { ++failures; });
+    QObject::connect(&live, &LiveTimeline::sampleReady, &live, [&] { ++frames; });
+    const auto color = [&]() -> QColor {
+        const auto items = live.scene()->items();
+        if (items.size() != 1) return {};
+        const auto image = static_cast<QGraphicsVideoItem*>(items.first())->videoSink()->videoFrame().toImage();
+        return image.isNull() ? QColor{} : image.pixelColor(10, 10);
+    };
+
+    // Restore a missing source at the same URL without changing any edits.
+    live.cue(project, 0, 900, true);
+    if (!waitFor([&] { return failures > 0; }) || !QFile::copy(movie, clip.path)) return false;
+    live.cue(project, 0, 900, true);
+    if (!waitFor([&] { return frames > 0; }) || failures != 1 || color().red() < 200) return false;
+    live.pause();
+
+    // Replace the file contents while a decoded red frame is still cached.
+    const auto blue = QDir(directory).filePath("blue.mp4");
+    QProcess generate;
+    generate.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-f", "lavfi",
+        "-i", "color=c=blue:s=320x180:r=60:d=1", "-an", "-c:v", "libopenh264", blue});
+    if (!generate.waitForFinished(10000) || generate.exitCode()) return false;
+    QFile input(blue), destination(clip.path);
+    if (!input.open(QIODevice::ReadOnly) || !destination.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || destination.write(input.readAll()) != input.size() || !destination.flush()
+        || !destination.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime))
+        return false;
+    destination.close();
+    const int before = frames;
+    live.cue(project, 150, 900, true);
+    return waitFor([&] { return frames > before; }) && failures == 1 && color().blue() > 200;
+}
+
 bool preciseStillCache(const QString& directory)
 {
     EditClip title;
@@ -146,6 +194,104 @@ bool latestSeekWins(const QString& directory, const QString& movie)
     return waitFor([&] { return failed || outputs.size() >= 2; }) && !failed && outputs.size() == 2
         && outputs.first() != outputs.last();
 }
+
+bool renderInputsAreIsolated(const QString& directory, const QString& movie)
+{
+    EditClip clip;
+    clip.path = movie;
+    clip.endMs = clip.sourceDurationMs = 1000;
+    CreativeEffect exposure{"color.exposure", .8};
+    exposure.keys = {{0, 0}, {500, .8}, {1000, 0}};
+    clip.creativeEffects = {exposure};
+    SequencePreview preview(directory);
+    QString ready;
+    bool failed = false;
+    bool replacingSource = false;
+    QObject::connect(&preview, &SequencePreview::ready, &preview, [&](const QString& path) { ready = path; });
+    QObject::connect(&preview, &SequencePreview::unavailable, &preview, [&](const QString& reason) {
+        if (!replacingSource) qWarning() << reason;
+        failed = true;
+    });
+    QJsonArray fx;
+    PreviewSources::ProxyOrigins origins;
+    auto request = [&] {
+        ready.clear();
+        // Exercise callers that reuse an edit revision while switching presets.
+        preview.request({clip}, 1000, 1, 0, true, 1, {}, {320, 180, 60}, {}, {}, fx, {}, origins);
+        waitFor([&] { return !ready.isEmpty() || failed; });
+        preview.cancel();
+        return ready;
+    };
+    const auto first = request();
+    if (first.isEmpty() || request() != first || preview.reuseCount != 1) return false;
+    clip.creativeEffects[0].keyOffsetMs = 250;
+    const auto shifted = request();
+    if (shifted.isEmpty() || shifted == first) return false;
+    fx = {QJsonObject{{"name", "Film Grain"}, {"enabled", false}}};
+    const auto preset = request();
+    if (preset.isEmpty() || preset == shifted || request() != preset) return false;
+    QFile source(movie);
+    if (!source.open(QIODevice::ReadWrite)
+        || !source.setFileTime(QDateTime::currentDateTime().addSecs(-120), QFileDevice::FileModificationTime))
+        return false;
+    source.close();
+    const auto replaced = request();
+    if (replaced.isEmpty() || replaced == preset || request() != replaced || failed) return false;
+
+    // Mutate the input after the range was sampled. The finished job must
+    // not publish that render as a hit for the new generation.
+    bool changed = false;
+    const auto changeAtStart = QObject::connect(&preview, &SequencePreview::rendering, &preview, [&] {
+        changed = source.open(QIODevice::ReadWrite)
+            && source.setFileTime(QDateTime::currentDateTime().addSecs(-240), QFileDevice::FileModificationTime);
+        source.close();
+    });
+    clip.creativeEffects[0].keyOffsetMs = 125;
+    replacingSource = true;
+    const auto stale = request();
+    replacingSource = false;
+    QObject::disconnect(changeAtStart);
+    if (!changed || !stale.isEmpty() || !failed) return false;
+    failed = false;
+    const auto fresh = request();
+    if (fresh.isEmpty() || fresh == replaced || request() != fresh || failed) return false;
+
+    // A render can read an unchanged proxy while its original is replaced.
+    // Reject it before the first stale frame reaches the preview monitor.
+    QFile original(QDir(directory).filePath("origin.mp4"));
+    if (!QFile::copy(movie, original.fileName())) return false;
+    origins.insert(movie, PreviewFileStamp::read(QFileInfo(original)));
+    changed = false;
+    const auto changeProxyOrigin = QObject::connect(&preview, &SequencePreview::rendering, &preview, [&] {
+        changed = original.open(QIODevice::Append) && original.write("x") == 1;
+        original.close();
+    });
+    replacingSource = true;
+    const auto staleProxy = request();
+    replacingSource = false;
+    QObject::disconnect(changeProxyOrigin);
+    if (!changed || !staleProxy.isEmpty() || !failed) return false;
+    origins.clear();
+    failed = false;
+    if (request().isEmpty() || failed) return false;
+
+    // External LUTs are real render inputs. Disabled LUTs and unrelated
+    // timeline ranges should not invalidate this segment.
+    QFile lut(QDir(directory).filePath("source.cube"));
+    if (!lut.open(QIODevice::WriteOnly) || lut.write("a") != 1) return false;
+    lut.close();
+    auto other = clip;
+    other.timelineStartMs = 5000;
+    other.path = lut.fileName();
+    QJsonObject entry{{"name", "3D LUT Import (.cube)"}, {"lut", lut.fileName()}};
+    const auto active = PreviewSources::capture({clip, other}, {entry}, 0, 1000, 60);
+    entry.insert("enabled", false);
+    const auto inactive = PreviewSources::capture({clip, other}, {entry}, 0, 1000, 60);
+    if (!active.unchanged() || !inactive.unchanged() || !lut.open(QIODevice::Append) || lut.write("b") != 1)
+        return false;
+    lut.close();
+    return !active.unchanged() && inactive.unchanged();
+}
 }
 
 int verifyPreviewSafety()
@@ -164,7 +310,9 @@ int verifyPreviewSafety()
     int failures = 0;
     if (!failedSourceDoesNotKeepOldImage(movie)) { qWarning() << "Preview did not clear failed source"; ++failures; }
     if (!decoderNotificationsExpire(movie)) { qWarning() << "Released decoder still delivered frames"; ++failures; }
+    if (!liveSourceCanRecover(directory.path(), movie)) { qWarning() << "Live preview did not reopen restored media"; ++failures; }
     if (!preciseStillCache(directory.path())) { qWarning() << "Preview reused the wrong still"; ++failures; }
     if (!latestSeekWins(directory.path(), movie)) { qWarning() << "Preview used a stale request or damaged cache"; ++failures; }
+    if (!renderInputsAreIsolated(directory.path(), movie)) { qWarning() << "Preview reused changed media or effects"; ++failures; }
     return failures;
 }

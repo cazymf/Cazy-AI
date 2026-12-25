@@ -2,6 +2,7 @@
 #include "creative_tools.h"
 #include "retime.h"
 
+#include <QMap>
 #include <QRegularExpression>
 #include <QUuid>
 #include <algorithm>
@@ -21,7 +22,7 @@ void trimFade(qint64 oldDuration, const ClipFade& oldAnchor, qint64& editedDurat
         return;
     fade.offsetMs = qBound(-EditProject::maxTimelineMs, fade.offsetMs + advance, EditProject::maxTimelineMs);
     editedDuration = qBound<qint64>(0, fade.spanMs - fade.offsetMs, newDuration);
-    editedAnchor = fade.offsetMs == 0 && editedDuration == fade.spanMs ? ClipFade{} : fade;
+    editedAnchor = fade.offsetMs == 0 && editedDuration == fade.spanMs && !fade.fromTransition ? ClipFade{} : fade;
 }
 }
 
@@ -83,6 +84,11 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
         if (!effect.keys.isEmpty() || effect.id == "camera.shake")
             effect.keyOffsetMs = qBound(-EditProject::maxTimelineMs, effect.keyOffsetMs + offset, EditProject::maxTimelineMs);
     auto previous = clip;
+    // Trimming the head while keeping the rest in place retains its original
+    // sample grid. A source-only in-point edit starts a new local clock.
+    if (sourceInMs != clip.startMs && !clip.isTitle())
+        clip.sampleOffsetMs = startMs - clip.timelineStartMs == offset
+            ? qBound(-EditProject::maxTimelineMs, clip.sampleOffsetMs + offset, EditProject::maxTimelineMs) : 0;
     if (!clip.transitionStyle.isEmpty())
         clip.transitionOffsetMs = qBound(-EditProject::maxTimelineMs, clip.transitionOffsetMs + offset,
             EditProject::maxTimelineMs);
@@ -158,6 +164,7 @@ int detachGameplayAudio(EditProject& project, int index)
     audio.endMs = video.endMs;
     audio.sourceDurationMs = video.sourceDurationMs;
     audio.timelineStartMs = video.timelineStartMs;
+    audio.sampleOffsetMs = video.sampleOffsetMs;
     audio.speed = video.speed;
     audio.velocity = video.velocity;
     audio.volume = video.volume;
@@ -210,6 +217,12 @@ int relinkGameplayAudio(EditProject& project, int index)
                     && audio.startMs == clip.startMs && audio.endMs == clip.endMs
                     && audio.timelineStartMs == clip.timelineStartMs) {
                     clip.audioGainKeys = audio.audioGainKeys;
+                    clip.volume = audio.volume;
+                    clip.pan = audio.pan;
+                    clip.audioFadeInMs = audio.audioFadeInMs;
+                    clip.audioFadeOutMs = audio.audioFadeOutMs;
+                    clip.audioInFade = audio.audioInFade;
+                    clip.audioOutFade = audio.audioOutFade;
                     break;
                 }
             clip.audioLink.clear();
@@ -224,20 +237,79 @@ int relinkGameplayAudio(EditProject& project, int index)
 
 void removeClip(EditProject& project, int index, bool ripple)
 {
-    if (index < 0 || index >= project.clips.size())
-        return;
-    const auto removed = project.clips.takeAt(index);
-    if (!ripple)
-        return;
-    // Another clip may cover part of the deleted range. Only close the empty portion.
-    auto occupiedThrough = removed.timelineStartMs;
-    for (const auto& clip : project.clips) {
-        if (clip.track == removed.track && clip.timelineStartMs < removed.timelineEndMs())
-            occupiedThrough = qMax(occupiedThrough, clip.timelineEndMs());
+    removeTimelineClips(project, {index}, ripple);
+}
+
+void removeTimelineClips(EditProject& project, const QList<int>& indices, bool ripple)
+{
+    const QSet<int> removed(indices.cbegin(), indices.cend());
+    if (removed.isEmpty() || std::any_of(removed.cbegin(), removed.cend(), [&](int i) {
+            return i < 0 || i >= project.clips.size();
+        })) return;
+    const auto& original = std::as_const(project.clips);
+    using Edge = QPair<int, qint64>;
+    QSet<Edge> lostOutgoing, lostIncoming, keptIncoming;
+    struct Count { int selected = 0, other = 0; qint64 shift = 0; };
+    QHash<int, QMap<qint64, Count>> tracks;
+    for (int i = 0; i < original.size(); ++i) {
+        const auto& c = original.at(i);
+        const bool remove = removed.contains(i);
+        if (remove && c.track >= 0) lostOutgoing.insert({c.track, c.timelineEndMs()});
+        if (!c.transitionStyle.isEmpty() && c.transitionOffsetMs < c.transitionMs
+            && c.transitionOffsetMs + c.durationMs() > 0) {
+            (remove ? lostIncoming : keptIncoming).insert(
+                {c.track, c.timelineStartMs - c.transitionOffsetMs + c.transitionMs});
+        }
+        if (ripple) {
+            auto& events = tracks[c.track];
+            auto& start = events[c.timelineStartMs];
+            auto& end = events[c.timelineEndMs()];
+            ++(remove ? start.selected : start.other);
+            --(remove ? end.selected : end.other);
+        }
     }
-    const auto gap = qMax<qint64>(0, removed.timelineEndMs() - occupiedThrough);
-    for (auto& clip : project.clips) {
-        if (clip.track == removed.track && clip.timelineStartMs >= removed.timelineEndMs())
-            clip.timelineStartMs -= gap;
+    // Close exactly the time occupied solely by removed material. This
+    // accounts for both sides of an overlap and preserves intentional gaps.
+    for (auto& events : tracks) {
+        qint64 cursor = 0, elapsed = 0;
+        int cut = 0, kept = 0;
+        for (auto it = events.begin(); it != events.end(); ++it) {
+            if (cut > 0 && kept == 0) elapsed += it.key() - cursor;
+            cursor = it.key();
+            cut += it->selected;
+            kept += it->other;
+            it->shift = elapsed;
+        }
     }
+    lostIncoming.subtract(keptIncoming);
+    auto clips = original;
+    for (int i = 0; i < original.size(); ++i) {
+        const auto& old = original.at(i);
+        if (removed.contains(i) || old.track < 0) continue;
+        const bool clearIn = !old.transitionStyle.isEmpty() && lostOutgoing.contains(
+            {old.track, old.timelineStartMs - old.transitionOffsetMs + old.transitionMs});
+        const bool clearOut = lostIncoming.contains({old.track, old.timelineEndMs()});
+        if (clearIn) {
+            clips[i].transitionStyle.clear();
+            clips[i].transitionMs = clips[i].transitionOffsetMs = 0;
+        }
+        if (!clearIn && !clearOut && !ripple) continue;
+        const auto shift = ripple ? tracks[old.track].value(old.timelineStartMs).shift : 0;
+        for (const auto j : linkedClipGroup(project, i)) {
+            auto& c = clips[j];
+            if (clearIn && c.audioInFade.fromTransition) { c.audioInFade = {}; c.audioFadeInMs = 0; }
+            if (clearOut && c.audioOutFade.fromTransition) { c.audioOutFade = {}; c.audioFadeOutMs = 0; }
+            if (ripple) c.timelineStartMs = original.at(j).timelineStartMs - shift;
+        }
+    }
+    QList<EditClip> remaining;
+    remaining.reserve(clips.size() - removed.size());
+    for (int i = 0; i < clips.size(); ++i) {
+        if (removed.contains(i)) continue;
+        auto& c = clips[i];
+        if (ripple && c.track < 0 && (c.audioLink.isEmpty() || c.audioUnlinked || linkedClipGroup(project, i).size() == 1))
+            c.timelineStartMs -= tracks[c.track].value(c.timelineStartMs).shift;
+        remaining.append(std::move(c));
+    }
+    project.clips = std::move(remaining);
 }

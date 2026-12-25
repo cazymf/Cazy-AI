@@ -114,6 +114,8 @@ void TimelineView::setClips(const QList<EditClip>& clips)
         }
         block.fadeInMs = clip.track < 0 ? clip.audioFadeInMs : clip.fadeInMs;
         block.fadeOutMs = clip.track < 0 ? clip.audioFadeOutMs : clip.fadeOutMs;
+        block.transitionMs = clip.transitionMs;
+        block.transitionOffsetMs = clip.transitionOffsetMs;
         block.keyframeTimes.reserve(clip.keyframes.size());
         for (const auto& keyframe : clip.keyframes)
             block.keyframeTimes.append(clip.timelineStartMs + keyframe.timeMs);
@@ -459,6 +461,16 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
     painter.setPen(ghost ? QPen(border, 1, Qt::DashLine) : QPen(border));
     painter.setBrush(color);
     painter.drawRoundedRect(rect, 4, 4);
+    if (!ghost && !audio && block.transitionMs > 0) {
+        const double x = positionAt(block.start - block.transitionOffsetMs);
+        const double end = positionAt(block.start - block.transitionOffsetMs + block.transitionMs);
+        painter.save();
+        painter.setClipRect(rect.adjusted(1, 1, -1, -1), Qt::IntersectClip);
+        painter.fillRect(QRectF(x, rect.top(), end - x, rect.height()), QColor(98, 221, 217, 50));
+        painter.setPen(QPen(QColor(105, 237, 211, 205), 2));
+        painter.drawLine(QPointF(x, rect.bottom() - 2), QPointF(end, rect.bottom() - 2));
+        painter.restore();
+    }
     const auto wave = waveforms.constFind(block.waveformKey);
     const bool showWave = !ghost && wave != waveforms.cend() && !wave->isEmpty() && rect.width() >= 18;
     auto label = rect.intersected(painter.clipBoundingRect()).adjusted(9, 0, -9, 0);
@@ -789,9 +801,11 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* event)
             auto* speed = menu.addAction(tr("Speed / Smooth slow motion…"));
             auto* curve = menu.addAction(tr("Speed ramp / Velocity curve…"));
             auto* stack = blocks.at(index).track >= 0 ? menu.addAction(tr("Edit effect stack…")) : nullptr;
+            auto* transition = blocks.at(index).track >= 0 ? menu.addAction(tr("Transition editor…")) : nullptr;
             const auto* choice = menu.exec(event->globalPos());
             if (choice == speed || choice == curve) emit editSpeedRequested(index, choice == curve);
             else if (stack && choice == stack) emit editEffectsRequested(index);
+            else if (transition && choice == transition) emit editTransitionRequested(index);
             event->accept();
             return;
         }

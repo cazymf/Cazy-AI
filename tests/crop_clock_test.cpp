@@ -81,6 +81,48 @@ bool compare(const QTemporaryDir& dir, const QList<EditClip>& clips, const QStri
     // Short and full H.264 encodes may differ slightly in rate control.
     return peak < 4;
 }
+
+// A future dissolve must not soften saturated edges on an earlier clip.
+// Keep exactly the same overlays in the control, just omit their transitions.
+bool checkAdjacentColor(const QTemporaryDir& dir)
+{
+    QList<EditClip> control;
+    for (int i = 0; i < 2; ++i) {
+        QImage bars(width, height, QImage::Format_RGB32);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                bars.setPixel(x, y, (x / 8 + y / 33 + i) % 2 ? qRgb(245, 60, 32) : qRgb(0, 175, 230));
+        EditClip clip;
+        clip.path = dir.filePath(QString("bars-%1.png").arg(i));
+        clip.endMs = clip.sourceDurationMs = 1000;
+        if (!bars.save(clip.path)) return false;
+        control.append(clip);
+    }
+    for (int i = 2; i < 5; ++i) control.append(control.at(i % 2));
+    for (int i = 0; i < control.size(); ++i) control[i].timelineStartMs = 600 * i;
+    auto edited = control;
+    const QStringList styles{"fade", "slideleft", "gl.crosswarp", "fade"};
+    for (int i = 1; i < edited.size(); ++i) {
+        edited[i].transitionStyle = styles.at(i - 1);
+        edited[i].transitionMs = 400;
+    }
+    const auto original = exportFrames(control, dir.filePath("color-control.mp4"), false);
+    const auto rendered = exportFrames(edited, dir.filePath("color-edited.mp4"), false);
+    if (original.size() != 82 * frameBytes || rendered.size() != original.size()) return false;
+    const auto difference = [&](int frame) {
+        const auto* a = reinterpret_cast<const uchar*>(original.constData()) + frame * frameBytes;
+        const auto* b = reinterpret_cast<const uchar*>(rendered.constData()) + frame * frameBytes;
+        int sum = 0;
+        for (int i = 0; i < frameBytes; ++i) sum += qAbs(int(a[i]) - int(b[i]));
+        return sum / double(frameBytes);
+    };
+    double outside = 0;
+    for (int i = 0; i < 82; ++i)
+        if (i < 12 || i >= 72) outside = qMax(outside, difference(i));
+    const auto middle = difference(19);
+    qInfo() << "Adjacent transitions RGB MAE, outside and inside" << outside << middle;
+    return outside < 4 && middle > 30;
+}
 } // namespace
 
 int verifyCropClock()
@@ -119,6 +161,8 @@ int verifyCropClock()
     if (!compare(dir, {a, b}, "dissolve")) return 7;
     b.transitionStyle = "gl.crosswarp";
     if (!compare(dir, {a, b}, "warp")) return 8;
+
+    if (!checkAdjacentColor(dir)) return 11;
 
     GlTransitionRenderer device;
     QString error;

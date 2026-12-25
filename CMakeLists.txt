@@ -15,9 +15,11 @@ configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
-  src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h)
+  src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h
+  src/render_loop.cpp src/render_loop.h src/transition_dialog.cpp src/transition_dialog.h)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
-set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
+set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc
+  src/signature/signature.qrc)
 qt_add_executable(CazyAI WIN32
   ${CAZY_EDIT_SOURCES}
   src/app_icon.qrc
@@ -102,6 +104,9 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   tests/impact_test.cpp
   tests/light_pass_test.cpp
   tests/velocity_audio_test.cpp
+  tests/velocity_seek_test.cpp
+  tests/trim_phase_test.cpp tests/vector_clock_test.cpp
+  tests/transition_edit_test.cpp
   tests/split_clock_test.cpp
   tests/crop_clock_test.cpp
   tests/gpu_stack_test.cpp tests/catalog_hover_test.cpp src/catalog_grid.cpp src/catalog_grid.h
@@ -126,6 +131,13 @@ add_test(NAME light-pass COMMAND CazyCreativeTest --light-pass-regression)
 set_tests_properties(light-pass PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
 add_test(NAME velocity-audio COMMAND CazyCreativeTest --velocity-audio-regression)
 set_tests_properties(velocity-audio PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_test(NAME velocity-seek COMMAND CazyCreativeTest --velocity-seek-regression)
+set_tests_properties(velocity-seek PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 70)
+add_test(NAME trim-phase COMMAND CazyCreativeTest --trim-phase-regression)
+add_test(NAME vector-clock COMMAND CazyCreativeTest --vector-clock-regression)
+set_tests_properties(trim-phase vector-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+add_test(NAME transition-editor COMMAND CazyCreativeTest --transition-edit-regression)
+set_tests_properties(transition-editor PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 55)
 add_test(NAME split-clock COMMAND CazyCreativeTest --split-clock-regression)
 set_tests_properties(split-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 add_test(NAME crop-clock COMMAND CazyCreativeTest --crop-clock-regression)

@@ -58,7 +58,15 @@ private:
     enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
         GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
-    struct Streams { int video = -1; int audio = -1; bool still = false; int width = 0; int height = 0; int audioChannels = 0; };
+    struct Streams {
+        int video = -1;
+        int audio = -1;
+        bool still = false;
+        int width = 0;
+        int height = 0;
+        int audioChannels = 0;
+        bool coarseAudio = false;
+    };
     struct Layer {
         EditClip clip;
         qint64 firstFrame = 0;

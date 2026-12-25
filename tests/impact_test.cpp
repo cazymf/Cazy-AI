@@ -1,4 +1,5 @@
 #include "impact_dialog.h"
+#include "video_export.h"
 #include "impact_fx.h"
 #include "creative_tools.h"
 #include "edit_commands.h"

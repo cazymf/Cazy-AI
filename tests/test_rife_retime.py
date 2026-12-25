@@ -29,6 +29,20 @@ class ContractTests(unittest.TestCase):
         times = rife._MotionClock(job, 60, 310000, 650000)
         self.assertEqual((times[0], times[12], times[-1]), (550000, 590000, 646667))
 
+    def test_frame_phase_after_front_trim(self):
+        # 600→700 ms spans 3 frames at 24 fps, so the retained sample
+        # starts 125 ms into the original clip, 25 ms into the new trim.
+        job = dict(rifeClock=dict(firstFrame=0, knots=[], phase=600), frames=5, speed=1)
+        times = rife._MotionClock(job, 24, 300000, 1200000)
+        self.assertEqual((times[0], times[3]), (325000, 450000))
+        job["rifeClock"].update(phase=-400, knots=[[300, .5, 0], [400, .5, 200]])
+        times = rife._MotionClock(job, 24, 300000, 1200000)
+        self.assertEqual((times[0], times[1]), (300000, 312500))
+        for value in (-1001, 1001, False, .25, None):
+            job["rifeClock"]["phase"] = value
+            with self.assertRaises(ValueError):
+                rife._MotionClock(job, 24, 300000, 1200000)
+
     def test_clock_clipped_curves(self):
         # Trim inside a descending ramp and cross a hold into a rising ramp.
         span = math.log(5) / .002

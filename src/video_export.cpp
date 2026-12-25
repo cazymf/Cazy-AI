@@ -58,6 +58,33 @@ QString number(double value)
     return QString::number(value, 'g', 12);
 }
 
+// Milliseconds times FPS keep the subframe residue exact. Trimming a
+// clip forward by 100 ms at 24 fps may move its first timeline frame by
+// two or three frames, depending on the original start.
+qint64 samplePhase(const EditClip& clip, int fps)
+{
+    if (!clip.sampleOffsetMs) return 0;
+    const double rate = fps / 1000.0;
+    const auto frames = qRound64(clip.timelineStartMs * rate)
+        - qRound64((clip.timelineStartMs - clip.sampleOffsetMs) * rate);
+    return frames * 1000 - clip.sampleOffsetMs * fps;
+}
+
+double localAtFrame(const EditClip& clip, qint64 frame, int fps)
+{
+    return (frame * 1000 + samplePhase(clip, fps)) / double(fps);
+}
+
+double signedSourceAtFrame(const EditClip& clip, qint64 frame, int fps)
+{
+    return qMin(clip.endMs - 1., clip.sourceForLocalTime(localAtFrame(clip, frame, fps)));
+}
+
+double sourceAtFrame(const EditClip& clip, qint64 frame, int fps)
+{
+    return qMax(0., signedSourceAtFrame(clip, frame, fps));
+}
+
 qint64 frameHistory(const EditClip& clip, qint64 position, int fps)
 {
     const int timeHistory = clip.motionInterpolation ? qMax(4, fps / 2) : (!clip.velocity.isEmpty() ? 2 : 0);
@@ -118,8 +145,19 @@ bool joinUnchangedSplit(EditClip& left, const EditClip& right)
     }
     EditProject check;
     check.clips = {whole};
-    if (!splitClip(check, 0, right.timelineStartMs)
-        || !reproducesSplit(check.clips.at(0), left) || !reproducesSplit(check.clips.at(1), right))
+    if (!splitClip(check, 0, right.timelineStartMs))
+        return false;
+    // Older projects have no stored phase on either side. Reproduce the
+    // old split in that case, retaining every authored property check.
+    if (!left.sampleOffsetMs && !right.sampleOffsetMs)
+        check.clips[1].sampleOffsetMs = 0;
+    // Studio gives a split's right-hand A/V pair a fresh ID so it can be
+    // edited independently. Its value has no effect on playback. Never
+    // normalize an attached/detached boundary or an unlinked event.
+    if (!left.audioLink.isEmpty() && !right.audioLink.isEmpty()
+        && !left.audioUnlinked && !right.audioUnlinked)
+        check.clips[1].audioLink = right.audioLink;
+    if (!reproducesSplit(check.clips.at(0), left) || !reproducesSplit(check.clips.at(1), right))
         return false;
     left = std::move(whole);
     return true;
@@ -128,7 +166,11 @@ bool joinUnchangedSplit(EditClip& left, const EditClip& right)
 QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
     const QSize& processingSize)
 {
-    QStringList filters{QString("trim=start=0:end=%1").arg(number(sourceLength)), "settb=AVTB",
+    // A slow ramp can hold the same source sample for many output frames.
+    // Keep the preceding frame that -noaccurate_seek returns inside this
+    // trim. Dropping it at zero advanced scrubs and blanked one-frame seeks.
+    const double history = clip.velocity.isEmpty() ? 0.0 : qMax(-.25, (clip.startMs - startMs) / 1000.);
+    QStringList filters{QString("trim=start=%1:end=%2").arg(number(history), number(sourceLength)), "settb=AVTB",
         clip.velocity.isEmpty() ? QString("setpts=PTS/%1").arg(number(clip.speed))
             : velocityFilter(clip.velocity, startMs)};
     if (clip.motionInterpolation) {
@@ -138,6 +180,23 @@ QStringList velocityVideoFilters(const EditClip& clip, double startMs, double so
     }
     filters << "tpad=stop_mode=clone:stop=-1" << QString("fps=%1:start_time=0").arg(fps);
     return filters;
+}
+
+QStringList nativeVideoFilters(const EditClip& clip, double sourceLength, int fps)
+{
+    return {QStringLiteral("trim=end=%1").arg(number(sourceLength)),
+        QStringLiteral("setpts=PTS/%1").arg(number(clip.speed)),
+        QStringLiteral("tpad=stop_mode=clone:stop=-1"), QStringLiteral("fps=%1:start_time=0").arg(fps)};
+}
+
+void restoreSeekPhase(QStringList& filters, double remainder, int fps)
+{
+    if (remainder == 0.) return;
+    // A floating setpts shift can truncate by a tick at a 24-to-60 fps
+    // duplicate boundary. Share the integer clock with Vector Motion.
+    const auto clock = std::lcm(fps * 1000, sampleRate);
+    filters.prepend(QStringLiteral("setpts=PTS-(%1)").arg(qRound64(remainder * clock)));
+    filters.prepend(QStringLiteral("settb=1/%1").arg(clock));
 }
 
 QSize motionProcessingSize(int width, int height, const ExportSettings& settings)
@@ -171,9 +230,10 @@ AudioSpan stretchSpan(const EditClip& clip, qint64 firstFrame, qint64 frames, qi
     // Give the stretcher context at both ends of a cropped render. The
     // bounds are in media time, independent of the length of the source.
     constexpr qint64 paddingMs = 125;
-    const auto first = clip.sourceForLocalTime((firstFrame - history) * 1000. / fps);
-    const auto last = clip.sourceForLocalTime((firstFrame + frames + 1) * 1000. / fps);
-    return {qMax(clip.startMs, qint64(std::floor(first)) - paddingMs),
+    const auto first = sourceAtFrame(clip, firstFrame - history, fps);
+    const auto last = sourceAtFrame(clip, firstFrame + frames + 1, fps);
+    const auto firstMs = qint64(std::floor(first));
+    return {qMin(firstMs, qMax(clip.startMs, firstMs - paddingMs)),
             qMin(clip.endMs, qint64(std::ceil(last)) + paddingMs)};
 }
 
@@ -518,7 +578,8 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
     }
     filters << QStringLiteral("format=gbrap");
     // geq sees the already trimmed constant-rate layer, starting at N=0.
-    const auto opacity = opacityFilter(clip, QStringLiteral("((N+(%1))/%2)").arg(sourceFrame).arg(settings.fps));
+    const auto opacity = opacityFilter(clip, QStringLiteral("((N*1000+(%1))/%2)")
+        .arg(sourceFrame * 1000 + samplePhase(clip, settings.fps)).arg(settings.fps * 1000));
     if (!opacity.isEmpty())
         filters << opacity;
     return filters;
@@ -527,15 +588,16 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
 // Resolve the window-local PTS back to an integer frame before adding the
 // clip offset. At 24 fps, adding two rounded seconds can turn exactly 110 px
 // into 109.999999 and a chroma-aligned crop then jumps to 108 px.
-QString transformClock(qint64 sourceFrame, int fps)
+QString transformClock(const EditClip& clip, qint64 sourceFrame, int fps)
 {
-    return QStringLiteral("((round(t*%1)+(%2))/%1)").arg(fps).arg(sourceFrame);
+    return QStringLiteral("((round(t*%1)*1000+(%2))/%3)")
+        .arg(fps).arg(sourceFrame * 1000 + samplePhase(clip, fps)).arg(fps * 1000);
 }
 
 QStringList transformFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame)
 {
     QStringList filters;
-    const auto time = transformClock(sourceFrame, settings.fps);
+    const auto time = transformClock(clip, sourceFrame, settings.fps);
     const auto rotation = animated(clip, &ClipTransform::rotation, time);
     if (rotation != "0") {
         filters << QStringLiteral("rotate=angle='(%1)*PI/180':ow='ceil(hypot(iw,ih)/2)*2':"
@@ -555,7 +617,7 @@ QStringList transformFilters(const EditClip& clip, const ExportSettings& setting
 
 QString positionOptions(const EditClip& clip, qint64 sourceFrame, int fps)
 {
-    const auto time = transformClock(sourceFrame, fps);
+    const auto time = transformClock(clip, sourceFrame, fps);
     auto x = animated(clip, &ClipTransform::x, time);
     auto y = animated(clip, &ClipTransform::y, time);
     const auto camera = cameraMotion(clip, time);
@@ -822,6 +884,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
             && std::isfinite(clip.speed) && clip.speed >= 0.10 && clip.speed <= 4.0;
         if (!validTiming || !validVelocityKeys(clip.velocity) || clip.durationMs() <= 0
+            || clip.sampleOffsetMs < -EditProject::maxTimelineMs || clip.sampleOffsetMs > EditProject::maxTimelineMs
+            || (clip.sampleOffsetMs && clip.isTitle())
             || clip.velocityShutter < 0 || clip.velocityShutter > 360
             || (clip.rifeInterpolation && !clip.motionInterpolation)
             || ((clip.motionInterpolation || clip.velocityShutter) && (clip.isTitle() || clip.track < 0))
@@ -1009,7 +1073,7 @@ void VideoExport::probeNext()
         const auto& clip = layers[probeIndex].clip;
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height,channels:stream_disposition=attached_pic:format=format_name",
+                "-show_entries", "stream=index,codec_type,width,height,channels,time_base:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
         }
@@ -1077,10 +1141,12 @@ void VideoExport::prepareVelocityAudio()
         // pass before the time-based mixing graph. Remapping inside that graph
         // alone would let FFmpeg reinitialize its clocks and duplicate audio.
         if ((streams.audioChannels == 2 || splitMono) && audible && layer.stereoAudio.isEmpty()) {
-            const auto localStart = qMax(0LL, layer.sourceFrame - layer.prerollFrames) * 1000. / settings.fps;
-            const auto localEnd = (layer.sourceFrame + layer.frames + 1) * 1000. / settings.fps;
+            const auto localStart = localAtFrame(clip, layer.sourceFrame - layer.prerollFrames, settings.fps);
+            const auto localEnd = localAtFrame(clip, layer.sourceFrame + layer.frames + 1, settings.fps);
             layer.stereoSourceStartMs = stretch ? span.firstMs
-                : qMax(clip.startMs, qint64(std::floor(clip.sourceForLocalTime(localStart))));
+                : qMax(0LL, qint64(std::floor(clip.sourceForLocalTime(localStart))));
+            if (!stretch && streams.coarseAudio)
+                layer.stereoSourceStartMs -= layer.stereoSourceStartMs % 1000;
             const qint64 sourceEnd = stretch ? span.lastMs
                 : qMin(clip.endMs, qint64(std::ceil(clip.sourceForLocalTime(localEnd))));
             layer.stereoAudio = QString("pcm-source-%1.wav").arg(velocityIndex);
@@ -1154,10 +1220,7 @@ void VideoExport::prepareStudioMotion()
             width = qMax(16, qRound(width * scale));
             height = qMax(16, qRound(height * scale));
         }
-        const auto start = qMin(clip.endMs / 1000.0 - .001,
-            clip.startMs / 1000.0 + layer.motionStartFrame * clip.speed / settings.fps);
-        const auto end = qMin(clip.endMs / 1000.0, start + (history + layer.frames + 1) * clip.speed / settings.fps);
-        QJsonObject job{{"path", clip.path}, {"speed", clip.speed}, {"start", start}, {"end", end},
+        QJsonObject job{{"path", clip.path}, {"speed", clip.speed}, {"retimeStream", streams.video},
             {"width", width}, {"height", height}, {"frames", history + layer.frames}, {"output", layer.motionPath}};
         if (clip.velocityShutter) {
             auto motion = activeStudioMotion(settings.studioMotion) ? settings.studioMotion
@@ -1177,19 +1240,26 @@ void VideoExport::prepareStudioMotion()
             QJsonArray knots;
             for (const auto& key : clip.velocity)
                 knots.append(QJsonArray{key.sourceMs, key.rate, clip.localTimeForSource(key.sourceMs)});
-            job.insert("rifeClock", QJsonObject{{"firstFrame", layer.motionStartFrame}, {"knots", knots}});
+            job.insert("rifeClock", QJsonObject{{"firstFrame", layer.motionStartFrame}, {"knots", knots},
+                {"phase", samplePhase(clip, settings.fps)}});
             job.insert("sourceStart", clip.startMs / 1000.0);
             job.insert("sourceEnd", clip.endMs / 1000.0);
-            job.insert("retimeStream", streams.video);
             job.insert("vector", clip.velocityShutter > 0 || activeStudioMotion(settings.studioMotion));
-        } else if (retimeFirst) {
-            const auto seek = qMin(clip.endMs - 1.0, clip.sourceForLocalTime(layer.motionStartFrame * 1000.0 / settings.fps));
+        } else {
+            const auto seek = clip.velocity.isEmpty() ? signedSourceAtFrame(clip, layer.motionStartFrame, settings.fps)
+                                                      : sourceAtFrame(clip, layer.motionStartFrame, settings.fps);
             const auto stop = qMin(double(clip.endMs), clip.sourceForLocalTime(
-                (layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps) + (clip.motionInterpolation ? 250.0 : 0.0));
-            job.insert("retimeSeek", number(seek / 1000.0));
-            job.insert("retimeStream", streams.video);
-            job.insert("retimeFilter", velocityVideoFilters(clip, seek, (stop - seek) / 1000.0,
-                settings.fps, {width, height}).join(','));
+                localAtFrame(clip, layer.sourceFrame + layer.frames + 1, settings.fps))
+                + (retimeFirst ? 250.0 : 0.0));
+            const auto length = (stop - seek) / 1000.;
+            auto filters = retimeFirst
+                ? velocityVideoFilters(clip, seek, length, settings.fps, {width, height})
+                : nativeVideoFilters(clip, length, settings.fps);
+            const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000. : 0.;
+            restoreSeekPhase(filters, remainder, settings.fps);
+            job.insert("retimeSeek", number(seek / 1000. - remainder));
+            job.insert("retimeFilter", filters.join(','));
+            job.insert("retimeFirst", retimeFirst);
         }
         jobs.append(job);
     }
@@ -1408,18 +1478,34 @@ void VideoExport::render(qsizetype firstVideoLayer)
         args += {"-protocol_whitelist", "file", "-threads", "2"};
         double sourceLength = 0.0;
         double startMs = clip.startMs;
+        double seekRemainder = 0;
         if (titleSequence) {
             args += {"-f", "image2", "-start_number", "0", "-framerate", fps};
         } else if (streams.still) {
             args += {"-loop", "1", "-framerate", fps, "-t",
                      number((layer.frames + layer.prerollFrames + 1) / double(settings.fps))};
         } else {
-            startMs = qMin(clip.endMs - 1.0, clip.sourceForLocalTime((layer.sourceFrame - layer.prerollFrames) * 1000.0 / settings.fps));
+            const auto first = layer.sourceFrame - layer.prerollFrames;
+            startMs = clip.velocity.isEmpty() ? signedSourceAtFrame(clip, first, settings.fps)
+                                              : sourceAtFrame(clip, first, settings.fps);
             const auto stopMs = qMin(double(clip.endMs), clip.sourceForLocalTime(
-                (layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps) + (clip.motionInterpolation ? 250.0 : 0.0));
+                localAtFrame(clip, layer.sourceFrame + layer.frames + 1, settings.fps))
+                + (clip.motionInterpolation || !clip.velocity.isEmpty() ? 250.0 : 0.0));
             sourceLength = (stopMs - startMs) / 1000.0;
             // A demuxer-side duration can cut off preroll before the requested seek time.
-            args += {"-ss", number(startMs / 1000.0), "-noaccurate_seek"};
+            // A millisecond demuxer clock can move PCM by 24 samples.
+            // Give coarse audio a common whole-second anchor with less
+            // than one second of preroll. Restore the exact remainder
+            // independently in video ticks and 48 kHz audio samples.
+            if (clip.velocity.isEmpty()) {
+                const auto seekStep = streams.coarseAudio && hasAudio && layer.stereoAudio.isEmpty()
+                    && layer.velocityAudio.isEmpty() ? 1000. : 1.;
+                // Extending to source zero can snap the requested first
+                // sample slightly before zero. Hold the first image and
+                // pad audio there without moving later samples.
+                seekRemainder = (startMs - std::floor(qMax(0., startMs) / seekStep) * seekStep) / 1000.;
+            }
+            args += {"-ss", number(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
         args += {"-i", path};
 
@@ -1449,12 +1535,12 @@ void VideoExport::render(qsizetype firstVideoLayer)
             if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
                 filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps * (subframes ? 2 : 1),
                     motionProcessingSize(streams.width, streams.height, settings));
+            } else if (!streams.still) {
+                filters = nativeVideoFilters(clip, sourceLength, settings.fps);
             } else {
-                if (!streams.still)
-                    filters << QStringLiteral("trim=end=%1").arg(number(sourceLength))
-                            << QStringLiteral("setpts=PTS/%1").arg(number(clip.speed));
                 filters << QStringLiteral("tpad=stop_mode=clone:stop=-1") << QStringLiteral("fps=%1:start_time=0").arg(fps);
             }
+            restoreSeekPhase(filters, seekRemainder, settings.fps);
             if (clip.motionBlurFrames > 1 && !streams.still && !blurTransform) {
                 if (subframes) {
                     filters << QStringLiteral("tmix=frames=%1").arg(2 * clip.motionBlurFrames - 1)
@@ -1529,14 +1615,20 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 QStringList color{"format=yuv444p"};
                 QStringList mask{"alphaextract"};
                 qsizetype effectIndex = 0;
-                for (const auto& effect : clip.creativeEffects) {
+                // Express a fractional lead as an integer frame origin plus
+                // whole milliseconds in the key offset. Keep the origin
+                // non-negative even on an extended front trim.
+                const auto ms = (clip.sampleOffsetMs % 1000 + 1000) % 1000;
+                const auto shiftedStart = filterStart + (ms * settings.fps + samplePhase(clip, settings.fps)) / 1000;
+                for (auto effect : clip.creativeEffects) {
                     if (isCameraEffect(effect)) continue;
+                    if (!effect.keys.isEmpty()) effect.keyOffsetMs -= ms;
                     const auto instance = QString("cazy%1_%2").arg(i).arg(effectIndex++);
                     const auto count = layer.frames + (blurTransform ? layer.prerollFrames : 0);
                     const auto stack = isLightEffect(effect)
                         ? glowGraph(effect, mask, instance, qMin(settings.width, settings.height),
-                                    settings.fps, filterStart, count)
-                        : creativeRenderFilters(effect, settings.fps, filterStart, count, instance);
+                                    settings.fps, shiftedStart, count)
+                        : creativeRenderFilters(effect, settings.fps, shiftedStart, count, instance);
                     if (stack.isEmpty()) {
                         finish(false, tr("The clip contains an invalid creative effect."));
                         return;
@@ -1633,19 +1725,44 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 const auto a = label("xfa", i);
                 const auto b = label("xfb", i);
                 const qint64 pad = qMax<qint64>(0, -transitionFrame);
-                const qint64 offset = qMax<qint64>(0, transitionFrame);
+                const qint64 start = qMax<qint64>(0, transitionFrame);
+                const qint64 end = qMin(renderFrames, transitionFrame + transitionFrames);
+                // Keep frames outside the overlap in the original YUV 4:2:0
+                // composite. Repeated trips through xfade's 4:4:4 format
+                // soften chroma on unrelated clips with each added transition.
+                const auto frameClock = QStringLiteral("settb=1/%1,setpts=N").arg(fps);
+                QStringList parts;
+                auto from = under, to = output;
+                if (start > 0) {
+                    from = label("xffrom", i);
+                    const auto head = label("xfhead", i);
+                    graph << (under + "split=2" + from + ",trim=end_frame=" + QString::number(start)
+                        + "," + frameClock + head);
+                    parts.append(head);
+                }
+                const auto mixed = start > 0 || end < renderFrames ? label("xfmix", i) : composed;
+                parts.append(mixed);
+                if (end < renderFrames) {
+                    to = label("xfto", i);
+                    const auto tail = label("xftail", i);
+                    graph << (output + "split=2" + to + ",trim=start_frame=" + QString::number(end)
+                        + "," + frameClock + tail);
+                    parts.append(tail);
+                }
                 const auto expression = libraryTransitionExpression(clip.transitionStyle);
-                const auto timebase = QStringLiteral("format=%1,settb=1/%2,setpts=N")
-                    .arg(expression.isEmpty() ? "yuv444p" : "gbrp", fps);
-                const auto preroll = pad > 0 ? QStringLiteral("tpad=start=%1:start_mode=clone,").arg(pad) : QString();
-                graph << (under + preroll + timebase + a);
-                graph << (output + QStringLiteral("trim=start_frame=%1,").arg(offset) + preroll + timebase + b);
+                auto slice = QStringLiteral("trim=start_frame=%1:end_frame=%2,").arg(start).arg(end);
+                if (pad) slice += QStringLiteral("tpad=start=%1:start_mode=clone,").arg(pad);
+                slice += QStringLiteral("format=%1,").arg(expression.isEmpty() ? "yuv444p" : "gbrp") + frameClock;
+                graph << (from + slice + a) << (to + slice + b);
                 const auto style = expression.isEmpty() ? clip.transitionStyle
                     : QStringLiteral("custom:expr='%1'").arg(expression);
-                graph << (a + b + QStringLiteral("xfade=transition=%1:duration=%2:offset=%3,"
-                    "trim=start_frame=%4,setpts=PTS-STARTPTS,format=yuv420p")
-                    .arg(style, number(transitionFrames / double(settings.fps)),
-                        number(offset / double(settings.fps))).arg(pad) + composed);
+                graph << (a + b + QStringLiteral("xfade=transition=%1:duration=%2:offset=0,"
+                    "trim=start_frame=%3:end_frame=%4,format=yuv420p,")
+                    .arg(style, number(transitionFrames / double(settings.fps))).arg(pad).arg(pad + end - start)
+                    + frameClock + mixed);
+                if (parts.size() > 1)
+                    graph << (parts.join(QString{}) + QStringLiteral("concat=n=%1:v=1:a=0,").arg(parts.size())
+                        + frameClock + composed);
             }
             base = nativeGl ? output : composed;
         }
@@ -1654,7 +1771,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             const auto audio = label("audio", i);
             const auto preroll = samplesFor(layer.prerollFrames, settings.fps);
             const auto visible = samplesFor(layer.frames, settings.fps);
-            const auto local = samplesFor(layer.sourceFrame, settings.fps);
+            const auto local = qRound64(localAtFrame(clip, layer.sourceFrame, settings.fps) * (sampleRate / 1000));
             const auto delay = samplesFor(layer.firstFrame, settings.fps);
             QStringList filters;
             auto audioInput = inputStream(streams.audio);
@@ -1663,12 +1780,20 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
                 const auto origin = qRound64(clip.localTimeForSource(layer.stereoSourceStartMs) * (sampleRate / 1000));
                 audioOffset = qMax<qint64>(0, local - origin);
+                if (local < origin)
+                    filters << QString("adelay=%1S:all=1").arg(origin - local);
             } else {
                 if (hasStereoAudio)
                     audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
                 const int tempoSteps = qMax(1, int(std::ceil(std::abs(std::log2(clip.speed)))));
-                filters = {QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength)),
-                    "aresample=48000:async=1000:first_pts=0", "asetpts=PTS-STARTPTS"};
+                const auto remainder = hasStereoAudio ? qMin(0., seekRemainder) : seekRemainder;
+                filters = {QStringLiteral("atrim=start=0:end=%1").arg(number(sourceLength + remainder)),
+                    "aresample=48000:async=1000:first_pts=0"};
+                if (remainder > 0.)
+                    filters << QString("atrim=start_sample=%1").arg(qRound64(remainder * sampleRate));
+                else if (remainder < 0.)
+                    filters << QString("adelay=%1S:all=1").arg(qRound64(-remainder * sampleRate));
+                filters << "asetpts=PTS-STARTPTS";
                 for (int j = 0; j < tempoSteps; ++j)
                     filters << QStringLiteral("atempo=%1").arg(number(std::pow(clip.speed, 1.0 / tempoSteps)));
             }
@@ -2009,6 +2134,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             if (type == "audio" && streams.audio < 0) {
                 streams.audio = stream.value("index").toInt(-1);
                 streams.audioChannels = stream.value("channels").toInt();
+                const auto base = stream.value("time_base").toString();
+                const auto num = base.section('/', 0, 0).toInt();
+                const auto den = base.section('/', 1).toInt();
+                streams.coarseAudio = num > 0 && den > 0 && qint64(num) * sampleRate > den;
             }
         }
         const auto& path = layers[probeIndex].clip.path;

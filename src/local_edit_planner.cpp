@@ -27,6 +27,9 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.split"}, {"parameters", QJsonObject{{"timelineMs", context.playheadMs}}}}};
     if (command == "duplicate this clip" || command == "duplicate the selected clip" || command == "duplicate clip")
         return {QJsonObject{{"tool", "clip.duplicate"}}};
+    if (command == "remove transition" || command == "remove the transition" || command == "remove this transition"
+        || command == "turn this transition into a cut")
+        return {QJsonObject{{"tool", "transition.remove"}}};
     if (command == "slow this down on the beat"
         || command == "add a speed ramp on the beat" || command == "ramp speed on the beat")
         return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}}}}};

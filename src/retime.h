@@ -12,7 +12,15 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
 bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
                 qint64 start, FollowMode following, QString& error);
 bool applyInspectorTiming(EditProject& project, int index, const EditClip& settings, QString& error);
-bool alignTransition(EditProject& project, int previous, int incoming, qint64 duration,
-                     bool dip, QString& error);
+struct TransitionEdit {
+    QString style; // Empty removes the overlap and restores a straight cut.
+    qint64 durationMs = 0;
+    bool crossfadeAudio = true;
+    bool replaceFades = false;
+};
+bool editTransition(EditProject& project, int& selection, int index,
+                    const TransitionEdit& edit, QString& error);
+bool hasAutomaticCrossfade(const EditProject& project, int index);
+bool intactTransition(const EditProject& project, int index);
 int precedingClip(const EditProject& project, int index);
 qint64 maximumTransition(const EditProject& project, int index);

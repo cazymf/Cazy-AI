@@ -125,9 +125,9 @@ int verifyRetimeEditing()
         CHECK_EDIT(split.clips[1].audioLink != split.clips[2].audioLink);
         item = 0;
         CHECK_EDIT(applyCreativeBatch(split, item, directCopilotCommand("Duplicate this clip", context), error));
-        CHECK_EDIT(split.clips.size() == 10 && item == 8 && split.clips[item].timelineStartMs == 1000);
-        CHECK_EDIT(split.clips[1].timelineStartMs == 1600 && split.clips[2].timelineStartMs == 1800);
-        CHECK_EDIT(split.clips[3].timelineStartMs == 2600 && split.clips[0].audioLink != split.clips[item].audioLink);
+        CHECK_EDIT(split.clips.size() == 10 && item == 1 && split.clips[item].timelineStartMs == 1000);
+        CHECK_EDIT(split.clips[3].timelineStartMs == 1600 && split.clips[4].timelineStartMs == 1800);
+        CHECK_EDIT(split.clips[5].timelineStartMs == 2600 && split.clips[0].audioLink != split.clips[item].audioLink);
         for (int i = 0; i < split.clips.size(); ++i) CHECK_EDIT(linkedClipGroup(split, i).size() == 2);
         CHECK_EDIT(roundTrip(split));
         const QJsonArray cut{QJsonObject{{"tool", "clip.cutRange"},

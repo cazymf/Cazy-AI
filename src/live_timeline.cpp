@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "live_timeline.h"
+#include "sequence_preview.h"
 #include "audio_peak.h"
 #include "edit_commands.h"
 #include <QAudioBufferOutput>
@@ -18,6 +19,8 @@
 struct LiveTimeline::Decoder {
     QAudioOutput audio;
     QMediaPlayer player;
+    PreviewFileStamp source;
+    std::optional<PreviewFileStamp> original;
     std::unique_ptr<QGraphicsVideoItem> video;
     qint64 target = 0;
     qint64 correctedAt = -1;
@@ -105,6 +108,17 @@ void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, 
     if (sequence.clips != project.clips || sequence.canvas != project.canvas
         || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes)
         decoders.clear();
+    else {
+        // A seek on a failed player never reopens its URL. A healthy player
+        // may also hold buffered frames after an in-place media replacement.
+        // Check only active decoders on cue, never on the playback timer.
+        std::erase_if(decoders, [](const auto& entry) {
+            const auto& decoder = *entry.second;
+            return decoder.player.mediaStatus() == QMediaPlayer::InvalidMedia
+                || decoder.player.error() != QMediaPlayer::NoError || !decoder.source.intact()
+                || (decoder.original && !decoder.original->unchanged());
+        });
+    }
     sequence = project;
     origin = position;
     limit = end;
@@ -182,7 +196,11 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
             emit failed(message);
         });
     });
-    d->player.setSource(QUrl::fromLocalFile(resolveCazyAsset(c.path, cazyStorageConfig())));
+    const auto path = resolveCazyAsset(c.path, cazyStorageConfig());
+    d->source = PreviewFileStamp::read(QFileInfo(path));
+    if (path != c.path)
+        d->original = PreviewFileStamp::read(QFileInfo(c.path));
+    d->player.setSource(QUrl::fromLocalFile(path));
     return *d;
 }
 

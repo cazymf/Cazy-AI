@@ -15,9 +15,26 @@ QString words(QString value)
 }
 }
 
+QString transitionCategory(const QString& id)
+{
+    if (id.startsWith("gpu.CAI")) return "CAI signature";
+    if (id.startsWith("gpu.")) return "GPU shaders";
+    return id.startsWith("gl.") ? "GL ports" : "CPU transitions";
+}
+
 QString transitionLabel(QString id)
 {
+    if (id == "fade") return "Cross dissolve";
+    if (id == "cai.DipToBlack") return "Dip to black";
+    if (id == "cai.DipToWhite") return "Dip to white";
+    if (id == "fadeblack") return "Fade through black";
+    if (id == "fadewhite") return "Fade through white";
+    if (id == "slideleft") return "Slide from right";
+    if (id == "slideright") return "Slide from left";
+    if (id == "slideup") return "Slide from bottom";
+    if (id == "slidedown") return "Slide from top";
     id = id.section('.', -1);
+    if (id.startsWith("CAI")) id.remove(0, 3);
     static const QRegularExpression boundary("([a-z0-9])([A-Z])");
     static const QRegularExpression direction("(left|right|up|down|black|white|open|close|fast|slow)$");
     id.replace(boundary, "\\1 \\2").replace('_', ' ').replace('-', ' ');
@@ -30,6 +47,15 @@ QString transitionLabel(QString id)
 QString catalogKeywords(const CatalogTile& tile)
 {
     auto labels = words(tile.name + " " + tile.id + " " + tile.category);
+    if (tile.id == "cai.DipToBlack") labels += " fade through black fade out in";
+    if (tile.id == "cai.DipToWhite") labels += " fade through white flash";
+    if (tile.id.startsWith("gpu.CAI")) labels += " signature gpu";
+    if (tile.id == "gpu.CAIWhipPan") labels += " whip swipe shutter motion blur speed pan";
+    if (tile.id == "gpu.CAIPunchZoom") labels += " impact radial punch zoom shake camera recoil";
+    if (tile.id == "gpu.CAIFilmLeak") labels += " light leak amber warm glow burn flare flash";
+    if (tile.id == "gpu.CAIGlassPrism") labels += " glass prism prismatic lens rgb chromatic aberration";
+    if (tile.id == "gpu.CAIInkBloom") labels += " watercolor liquid ink wash brush reveal";
+    if (tile.id == "gpu.CAIFocusPull") labels += " lens rack defocus focus pull bokeh blur";
     if (labels.contains("bloom") || labels.contains("glow")) labels += " bloom glow halo light";
     if (labels.contains("rgb") || labels.contains("chroma")) labels += " chromatic aberration rgb split color shift";
     if (labels.contains("shake") || labels.contains("handheld")) labels += " shake jitter camera vibration";

@@ -1,0 +1,218 @@
+#include "transition_dialog.h"
+#include "creative_tools.h"
+#include "edit_commands.h"
+#include "local_edit_planner.h"
+#include "video_export.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QElapsedTimer>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPainter>
+#include <QPushButton>
+#include <QSlider>
+#include <QSpinBox>
+#include <QThread>
+
+#define CHECK_CUT(v) do { if (!(v)) { qWarning("Transition regression at %d: %s", __LINE__, #v); return 1; } } while (false)
+
+int verifyTransitionEdit()
+{
+    if (!VideoExport::isAvailable()) return 77;
+    QTemporaryDir scratch;
+    CHECK_CUT(scratch.isValid());
+    EditProject base;
+    base.canvas = {320, 180, 60};
+    for (int i = 0; i < 3; ++i) {
+        QImage frame(480, 270, QImage::Format_RGB32);
+        frame.fill(QColor(i ? "#1e6ecc" : "#db5616"));
+        QPainter paint(&frame);
+        paint.setRenderHint(QPainter::Antialiasing);
+        paint.setPen(QPen(Qt::white, 5));
+        paint.drawEllipse(QPointF(i ? 332 : 124, 135), 80, 80);
+        paint.end();
+        EditClip clip;
+        clip.path = scratch.filePath(QString("Shot %1.png").arg(i + 1));
+        CHECK_CUT(frame.save(clip.path));
+        clip.endMs = clip.sourceDurationMs = 1000;
+        clip.timelineStartMs = i * 1000;
+        base.media.append(clip.path);
+        base.clips.append(clip);
+    }
+    for (int i = 0; i < 3; ++i) CHECK_CUT(detachGameplayAudio(base, i) >= 0);
+    auto& b = base.clips[1];
+    b.keyframes = {{0, {}}, {150, {.05, .04, 1.05}}, {450, {0, 0, 1.2}}};
+    b.creativeEffects = {{"blur.gaussian", .2}};
+    auto p = base;
+    QString error;
+    int focus = 1;
+    const auto changes = [&](const QString& style, int duration, bool audio = true, bool clear = false) {
+        return editTransition(p, focus, focus, {style, duration, audio, clear}, error);
+    };
+    CHECK_CUT(changes("fadeblack", 350));
+    CHECK_CUT(p.clips[0].fadeOutMs == 0 && p.clips[1].fadeInMs == 0);
+    CHECK_CUT(p.clips[1].timelineStartMs == 650 && p.clips[4].timelineStartMs == 650
+        && p.clips[5].timelineStartMs == 1650 && p.clips[3].audioFadeOutMs == 350);
+    CHECK_CUT(changes("slideleft", 200, false));
+    CHECK_CUT(p.clips[1].keyframes == b.keyframes && p.clips[1].creativeEffects == b.creativeEffects);
+    CHECK_CUT(p.clips[1].timelineStartMs == 800 && !p.clips[3].audioFadeOutMs && !p.clips[4].audioFadeInMs);
+    CHECK_CUT(changes("gpu.CrossWarp", 400));
+    CHECK_CUT(p.clips[0].audioOutFade.fromTransition && p.clips[4].audioInFade.fromTransition);
+    const auto path = scratch.filePath("wipe.cazyai");
+    EditProject saved;
+    CHECK_CUT(p.save(path, error) && EditProject::load(path, saved, error) && saved == p);
+    auto blocked = p;
+    CHECK_CUT(splitClip(blocked, 1, 800));
+    const auto snapshot = blocked;
+    CHECK_CUT(!editTransition(blocked, focus, 1, {}, error) && blocked == snapshot);
+    CHECK_CUT(!changes("fade", 550) && p == saved && focus == 1);
+    CHECK_CUT(!changes("not-a-style", 110) && p == saved);
+    auto remove = directCopilotCommand("Remove this transition", {});
+    CHECK_CUT(validateCopilotPlan(p, focus, remove, error));
+    CHECK_CUT(applyCreativeBatch(p, focus, remove, error) && p == base);
+    p.clips[0].fadeOutMs = 400;
+    p.clips[1].fadeInMs = 400;
+    p.clips[3].audioFadeOutMs = 240;
+    p.clips[4].audioFadeInMs = 120;
+    const auto legacy = p;
+    CHECK_CUT(changes("fade", 200));
+    CHECK_CUT(p.clips[0].fadeOutMs == 400 && p.clips[1].fadeInMs == 400
+        && p.clips[3].audioFadeOutMs == 240 && p.clips[4].audioFadeInMs == 120);
+    CHECK_CUT(changes({}, 0) && p == legacy);
+    CHECK_CUT(changes("fade", 300, true, true) && !p.clips[0].fadeOutMs && !p.clips[1].fadeInMs
+        && p.clips[3].audioFadeOutMs == 300 && p.clips[4].audioFadeInMs == 300);
+    auto custom = p.clips[3];
+    custom.audioFadeOutMs = 65;
+    CHECK_CUT(applyInspectorTiming(p, 3, custom, error));
+    CHECK_CUT(changes({}, 0) && p.clips[3].audioFadeOutMs == 65 && !p.clips[3].audioOutFade.fromTransition);
+    p = base;
+    p.clips.swapItemsAt(0, 1);
+    focus = 0;
+    CHECK_CUT(changes("fade", 200) && focus == 1 && p.clips[focus].path == b.path);
+    CHECK_CUT(changes({}, 0) && p == base);
+    p = base;
+    CHECK_CUT(changes("fade", 400));
+    for (const auto speed : {.5, 2.}) {
+        auto sped = p;
+        CHECK_CUT(retimeClip(sped, 1, speed, {}, 600, FollowMode::RippleTrack, error));
+        CHECK_CUT(sped.clips[4].audioFadeInMs == 400 && sped.clips[4].audioInFade.fromTransition
+            && intactTransition(sped, 1) && maximumTransition(sped, 1) >= 400);
+        TransitionDialog unchanged(sped, 1, {});
+        CHECK_CUT(unchanged.editedProject() == sped);
+        sped = p;
+        CHECK_CUT(retimeClip(sped, 0, speed, {}, 0, FollowMode::RippleTrack, error));
+        CHECK_CUT(sped.clips[3].audioFadeOutMs == 400 && intactTransition(sped, 1));
+    }
+    {
+        auto relink = p;
+        auto audio = relink.clips[4];
+        audio.audioFadeInMs = 65;
+        CHECK_CUT(applyInspectorTiming(relink, 4, audio, error));
+        audio = relink.clips[3];
+        audio.audioFadeOutMs = 75;
+        CHECK_CUT(applyInspectorTiming(relink, 3, audio, error));
+        CHECK_CUT(!hasAutomaticCrossfade(relink, 1));
+        CHECK_CUT(editTransition(relink, focus, 1, {}, error));
+        CHECK_CUT(relinkGameplayAudio(relink, 1) == 1 && relink.clips[1].audioFadeInMs == 65);
+        CHECK_CUT(relinkGameplayAudio(relink, 0) == 0 && relink.clips[0].audioFadeOutMs == 75);
+    }
+    {
+        auto split = p;
+        const QJsonArray splitPlan{QJsonObject{{"tool", "clip.split"},
+            {"parameters", QJsonObject{{"timelineMs", 1125}}}}};
+        CHECK_CUT(applyCreativeBatch(split, focus, splitPlan, error) && split.clips[2].transitionOffsetMs == 525);
+        CHECK_CUT(editTransition(split, focus, 1, {}, error) && split.clips[2].transitionStyle.isEmpty());
+        for (const auto& c : std::as_const(split.clips)) CHECK_CUT(!c.audioInFade.fromTransition);
+    }
+    {
+        auto dup = p;
+        QSet<int> ids;
+        CHECK_CUT(duplicateTimelineGroup(dup, {0}, ids, error) && ids.contains(1) && ids.size() == 2);
+        CHECK_CUT(dup.clips[3].timelineStartMs == 1600 && intactTransition(dup, 3));
+        CHECK_CUT(!dup.clips[0].audioFadeOutMs && !dup.clips[5].audioFadeOutMs
+            && dup.clips[1].audioFadeOutMs == 400 && dup.clips[2].audioFadeOutMs == 400);
+        dup = p;
+        CHECK_CUT(duplicateTimelineGroup(dup, {1}, ids, error) && ids.size() == 2);
+        for (const int i : ids)
+            CHECK_CUT(dup.clips[i].transitionStyle.isEmpty() && !dup.clips[i].audioFadeInMs);
+        dup = p;
+        CHECK_CUT(duplicateTimelineGroup(dup, {0, 1}, ids, error) && ids.size() == 4);
+        CHECK_CUT(intactTransition(dup, 1) && intactTransition(dup, 7));
+    }
+    {
+        auto cut = p;
+        removeTimelineClips(cut, {0, 3}, true);
+        CHECK_CUT(cut.clips[0].timelineStartMs == 0 && cut.clips[2].timelineStartMs == 0
+            && cut.clips[0].transitionStyle.isEmpty() && !cut.clips[2].audioFadeInMs);
+        cut = p;
+        removeTimelineClips(cut, {0, 2, 3, 5}, false);
+        CHECK_CUT(cut.clips.size() == 2 && cut.clips[0].timelineStartMs == 600
+            && cut.clips[0].transitionStyle.isEmpty() && !cut.clips[1].audioFadeInMs);
+        cut = p;
+        CHECK_CUT(editTransition(cut, focus, 2, {"slideleft", 300}, error));
+        CHECK_CUT(cut.clips[2].timelineStartMs == 1300);
+        removeTimelineClips(cut, {1, 4}, true);
+        CHECK_CUT(cut.clips.size() == 4 && cut.clips[1].timelineStartMs == 1000
+            && cut.clips[3].timelineStartMs == 1000 && cut.clips[1].transitionStyle.isEmpty()
+            && !cut.clips[2].audioFadeOutMs && !cut.clips[3].audioFadeInMs);
+    }
+    p = base;
+    CHECK_CUT(changes("wipeleft", 250));
+    TransitionDialog dialog(p, 1, {"cai.DipToBlack"});
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.show();
+    auto* list = dialog.findChild<QListWidget*>("transitionList");
+    auto* duration = dialog.findChild<QSpinBox*>("transitionDuration");
+    auto* frames = dialog.findChild<QSpinBox*>("transitionFrames");
+    auto* query = dialog.findChild<QLineEdit*>("transitionQuery");
+    auto* category = dialog.findChild<QComboBox*>("transitionGroup");
+    auto* cut = dialog.findChild<QPushButton*>("transitionCut");
+    auto* accept = dialog.findChild<QPushButton*>("applyTransition");
+    auto* audio = dialog.findChild<QCheckBox*>("transitionAudio");
+    auto* play = dialog.findChild<QPushButton*>("transitionPlay");
+    auto* timeline = dialog.findChild<QSlider*>("transitionPosition");
+    auto* picture = dialog.findChild<QLabel*>("transitionMonitor");
+    CHECK_CUT(list && duration && query && frames && category && cut && accept && audio && timeline && play && picture);
+    CHECK_CUT(duration->value() == 250 && frames->value() == 15 && dialog.editedProject() == p);
+    query->setText("no such transition 99123");
+    CHECK_CUT(!accept->isEnabled() && !list->currentItem());
+    query->clear();
+    category->setCurrentIndex(1);
+    CHECK_CUT(dialog.editedProject().clips[1].transitionStyle == "cai.DipToBlack");
+    query->setText("cross zoom");
+    CHECK_CUT(!accept->isEnabled());
+    category->setCurrentIndex(0);
+    CHECK_CUT(accept->isEnabled() && list->currentItem()->text().contains("Zoom", Qt::CaseInsensitive));
+    query->setText("dip to black");
+    frames->setValue(24);
+    CHECK_CUT(duration->value() == 400 && dialog.editedProject().clips[1].transitionStyle == "cai.DipToBlack");
+    audio->click();
+    CHECK_CUT(!hasAutomaticCrossfade(dialog.editedProject(), 1));
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!play->isEnabled() && elapsed.elapsed() < 16000) {
+        QApplication::processEvents();
+        QThread::msleep(10);
+    }
+    CHECK_CUT(play->isEnabled() && !picture->pixmap().isNull() && timeline->maximum() >= 20);
+    play->click();
+    timeline->setValue(0);
+    const auto before = picture->pixmap().toImage();
+    timeline->setValue(12);
+    const auto middle = picture->pixmap().toImage();
+    timeline->setValue(timeline->maximum());
+    const auto after = picture->pixmap().toImage();
+    const auto center = [](const QImage& f){ return f.pixelColor(f.width()/2, f.height()/2); };
+    qInfo() << "Dip samples" << center(before) << center(middle) << center(after)
+            << "frames" << timeline->maximum() + 1;
+    if (const auto dest = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dest.isEmpty())
+        dialog.grab().save(QDir(dest).filePath("transition-editor.png"));
+    CHECK_CUT(center(before).red() > 150 && center(after).blue() > 135 && center(middle).value() < 45);
+    cut->click();
+    CHECK_CUT(dialog.straightCut() && dialog.editedProject() == base && !duration->isEnabled());
+    accept->click();
+    CHECK_CUT(dialog.result() == QDialog::Accepted && p.clips[1].transitionMs == 250);
+    return 0;
+}

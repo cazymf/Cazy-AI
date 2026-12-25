@@ -43,7 +43,11 @@ qint64 maximumTransition(const EditProject& project, int index)
 {
     const auto previous = precedingClip(project, index);
     if (previous < 0 || project.clips.at(index).track < 0) return 0;
-    return qMin<qint64>(10000, qMin(project.clips.at(index).durationMs(), project.clips.at(previous).durationMs()) / 2);
+    const auto usual = qMin<qint64>(10000, qMin(project.clips.at(index).durationMs(),
+                                               project.clips.at(previous).durationMs()) / 2);
+    // An intact overlap can occupy more than half after a speed edit.
+    // Opening the inspector must leave its timing unchanged.
+    return intactTransition(project, index) ? qMax(usual, project.clips.at(index).transitionMs) : usual;
 }
 
 namespace {
@@ -95,6 +99,12 @@ bool retimeAnimation(const EditClip& original, EditClip& edited, QString& error)
     // and recompute the visible portion from the rounded anchor values.
     const auto remapFade = [&](qint64& visible, ClipFade& anchor, bool out) {
         if (!visible && !anchor.spanMs) return;
+        if (anchor.fromTransition) {
+            // The overlap belongs to the timeline. Source retiming only
+            // changes an independently authored audio envelope.
+            visible = qBound<qint64>(0, anchor.spanMs - anchor.offsetMs, duration);
+            return;
+        }
         const auto distance = [&](qint64 ms) {
             return out ? duration - map(original.durationMs() - ms) : map(ms);
         };
@@ -104,7 +114,8 @@ bool retimeAnimation(const EditClip& original, EditClip& edited, QString& error)
         const auto span = qBound<qint64>(1, last - first, limit);
         const auto offset = qBound(-limit, -first, limit);
         visible = qBound<qint64>(0, span - offset, duration);
-        anchor = !offset && visible == span ? ClipFade{} : ClipFade{span, offset};
+        anchor = !offset && visible == span && !previous.fromTransition
+            ? ClipFade{} : ClipFade{span, offset, previous.fromTransition};
     };
     remapFade(edited.fadeInMs, edited.videoInFade, false);
     remapFade(edited.fadeOutMs, edited.videoOutFade, true);
@@ -210,6 +221,28 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
     auto next = project;
     if (!shiftGroup(next, moving, delta, error) || !checkMoves(project, next, moving, {}, {}, error))
         return false;
+    // Preserve the crossfade on the pair that still shares the cut. A
+    // split incoming transition can have several fragments at that edge.
+    using Edge = QPair<int, qint64>;
+    QHash<Edge, int> ends;
+    for (const int index : std::as_const(indices)) {
+        const auto& item = project.clips.at(index);
+        if (item.track >= 0) ends.insert({item.track, item.timelineEndMs()}, index);
+    }
+    int first = indices.size() == 1 ? indices.first() + 1 : int(next.clips.size());
+    QSet<int> detachIn, transferOut;
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& c = project.clips.at(i);
+        if (c.transitionStyle.isEmpty() || c.track < 0) continue;
+        const int previous = ends.value({c.track, c.timelineStartMs - c.transitionOffsetMs + c.transitionMs}, -1);
+        if (members.contains(i) && previous < 0)
+            for (int peer : linkedClipGroup(project, i)) detachIn.insert(peer);
+        if (moving.contains(i) && previous >= 0 && activeTransition(c)) {
+            // The incoming clip must composite over the copy.
+            first = qMin(first, i);
+            for (int peer : linkedClipGroup(project, previous)) transferOut.insert(peer);
+        }
+    }
     QList<EditClip> copies;
     QHash<QString, QString> links;
     for (const int index : std::as_const(indices)) {
@@ -230,15 +263,18 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
                 links.insert(copy.audioLink, QUuid::createUuid().toString(QUuid::Id128));
             copy.audioLink = links.value(copy.audioLink);
         }
-        if (activeTransition(original) && !members.contains(precedingClip(project, index))) {
+        if (detachIn.contains(index)) {
             copy.transitionStyle.clear();
             copy.transitionMs = copy.transitionOffsetMs = 0;
+            if (copy.audioInFade.fromTransition) { copy.audioInFade = {}; copy.audioFadeInMs = 0; }
+        }
+        if (transferOut.contains(index) && original.audioOutFade.fromTransition) {
+            next.clips[index].audioOutFade = {};
+            next.clips[index].audioFadeOutMs = 0;
         }
         copies.append(std::move(copy));
     }
-    // A single duplicate keeps the legacy insertion index. Multi-clip
-    // copies append together in the original layer order.
-    const int first = indices.size() == 1 ? indices.first() + 1 : int(next.clips.size());
+    // Preserve the original layer order within the copies.
     for (int n = 0; n < copies.size(); ++n) {
         next.clips.insert(first + n, std::move(copies[n]));
         inserted.insert(first + n);
@@ -268,6 +304,7 @@ bool retimeClip(EditProject& project, int index, double rate, const QList<Veloci
         const auto& old = project.clips.at(i);
         auto& clip = result.clips[i];
         if (old.track >= 0) primary = i;
+        if (old.speed != rate || old.velocity != keys) clip.sampleOffsetMs = 0;
         clip.speed = rate;
         clip.velocity = keys;
         clip.timelineStartMs = start;
@@ -338,6 +375,7 @@ bool applyInspectorTiming(EditProject& project, int index, const EditClip& setti
         unchangedFade(original.audioFadeOutMs, edited.audioFadeOutMs, edited.audioOutFade, timed.audioFadeOutMs, timed.audioOutFade);
         edited.creativeEffects = timed.creativeEffects;
         edited.transitionOffsetMs = timed.transitionOffsetMs;
+        edited.sampleOffsetMs = timed.sampleOffsetMs;
         if (original.keyframes == settings.keyframes) edited.keyframes = timed.keyframes;
         else if (!trimmed && std::equal(original.keyframes.cbegin(), original.keyframes.cend(),
             settings.keyframes.cbegin(), settings.keyframes.cend(),
@@ -350,21 +388,61 @@ bool applyInspectorTiming(EditProject& project, int index, const EditClip& setti
     return true;
 }
 
-bool alignTransition(EditProject& project, int previous, int incoming, qint64 duration,
-                     bool dip, QString& error)
+bool intactTransition(const EditProject& project, int index)
 {
-    if (previous < 0 || previous != precedingClip(project, incoming)
-        || duration < 100 || duration > maximumTransition(project, incoming)) {
+    const auto previous = precedingClip(project, index);
+    if (previous < 0) return false;
+    const auto& clip = project.clips.at(index);
+    return !clip.transitionStyle.isEmpty() && clip.transitionOffsetMs == 0
+        && clip.durationMs() >= clip.transitionMs
+        && clip.timelineStartMs + clip.transitionMs == project.clips.at(previous).timelineEndMs();
+}
+
+bool hasAutomaticCrossfade(const EditProject& project, int index)
+{
+    for (const auto i : linkedClipGroup(project, index))
+        if (project.clips.at(i).builtInAudioEnabled() && project.clips.at(i).audioInFade.fromTransition) return true;
+    for (const auto i : linkedClipGroup(project, precedingClip(project, index)))
+        if (project.clips.at(i).builtInAudioEnabled() && project.clips.at(i).audioOutFade.fromTransition) return true;
+    return false;
+}
+
+bool editTransition(EditProject& project, int& selection, int incoming, const TransitionEdit& edit, QString& error)
+{
+    error.clear();
+    const int previous = precedingClip(project, incoming);
+    const auto duration = edit.durationMs;
+    const bool removing = edit.style.isEmpty();
+    if (previous < 0 || (removing && (duration || project.clips.at(incoming).transitionStyle.isEmpty()))
+        || (!removing && (duration < 100 || duration > maximumTransition(project, incoming)))) {
         error = "Select an incoming clip after another video. Both clips need at least 200 ms and the transition can use up to half of either clip.";
+        return false;
+    }
+    if (!removing && !libraryTransitions().contains(edit.style)) {
+        error = "Choose a transition from the library.";
+        return false;
+    }
+    const auto& current = project.clips.at(incoming);
+    if (!current.transitionStyle.isEmpty() && activeTransition(current) && !intactTransition(project, incoming)) {
+        error = "This transition has been split, trimmed or moved. Restore the original overlap before changing it.";
+        return false;
+    }
+    if (removing && !intactTransition(project, incoming)) {
+        error = "Choose the intact transition on the incoming clip.";
         return false;
     }
     auto result = project;
     const auto incomingGroup = linkedClipGroup(project, incoming);
     const auto outgoingGroup = linkedClipGroup(project, previous);
-    const auto newStart = project.clips.at(previous).timelineEndMs() - (dip ? 0 : duration);
+    const auto newStart = project.clips.at(previous).timelineEndMs() - duration;
     const auto delta = newStart - project.clips.at(incoming).timelineStartMs;
     auto following = delta ? followingEvents(project, incoming) : QSet<int>{};
     if (!shiftGroup(result, following, delta, error)) return false;
+    const auto crossfade = [&](qint64& length, ClipFade& anchor) {
+        if (!edit.replaceFades && !anchor.fromTransition && (length || anchor.spanMs)) return;
+        length = edit.crossfadeAudio ? duration : 0;
+        anchor = length ? ClipFade{length, 0, true} : ClipFade{};
+    };
     for (const auto i : incomingGroup) {
         auto& item = result.clips[i];
         if (newStart > EditProject::maxTimelineMs - item.durationMs()) {
@@ -372,14 +450,46 @@ bool alignTransition(EditProject& project, int previous, int incoming, qint64 du
             return false;
         }
         item.timelineStartMs = newStart;
-        item.audioFadeInMs = duration;
-        item.audioInFade = {};
+        crossfade(item.audioFadeInMs, item.audioInFade);
     }
     for (const auto i : outgoingGroup) {
-        result.clips[i].audioFadeOutMs = duration;
-        result.clips[i].audioOutFade = {};
+        auto& item = result.clips[i];
+        crossfade(item.audioFadeOutMs, item.audioOutFade);
     }
     if (!checkMoves(project, result, following, incomingGroup, outgoingGroup, error)) return false;
+    auto& item = result.clips[incoming];
+    item.transitionStyle = edit.style;
+    item.transitionMs = duration;
+    item.transitionOffsetMs = 0;
+    if (intactTransition(project, incoming) && (removing || duration != current.transitionMs
+            || edit.style != current.transitionStyle)) {
+        // A split after the overlap retains the original anchor on its
+        // suffix for undo/extension. Do not leave that stale copy behind.
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto& old = project.clips.at(i);
+            if (old.transitionOffsetMs < current.transitionMs || old.track != current.track
+                || old.transitionStyle != current.transitionStyle || old.transitionMs != current.transitionMs
+                || old.path != current.path || old.timelineStartMs - old.transitionOffsetMs != current.timelineStartMs)
+                continue;
+            auto& suffix = result.clips[i];
+            suffix.transitionStyle.clear();
+            suffix.transitionMs = suffix.transitionOffsetMs = 0;
+            for (int peer : linkedClipGroup(project, i)) {
+                auto& c = result.clips[peer];
+                if (c.audioInFade.fromTransition) { c.audioInFade = {}; c.audioFadeInMs = 0; }
+            }
+        }
+    }
+    if (edit.replaceFades) {
+        result.clips[previous].fadeOutMs = item.fadeInMs = 0;
+        result.clips[previous].videoOutFade = item.videoInFade = {};
+    }
+    // Compositing follows layer order, which can differ from timeline order.
+    if (!removing && incoming < previous) {
+        result.clips.move(incoming, previous);
+        if (selection == incoming) selection = previous;
+        else if (selection > incoming && selection <= previous) --selection;
+    }
     project = std::move(result);
     return true;
 }

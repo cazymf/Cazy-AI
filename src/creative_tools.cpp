@@ -25,6 +25,14 @@ const QMap<QString, QString>& glPorts()
 
 QString libraryTransitionExpression(const QString& style)
 {
+    // FFmpeg's xfade custom progress runs backwards (A=1 → B=0).
+    // Work on the RGB planes. Give the dip a short fully neutral center.
+    if (style == "cai.DipToBlack")
+        return "if(gt(P,0.5),A,B)*clip((abs(2*P-1)-0.1)/0.9,0,1)";
+    if (style == "cai.DipToWhite")
+        return "255-(255-if(gt(P,0.5),A,B))*clip((abs(2*P-1)-0.1)/0.9,0,1)";
+    if (style == "cai.SoftDissolve")
+        return "sqrt(max(0,B*B+(A*A-B*B)*P*P*(3-2*P)))";
     return glPorts().value(style);
 }
 
@@ -42,7 +50,9 @@ QStringList libraryTransitions()
             name.prepend("gpu.");
         return names;
     }();
-    return styles + glPorts().keys() + gpuStyles;
+    static const QStringList catalog = QStringList{"fade", "cai.DipToBlack", "cai.DipToWhite", "cai.SoftDissolve"}
+        + styles.mid(1) + glPorts().keys() + gpuStyles;
+    return catalog;
 }
 
 bool validLibraryTransition(const EditClip& clip)
@@ -108,26 +118,12 @@ bool applyTransition(EditProject& project, int& selection, int target, const QJs
 {
     const auto style = settings.value("style").toString();
     const auto duration = settings.value("durationMs").toInteger();
-    const int prior = precedingClip(project, target);
-    if (settings.size() != 2 || !libraryTransitions().contains(style)) {
+    if (settings.size() != 2 || style.isEmpty()) {
         error = "Choose a valid library transition and duration.";
         return false;
     }
-    if (!alignTransition(project, prior, target, duration, false, error)) return false;
-    auto& incoming = project.clips[target];
-    incoming.transitionStyle = style;
-    incoming.transitionMs = duration;
-    incoming.transitionOffsetMs = 0;
-    incoming.fadeInMs = 0;
-    incoming.videoInFade = {};
-    if (target < prior) {
-        project.clips.move(target, prior);
-        if (selection == target)
-            selection = prior;
-        else if (selection > target && selection <= prior)
-            --selection;
-    }
-    return true;
+    const bool audio = project.clips.at(target).transitionStyle.isEmpty() || hasAutomaticCrossfade(project, target);
+    return editTransition(project, selection, target, {style, duration, audio}, error);
 }
 
 bool canAnimate(const QString& id)
@@ -162,7 +158,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact };
+    MotionBlur, TransitionDuration, RemoveTransition, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact };
 
 struct EditParameter {
     const char* name;
@@ -212,6 +208,8 @@ const QList<EditTool>& editingTools()
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
         {"transition.duration", "Change the duration of the clip's existing library transition",
             EditOperation::TransitionDuration, {{"durationMs", 100, 10000, QJsonValue::Undefined}}},
+        {"transition.remove", "Remove the selected clip's transition and restore a cut",
+            EditOperation::RemoveTransition, {}},
         {"clip.split", "Split a clip at a timeline position", EditOperation::Split,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined}}},
         {"clip.duplicate", "Insert a copy after the target, shifting later clips on its track", EditOperation::Duplicate, {}},
@@ -532,8 +530,9 @@ bool splitLinked(EditProject& project, int& target, int& selection, qint64 posit
 
 void removeLinked(EditProject& project, int target, int& selection, bool ripple)
 {
-    for (const auto peer : linkedDescending(project, target)) {
-        removeClip(project, peer, ripple);
+    const auto peers = linkedDescending(project, target);
+    removeTimelineClips(project, peers, ripple);
+    for (const auto peer : peers) {
         if (selection >= peer) selection = selection == peer ? -1 : selection - 1;
     }
 }
@@ -742,6 +741,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         clip.motionBlurFrames = settings.value("frames").toInt();
         break;
+    case EditOperation::RemoveTransition:
+        return editTransition(project, selection, target, {}, error);
     case EditOperation::TransitionDuration:
         if (clip.transitionStyle.isEmpty() || clip.transitionOffsetMs != 0) {
             error = "Choose an incoming clip with an intact library transition.";
@@ -757,13 +758,13 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         break;
     case EditOperation::Duplicate: {
         QSet<int> copies;
+        const auto track = clip.track;
         if (!duplicateTimelineGroup(project, {target}, copies, error)) return false;
         if (selection == target) {
-            const auto track = project.clips.at(target).track;
             for (int copy : copies)
                 if (project.clips.at(copy).track == track) selection = copy;
-        } else if (copies.size() == 1 && selection > target)
-            ++selection;
+        } else if (!copies.isEmpty() && selection >= *std::min_element(copies.cbegin(), copies.cend()))
+            selection += int(copies.size());
         break;
     }
     case EditOperation::Remove:

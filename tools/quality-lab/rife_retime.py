@@ -66,6 +66,11 @@ class _MotionClock:
             raise ValueError("RIFE requires one unambiguous timing source.")
         self.count, self.first = job.get("frames"), clock.get("firstFrame")
         self.speed, keys = job.get("speed"), clock.get("knots")
+        # Signed thousandths of an output frame. Retain a trimmed clip's
+        # original sample grid without materializing per-frame timestamps.
+        self.phase = clock.get("phase", 0)
+        if type(self.phase) is not int or abs(self.phase) > 1000:
+            raise ValueError("Invalid RIFE timeline phase.")
         if (type(self.count) is not int or self.count < 1 or type(self.first) is not int or self.first < 0
                 or self.first + self.count > 604800 * fps + 1 or start >= end
                 or type(self.speed) not in (int, float) or not .1 <= self.speed <= 4
@@ -110,7 +115,7 @@ class _MotionClock:
             index += self.count
         if not 0 <= index < self.count:
             raise IndexError(index)
-        t = (self.first + index) * 1000. / self.fps
+        t = ((self.first + index) * 1000 + self.phase) / self.fps
         return min(self.end - 1, max(self.start, round(self._source_ms(t) * 1000)))
 
 
