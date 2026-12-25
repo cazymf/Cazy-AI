@@ -1,4 +1,5 @@
 #include "impact_dialog.h"
+#include "storage_paths.h"
 #include "video_export.h"
 #include "impact_fx.h"
 #include "creative_tools.h"
@@ -55,6 +56,193 @@ double difference(const QByteArray& a, int frame, const QByteArray& b, int other
         sum += qAbs(int(uchar(a.at(frame * bytes + i))) - int(uchar(b.at(other * bytes + i))));
     return sum / double(bytes);
 }
+}
+
+int verifyImpactSync()
+{
+    QTemporaryDir dir;
+    CHECK_HIT(dir.isValid());
+    EditClip video, sound;
+    video.path = dir.filePath("plate.png");
+    video.timelineStartMs = 333;
+    video.sourceDurationMs = video.endMs = 1300;
+    QImage image(640, 360, QImage::Format_RGB32);
+    image.fill(QColor("#1c3351"));
+    {
+        QPainter p(&image);
+        p.setPen(QPen(QColor("#f6e59d"), 9));
+        for (int x = 0; x < 630; x += 47) p.drawLine(x, 0, x + 45, 360);
+        p.drawEllipse(QPoint(320,180), 136, 136);
+    }
+    CHECK_HIT(image.save(video.path));
+    sound.track = -1;
+    sound.path = dir.filePath("pulse.wav");
+    sound.timelineStartMs = 180;
+    sound.startMs = 200;
+    sound.sourceDurationMs = sound.endMs = 3400;
+    sound.speed = 2.;
+    sound.music.beats = {100, 200, 500, 900, 1200, 1600, 2350, 3200, 3400};
+    sound.music.bassHits = {900, 1600};
+    sound.music.transients = {900, 921, 925, 1600};
+    ImpactSchedule hits;
+    QString error;
+    // Timeline times [530,680,880,1255] align to project frames [32,41,53,75].
+    // The shot starts at frame 20. 330 and 1680 lie outside the video.
+    CHECK_HIT(impactSchedule(video, sound, 60, {}, hits, error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({200, 350, 550, 917}));
+    CHECK_HIT(impactSchedule(video, sound, 60, {RhythmSource::Beat, 2, 1}, hits, error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({350, 917}));
+    CHECK_HIT(impactSchedule(video, sound, 60, {RhythmSource::Transient}, hits, error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({200, 550}) && hits.merged == 2);
+    CHECK_HIT(!impactSchedule(video, sound, 60, {RhythmSource::Bass, 2, 2}, hits, error));
+    auto cropped = video;
+    cropped.sampleOffsetMs = 110;
+    CHECK_HIT(impactSchedule(cropped, sound, 60, {RhythmSource::Bass}, hits, error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({207, 557}));
+    auto ramp = sound;
+    ramp.velocity = {{200, .5}, {1400, 2.}, {2290, 1.}};
+    CHECK_HIT(impactSchedule(video, ramp, 60, {}, hits, error));
+    for (auto m : hits.localPeaks)
+        CHECK_HIT(std::any_of(ramp.music.beats.cbegin(), ramp.music.beats.cend(), [&](auto src) {
+            return src >= ramp.startMs && src < ramp.endMs
+                && qAbs(333 + m - (ramp.timelineStartMs + ramp.localTimeForSource(src))) <= 9;
+        }));
+    EditProject scene;
+    scene.clips = {video, sound};
+    scene.canvas = {320, 180, 60};
+    scene.media = {video.path, sound.path};
+    const auto original = scene;
+    int cursor = 0;
+    auto actions = directCopilotCommand("Add impacts on every other beat", {});
+    CHECK_HIT(actions.size() == 1 && validateCopilotPlan(scene, cursor, actions, error));
+    CHECK_HIT(applyCreativeBatch(scene, cursor, actions, error) && scene.clips[1] == sound);
+    const auto& layers = scene.clips.at(0).creativeEffects;
+    // The two 360 ms pulses are 350 ms apart. Their tails meet at
+    // one shared zero at 480 ms. The shorter shake keeps both zero keys.
+    CHECK_HIT(layers.size() == 2 && layers.first().keys.size() == 5 && layers.last().keys.size() == 6);
+    CHECK_HIT(creativeValueAt(layers.first(), 480) == 0);
+    for (const auto& layer : layers) {
+        CHECK_HIT(layer.id != "color.exposure" && creativeValueAt(layer, 200) == layer.value
+            && creativeValueAt(layer, 550) == layer.value && creativeValueAt(layer, 915) == 0);
+    }
+    auto alt = directCopilotCommand("Camera shake on every 3rd bass hit with flash", {});
+    CHECK_HIT(alt.first().toObject().value("tool") == "impact.recoil.sync"
+        && alt.first().toObject().value("parameters").toObject().value("every").toInt() == 3
+        && alt.first().toObject().value("parameters").toObject().value("rhythm").toInt() == 2);
+    const auto copy = scene;
+    auto bad = actions[0].toObject();
+    bad.insert("parameters", QJsonObject{{"sourceIndex", 98}});
+    CHECK_HIT(!applyCreativeBatch(scene, cursor, {bad}, error) && scene == copy);
+    auto longVideo = video;
+    longVideo.timelineStartMs = 0;
+    longVideo.sourceDurationMs = longVideo.endMs = 45000;
+    QList<qint64> many;
+    for (int i = 0; i < 90; ++i) many.append(100 + 492 * i);
+    CHECK_HIT(applyImpactSeries(longVideo, "impact.burst", many, 470, 85, false, error));
+    CHECK_HIT(longVideo.creativeEffects.size() == 12);
+    for (const auto& fx : longVideo.creativeEffects) CHECK_HIT(fx.keys.size() <= 128 && validCreativeEffect(fx));
+    auto replay = longVideo;
+    replay.creativeEffects.clear();
+    CHECK_HIT(applyCreativePreset(replay, creativePreset(longVideo), error) && replay == longVideo);
+    const auto clone = replay;
+    CHECK_HIT(!applyImpactSeries(replay, "impact.burst", {100, 101}, 300, 100, true, error) && replay == clone);
+    for (int i = 0; i < 300; ++i) many.append(44100 + i * 30);
+    replay.sourceDurationMs = replay.endMs = 70000;
+    const auto beforeOverflow = replay;
+    CHECK_HIT(!applyImpactSeries(replay, "impact.burst", many, 470, 85, true, error) && replay == beforeOverflow);
+    for (const auto& style : impactStyles()) {
+        auto dense = video;
+        CHECK_HIT(applyImpactSeries(dense, style.id, {0, 130, 385, 940, 1299}, style.durationMs, 100, true, error));
+        for (const auto& layer : dense.creativeEffects) {
+            CHECK_HIT(validCreativeEffect(layer));
+            if (layer.id == "camera.zoom")
+                for (const int t : {0, 130, 385, 940, 1299}) CHECK_HIT(creativeValueAt(layer, t) == layer.value);
+        }
+    }
+    auto base = video;
+    base.timelineStartMs = 0;
+    base.endMs = base.sourceDurationMs = 1200;
+    auto pattern = base;
+    CHECK_HIT(applyImpactSeries(pattern, "impact.strike", {200, 600, 1000}, 180, 100, false, error));
+    QByteArray a, b, c;
+    CHECK_HIT(render(base, dir.filePath("base.mp4"), a) && render(pattern, dir.filePath("pattern.mp4"), b));
+    CHECK_HIT(render(pattern, dir.filePath("excerpt.mp4"), c, 400, 12));
+    for (int i : {6, 18, 30}) {
+        const double peak = difference(b, i, a, i);
+        const double tail = difference(b, i+5, a, i+5);
+        qInfo() << "Accent" << i << "mean RGB change" << peak << "tail" << tail;
+        CHECK_HIT(peak > 8. && tail < 4.);
+    }
+    for (int i = 0; i < 12; ++i) CHECK_HIT(difference(c, i, b, i+12) < 6.);
+    // A window spanning two layer groups, with many offscreen markers.
+    CHECK_HIT(render(longVideo, dir.filePath("long.mp4"), c, 20400, 24));
+    EditProject reopened;
+    const auto file = dir.filePath("pattern.cazyai");
+    scene.clips[0] = longVideo;
+    CHECK_HIT(scene.save(file, error) && EditProject::load(file, reopened, error) && reopened == scene);
+    const auto wait = [](auto ready, int timeout) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (!ready() && elapsed.elapsed() < timeout) { QApplication::processEvents(); QThread::msleep(8); }
+        return ready();
+    };
+    ImpactDialog editor(original, 0, 180);
+    editor.setAttribute(Qt::WA_DontShowOnScreen);
+    editor.show();
+    editor.selectRhythm("impact.strike", RhythmSource::Beat, 2, false);
+    auto* strip = editor.findChild<QSlider*>("impactStrip");
+    auto* play = editor.findChild<QPushButton*>("impactPlay");
+    auto* add = editor.findChild<QPushButton*>("applyImpact");
+    auto* first = editor.findChild<QSpinBox*>("impactPhase");
+    auto* flash = editor.findChild<QCheckBox*>("impactFlash");
+    CHECK_HIT(strip && first && flash && play && add && !flash->isChecked());
+    CHECK_HIT(add->isEnabled() && strip->maximum() == 1 && editor.localPeak() == 200);
+    strip->setValue(1);
+    CHECK_HIT(editor.localPeak() == 550 && editor.resultProject() == copy);
+    first->setValue(2);
+    CHECK_HIT(editor.localPeak() == 350);
+    CHECK_HIT(wait([&] { return play->isEnabled(); }, 12000));
+    if (const auto folder = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !folder.isEmpty())
+        editor.grab().save(QDir(folder).filePath("beat-designer.png"));
+    editor.resize(570, 418);
+    QApplication::processEvents();
+    CHECK_HIT(editor.rect().contains(add->mapTo(&editor, add->rect().bottomRight())));
+    editor.reject();
+    CHECK_HIT(original.clips.at(0).creativeEffects.isEmpty());
+    const auto primary = qEnvironmentVariable("CAZY_TEST_PRIMARY");
+    if (primary.isEmpty() || !QFileInfo::exists(QDir(primary).filePath("Dependencies/CopilotAudio/Scripts/python.exe")))
+        return 0;
+
+    CHECK_HIT(saveCazyStorageConfig({primary, {}, 0}, error));
+    QProcess source;
+    source.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-f", "lavfi",
+        "-i", "aevalsrc=if(lt(mod(t+0.25\\,0.50)\\,0.050)\\,0.8*sin(603*t)*exp(-65*mod(t+0.25\\,0.50))\\,0):s=44100:d=10",
+        "-c:a", "pcm_s16le", sound.path});
+    CHECK_HIT(source.waitForFinished(15000) && !source.exitCode());
+    auto test = original;
+    sound.timelineStartMs = sound.startMs = 0;
+    sound.speed = 1.;
+    sound.music = {};
+    sound.endMs = sound.sourceDurationMs = 10000;
+    test.clips = {base, sound};
+    test.clips[0].sourceDurationMs = test.clips[0].endMs = 10000;
+    ImpactDialog measured(test, 0, 0);
+    measured.setAttribute(Qt::WA_DontShowOnScreen);
+    measured.show();
+    measured.selectRhythm("impact.strike", RhythmSource::Beat, 2, false);
+    const auto* sourceBox = measured.findChild<QComboBox*>("impactSource");
+    auto* accept = measured.findChild<QPushButton*>("applyImpact");
+    CHECK_HIT(accept && sourceBox && wait([&] { return sourceBox->isEnabled(); }, 65000));
+    auto updated = measured.resultProject();
+    const auto& observed = updated.clips.at(1).music;
+    qInfo() << "Audio analysis" << observed.bpm << "BPM" << observed.beats.size() << "beats"
+            << observed.transients.size() << "onsets" << observed.bassHits.size() << "bass hits";
+    if (!accept->isEnabled()) qWarning() << measured.findChild<QLabel*>("impactStatus")->text();
+    CHECK_HIT(accept->isEnabled() && observed.bpm > 115 && observed.bpm < 125
+        && observed.beats.size() >= 18 && observed.beats.size() <= 22);
+    CHECK_HIT(test.clips.at(1).music == ClipMusic{} && test.clips.at(0).creativeEffects.isEmpty());
+    CHECK_HIT(updated.save(file, error) && EditProject::load(file, reopened, error) && reopened == updated);
+    return 0;
 }
 
 int verifyImpacts()
@@ -155,7 +343,10 @@ int verifyImpacts()
     for (const auto& effect : plan.clips[0].creativeEffects) {
         CHECK_HIT(effect.id != "color.exposure" && creativeValueAt(effect, 500) > 0);
     }
-    ImpactDialog dialog(source, {320, 180, 30}, 500);
+    EditProject preview;
+    preview.clips = {source};
+    preview.canvas = {320, 180, 30};
+    ImpactDialog dialog(preview, 0, 500);
     dialog.setAttribute(Qt::WA_DontShowOnScreen);
     dialog.show();
     auto* style = dialog.findChild<QComboBox*>("impactStyle");

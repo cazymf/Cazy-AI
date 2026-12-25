@@ -2,6 +2,9 @@
 
 ## Precision editing
 
+- Zoom Blur, Spin Blur and Light Rays use the current FFmpeg OpenCL path with fixed center and animatable strength. Require an OpenCL GPU for enabled layers. Windows tests cover 24/60 fps, transparency, separate centers, render windows, device errors and cancellation.
+- Layer switches survive projects and presets. The stack supports silent before/after preview. Impact designer can distribute ordinary layers across locally analyzed beats, bass hits or transients. Placement accounts for the selected sound source and clip time. The [workflow notes](docs/PRECISION_EDITING.md) include limits and checks.
+
 - Impact designer offers Impact punch, Prismatic burst, Camera recoil, Rush focus and Dream bloom. Each is a short editable layer sequence. The renderer supports punch zoom, shake with overscan, highlight bloom, warm halation and lens streaks. Silent loop comparison, drag placement, preset and project reload, title overlays, alpha coverage, range rendering and trimmed phase have Windows regression coverage.
 - Clip RIFE, Optical flow and optional Vector Motion are separate stages. Per-clip RIFE can interpolate a changing rate against original presentation timestamps. Four monitor scopes are available under Workspace for sampled SDR preview analysis.
 

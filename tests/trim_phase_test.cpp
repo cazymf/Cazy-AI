@@ -113,28 +113,38 @@ bool linkedSplit(const QTemporaryDir& dir, EditProject original)
     // Match Studio's descending linked split, including a new UUID for
     // the right-hand pair. At 24 fps a fresh seek can insert 25 ms of
     // silence during the crossfade even if the video looks unchanged.
-    auto split = original;
-    auto group = linkedClipGroup(split, 1);
-    if (group.size() != 2) return false;
-    std::sort(group.begin(), group.end(), std::greater<int>());
-    const auto id = QUuid::createUuid().toString(QUuid::Id128);
-    for (int index : group) {
-        if (!splitClip(split, index, 700)) return false;
-        split.clips[index + 1].audioLink = id;
-    }
-    if (split.clips[1].audioLink == id || linkedClipGroup(split, 2).size() != 2
-        || !compare(dir, "linked-split", original.clips, split.clips, 24, 0, true)) return false;
+    for (double speed : {1., .5, 2.}) {
+        auto split = original;
+        if (speed != 1 && !retimeClip(split, 1, speed, {}, 600, FollowMode::RippleTrack, error)) return false;
+        auto group = linkedClipGroup(split, 1);
+        if (group.size() != 2) return false;
+        std::sort(group.begin(), group.end(), std::greater<int>());
+        const auto id = QUuid::createUuid().toString(QUuid::Id128);
+        for (int index : group) {
+            if (!splitClip(split, index, 700)) return false;
+            split.clips[index + 1].audioLink = id;
+        }
+        const auto right = linkedClipGroup(split, 2);
+        const auto outgoing = linkedClipGroup(split, 0);
+        if (split.clips[1].audioLink == id || right.size() != 2 || outgoing.size() != 2) return false;
+        if (speed == 1 && !compare(dir, "linked-split", original.clips, split.clips, 24, 0, true)) return false;
 
-    // An intentional edit to that right-hand audio event must still
-    // apply after the first shot ends, independent of the visual join.
-    const auto rightAudio = linkedClipGroup(split, 2).last();
-    if (split.clips[rightAudio].track >= 0) return false;
-    split.clips[rightAudio].volume = 0;
-    Media muted;
-    if (!render(dir.filePath("linked-mute.mp4"), split.clips, 24, 0, muted)
-        || muted.pcm.size() < 2 * 1440 * 48) return false;
-    const auto* pcm = reinterpret_cast<const qint16*>(muted.pcm.constData());
-    return std::all_of(pcm + 1150 * 48, pcm + 1440 * 48, [](qint16 v) { return std::abs(int(v)) < 20; });
+        // Isolate the incoming tone and mute only its right fragment.
+        // It must still be audible just before frame 17 (708.33 ms),
+        // then silent. A merge over the mute would fail the second check.
+        if (split.clips[right.last()].track >= 0 || split.clips[outgoing.last()].track >= 0) return false;
+        split.clips[outgoing.last()].volume = split.clips[right.last()].volume = 0;
+        Media muted;
+        if (!render(dir.filePath(QString("linked-mute-%1.mp4").arg(speed)), split.clips, 24, 0, muted)
+            || muted.pcm.size() < 2 * 1050 * 48) return false;
+        const auto* pcm = reinterpret_cast<const qint16*>(muted.pcm.constData());
+        qint64 level = 0;
+        for (int i = 687 * 48; i < 701 * 48; ++i) level += std::abs(int(pcm[i]));
+        qInfo() << "Split gain" << speed << "pre-cut level" << level / (14 * 48);
+        if (level < 300 * 14 * 48 || !std::all_of(pcm + 765 * 48, pcm + 1050 * 48,
+                [](qint16 v) { return std::abs(int(v)) < 20; })) return false;
+    }
+    return true;
 }
 
 bool persistentTiming(const QTemporaryDir& dir, const EditProject& trimmed)

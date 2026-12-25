@@ -541,6 +541,14 @@ int main(int argc, char** argv)
         extern int verifyImpacts();
         return verifyImpacts();
     }
+    if (app.arguments().value(1) == "--rhythm-regression") {
+        extern int verifyImpactSync();
+        return verifyImpactSync();
+    }
+    if (app.arguments().value(1) == "--radial-regression") {
+        extern int verifyRadialFx();
+        return verifyRadialFx();
+    }
     if (app.arguments().value(1) == "--gpu-stack-regression") {
         extern int verifyGpuStack();
         return verifyGpuStack();
@@ -1412,8 +1420,12 @@ int main(int argc, char** argv)
         }
     }
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
+    // The GPU suite drives each radial operator with alpha masks and
+    // independent keyframes. Keep the CPU export runnable without OpenCL.
+    const QSet<QString> openClFilters{"blur.zoom", "blur.spin", "light.rays"};
     for (const auto& tool : creativeTools())
-        if (!expandedLooks.contains(tool.id) && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
+        if (!expandedLooks.contains(tool.id) && !openClFilters.contains(tool.id)
+            && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))
             return 2;

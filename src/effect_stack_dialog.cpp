@@ -1,8 +1,12 @@
 #include "effect_stack_dialog.h"
+#include "editor_viewport.h"
+#include "radial_fx.h"
+#include "render_loop.h"
 #include "creative_tools.h"
 #include "edit_project.h"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFontDatabase>
@@ -47,7 +51,8 @@ QString seconds(qint64 ms)
 QString effectLabel(int row, const CreativeEffect& effect)
 {
     const auto* tool = toolFor(effect.id);
-    auto text = QString::number(row + 1) + "    " + (tool ? QString::fromUtf8(tool->description) : effect.id);
+    auto text = QString::number(row + 1) + (effect.enabled ? "    " : "    Off   ")
+        + (tool ? QString::fromUtf8(tool->description) : effect.id);
     if (!effect.keys.isEmpty())
         text += effect.keys.size() == 1 ? "  ·  1 key" : QString("  ·  %1 keys").arg(effect.keys.size());
     return text;
@@ -256,36 +261,88 @@ private:
     }
 };
 
-EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadMs, QWidget* parent)
-    : QDialog(parent), original(clip.creativeEffects), state{original},
+class CenterPad final : public QWidget {
+public:
+    std::function<void(bool)> gesture;
+    std::function<void(double, double)> point;
+    QPointF center{.5, .5};
+    CenterPad()
+    {
+        setObjectName("fxCenterPad");
+        setFixedSize(80, 46);
+        setCursor(Qt::CrossCursor);
+        setToolTip("Drag to set the effect center in the input image. Double-click to recenter.");
+    }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), QColor("#101724"));
+        p.setPen(QColor("#445673"));
+        p.drawRect(rect().adjusted(0, 0, -1, -1));
+        p.drawLine(width()/2, 1, width()/2, height()-2);
+        p.drawLine(1, height()/2, width()-2, height()/2);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setBrush(QColor("#65e5d3"));
+        p.setPen(QColor("#122037"));
+        p.drawEllipse(QPointF(4 + center.x()*(width()-8), 4 + center.y()*(height()-8)), 4., 4.);
+    }
+    void locate(QMouseEvent* e)
+    {
+        const auto local = e->position() - QPointF(4, 4);
+        point(qBound(0., local.x()/(width()-8), 1.), qBound(0., local.y()/(height()-8), 1.));
+    }
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (e->button() == Qt::LeftButton) { gesture(true); locate(e); }
+    }
+    void mouseMoveEvent(QMouseEvent* e) override { if (e->buttons() & Qt::LeftButton) locate(e); }
+    void mouseReleaseEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) gesture(false); }
+    void mouseDoubleClickEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) point(.5, .5); }
+};
+
+EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadMs, QWidget* parent, ProjectCanvas view)
+    : QDialog(parent), source(clip), canvas(view), original(clip.creativeEffects), state{original},
       duration(qMax<qint64>(1, clip.durationMs())), playhead(localPlayheadMs)
 {
     setWindowTitle("Clip effects");
     setSizeGripEnabled(true);
-    resize(890, 540);
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(16, 16, 16, 14);
+    EditorViewport surface(this, {975, 664});
+    auto* layout = surface.body;
+    surface.frame->setContentsMargins(16, 16, 16, 14);
     layout->setSpacing(12);
     auto* body = new QHBoxLayout;
     body->setSpacing(18);
     layout->addLayout(body, 1);
     auto* left = new QVBoxLayout;
     auto* right = new QVBoxLayout;
-    body->addLayout(left, 1);
-    body->addLayout(right, 2);
+    body->addLayout(left, 4);
+    body->addLayout(right, 6);
     const auto button = [](const char* text, const char* id) {
         auto* b = new QPushButton(text);
         b->setObjectName(id);
         b->setAutoDefault(false);
         return b;
     };
-    left->addWidget(heading("Effect stack"));
-    left->addWidget(new QLabel("Applied from top to bottom"));
+    auto* controls = new QHBoxLayout;
+    controls->addWidget(heading("Effect stack"), 1);
+    controls->addWidget(watch = button("Preview", "fxPreview"));
+    controls->addWidget(compare = button("Before", "fxBefore"));
+    watch->setCheckable(true);
+    compare->setCheckable(true);
+    watch->setToolTip("Loop this clip silently around the selected key or playhead");
+    compare->setToolTip("Watch this clip without the effect stack");
+    compare->setEnabled(false);
+    left->addLayout(controls);
+    preview = new RenderLoop("stack");
+    preview->setVisible(false);
+    left->addWidget(preview, 2);
     list = new QListWidget;
     list->setObjectName("fxStack");
     list->setAccessibleName("Effects on this clip");
     list->setTextElideMode(Qt::ElideRight);
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setMinimumHeight(84);
     list->setAlternatingRowColors(true);
     left->addWidget(list, 1);
     auto* order = new QHBoxLayout;
@@ -306,7 +363,13 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
 
     name = heading({});
     name->setWordWrap(true);
-    right->addWidget(name);
+    auto* nameRow = new QHBoxLayout;
+    nameRow->addWidget(name, 1);
+    enabled = new QCheckBox("Enabled");
+    enabled->setObjectName("fxEnabled");
+    enabled->setToolTip("Turn this layer on or off without deleting any of its settings");
+    nameRow->addWidget(enabled);
+    right->addLayout(nameRow);
     hint = new QLabel;
     hint->setWordWrap(true);
     right->addWidget(hint);
@@ -325,6 +388,28 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     amount->addWidget(reset = button("Reset", "fxReset"));
     reset->setToolTip("Reset this value to the effect default.");
     right->addWidget(valueRow);
+    origin = new QWidget;
+    auto* centerRow = new QHBoxLayout(origin);
+    centerRow->setContentsMargins(0, 0, 0, 0);
+    centerRow->addWidget(new QLabel("Center"));
+    centerRow->addWidget(pad = new CenterPad);
+    const auto coordinate = [&](const QString& axis) {
+        auto* field = new QDoubleSpinBox;
+        field->setObjectName("fxCenter" + axis);
+        field->setAccessibleName("Effect center " + axis);
+        field->setDecimals(2);
+        field->setRange(0, 100);
+        field->setKeyboardTracking(false);
+        field->setPrefix(axis + "  ");
+        field->setSuffix("%");
+        centerRow->addWidget(field);
+        return field;
+    };
+    centerX = coordinate("X");
+    centerY = coordinate("Y");
+    auto* recenter = button("Recenter", "fxRecenter");
+    centerRow->addWidget(recenter);
+    right->addWidget(origin);
 
     animation = new QWidget;
     auto* panel = new QVBoxLayout(animation);
@@ -400,7 +485,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     buttons->button(QDialogButtonBox::Ok)->setText("Apply effects");
     buttons->button(QDialogButtonBox::Ok)->setProperty("primary", true);
     footer->addWidget(buttons);
-    layout->addLayout(footer);
+    surface.frame->addLayout(footer);
 
     connect(buttons, &QDialogButtonBox::accepted, this, [this] {
         if (!std::all_of(state.stack.cbegin(), state.stack.cend(), validCreativeEffect)) {
@@ -410,6 +495,28 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
         accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(watch, &QPushButton::toggled, this, [this](bool on) {
+        preview->setVisible(on);
+        compare->setEnabled(on);
+        if (on) updatePreview();
+        else preview->reset({});
+    });
+    connect(compare, &QPushButton::toggled, this, &EffectStackDialog::updatePreview);
+    connect(enabled, &QCheckBox::toggled, this, [this](bool active) {
+        if (updating || state.row < 0) return;
+        auto effect = state.stack.at(state.row);
+        effect.enabled = active;
+        replaceEffect(effect, state.key);
+    });
+    pad->gesture = [this](bool active) { gesture(active); };
+    pad->point = [this](double x, double y) { relocate(x, y); };
+    connect(recenter, &QPushButton::clicked, this, [this] { relocate(.5, .5); });
+    connect(centerX, &QDoubleSpinBox::valueChanged, this, [this](double x) {
+        if (!updating && state.row >= 0) relocate(x / 100, state.stack.at(state.row).centerY);
+    });
+    connect(centerY, &QDoubleSpinBox::valueChanged, this, [this](double y) {
+        if (!updating && state.row >= 0) relocate(state.stack.at(state.row).centerX, y / 100);
+    });
     connect(list, &QListWidget::currentRowChanged, this, [this](int row) {
         if (!updating) selectEffect(row, false);
     });
@@ -480,6 +587,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
 
 void EffectStackDialog::done(int result)
 {
+    watch->setChecked(false);
     if (result != Accepted) {
         state.stack = original;
         undoHistory.clear();
@@ -513,6 +621,18 @@ void EffectStackDialog::refresh(bool rebuild)
     const auto* tool = curve->tool;
     const bool parameter = tool && *tool->parameter;
     const bool animated = parameter && creativeCanAnimate(tool->id);
+    enabled->setEnabled(has);
+    enabled->setChecked(has && state.stack.at(row).enabled);
+    const bool radial = has && isRadialEffect(state.stack.at(row));
+    origin->setVisible(radial);
+    if (radial) {
+        const auto& pass = state.stack.at(row);
+        pad->center = QPointF(pass.centerX, pass.centerY);
+        pad->update();
+        centerX->setValue(pass.centerX * 100);
+        centerY->setValue(pass.centerY * 100);
+    }
+    updatePreview();
     valueRow->setVisible(parameter);
     animation->setVisible(animated);
     json->setVisible(animated);
@@ -559,6 +679,7 @@ void EffectStackDialog::refresh(bool rebuild)
     }
     hint->setText(keyed ? QString("Editing key %1 of %2  ·  Clip length %3").arg(k + 1).arg(keys.size()).arg(seconds(duration))
                         : "This value applies to the whole clip until you add keyframes.");
+    if (radial) hint->setText("OpenCL GPU  ·  " + hint->text());
     curve->effect = fx;
     curve->current = k;
     curve->cursorMs = qRound64(newTime->value() * 1000.);
@@ -591,6 +712,34 @@ void EffectStackDialog::refresh(bool rebuild)
         keyTime->setRange(0, duration / 1000.);
         keyTime->setValue(0);
     }
+}
+
+void EffectStackDialog::updatePreview()
+{
+    if (!watch->isChecked()) return;
+    auto clip = source;
+    clip.track = 0;
+    clip.transitionStyle.clear();
+    clip.transitionMs = clip.transitionOffsetMs = 0;
+    clip.creativeEffects = compare->isChecked() ? QList<CreativeEffect>{} : state.stack;
+    auto focus = playhead >= 0 && playhead < duration ? playhead : duration / 2;
+    if (state.row >= 0 && state.key >= 0) {
+        const auto& fx = state.stack.at(state.row);
+        focus = qBound<qint64>(0, fx.keys.at(state.key).timeMs - fx.keyOffsetMs, duration);
+    }
+    const auto length = qMin<qint64>(duration, 1400);
+    const auto start = qBound<qint64>(0, focus - length/2, duration - length);
+    preview->request({clip}, canvas, clip.timelineStartMs + start, length);
+}
+
+void EffectStackDialog::relocate(double x, double y)
+{
+    if (updating || state.row < 0) return;
+    auto effect = state.stack.at(state.row);
+    if (!isRadialEffect(effect)) return;
+    effect.centerX = x;
+    effect.centerY = y;
+    replaceEffect(effect, state.key);
 }
 
 void EffectStackDialog::selectEffect(int row, bool rebuild)

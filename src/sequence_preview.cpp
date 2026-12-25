@@ -1,5 +1,6 @@
 #include "sequence_preview.h"
 #include "storage_paths.h"
+#include "studio_fx.h"
 
 #include <QDir>
 #include <QFile>
@@ -281,7 +282,7 @@ void SequencePreview::drive()
     // before the first frame. Full-quality Shift+B remains available.
     const bool expensiveMotion = std::any_of(waiting->clips.cbegin(), waiting->clips.cend(), [](const EditClip& clip) {
         return clip.motionInterpolation || clip.velocityShutter > 0 || !clip.velocity.isEmpty();
-    }) || !waiting->studioMotion.isEmpty();
+    }) || activeStudioMotion(waiting->studioMotion);
     if (waiting->play && waiting->previewSettings.continuous && !expensiveMotion)
         requestedLength = waiting->duration - waiting->position;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),

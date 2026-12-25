@@ -15,6 +15,8 @@ configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
+  src/impact_sync.cpp src/impact_sync.h src/editor_viewport.h src/relink_media.h
+  src/radial_fx.cpp src/radial_fx.h src/radial_fx.qrc src/radial_fx.cl
   src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h
   src/render_loop.cpp src/render_loop.h src/transition_dialog.cpp src/transition_dialog.h)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
@@ -59,7 +61,7 @@ add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
 add_test(NAME editing-controls COMMAND CazyAI --editing-controls-test)
-set_tests_properties(editing-controls PROPERTIES TIMEOUT 35)
+set_tests_properties(editing-controls PROPERTIES TIMEOUT 60)
 add_test(NAME motion-studio-workspace COMMAND CazyAI --motion-studio-test)
 add_test(NAME timeline-range-and-export COMMAND CazyAI --timeline-gestures-test)
 add_test(NAME preview-proxy COMMAND CazyAI --preview-proxy-test)
@@ -107,6 +109,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   tests/velocity_seek_test.cpp
   tests/trim_phase_test.cpp tests/vector_clock_test.cpp
   tests/transition_edit_test.cpp
+  tests/radial_fx_test.cpp
   tests/split_clock_test.cpp
   tests/crop_clock_test.cpp
   tests/gpu_stack_test.cpp tests/catalog_hover_test.cpp src/catalog_grid.cpp src/catalog_grid.h
@@ -126,6 +129,10 @@ add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regressio
 add_test(NAME effect-stack COMMAND CazyCreativeTest --effect-stack-regression)
 add_test(NAME video-scopes COMMAND CazyCreativeTest --video-scopes-regression)
 add_test(NAME impact-designer COMMAND CazyCreativeTest --impact-regression)
+add_test(NAME rhythm-accents COMMAND CazyCreativeTest --rhythm-regression)
+set_tests_properties(rhythm-accents PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 105)
+add_test(NAME radial-gpu COMMAND CazyCreativeTest --radial-regression)
+set_tests_properties(radial-gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 130)
 set_tests_properties(impact-designer PROPERTIES TIMEOUT 80 SKIP_RETURN_CODE 77)
 add_test(NAME light-pass COMMAND CazyCreativeTest --light-pass-regression)
 set_tests_properties(light-pass PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "live_timeline.h"
 #include "sequence_preview.h"
+#include "studio_fx.h"
 #include "audio_peak.h"
 #include "edit_commands.h"
 #include <QAudioBufferOutput>
@@ -53,7 +54,7 @@ LiveTimeline::~LiveTimeline() { release(); }
 
 bool LiveTimeline::supports(const EditProject& project)
 {
-    if (project.clips.isEmpty() || !project.studioFx.isEmpty() || !project.studioMotion.isEmpty()
+    if (project.clips.isEmpty() || !project.studioFx.isEmpty() || activeStudioMotion(project.studioMotion)
         || project.canvas.mode != CanvasMode::Fit)
         return false;
     for (const auto& c : project.clips) {
@@ -72,7 +73,7 @@ bool LiveTimeline::supports(const EditProject& project)
         supported.music = c.music;
         supported.gameplayMarkers = c.gameplayMarkers;
         for (const auto& fx : c.creativeEffects) {
-            if ((fx.id != "style.mirror" && fx.id != "style.flip") || !fx.keys.isEmpty())
+            if (fx.enabled && ((fx.id != "style.mirror" && fx.id != "style.flip") || !fx.keys.isEmpty()))
                 return false;
             supported.creativeEffects.append(fx);
         }
@@ -249,6 +250,7 @@ void LiveTimeline::tick()
             d.video->setScale(t.scale);
             bool mirror = false, flip = false;
             for (const auto& fx : c.creativeEffects) {
+                if (!fx.enabled) continue;
                 if (fx.id == "style.mirror") mirror = !mirror;
                 if (fx.id == "style.flip") flip = !flip;
             }

@@ -5,6 +5,9 @@
 #include <optional>
 
 class ClipEffectCurve;
+class RenderLoop;
+class QCheckBox;
+class CenterPad;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -14,7 +17,8 @@ class QSlider;
 
 class EffectStackDialog final : public QDialog {
 public:
-    explicit EffectStackDialog(const EditClip& clip, qint64 localPlayheadMs, QWidget* parent = nullptr);
+    explicit EffectStackDialog(const EditClip& clip, qint64 localPlayheadMs, QWidget* parent = nullptr,
+                               ProjectCanvas view = {});
     QList<CreativeEffect> effects() const { return state.stack; }
 
 private:
@@ -35,7 +39,11 @@ private:
     void replaceEffect(const CreativeEffect& effect, int key);
     void editJson();
     void gesture(bool active);
+    void updatePreview();
+    void relocate(double x, double y);
 
+    EditClip source;
+    ProjectCanvas canvas;
     QList<CreativeEffect> original;
     State state;
     QList<State> undoHistory, redoHistory;
@@ -49,5 +57,11 @@ private:
     QComboBox *keyPicker, *easing;
     QPushButton *reset, *removeKey, *json;
     QWidget *valueRow, *animation;
+    QWidget* origin;
+    CenterPad* pad;
+    QDoubleSpinBox *centerX, *centerY;
+    QCheckBox* enabled;
+    QPushButton *watch, *compare;
+    RenderLoop* preview;
     ClipEffectCurve* curve;
 };

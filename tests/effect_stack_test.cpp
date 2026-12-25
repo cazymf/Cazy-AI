@@ -4,6 +4,7 @@
 #include "video_export.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -96,6 +97,12 @@ int verifyEffectStack()
     auto* head = button(dialog, "fxAtHead");
     CHECK_FX(list && value && easing && time && curve && head && list->count() == 3);
     CHECK_FX(dialog.effects() == original && time->value() == .5);
+    auto* enabled = dialog.findChild<QCheckBox*>("fxEnabled");
+    CHECK_FX(enabled && enabled->isChecked());
+    enabled->click();
+    CHECK_FX(!dialog.effects().at(0).enabled && dialog.effects().at(0).keys == original.first().keys);
+    button(dialog, "fxUndo")->click();
+    CHECK_FX(enabled->isChecked() && dialog.effects() == original);
     head->click();
     auto effect = dialog.effects().first();
     CHECK_FX(effect.keys.size() == 4 && effect.keyOffsetMs == 500 && effect.keys.at(1).timeMs == 750);
@@ -217,6 +224,32 @@ int verifyEffectStack()
         button(empty, "fxAdd")->click();
         CHECK_FX(empty.effects().size() == 1 && validCreativeEffect(empty.effects().first()));
         CHECK_FX(empty.effects().first().id == tool.id);
+        if (QString::fromLatin1(tool.category).startsWith("GPU")) {
+            auto* x = field(empty, "fxCenterX");
+            auto* y = field(empty, "fxCenterY");
+            auto* pad = empty.findChild<QWidget*>("fxCenterPad");
+            CHECK_FX(pad && x && y && x->value() == 50 && y->value() == 50);
+            mouse(pad, QEvent::MouseButtonPress, {22, 23});
+            mouse(pad, QEvent::MouseButtonRelease, {22, 23});
+            CHECK_FX(x->value() == 25 && y->value() == 50);
+            x->setValue(27.5);
+            y->setValue(0);
+            empty.findChild<QCheckBox*>("fxEnabled")->click();
+            auto sample = clip;
+            sample.creativeEffects = empty.effects();
+            CHECK_FX(!sample.creativeEffects.first().enabled && sample.creativeEffects.first().centerX == .275
+                && sample.creativeEffects.first().centerY == 0.);
+            auto reloaded = clip;
+            CHECK_FX(applyCreativePreset(reloaded, creativePreset(sample), error) && reloaded == sample);
+            auto invalid = sample.creativeEffects.first();
+            invalid.centerY = qQNaN();
+            CHECK_FX(!validCreativeEffect(invalid));
+            CHECK_FX(!executeCreativeAction(reloaded, {{"tool", tool.id},
+                {"parameters", QJsonObject{{"centerX", 1.01}}}}, error) && reloaded == sample);
+            empty.findChild<QCheckBox*>("fxEnabled")->click();
+            button(empty, "fxRecenter")->click();
+            CHECK_FX(x->value() == 50 && y->value() == 50);
+        }
         if (*tool.parameter) {
             field(empty, "fxValue")->setValue(tool.maximum);
             CHECK_FX(empty.effects().first().value == tool.maximum);

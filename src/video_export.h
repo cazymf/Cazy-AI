@@ -78,6 +78,7 @@ private:
         QString velocityAudio;
         QString stereoAudio;
         qint64 stereoSourceStartMs = 0;
+        qint64 audioHandleMs = 0;
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 

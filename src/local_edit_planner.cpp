@@ -42,14 +42,22 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
     if (command == "disable interpolation" || command == "disable optical flow" || command == "disable rife")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", false}}}}};
     static const QRegularExpression hit(
-        R"(^(?:add |apply |give me |put )?(?:an? )?(impact punch|impact|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom)(?: here| at the playhead)?( without flash)?$)");
+        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient)s?)?( (?:with|without) flash)?$)");
     if (const auto match = hit.match(command); match.hasMatch()) {
         const auto name = match.captured(1);
         const auto style = name.contains("burst") ? "impact.burst"
             : name.contains("shake") || name.contains("recoil") ? "impact.recoil"
             : name == "dream bloom" ? "impact.dream" : name == "rush focus" ? "impact.rush" : "impact.strike";
+        if (!match.captured(3).isEmpty()) {
+            const auto ordinal = match.captured(2);
+            const int every = ordinal.isEmpty() ? 1 : ordinal == "other" || ordinal == "second" ? 2
+                : ordinal == "third" ? 3 : ordinal == "fourth" ? 4 : ordinal.toInt();
+            const int rhythm = match.captured(3) == "beat" ? 1 : match.captured(3) == "bass hit" ? 2 : 3;
+            return {QJsonObject{{"tool", QString::fromLatin1(style) + ".sync"}, {"parameters", QJsonObject{
+                {"rhythm", rhythm}, {"every", every}, {"flash", match.captured(4) == " with flash"}}}}};
+        }
         return {QJsonObject{{"tool", style}, {"parameters", QJsonObject{
-            {"impactMs", context.playheadMs}, {"flash", match.captured(2).isEmpty()}}}}};
+            {"impactMs", context.playheadMs}, {"flash", match.captured(4) != " without flash"}}}}};
     }
     if (command == "enable optical flow" || command == "use optical flow interpolation")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", true}}}}};

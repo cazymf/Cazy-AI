@@ -1,5 +1,7 @@
 #include "creative_tools.h"
 #include "impact_fx.h"
+#include "impact_sync.h"
+#include "radial_fx.h"
 #include "edit_commands.h"
 #include "retime.h"
 #include "gl_transition_renderer.h"
@@ -70,6 +72,9 @@ const QList<CreativeTool>& creativeTools()
         {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1:sigmaV=%1"},
         {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0, 30, 6, "gblur=sigma=%1:sigmaV=0"},
         {"blur.vertical", "Vertical directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=0:sigmaV=%1"},
+        {"blur.zoom", "Radial zoom blur", "GPU motion", "percent", 0, 65, 24, ""},
+        {"blur.spin", "Spin blur", "GPU motion", "degrees", -45, 45, 14, ""},
+        {"light.rays", "Light rays", "GPU light", "strength", 0, 1.5, .65, ""},
         {"distort.chroma", "Chroma displacement", "Distortion", "pixels", 1, 32, 6, "chromashift=cbh=%1:crh=-%1", true},
         {"distort.lens", "Lens distortion", "Distortion", "coefficient", -0.5, 0.5, 0.18, "lenscorrection=k1=%1"},
         {"retro.rgb", "RGB split", "Retro", "pixels", 0, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
@@ -158,7 +163,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, RemoveTransition, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact };
+    MotionBlur, TransitionDuration, RemoveTransition, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact, RhythmImpact };
 
 struct EditParameter {
     const char* name;
@@ -217,10 +222,18 @@ const QList<EditTool>& editingTools()
             {{"ripple", 0, 0, false, true}}},
         {"effects.clear", "Clear the registered effect stack", EditOperation::ClearEffects, {}},
     };
-    for (const auto& style : impactStyles())
+    for (const auto& style : impactStyles()) {
         commands.append({style.id, style.description + ". Place the peak at a timeline time.", EditOperation::Impact,
             {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"durationMs", 120, 3000, style.durationMs}, {"strength", 1, 200, 100}, {"flash", 0, 0, true, true}}});
+        commands.append({style.id + ".sync",
+            style.description + ". Repeat on markers from one analyzed audio clip. Use rhythm 1 for beats, 2 for bass, "
+            "3 for transients. Count every Nth marker after skipping the first K, where K is less than N.",
+            EditOperation::RhythmImpact,
+            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, 3, 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
+             {"gapMs", 20, 5000, 150}, {"durationMs", 120, 3000, style.durationMs},
+             {"strength", 1, 200, 100}, {"flash", 0, 0, false, true}}});
+    }
     return commands;
     }();
     return tools;
@@ -558,6 +571,22 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     }
     auto& clip = project.clips[target];
     switch (tool.operation) {
+    case EditOperation::RhythmImpact: {
+        const auto* style = findImpactStyle(tool.id.chopped(5));
+        const auto candidates = impactSources(project, target);
+        const int source = settings.value("sourceIndex").toInt(-1);
+        const int index = source < 0 ? candidates.value(0, -1) : source;
+        if (!style || !candidates.contains(index)) {
+            error = "Choose an overlapping soundtrack in the impact designer.";
+            return false;
+        }
+        const RhythmTiming timing{RhythmSource(settings.value("rhythm").toInt(1)), settings.value("every").toInt(1),
+            settings.value("skip").toInt(0), settings.value("gapMs").toInt(150)};
+        ImpactSchedule schedule;
+        if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        return applyImpactSeries(clip, style->id, schedule.localPeaks, settings.value("durationMs").toInt(style->durationMs),
+            settings.value("strength").toInt(100), settings.value("flash").toBool(false), error);
+    }
     case EditOperation::Impact: {
         const auto* style = findImpactStyle(tool.id);
         if (!style) { error = "Unknown impact type."; return false; }
@@ -786,10 +815,19 @@ QJsonObject creativeManifest()
         if (*tool.parameter)
             parameter = {{"name", tool.parameter}, {"minimum", tool.minimum}, {"maximum", tool.maximum},
                 {"default", tool.defaultValue}, {"type", tool.integral ? "integer" : "number"}};
-        tools.append(QJsonObject{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
+        const bool radial = isRadialEffect({tool.id});
+        QJsonArray center;
+        if (radial)
+            for (const auto* name : {"centerX", "centerY"})
+                center.append(QJsonObject{{"name", name}, {"type", "number"}, {"minimum", 0}, {"maximum", 1},
+                        {"default", .5}, {"required", false}});
+        QJsonObject entry{{"id", tool.id}, {"description", tool.description}, {"category", tool.category},
             {"parameter", parameter}, {"input", "Video or still-image clip"}, {"output", "Ordered clip effect"},
-            {"renderer", "FFmpeg CPU filters in shared preview and export"}, {"keyframes", canAnimate(tool.id)},
-            {"easing", canAnimate(tool.id) ? QJsonArray::fromStringList(easingNames()) : QJsonArray{}}, {"undo", true}});
+            {"renderer", radial ? "FFmpeg OpenCL GPU, normalized image center" : "Shared FFmpeg preview and export"},
+            {"keyframes", canAnimate(tool.id)},
+            {"easing", canAnimate(tool.id) ? QJsonArray::fromStringList(easingNames()) : QJsonArray{}}, {"undo", true}};
+        if (radial) entry.insert("parameters", center);
+        tools.append(entry);
     }
     for (const auto& tool : editingTools()) {
         QJsonArray parameters;
@@ -912,6 +950,7 @@ QJsonObject creativeActionSchema()
             const QJsonObject parameters{{"type", "object"}, {"properties", fields}, {"required", fieldRequired},
                 {"additionalProperties", false}};
             properties.insert("parameters", parameters);
+            if (findTool(id)) properties.insert("enabled", QJsonObject{{"type", "boolean"}});
             if (!fieldRequired.isEmpty())
                 required.append("parameters");
             if (tool.value("keyframes").toBool()) {
@@ -989,6 +1028,9 @@ QStringList creativeEasings() { return easingNames(); }
 
 bool validCreativeEffect(const CreativeEffect& effect)
 {
+    if ((effect.centerX != .5 || effect.centerY != .5)
+        && (!isRadialEffect(effect) || !(effect.centerX >= 0 && effect.centerX <= 1
+                                      && effect.centerY >= 0 && effect.centerY <= 1))) return false;
     const auto* tool = findTool(effect.id);
     if (!tool || (!effect.keys.isEmpty() && !canAnimate(effect.id)) || effect.keys.size() > 128
         || effect.keyOffsetMs < -EditProject::maxTimelineMs || effect.keyOffsetMs > EditProject::maxTimelineMs)
@@ -1050,7 +1092,7 @@ QString creativeEnvelope(const CreativeEffect& effect, const QString& localSecon
 
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
 {
-    if (!validCreativeEffect(effect) || isCameraEffect(effect))
+    if (!validCreativeEffect(effect) || isCameraEffect(effect) || isRadialEffect(effect))
         return {};
     const auto& tool = *findTool(effect.id);
     const QString filter = QString::fromLatin1(tool.filter);
@@ -1064,7 +1106,7 @@ QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
 }
 QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance)
 {
-    if (!validCreativeEffect(effect))
+    if (!validCreativeEffect(effect) || isRadialEffect(effect))
         return {};
     if (effect.keys.isEmpty() || expressionAnimation(effect.id))
         return {creativeFilter(effect, firstFrame / double(fps))};
@@ -1108,13 +1150,25 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
         return false;
     }
     const auto parameters = action.value("parameters");
-    const auto requested = parameters.toObject();
+    auto requested = parameters.toObject();
+    CreativeEffect effect{id, tool->defaultValue};
+    if (action.contains("enabled")) {
+        if (!action.value("enabled").isBool()) {
+            error = "The effect's enabled setting must be true or false.";
+            return false;
+        }
+        effect.enabled = action.value("enabled").toBool();
+    }
+    if (isRadialEffect(effect)) {
+        if (requested.contains("centerX")) effect.centerX = requested.take("centerX").toDouble(qQNaN());
+        if (requested.contains("centerY")) effect.centerY = requested.take("centerY").toDouble(qQNaN());
+    }
     if ((!parameters.isUndefined() && !parameters.isObject()) || requested.size() > 1
         || (!requested.isEmpty() && (!*tool->parameter || !requested.value(tool->parameter).isDouble()))) {
         error = "The action contains an unsupported parameter.";
         return false;
     }
-    CreativeEffect effect{id, requested.value(tool->parameter).toDouble(tool->defaultValue)};
+    effect.value = requested.value(tool->parameter).toDouble(tool->defaultValue);
     const auto keys = action.value("keyframes");
     if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128)) {
         error = "Keyframes must be an array of at most 128 points.";
@@ -1209,7 +1263,11 @@ QJsonObject creativePreset(const EditClip& clip)
         QJsonObject parameters;
         if (*tool->parameter)
             parameters.insert(tool->parameter, effect.value);
-        actions.append(QJsonObject{{"tool", effect.id}, {"parameters", parameters}});
+        if (effect.centerX != .5) parameters.insert("centerX", effect.centerX);
+        if (effect.centerY != .5) parameters.insert("centerY", effect.centerY);
+        QJsonObject settings{{"tool", effect.id}, {"parameters", parameters}};
+        if (!effect.enabled) settings.insert("enabled", false);
+        actions.append(settings);
         if (!effect.keys.isEmpty() || effect.keyOffsetMs != 0) {
             auto action = actions.last().toObject();
             QJsonArray keys;

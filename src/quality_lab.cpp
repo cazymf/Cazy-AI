@@ -1,4 +1,5 @@
 #include "quality_lab.h"
+#include "editor_viewport.h"
 #include "render_complete_dialog.h"
 #include "storage_paths.h"
 #include "video_export.h"
@@ -102,7 +103,7 @@ QJsonObject managedRealBasicVsr(const CazyStorageConfig& storage)
 QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirectory())
 {
     setWindowTitle("Quality Lab");
-    resize(670, 760);
+    EditorViewport::fit(this, {870, 760});
     auto* layout = new QVBoxLayout(this);
     controls = new QWidget(this);
     auto* options = new QVBoxLayout(controls);

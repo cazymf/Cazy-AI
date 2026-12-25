@@ -20,6 +20,38 @@
 #endif
 
 namespace {
+class ImportName final : public QLabel {
+public:
+    explicit ImportName(QWidget* parent) : QLabel(parent)
+    {
+        setObjectName("importFileName");
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    }
+
+    void setCaption(const QString& text)
+    {
+        fullText = text;
+        setAccessibleName(fullText);
+        setToolTip(fullText);
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+private:
+    QString fullText;
+    void updateText()
+    {
+        setText(fontMetrics().elidedText(fullText, Qt::ElideMiddle, contentsRect().width()));
+    }
+};
+
 QImage thumbnail(QString path)
 {
     QImageReader image(path);
@@ -67,8 +99,7 @@ int browseImports(QWidget* parent, const QStringList& paths, int selected)
     auto* monitor = new PreviewMonitor(splitter);
     splitter->setSizes({260, 900});
     splitter->setStretchFactor(1, 1);
-    auto* name = new QLabel(&dialog);
-    name->setTextFormat(Qt::PlainText);
+    auto* name = new ImportName(&dialog);
     layout->addWidget(name);
     auto* controls = new QHBoxLayout;
     layout->addLayout(controls);
@@ -106,21 +137,21 @@ int browseImports(QWidget* parent, const QStringList& paths, int selected)
         if (row < 0) return;
         const auto& path = resolved.at(row);
         monitor->clear();
-        name->setText(QFileInfo(paths.at(row)).fileName());
+        name->setCaption(QFileInfo(paths.at(row)).fileName());
         QImageReader reader(path);
         const bool still = reader.canRead();
         const bool available = QFileInfo(path).isFile();
         play->setEnabled(available && !still);
         seek->setEnabled(available && !still);
         seek->setValue(0);
-        if (!available) { name->setText("File unavailable: " + path); return; }
+        if (!available) { name->setCaption("File unavailable: " + path); return; }
         if (still) {
             reader.setAutoTransform(true);
             const auto size = reader.size();
             if (qMax(size.width(), size.height()) > 3840)
                 reader.setScaledSize(size.scaled(3840,3840,Qt::KeepAspectRatio));
             auto frame = reader.read();
-            if (frame.isNull()) name->setText(reader.errorString());
+            if (frame.isNull()) name->setCaption(reader.errorString());
             else monitor->showStill(std::move(frame));
         } else monitor->load(path, 0, 1, 1, ClipLook::Normal, false);
     });

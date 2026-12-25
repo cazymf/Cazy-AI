@@ -1,4 +1,5 @@
 #include "speed_ramp.h"
+#include "editor_viewport.h"
 
 #include "retime.h"
 #include "studio_fx.h"
@@ -477,7 +478,8 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     const auto playTime = playheadMs >= clip.timelineStartMs && playheadMs < clip.timelineEndMs()
         ? qRound64(clip.sourceForLocalTime(playheadMs - clip.timelineStartMs)) : (clip.startMs + clip.endMs) / 2;
     const auto fps = qMax(1, initial.canvas.fps);
-    auto* outer = new QVBoxLayout(this);
+    EditorViewport surface(this, {820, 540});
+    auto* outer = surface.body;
     outer->setSpacing(9);
     auto* top = new QHBoxLayout;
     auto* title = new QLabel(tr("Speed ramp"), this);
@@ -592,7 +594,7 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     apply->setObjectName("applyRamp");
     apply->setProperty("primary", true);
     apply->setText(tr("Apply ramp"));
-    outer->addWidget(buttons);
+    surface.frame->addWidget(buttons);
     graph->notice = [message](const QString& text) { message->setText(text); };
     graph->changed = [=, this] {
         const QSignalBlocker timeBlock(time), speedBlock(rate);
@@ -668,5 +670,4 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     connect(apply, &QPushButton::clicked, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     graph->changed();
-    resize(820, 540);
 }

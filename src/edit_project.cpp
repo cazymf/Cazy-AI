@@ -153,6 +153,9 @@ QJsonObject encodeClip(const EditClip& clip)
         }
         if (effect.keyOffsetMs)
             entry.insert("keyOffsetMs", effect.keyOffsetMs);
+        if (effect.centerX != .5) entry.insert("centerX", effect.centerX);
+        if (effect.centerY != .5) entry.insert("centerY", effect.centerY);
+        if (!effect.enabled) entry.insert("enabled", false);
         stack.append(entry);
     }
     if (!stack.isEmpty())
@@ -298,6 +301,12 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
                 const auto keys = item.value("keys");
                 if (item.contains("keyOffsetMs"))
                     effect.keyOffsetMs = item.value("keyOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
+                if (item.contains("centerX")) effect.centerX = item.value("centerX").toDouble(qQNaN());
+                if (item.contains("centerY")) effect.centerY = item.value("centerY").toDouble(qQNaN());
+                if (item.contains("enabled")) {
+                    if (!item.value("enabled").isBool()) effect.value = qQNaN();
+                    effect.enabled = item.value("enabled").toBool();
+                }
                 if (!keys.isUndefined() && (!keys.isArray() || keys.toArray().size() > 128))
                     effect.value = qQNaN();
                 else
@@ -554,9 +563,18 @@ bool EditProject::save(const QString& path, QString& error) const
         object.insert("templateStyle", templateStyle);
     if (!templateRender.isEmpty())
         object.insert("templateRender", templateRender);
-    const auto bytes = QJsonDocument(object).toJson();
+    // Legacy timelines gain many explicit defaults on their first save.
+    // Keep readable JSON when it fits and drop only whitespace before
+    // rejecting a large project. Normal saves and recovery share this path.
+    const QJsonDocument document(object);
+    auto bytes = document.toJson();
     if (bytes.size() > projectFileLimit) {
-        error = "Project exceeds the 16 MB project file limit.";
+        bytes.clear();
+        bytes = document.toJson(QJsonDocument::Compact);
+    }
+    if (bytes.size() > projectFileLimit) {
+        error = "This project exceeds the 16 MB limit even in compact form. Remove unused clips or keyframes "
+                "or split the timeline across projects, then save again. No file was replaced.";
         return false;
     }
     QSaveFile file(path);
@@ -576,7 +594,7 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         return false;
     }
     if (file.size() > projectFileLimit) {
-        error = "Project exceeds the 16 MB project file limit.";
+        error = "This project exceeds the 16 MB limit. Open a smaller version or a recovery copy.";
         return false;
     }
     const auto object = QJsonDocument::fromJson(file.readAll()).object();

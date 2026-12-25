@@ -64,6 +64,10 @@ QString catalogKeywords(const CatalogTile& tile)
         labels += " shake punch zoom";
     if (tile.id == "impact.burst") labels += " flash glow explosion chromatic rgb";
     if (tile.id == "impact.rush") labels += " speed blur focus";
+    if (tile.id == "blur.zoom") labels += " zoom burst motion speed lens radial blur opencl";
+    if (tile.id == "blur.spin") labels += " rotation spin whirl twist circular radial blur opencl";
+    if (tile.id == "light.rays") labels += " light rays shaft sunbeam god rays flare volumetric opencl";
+    if (tile.kind == CatalogKind::Impact) labels += " beat sync music audio rhythm bass transient";
     if (labels.contains("halation") || labels.contains("streak")) labels += " glow light lens flare";
     if (labels.contains("whip")) labels += " swipe pan whip fast";
     if (labels.contains("wipe")) labels += " reveal slide wipe";

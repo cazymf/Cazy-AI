@@ -69,6 +69,10 @@ struct CreativeEffect {
     };
     QList<Key> keys;
     qint64 keyOffsetMs = 0;
+    // Normalized center of a radial pass in its input image.
+    double centerX = .5;
+    double centerY = .5;
+    bool enabled = true;
     bool operator==(const CreativeEffect&) const = default;
 };
 

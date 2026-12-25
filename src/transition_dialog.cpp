@@ -1,4 +1,5 @@
 #include "transition_dialog.h"
+#include "editor_viewport.h"
 #include "catalog_search.h"
 #include "creative_tools.h"
 #include "render_loop.h"
@@ -42,8 +43,8 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     : QDialog(parent), base(project), index(incoming), previous(precedingClip(project, incoming)), target(incoming)
 {
     setWindowTitle(tr("Transition editor"));
-    resize(870, 578);
-    auto* body = new QVBoxLayout(this);
+    EditorViewport surface(this, {870, 578});
+    auto* body = surface.body;
     if (previous < 0 || project.clips.at(index).track < 0) {
         body->addWidget(new QLabel(tr("Choose the second of two clips on the same video track.")));
         auto* close = new QPushButton(tr("Close"));
@@ -148,8 +149,9 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     cut->setToolTip(tr("Remove the transition and close its overlap. Linked audio and following shots move with the edit."));
     apply = buttons->addButton(tr("Apply transition"), QDialogButtonBox::AcceptRole);
     apply->setObjectName("applyTransition");
+    apply->setProperty("primary", true);
     apply->setDefault(true);
-    body->addWidget(buttons);
+    surface.frame->addWidget(buttons);
     const auto current = hasStyle ? original.transitionStyle : QStringLiteral("fade");
     for (const auto& style : libraryTransitions()) {
         const auto category = group->findText(transitionCategory(style));
