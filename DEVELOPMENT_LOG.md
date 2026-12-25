@@ -754,4 +754,10 @@ The stable Windows workflow passed. The installer matched the updater manifest a
 - Local Windows validation passed all 28 CTest cases, eight Python regression cases and the edited timeline integration test. The latter refused the source path and rendered the title and canvas into a new nested folder. Added settings and worker tests to the build. A native Windows run was used for graphics and font tests.
 - On a synthetic 30 FPS clip, the previous worker reproduced the incompatible settings failure at 0% and missing folder failure at 99%. The updated worker completed both in one job using RIFE v4.6 and NVENC. All 59 decoded frames at 60 FPS matched the explicit Temporal mix control. This checks parity, not exact duration preservation.
 - Recorded the separate speed ramp and interpolation discovery issue in ROADMAP.md. With a 60 FPS moving pattern at 20% speed, the bundled filter sequence produced 296 distinct frames out of 300 with clip interpolation, compared with 60 without it. No timing behavior changed.
-- Reviewed the changes for private paths, media, credentials and weights. Only source, tests, workflow and documentation are included. Next verify the Windows package, installer checksum and updater manifest.
+- Reviewed the changes for private paths, media, credentials and weights. Only source, tests, workflow and documentation are included.
+
+### 0.7.3 release verification
+
+PR #29 and the stable Windows workflow passed, including clean installation and upgrade. A transient HTTP 503 fetching a required license cleared on retry with all checks intact. An isolated build of the 0.7.2 updater found v0.7.3 and verified the 33,241,598-byte installer. The latest download manifest, GitHub release digest, checksum file and local SHA-256 all matched. The verification stopped before installation to preserve ongoing editing.
+
+A separate synthetic test saved and reloaded four source-time velocity points, held 20% speed for one timeline second and returned to normal speed. CAI rendered both the preview and final export at 60 FPS with 114 frames each. Next address the speed search and graph usability work in ROADMAP.md. Consider retrying transient license download failures during packaging.
