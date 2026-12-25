@@ -1,8 +1,8 @@
-# Cazy AI 0.8.0
+# Cazy AI 0.8.1
 
 Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
 
-See [what changed](CHANGELOG.md) and the [precision editing guide](docs/PRECISION_EDITING.md). Search commands with **Ctrl+Shift+P** or toggle a larger viewer with **F11**.
+See [what changed](CHANGELOG.md), [visual import, preview and resets](docs/VISUAL_EDITING.md) and the [precision editing guide](docs/PRECISION_EDITING.md). Search commands with **Ctrl+Shift+P** or toggle a larger viewer with **F11**.
 
 ## Install and update
 
@@ -21,6 +21,8 @@ Use **Ctrl+mouse wheel** to zoom and **F** to fit. The project loader opens v0.1
 
 ## Preview and export
 
+Use the quality menu above the viewer to set the paused and playing picture together. When paused, changing **Motion → Scale** previews the edit immediately. **Reset Motion** returns Scale to 100%. Choose **Apply changes** to keep it. **Settings → Reset to defaults…** lets you reset all app preferences or individual groups while keeping your work.
+
 Supported multitrack edits play directly from their source files. This includes separate music, trimmed and reordered clips, layering, animated transforms, opacity, mirror and flip. Titles, velocity curves, transitions and most effects require rendered previews. Frame-perfect playback and sample-accurate mixing remain open.
 
 **Export MP4** supports the whole timeline, a marked range or the selected clips’ time span. Automatic encoding uses NVIDIA hardware where supported and provides a software fallback. Quality Lab is available as a standalone workspace. AI Director is available with compatible local models and runtimes.
@@ -30,6 +32,8 @@ See the [changelog](CHANGELOG.md), [roadmap](ROADMAP.md) and [manual editing che
 ## Build for Windows
 
 Use Visual Studio 2022 C++ Build Tools, the Windows SDK, Qt 6.8.3 MSVC 2022 x64 with Qt Multimedia, CMake 3.24+, and Ninja. Configure a Release build, then run `cmake --build build` and `ctest --test-dir build --output-on-failure`.
+
+The default Windows x64 configuration obtains headers and shared libraries from the same pinned, SHA-256-verified FFmpeg archive as Setup. For an offline build, pass `-DCAZY_MEDIA_ARCHIVE=<zip-path>` at configuration time. Set `-DCAZY_FAST_SEEK=OFF` to build without this optional reader. CLI media tools are still required for effects, fallback decoding and export.
 
 The [Windows release workflow](.github/workflows/windows-release.yml) bundles Qt and the Microsoft runtime, builds the Inno Setup 6.7.4 installer, and tests fresh installation, in-place update, and installed MP4 encoding before publication. For portable local development, use `./scripts/stage-ffmpeg.ps1 -StagePath <stage-directory> -QtRootPath <qt-directory>` to acquire the same pinned export tools in a staging directory.
 

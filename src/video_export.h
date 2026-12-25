@@ -1,7 +1,9 @@
 #pragma once
 
 #include "edit_clip.h"
+#include "preview_stamp.h"
 
+#include <QCache>
 #include <QHash>
 #include <QImage>
 #include <QJsonArray>
@@ -49,6 +51,10 @@ public:
     bool isRunning() const;
     void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
+    // Render one final, silent timeline picture at rangeStartMs. The image is
+    // available after finished(true, ...), without opening a movie decoder.
+    void startPausedFrame(const QList<EditClip>& input, const ExportSettings& options);
+    QImage pausedFrame() const { return isRunning() ? QImage{} : pausedImage; }
     // Private preview pipeline for radial origin placement. A single still
     // is returned in memory via effectInput() after a successful finished().
     void startEffectInput(const EditClip& clip, int beforeLayer, qint64 localMs, const ProjectCanvas& canvas);
@@ -62,7 +68,8 @@ signals:
 
 private:
     enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
-        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput };
+        GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput, PausedFrame };
+    enum class Output { Movie, EffectInput, PausedFrame };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
     struct Streams {
         int video = -1;
@@ -75,6 +82,12 @@ private:
         bool alpha = false;
         QString displayFilter;
         QString displayError;
+        int videoSeekGridMs = 1;
+        bool reorderedVideo = false;
+    };
+    struct Probe {
+        PreviewFileStamp source;
+        Streams streams;
     };
     struct Layer {
         EditClip clip;
@@ -91,7 +104,7 @@ private:
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
-    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, bool inputOnly);
+    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode);
     qint64 frameAt(qint64 milliseconds) const;
     void planRenderWindows();
     void boundGpuWindows();
@@ -123,9 +136,13 @@ private:
     QList<Layer> layers;
     QList<RenderWindow> windows;
     QHash<QString, Streams> streamCache;
+    QCache<QString, Probe> pausedProbes{128};
+    QHash<QString, PreviewFileStamp> pausedSources;
     ExportSettings settings;
-    bool inputStill = false;
+    Output outputMode = Output::Movie;
     QImage inputImage;
+    QImage pausedImage;
+    qsizetype pausedBytes = 0;
     QString ffmpeg;
     QString ffprobe;
     QString destination;

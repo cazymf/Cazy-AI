@@ -24,6 +24,8 @@ public:
     void setActivity(const QString& activity);
     void setProposal(const QJsonArray& actions, const QString& summary = {});
     void setBusy(bool busy);
+    bool busy() const { return processing; }
+    bool resetToDefaults();
     void setCanRegenerate(bool enabled);
     void focusInstruction();
     void clearAttachments();
@@ -65,6 +67,7 @@ private:
     QPlainTextEdit* composer = nullptr;
     QPushButton* sendButton = nullptr;
     QPushButton* refreshModels = nullptr;
+    QPushButton* resetOptions = nullptr;
     QPushButton* attach = nullptr;
     QPushButton* undo = nullptr;
     QPushButton* redo = nullptr;
@@ -83,7 +86,7 @@ private:
     QString activity;
     qsizetype overLimitBy = 0;
     int modelChoiceRevision = 0;
-    bool busy = false;
+    bool processing = false;
     bool hasProposal = false;
     bool canRegenerate = false;
     int discoveryRevision = 0;

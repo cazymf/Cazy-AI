@@ -13,6 +13,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -105,7 +106,8 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     duration = new EditorNumberField<QSpinBox>;
     duration->setObjectName("transitionDuration");
     duration->setRange(100, qMax(100, maximum));
-    duration->setValue(int(hasStyle ? original.transitionMs : qMin(400, maximum)));
+    const int defaultMs = qBound(100, 400, duration->maximum());
+    duration->setValue(int(hasStyle ? original.transitionMs : defaultMs));
     duration->setKeyboardTracking(false);
     duration->setSuffix(" ms");
     duration->setSingleStep(25);
@@ -142,6 +144,12 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     columns->addLayout(inspector, 7);
     body->addLayout(columns, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* defaults = buttons->addButton(tr("Reset to defaults"), QDialogButtonBox::ResetRole);
+    defaults->setObjectName("transitionResetDefaults");
+    defaults->setAutoDefault(false);
+    defaults->setEnabled(editable);
+    defaults->setToolTip(tr("Restore %1 ms and automatic audio crossfade. Keep the chosen transition "
+                            "and any manual fades.").arg(defaultMs));
     cut = buttons->addButton(tr("Straight cut"), QDialogButtonBox::ActionRole);
     cut->setObjectName("transitionCut");
     cut->setCheckable(true);
@@ -187,6 +195,18 @@ TransitionDialog::TransitionDialog(const EditProject& project, int incoming, con
     for (auto* option : {audio, replace})
         connect(option, &QCheckBox::toggled, this, &TransitionDialog::refresh);
     connect(cut, &QPushButton::toggled, this, &TransitionDialog::refresh);
+    connect(defaults, &QPushButton::clicked, this, [this, defaultMs, fps] {
+        const QSignalBlocker lockTime(duration), lockFrames(frames), lockCut(cut);
+        const QSignalBlocker lockAudio(audio), lockFades(replace), lockQuery(query), lockGroup(group);
+        cut->setChecked(false);
+        duration->setValue(defaultMs);
+        frames->setValue(qRound(defaultMs * fps / 1000.));
+        audio->setChecked(true);
+        replace->setChecked(false);
+        query->clear();
+        group->setCurrentIndex(0);
+        filter();
+    });
     if (!editable && hasStyle) cut->setChecked(true);
     filter();
     query->setFocus();

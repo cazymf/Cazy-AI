@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Visual editing
+
+Seeking can display a temporary image while the production graph renders one frame. The paused renderer shares timing, source conversion, crop, compositing, titles and effects with the existing export code. A draft may omit expensive effects. The preview cache does not feed export. Regression coverage includes numbered source frames, video and still crops, display matrices, reordered variable-rate material with Monochrome and metadata errors. This release does not add an effect or change the effect IDs.
+
 ## Precision editing
 
 - **Ultra with Anime / Vibrant** preserves the last numbered RIFE sample after grade and before Temporal mix. Tested all six filters with 60 generated pictures and an NVENC encode. Fractional source trims use the source picture before the boundary, excluding an outside marker.

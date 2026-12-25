@@ -1,0 +1,36 @@
+# Find a shot and adjust it while paused
+
+## Choose clips by picture
+
+Open **Import media**. Large thumbnails appear for visible video and image files. Scroll to bring more into view. Use the size menu, right-click in the file view or hold **Ctrl** and turn the mouse wheel. There are four sizes up to **Extra large thumbnails**. **Details** keeps small pictures beside the names and adds file information. The chooser remembers the view and sorting.
+
+The chooser reads stills and representative video frames in the background. Audio, unavailable files and formats without a readable picture can still show an icon. Opening a folder does not import its contents. Select one or more items and confirm as usual.
+
+## Set the preview
+
+1. Choose **360p** in the viewer for a lighter picture or **720p** for more detail. This changes both paused and playing quality, including when the old project was opened with a separate paused setting. The viewer keeps the same framing. At a small window size the difference may be easiest to see in text and edges.
+2. Look at the dimensions above the paused timeline. A 16∶9 HD project gives 640 × 360 and 1280 × 720 respectively. Portrait projects keep their orientation. CAI limits the picture to the project resolution. Export settings stay independent. Changing only the resolution during direct or live playback keeps the clock running. Switching media sources or rebuilding a rendered effects segment can still interrupt playback.
+3. For separate values, use **Settings → Timeline preview…**. Set **Paused quality** to **Match playback** or override it. The viewer selector shows the effective paused choice when paused. Leave **Paused frame rate** at **Project frame rate** for frame stepping.
+
+Click a timeline point to see that frame. For continuous scrubbing, drag the slider under the viewer or grab the small red playhead handle at the top of the ruler. CAI finishes one picture and samples the latest pointer position as you move. Release to go straight to the final position. Intermediate positions can be skipped. The upper band of an existing selection still moves that range and its ends still trim the range. Use the viewer slider if the red handle overlaps a range.
+
+When you jump, CAI asks for the current picture first. Older requests cannot replace a later selection. Paused editing uses a separate frame path, so finding a shot does not require encoding a playback segment with audio. Supported straight cuts can settle directly. **Draft · refining FX** means some detail, effects, titles, timing or transitions are still being evaluated. Allow that pass to finish for critical checks. **Maximum** requests the full effects pass. Playback of demanding compositions can still need buffering.
+
+The optional **Accelerate jumps in demanding clips (NVIDIA)** setting builds a temporary index and short-keyframe copy for eligible slow H.264 and HEVC recordings. It needs a compatible decoder and encoder, enough cache space and a matching frame clock. **Seek preview** identifies the temporary picture. A settled frame comes from original media. A first visit may still take longer while this cache builds. Switching the option off clears it. Its budget is 1.5 GiB per open editor project. Sources and exports are unchanged.
+
+## See and reset changes
+
+Pause on a clip and adjust **Motion → Scale**. The image and the zoom field follow valid changes. Use **Apply changes** or **Ctrl+Enter** to commit the edit. A preview alone leaves the saved project and undo history unchanged.
+
+| What you want | Control |
+| --- | --- |
+| Go from 169% to the default 100% without resetting other fields | Double-click the **Scale** label. |
+| Restore placement, size, rotation and opacity | **Reset Motion**. Confirm first if there are motion keys. |
+| Return to the last applied clip, even if its scale was 169% | **Revert**. |
+| Reset other controls | Use the inspector section or tab reset. Check the preview and click **Apply changes**. |
+| Restore the inspector settings together | **Reset all clip settings…**. Read the timing and keyframe warning, then apply. |
+| Restore preferences | **Settings → Reset to defaults…**. Leave all groups checked or select individual groups, then confirm. |
+
+Clip-wide reset keeps the media, source trims, timeline position, links, title text, transitions, gain automation and separate Video FX stack. Resetting timing can change duration and linked timing. Reset effects in their own editor when needed. Revert discards a pending reset. Undo reverses an applied clip edit.
+
+App preferences cover preview, import view, keyboard shortcuts, workspace layout, Quality Lab, AI Director, resource limits and the update channel. This command preserves the timeline, pending clip edits, personal folders, media, favorites and saved presets. It does not delete files or reset clip values. A busy tool may require finishing the job or excluding its group before a reset.

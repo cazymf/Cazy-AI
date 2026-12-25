@@ -34,6 +34,8 @@ The Qt 6.8.3 Windows preview libraries report these FFmpeg configure options.
 
 Cazy AI uses the FFmpeg and FFprobe command-line programs from the November 30, 2026 FFmpeg Builds release. Setup verifies any existing copy in `tools/ffmpeg` and obtains missing tools directly from the upstream archive below after checking its pinned SHA-256. The upstream LGPL build uses `--enable-version3` and includes the GNU Lesser General Public License version 3 in `tools/ffmpeg/LICENSE.txt`. Run `tools/ffmpeg/ffmpeg.exe -buildconf` for the full build configuration. The GNU General Public License version 3 text is in `licenses/GPL-3.0.txt`.
 
+The optional Windows x64 reader for thumbnails and interactive seeking also loads the replaceable shared libraries from this same FFmpeg 8.1.3 package under `tools/ffmpeg`. It uses libavformat, libavcodec, libavutil and libswscale. Their DLLs remain separate from Qt Multimedia's FFmpeg 7.1 libraries. No modified FFmpeg source or statically linked codec is included. The reader can be disabled at build time with `CAZY_FAST_SEEK=OFF`.
+
 - [FFmpeg corresponding source at commit 945159fc5b](https://github.com/FFmpeg/FFmpeg/tree/945159fc5ba05803b630b64bfe62ace6d50b85ad)
 - [FFmpeg Builds recipe and dependency scripts at the binary release commit](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/c749f2e6531ef8ff4b83c5babe7af739d5243aa6)
 - [Upstream Windows x64 LGPL shared archive](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip)

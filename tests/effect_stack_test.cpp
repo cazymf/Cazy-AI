@@ -205,6 +205,34 @@ int verifyEffectStack()
     clip.creativeEffects = {{"blur.gaussian", 4, {{0, 2}, {1000, 12}, {2000, 3}}, 500},
         {"retro.rgb", 6}, {"style.flip", 0}};
     const auto original = clip.creativeEffects;
+    {
+        auto changed = clip;
+        auto& draft = changed.creativeEffects;
+        draft[0].value = 12;
+        draft[0].enabled = false;
+        draft[1] = {"blur.spin", 28, {}, 0, .22, .73, false};
+        draft.append(CreativeEffect{"camera.shake", 4, {}, 351});
+        EffectStackDialog editor(changed, 250);
+        auto* defaults = button(editor, "fxResetDefaults");
+        auto* stack = editor.findChild<QListWidget*>("fxStack");
+        CHECK_FX(defaults && stack && defaults->isEnabled());
+        stack->setCurrentRow(1);
+        defaults->click();
+        auto expected = draft;
+        expected[0] = original.first();
+        expected[1] = {"blur.spin", 14};
+        expected[3].value = 1.2;
+        CHECK_FX(editor.effects() == expected && stack->currentRow() == 1);
+        CHECK_FX(!defaults->isEnabled());
+        CHECK_FX(field(editor, "fxCenterX")->value() == 50 && field(editor, "fxValue")->value() == 14);
+        defaults->click();
+        button(editor, "fxUndo")->click();
+        CHECK_FX(editor.effects() == draft && !button(editor, "fxUndo")->isEnabled());
+        button(editor, "fxRedo")->click();
+        CHECK_FX(editor.effects() == expected);
+        editor.reject();
+        CHECK_FX(editor.effects() == draft);
+    }
     EffectStackDialog dialog(clip, 250);
     dialog.setAttribute(Qt::WA_DontShowOnScreen);
     dialog.show();
@@ -337,6 +365,7 @@ int verifyEffectStack()
     clip.creativeEffects.clear();
     EffectStackDialog empty(clip, 0);
     CHECK_FX(empty.effects().isEmpty() && !button(empty, "fxRemove")->isEnabled());
+    CHECK_FX(!button(empty, "fxResetDefaults")->isEnabled());
     auto* picker = empty.findChild<QComboBox*>("fxBrowse");
     for (const auto& tool : creativeTools()) {
         const auto index = picker->findData(tool.id);

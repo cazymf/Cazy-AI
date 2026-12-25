@@ -23,11 +23,14 @@ public:
     quint64 cacheHits() const { return hits; }
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play, int fps = 0);
     void showStill(QImage frame);
+    void showTimelineFrame(const QImage& frame);
+    QSize timelineFrameSize() const;
+    void setPlaybackLimit(int longEdge);
     QImage scopeSample() const;
     void clear();
     void pause();
     void showLive(QWidget* surface);
-    bool showingLive() const { return external; }
+    bool showingLive() const { return external && !timelineFrame; }
     void setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,
         const QSize& sourceSize = {});
     void clearFraming();
@@ -65,6 +68,8 @@ private:
     bool seekPending = false;
     bool playPending = false;
     bool external = false;
+    bool timelineFrame = false;
+    int playbackLimit = 0;
     bool framing = false;
     bool holdingFrame = false;
     bool playedFrame = false;

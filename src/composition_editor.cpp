@@ -290,8 +290,16 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     middle->addLayout(form);
     form->addRow("Composition duration", duration);
     auto *blurSamples = new EditorNumberField<QSpinBox>;
+    blurSamples->setObjectName("compositionBlurSamples");
     blurSamples->setRange(1, 8);
-    form->addRow("Motion blur samples", blurSamples);
+    auto *blurRow = new QHBoxLayout;
+    auto *resetBlur = new QPushButton("Reset blur");
+    resetBlur->setObjectName("compositionResetBlur");
+    resetBlur->setAutoDefault(false);
+    resetBlur->setToolTip("Use one sample per frame. Keep the composition duration and layers.");
+    blurRow->addWidget(blurSamples, 1);
+    blurRow->addWidget(resetBlur);
+    form->addRow("Motion blur samples", blurRow);
     auto *right = new QVBoxLayout;
     row->addLayout(right, 2);
     right->addWidget(new QLabel("Layer properties"));
@@ -321,7 +329,15 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
         values.append(control);
     }
     auto *color = new QPushButton("Choose color");
-    right->addWidget(color);
+    auto *resetTransform = new QPushButton("Reset transform");
+    resetTransform->setObjectName("compositionResetTransform");
+    resetTransform->setAutoDefault(false);
+    resetTransform->setToolTip("Reset unanimated position, scale, rotation and opacity on this layer. "
+                               "Keep its parent, artwork, masks and animation.");
+    auto *appearance = new QHBoxLayout;
+    appearance->addWidget(color);
+    appearance->addWidget(resetTransform);
+    right->addLayout(appearance);
     auto *setKey = new QPushButton("Set animation key at playhead");
     right->addWidget(setKey);
     right->addWidget(new QLabel("Advanced layer JSON (keys, shape, mask, particles)"));
@@ -377,6 +393,7 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
     {
         const auto layers = draft.value("layers").toArray();
         const auto layer = index >= 0 && index < layers.size() ? layers[index].toObject() : QJsonObject{};
+        resetTransform->setEnabled(!layer.isEmpty());
         properties->setPlainText(
             layer.isEmpty() ? QString{}
                             : QString::fromUtf8(QJsonDocument(layer).toJson(QJsonDocument::Indented)));
@@ -418,6 +435,7 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
         {
             QSignalBlocker block(blurSamples);
             blurSamples->setValue(draft.value("motionBlurSamples").toInt(1));
+            resetBlur->setEnabled(blurSamples->value() > 1);
         }
         scrub->setRange(0, draft.value("duration").toInt(6000) - 1);
         redraw();
@@ -495,6 +513,35 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
                              updateDraftProperties([&](QJsonObject &value)
                                                    { value["color"] = chosen.name(QColor::HexArgb); });
                      });
+    QObject::connect(resetTransform, &QPushButton::clicked, &dialog, [&] {
+        // Validate a pending Advanced edit before touching it. Sparse keys
+        // inherit the base pose, so protect the entire animated channel.
+        if (!applyLayer())
+            return;
+        if (updateDraftProperties([&](QJsonObject &layer) {
+                QSet<QString> animated;
+                for (const auto key : layer.value("keys").toArray())
+                    for (const auto &name : key.toObject().keys())
+                        animated.insert(name);
+                const auto oscillator = layer.value("oscillation").toObject();
+                if (!oscillator.isEmpty())
+                    animated.insert(oscillator.value("property").toString("rotation"));
+                const auto root = layer.value("parent").toString().isEmpty();
+                auto pose = layer.value("transform").toObject();
+                for (const auto &field : fields)
+                {
+                    const auto name = QString::fromLatin1(field.key);
+                    if (animated.contains(name))
+                        continue;
+                    auto value = field.fallback;
+                    if (root && name == "x") value = draft.value("width").toInt(1280) / 2.;
+                    if (root && name == "y") value = draft.value("height").toInt(720) / 2.;
+                    pose[name] = value;
+                }
+                layer["transform"] = pose;
+            }))
+            status->setText("Unanimated transform values reset. Animation and layer links kept.");
+    });
     QObject::connect(setKey, &QPushButton::clicked, &dialog,
                      [&]
                      {
@@ -594,10 +641,12 @@ bool editComposition(QWidget *parent, QJsonObject &scene, QString &rendered)
         redraw();
     };
     QObject::connect(scrub, &QSlider::valueChanged, &dialog, [&] { redraw(); });
+    QObject::connect(resetBlur, &QPushButton::clicked, &dialog, [blurSamples] { blurSamples->setValue(1); });
     QObject::connect(blurSamples, &QSpinBox::valueChanged, &dialog,
                      [&](int count)
                      {
                          draft["motionBlurSamples"] = count;
+                         resetBlur->setEnabled(count > 1);
                          redraw();
                      });
     QObject::connect(duration, &QSpinBox::valueChanged, &dialog,

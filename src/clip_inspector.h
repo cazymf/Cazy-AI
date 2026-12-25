@@ -34,6 +34,9 @@ public:
 
 signals:
     void draftChanged(bool pending);
+    // A complete visual draft is ready, including a return to the original.
+    // Unlike draftChanged, this also fires while a drag remains pending.
+    void previewChanged();
     void settingsApplied(const EditClip& settings);
     void speedRampRequested();
     void trackRequested();
@@ -51,6 +54,7 @@ private:
 
         ClipTransform value() const;
         void setValue(const ClipTransform& transform);
+        bool resetField(QDoubleSpinBox* field);
 
     private:
         ClipTransform valuesFromControls() const;
@@ -71,6 +75,12 @@ private:
     void addKeyframe();
     void removeKeyframe();
     void apply();
+    QPushButton* resetButton(int parts, const QString& name, const QString& caption, const QString& help,
+                             bool compact = false);
+    void refreshResets();
+    void resetSettings(int parts);
+    void resetField(QDoubleSpinBox* field);
+    const QList<VelocityKey>& speedKeys() const;
     void refreshDraft();
     void setDirty(bool pending);
     bool collectSettings(EditClip& edited, bool feedback) const;
@@ -85,7 +95,9 @@ private:
         double units = 1;
     };
     QHash<const QDoubleSpinBox*, DisplayValue> loadedNumbers;
+    QHash<int, QPushButton*> resetButtons;
     EditClip original;
+    EditClip lastPreview;
     QList<TransformKeyframe> keyframes;
     qint64 sourceDuration = 0;
     qint64 localPlayhead = -1;
@@ -93,6 +105,7 @@ private:
     bool hasClip = false;
     bool loading = false;
     bool dirty = false;
+    bool timingReset = false;
     bool trackingAvailable = false;
 
     QLabel* heading = nullptr;

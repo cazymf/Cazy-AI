@@ -1,5 +1,11 @@
 # Third-party catalog
 
+## Visual editing
+
+- The Windows file picker extends the existing [Qt 6.8 QFileDialog](https://doc.qt.io/qt-6.8/qfiledialog.html) views. A native [Windows shell thumbnail](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitemimagefactory-getimage) can depend on installed thumbnail providers. The editor uses its existing media tools to decode representative video frames, with icons as the last fallback. Tested real file selection, scrolling, failure, sort, navigation and thumbnail sizing.
+- The optional Windows reader uses [FFmpeg demuxing](https://ffmpeg.org/doxygen/8.0/group__lavf__decoding.html) and the [send/receive decoder API](https://ffmpeg.org/doxygen/8.0/group__lavc__encdec.html) instead of launching a new decoder for every frame. Headers and runtime are pinned together in `cmake/FrameReader.cmake` and the installer. The shared libraries are replaceable. See [notices and corresponding sources](THIRD_PARTY.md#ffmpeg) and the [FFmpeg license guidance](https://ffmpeg.org/legal.html).
+- The optional NVIDIA seek cache uses the existing FFmpeg CUDA scale filter and NVENC. It verifies the entire packet timestamp list before use. Unsupported input, inadequate disk space and accelerator failures retain the original-source path. No new codec pack or GPU runtime is installed.
+
 ## Precision editing
 
 Reviewed [FFmpeg fps options](https://ffmpeg.org/ffmpeg-filters.html#fps-1) and [the 7.1 frame sampler](https://github.com/FFmpeg/FFmpeg/blob/n7.1/libavfilter/vf_fps.c) against an end-of-clip failure in the Windows optional build. CAI keeps supplied same-rate RIFE frames, bounds input before resampling and tests a distinct final picture on both installed versions. This is a local command adaptation. No new binary or upstream code is included.

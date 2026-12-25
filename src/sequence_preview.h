@@ -1,6 +1,7 @@
 #pragma once
 
 #include "video_export.h"
+#include "preview_stamp.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -20,19 +21,6 @@ struct PreviewSettings {
     bool operator==(const PreviewSettings&) const = default;
 };
 
-// Reusing a path does not mean the source, proxy or rendered output
-// still belongs to the same generation. No media bytes are read on hits.
-struct PreviewFileStamp {
-    QString path;
-    qint64 bytes = -1;
-    QDateTime modified;
-    QDateTime created;
-    static PreviewFileStamp read(const QFileInfo& file);
-    bool unchanged() const;
-    bool intact() const { return bytes > 0 && unchanged(); }
-    bool operator==(const PreviewFileStamp&) const = default;
-};
-
 class PreviewSources {
 public:
     using ProxyOrigins = QHash<QString, PreviewFileStamp>;
@@ -45,6 +33,7 @@ private:
 
 ProjectCanvas matchCanvasToSource(ProjectCanvas canvas, const QSize& dimensions, double fps);
 int automaticPreviewLongEdge(const ProjectCanvas& canvas, const QSize& monitorPixels);
+QSize previewDimensions(const ProjectCanvas& canvas, int limit);
 qint64 pausedVideoSample(qint64 position, int fps, qint64 clipStart = 0);
 
 class SequencePreview final : public QObject {
@@ -56,7 +45,7 @@ public:
         qint64 position, bool play, quint64 revision, const QHash<int, double>& trackVolumes = {}, const ProjectCanvas& canvas = {},
         const QHash<int, TrackAudioEffect>& trackAudioEffects = {}, const PreviewSettings& previewSettings = {},
         const QJsonArray& studioFx = {}, const QJsonObject& studioMotion = {},
-        const PreviewSources::ProxyOrigins& proxyOrigins = {});
+        const PreviewSources::ProxyOrigins& proxyOrigins = {}, bool warmOnly = false);
     void cancel();
     bool warmOnPause = false;
     void stopWarming();

@@ -78,6 +78,22 @@ int verifyTransitionEdit()
     p.clips[3].audioFadeOutMs = 240;
     p.clips[4].audioFadeInMs = 120;
     const auto legacy = p;
+    {
+        TransitionDialog restore(legacy, 1, {});
+        auto* defaults = restore.findChild<QPushButton*>("transitionResetDefaults");
+        auto* fades = restore.findChild<QCheckBox*>("transitionReplace");
+        CHECK_CUT(defaults && fades);
+        fades->setChecked(true);
+        restore.findChild<QSpinBox*>("transitionDuration")->setValue(250);
+        restore.findChild<QCheckBox*>("transitionAudio")->setChecked(false);
+        defaults->click();
+        auto expected = legacy;
+        int selected = 1;
+        CHECK_CUT(editTransition(expected, selected, 1, {"fade", 400, true, false}, error));
+        CHECK_CUT(!fades->isChecked() && restore.editedProject() == expected);
+        restore.reject();
+        CHECK_CUT(p == legacy);
+    }
     CHECK_CUT(changes("fade", 200));
     CHECK_CUT(p.clips[0].fadeOutMs == 400 && p.clips[1].fadeInMs == 400
         && p.clips[3].audioFadeOutMs == 240 && p.clips[4].audioFadeInMs == 120);
@@ -175,10 +191,14 @@ int verifyTransitionEdit()
     auto* play = dialog.findChild<QPushButton*>("transitionPlay");
     auto* timeline = dialog.findChild<QSlider*>("transitionPosition");
     auto* picture = dialog.findChild<QLabel*>("transitionMonitor");
+    auto* defaults = dialog.findChild<QPushButton*>("transitionResetDefaults");
     CHECK_CUT(list && duration && query && frames && category && cut && accept && audio && timeline && play && picture);
     CHECK_CUT(duration->value() == 250 && frames->value() == 15 && dialog.editedProject() == p);
     query->setText("no such transition 99123");
-    CHECK_CUT(!accept->isEnabled() && !list->currentItem());
+    CHECK_CUT(defaults && !accept->isEnabled() && !list->currentItem());
+    defaults->click();
+    CHECK_CUT(accept->isEnabled() && list->currentItem() && query->text().isEmpty());
+    CHECK_CUT(duration->value() == 400 && frames->value() == 24 && audio->isChecked());
     query->clear();
     category->setCurrentIndex(1);
     CHECK_CUT(dialog.editedProject().clips[1].transitionStyle == "cai.DipToBlack");
@@ -216,6 +236,11 @@ int verifyTransitionEdit()
     CHECK_CUT(center(before).red() > 150 && center(after).blue() > 135 && center(middle).value() < 45);
     cut->click();
     CHECK_CUT(dialog.straightCut() && dialog.editedProject() == base && !duration->isEnabled());
+    defaults->click();
+    CHECK_CUT(!dialog.straightCut() && duration->isEnabled() && audio->isChecked());
+    CHECK_CUT(dialog.editedProject().clips[1].transitionStyle == "cai.DipToBlack");
+    CHECK_CUT(dialog.editedProject().clips[1].keyframes == b.keyframes);
+    cut->click();
     accept->click();
     CHECK_CUT(dialog.result() == QDialog::Accepted && p.clips[1].transitionMs == 250);
     return 0;

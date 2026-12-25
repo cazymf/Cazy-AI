@@ -409,12 +409,18 @@ bool applyInspectorTiming(EditProject& project, int index, const EditClip& setti
 {
     const auto& original = project.clips.at(index);
     const bool trimmed = settings.startMs != original.startMs || settings.endMs != original.endMs;
-    const bool speedChanged = settings.speed != original.speed;
+    // Removing a curve from a clip whose fallback speed is already 1×
+    // changes the source clock just as much as editing the speed field.
+    const bool speedChanged = settings.speed != original.speed || settings.velocity != original.velocity;
     EditProject result = project;
     if (trimmed && !settings.isTitle()) {
         for (const int i : linkedClipGroup(project, index))
             trimClip(result.clips[i], settings.startMs, settings.endMs, original.timelineStartMs);
     }
+    // A confirmed reset can remove more keys than fit the shorter duration.
+    // Validate only retained keys, including those of linked clips.
+    if (speedChanged && settings.keyframes.isEmpty() && !original.keyframes.isEmpty())
+        result.clips[index].keyframes.clear();
     if (speedChanged && !settings.isTitle() && !retimeClip(result, index, settings.speed, settings.velocity,
             settings.timelineStartMs, FollowMode::KeepPositions, error))
         return false;

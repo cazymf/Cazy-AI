@@ -24,6 +24,7 @@ public:
     void setClips(const QList<EditClip>& clips);
     QRectF viewportClipRect(int index) const;
     void setPlayhead(qint64 sequenceMs);
+    bool draggingPlayhead() const { return gesture == Gesture::Seek; }
     void setSelectedClip(int index);
     void setSelectedClips(const QSet<int>& indices);
     void setFrameRate(int fps);

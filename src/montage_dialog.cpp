@@ -1,9 +1,11 @@
 #include "montage_dialog.h"
 #include "editor_number_field.h"
+#include "studio_defaults.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileDialog>
+#include "media_picker.h"
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -172,7 +174,8 @@ MontageDialog::MontageDialog(QWidget* parent) : QDialog(parent)
         field->setPlaceholderText(video ? "Choose a video" : "Use reference audio");
         row->addWidget(field, 1);
         connect(button(row, name), &QPushButton::clicked, this, [=, this] {
-            const auto path = QFileDialog::getOpenFileName(this, name, {}, filter);
+            const auto path = video ? pickMediaFiles(this, "Reference footage", {}, filter, false).value(0)
+                                    : QFileDialog::getOpenFileName(this, name, {}, filter);
             if (path.isEmpty()) return;
             if (video) setReference(path);
             else { field->setText(path); field->setToolTip(path); }
@@ -208,7 +211,7 @@ MontageDialog::MontageDialog(QWidget* parent) : QDialog(parent)
     auto* library = new QHBoxLayout;
     left->addLayout(library);
     connect(button(library, "Add media"), &QPushButton::clicked, this, [this] {
-        addMedia(QFileDialog::getOpenFileNames(this, "Replacement footage", {}, inputs));
+        addMedia(pickMediaFiles(this, "Replacement footage", {}, inputs, true));
     });
     connect(button(library, "Remove"), &QPushButton::clicked, this, [this] {
         const auto selected = media->selectedItems();
@@ -218,7 +221,10 @@ MontageDialog::MontageDialog(QWidget* parent) : QDialog(parent)
     character->setToolTip("Render a character replacement in 3D Studio, then add the result here.");
     connect(character, &QPushButton::clicked, this, &MontageDialog::characterRequested);
 
-    left->addWidget(new QLabel("<b>03   Reconstruction</b>"));
+    auto* reconstruction = new QHBoxLayout;
+    left->addLayout(reconstruction);
+    reconstruction->addWidget(new QLabel("<b>03   Reconstruction</b>"));
+    reconstruction->addStretch();
     auto* form = new QFormLayout;
     left->addLayout(form);
     mode = new QComboBox;
@@ -253,6 +259,9 @@ MontageDialog::MontageDialog(QWidget* parent) : QDialog(parent)
     grade = option(2, "Color");
     typography = option(3, "Titles");
     ocr = option(4, "Read text (OCR)");
+    reconstruction->addWidget(StudioDefaults::button("montageResetDefaults",
+        "Restore Faithful mode and reconstruction settings. Keep the instruction, files, Edit DNA and manual matches.",
+        mode, intensity, creativity, threshold, iterations, motion, fx, grade, typography, ocr));
     left->addStretch();
     auto* right = new QWidget;
     body->addWidget(right);

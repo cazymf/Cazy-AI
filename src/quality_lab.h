@@ -31,6 +31,7 @@ public:
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
+    bool resetToDefaults();
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
     bool verifyEditorTimelineRender(const QString& output);
@@ -61,6 +62,7 @@ private:
     QString ramFailure;
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
+    QJsonObject defaultRecipe;
     QString source;
     QString lastOutput;
     bool hasRecipe = false;

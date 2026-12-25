@@ -1,5 +1,7 @@
 #include "mmd_dialog.h"
 #include "editor_number_field.h"
+#include "media_picker.h"
+#include "studio_defaults.h"
 
 #include <QAudioOutput>
 #include <QCheckBox>
@@ -48,10 +50,16 @@ QLineEdit* fileRow(QFormLayout* form, const QString& label, const QString& hint,
     input->setText(QSettings().value("mmd/" + key).toString());
     row->addWidget(input, 1);
     auto browse = addButton(row, "Browse");
+    browse->setObjectName("mmd_browse_" + key);
+    browse->setAccessibleName("Browse for " + label);
     QObject::connect(browse, &QPushButton::clicked, input, [=] {
-        const auto path = filter.isEmpty()
-            ? QFileDialog::getExistingDirectory(input, label, input->text())
-            : QFileDialog::getOpenFileName(input, label, input->text(), filter);
+        QString path;
+        if (key == "reference" || key == "audio")
+            path = pickMediaFiles(input, label, input->text(), filter, false).value(0);
+        else if (filter.isEmpty())
+            path = QFileDialog::getExistingDirectory(input, label, input->text());
+        else
+            path = QFileDialog::getOpenFileName(input, label, input->text(), filter);
         if (!path.isEmpty()) input->setText(path);
     });
     QObject::connect(input, &QLineEdit::textChanged, input, [key](const QString& value) {
@@ -86,7 +94,10 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     auto form = new QFormLayout;
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    left->addWidget(new QLabel("<h2>MMD Studio</h2>"));
+    auto header = new QHBoxLayout;
+    left->addLayout(header);
+    header->addWidget(new QLabel("<h2>MMD Studio</h2>"));
+    header->addStretch();
     left->addLayout(form);
     model = fileRow(form, "Character", "Extracted PMX or PMD", "MMD character (*.pmx *.pmd)", "model");
     source = new QComboBox;
@@ -134,6 +145,7 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     tuning->setRowWrapPolicy(QFormLayout::WrapLongRows);
     options->addLayout(tuning);
     duration = new EditorNumberField<QDoubleSpinBox>;
+    duration->setObjectName("mmdDuration");
     duration->setRange(0, 3600);
     duration->setSpecialValueText("Full motion");
     duration->setSuffix(" s");
@@ -156,6 +168,7 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     capture->addWidget(guidance);
     capture->addWidget(new QLabel("Video capture smoothing"));
     smooth = new QSlider(Qt::Horizontal);
+    smooth->setObjectName("mmdSmoothing");
     smooth->setRange(0, 100);
     smooth->setValue(45);
     capture->addWidget(smooth);
@@ -163,10 +176,12 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     expression = option(capture, "Use facial and finger motion");
     auto range = new QFormLayout;
     reviewStart = new EditorNumberField<QDoubleSpinBox>;
+    reviewStart->setObjectName("mmdShotStart");
     reviewStart->setRange(0, 86400);
     reviewStart->setSuffix(" s");
     range->addRow("Shot start", reviewStart);
     reviewLength = new EditorNumberField<QDoubleSpinBox>;
+    reviewLength->setObjectName("mmdShotLength");
     reviewLength->setRange(.1, 20);
     reviewLength->setValue(4);
     reviewLength->setSuffix(" s");
@@ -177,6 +192,9 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     range->addRow("Pose review model", reviewModel);
     capture->addLayout(range);
     captureRange = option(capture, "Capture only this shot range", false);
+    header->addWidget(StudioDefaults::button("mmdResetDefaults",
+        "Restore output, shading, physics and pose options. Keep source files, motion duration and the selected shot range.",
+        resolution, fps, physics, toon, samples, blur, transparent, smooth, feet, expression, reviewModel));
     auto rangeNote = new QLabel("Pose review always uses the shot range.");
     rangeNote->setWordWrap(true);
     capture->addWidget(rangeNote);
