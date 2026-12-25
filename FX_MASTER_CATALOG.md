@@ -2,6 +2,9 @@
 
 ## Precision editing
 
+- **Title generator** adds direct placement and timed inspection, key-preserving text edits, track styling and a rendered layer check. Existing title fields and effects are unchanged on disk. [Title workflow](docs/PRECISION_EDITING.md#titles-and-short-exports).
+- The GPU effects path now normalizes the frame clock for a RIFE intermediate before the next animation control stream. Short Studio and Quality Lab exports bound interpolation to the retained source. Optional [media tools](THIRD_PARTY_CATALOG.md#precision-editing) add filters for recipes that cannot run with only the bundled binaries.
+
 - 41 registered clip effects include six OpenCL passes. New controls are `style.focus_lines` and `distort.prism` (0–100%) plus `distort.shockwave` (0–100 progress). The ring expands once, with clear endpoints for consecutive hits. Center values range from 0 to 1 in the effect input. The last clip transform can reposition the whole result.
 - Seven impact recipes include `impact.manga` and `impact.wave` with optional flashes and single-peak or beat-synchronized placement. Every hit remains editable. Search for “speed lines” for the graphic and “slow motion” for time controls. [Workflow and reference links](docs/PRECISION_EDITING.md#directing-the-viewers-eye).
 

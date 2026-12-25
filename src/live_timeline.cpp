@@ -100,6 +100,7 @@ void LiveTimeline::pause()
 void LiveTimeline::release()
 {
     pause();
+    handoff.clear();
     decoders.clear();
     sequence = {};
 }
@@ -122,13 +123,36 @@ qint64 LiveTimeline::heldPosition(qint64 fallback) const
     return held >= 0 ? held : fallback;
 }
 
+void LiveTimeline::holdScene()
+{
+    // Shared video samples preserve the last composition while the old
+    // players close. No CPU readback or second set of decoders is needed.
+    if (!handoff.empty()) return;
+    for (const auto& [index, decoder] : decoders) {
+        const auto& item = decoder->video;
+        if (!item || !item->isVisible() || item->opacity() <= 0) continue;
+        const auto frame = item->videoSink()->videoFrame();
+        if (!frame.isValid()) continue;
+        auto still = std::make_unique<QGraphicsVideoItem>();
+        still->setSize(item->size());
+        still->setTransform(item->sceneTransform());
+        still->setOpacity(item->effectiveOpacity());
+        still->setZValue(item->zValue());
+        scene()->addItem(still.get());
+        still->videoSink()->setVideoFrame(frame);
+        handoff.push_back(std::move(still));
+    }
+}
+
 void LiveTimeline::cue(const EditProject& project, qint64 position, qint64 end, bool play)
 {
     pause();
     if (sequence.clips != project.clips || sequence.canvas != project.canvas
-        || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes)
+        || sequence.masterVolume != project.masterVolume || sequence.trackVolumes != project.trackVolumes) {
+        if (sequence.canvas == project.canvas) holdScene();
+        else handoff.clear();
         decoders.clear();
-    else {
+    } else {
         // A seek on a failed player never reopens its URL. A healthy player
         // may also hold buffered frames after an in-place media replacement.
         // Check only active decoders on cue, never on the playback timer.
@@ -206,6 +230,8 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
         d->video->setZValue(c.track + i / double(sequence.clips.size() + 1));
         d->player.setVideoOutput(d->video.get());
         connect(d->video->videoSink(), &QVideoSink::videoFrameChanged, &d->callbacks, [this,d,i](const QVideoFrame& frame) {
+                if (!handoff.empty() && frame.isValid() && d->video->isVisible() && d->video->opacity() > 0)
+                    handoff.clear();
                 if (advancing && frame.isValid()) {
                     if (d->started) d->playedFrame = true;
                     emit sampleReady(i, frame.startTime(), frame.endTime() - frame.startTime());
@@ -229,6 +255,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     connect(&d->player, &QMediaPlayer::errorOccurred, &d->callbacks, [this,d](QMediaPlayer::Error, const QString& message) {
         QTimer::singleShot(0, &d->callbacks, [this,message] {
             pause();
+            handoff.clear();
             emit failed(message);
         });
     });
@@ -245,6 +272,7 @@ void LiveTimeline::tick()
     const auto position = origin + (advancing ? clock.elapsed() : 0);
     if (position >= limit) {
         pause();
+        handoff.clear();
         emit positionChanged(limit);
         emit ended();
         return;
@@ -272,6 +300,7 @@ void LiveTimeline::tick()
         advancing = true;
         clock.start();
     }
+    bool waitingForPicture = false;
     for (auto& [i, decoder] : decoders) {
         auto& d = *decoder;
         const auto& c = sequence.clips[i];
@@ -279,6 +308,9 @@ void LiveTimeline::tick()
         if (d.video) {
             d.video->setVisible(local >= 0);
             const auto t = transformAt(c, qMax<qint64>(0, local));
+            if (!handoff.empty() && local >= 0 && t.opacity > 0 && (!d.ready || d.player.hasVideo())
+                && !d.video->videoSink()->videoFrame().isValid())
+                waitingForPicture = true;
             d.video->setPos(t.x * sceneRect().width(), t.y * sceneRect().height());
             d.video->setRotation(t.rotation);
             d.video->setOpacity(t.opacity);
@@ -312,6 +344,8 @@ void LiveTimeline::tick()
                 d.player.setPlaybackRate(error > 65 ? 1.015 : error < -65 ? 0.985 : 1.);
         }
     }
+    // Gaps and audio-only spans must remain empty, even while paused.
+    if (!waitingForPicture) handoff.clear();
     if (advancing)
         emit positionChanged(position);
     else if (!requested && ready)

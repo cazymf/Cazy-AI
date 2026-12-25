@@ -578,6 +578,10 @@ int main(int argc, char** argv)
         extern int verifySplitClock();
         return verifySplitClock();
     }
+    if (app.arguments().value(1) == "--title-editor-regression") {
+        extern int verifyTitleEditor();
+        return verifyTitleEditor();
+    }
     if (app.arguments().value(1) == "--transition-edit-regression") {
         extern int verifyTransitionEdit();
         return verifyTransitionEdit();
@@ -602,9 +606,9 @@ int main(int argc, char** argv)
         extern int verifyLightPass();
         return verifyLightPass();
     }
-    if (app.arguments().value(1) == "--rife-retime-regression") {
-        extern int verifyClipRife();
-        return verifyClipRife();
+    if (app.arguments().value(1) == "--rife-retime-regression" || app.arguments().value(1) == "--rife-radial-regression") {
+        extern int verifyClipRife(bool);
+        return verifyClipRife(app.arguments().value(1) == "--rife-radial-regression");
     }
     if (app.arguments().value(1) == "--catalog-hover-regression") {
         extern int verifyCatalogHover();

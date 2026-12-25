@@ -18,6 +18,8 @@ struct CreativeTool {
 };
 
 const QList<CreativeTool>& creativeTools();
+QList<TransformKeyframe> titleAnimationKeys(const EditClip& clip, const QString& animation);
+bool hasCustomTitleMotion(const EditClip& clip);
 QJsonObject creativeManifest();
 QJsonObject creativeActionSchema();
 bool validateCopilotPlan(const EditProject& project, int selection, QJsonArray& actions, QString& error);

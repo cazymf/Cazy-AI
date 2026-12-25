@@ -1,5 +1,15 @@
 # Precision editing
 
+## Titles and short exports
+
+Open an existing title to check its animation on a time ruler. Play or scrub, then drag in the viewer or use **Placement** to change the resting pose. On a keyframed title, moving it adds or updates a key at the preview time. Editing the words leaves placement alone. Confirm before replacing existing motion with a preset. **Copy style** changes the appearance of other titles on that track. Each keeps its wording, entrance timing and motion.
+
+**Check render** renders just the title layer on black at preview resolution. Use it to check reveal timing, filters and motion blur. **Back to placement** returns to the interactive stage. Use a short export from the actual timeline to judge overlapping layers, output timing and contrast against the picture.
+
+If Anime / Vibrant or a Studio effect needs additional FFmpeg filters, open **Quality Lab → Advanced → Media tools**. Review the download, disk and license details before installing. This optional Windows x64 component is separate from the built-in FFmpeg and the AI model setup. The same control repairs an incomplete installation. [Package and license details](../THIRD_PARTY_CATALOG.md#precision-editing).
+
+When checking a short ramp, inspect the last picture before the cut and the first one after it. Optical flow and RIFE need extra frames around the output boundary. CAI now trims before extending the retained end sample. An interval containing no picture raises an error. After clip-level RIFE the filter graph also restores the exact frame clock before stacking motion graphics. Checking duration alone can miss a series of held pictures.
+
 ## Find a tool and make space for the picture
 
 - Open **Find a command** or press **Ctrl+Shift+P** when focus is outside a text field. Search by name, a related term such as “optical flow” or “parade”, or the assigned shortcut. Arrow keys select a command, Enter runs it and Escape dismisses the search. If the top match is unavailable, select another result explicitly. Remap the shortcut in Settings. **Ctrl+K** still splits on the timeline.

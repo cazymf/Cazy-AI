@@ -35,7 +35,7 @@ public:
         std::function<void(bool, const QString&)> completion);
     bool verifyEditorTimelineRender(const QString& output);
     bool verifyRender(const QString& input, const QString& output, const QJsonArray& effects = {},
-        bool restore = false);
+        bool restore = false, bool clean = false);
 
 private:
     void changeEvent(QEvent* event) override;

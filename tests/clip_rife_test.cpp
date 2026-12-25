@@ -178,7 +178,7 @@ bool checkVideo(const QString& file, int frames, int offsetMs, bool ramp)
 }
 }
 
-int verifyClipRife()
+int verifyClipRife(bool withRadial)
 {
     const auto primary = qEnvironmentVariable("CAZY_TEST_PRIMARY");
     if (primary.isEmpty())
@@ -204,6 +204,26 @@ int verifyClipRife()
     clip.rifeInterpolation = true;
     ExportSettings settings{width, height, fps, 15, false};
     settings.canvas = {width, height, fps};
+    if (withRadial) {
+        extern int radialTestDevice();
+        if (const auto rc = radialTestDevice()) return rc;
+        // RIFE and Vector Motion produce lossless Matroska intermediates.
+        // Exercise two separate OpenCL frame synchronizers, with enough
+        // strength to keep both active without moving the measured center.
+        clip.creativeEffects = {{"blur.zoom", .6}, {"distort.prism", 1.}};
+        clip.speed = 1.;
+        clip.endMs = 1400;
+        clip.velocity = {{0, .2}, {400, .2}, {600, 1.}, {1000, 1.}, {1400, 1.8}};
+        const auto full = dir.filePath("radial-ramp.mp4");
+        if (!render(clip, settings, full) || !checkVideo(full, 126, 0, true)) return 1;
+        clip.timelineStartMs = 300;
+        clip.velocityShutter = 180;
+        settings.rangeStartMs = 1500;
+        settings.rangeDurationMs = 700;
+        const auto range = dir.filePath("radial-vector-range.mp4");
+        if (!render(clip, settings, range) || !checkVideo(range, 42, 1200, true)) return 1;
+        return 0;
+    }
     const auto slow = dir.filePath("slow.mp4");
     if (!render(clip, settings, slow) || !checkVideo(slow, 120, 0, false))
         return 1;

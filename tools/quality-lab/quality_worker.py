@@ -11,8 +11,9 @@ import threading
 import time
 
 import engine
+import install_ai_addons
 import quality_engine as quality
-from quality_compat import normalize_motion, prepare_destination
+from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports
 
 
 def emit(event, **data):
@@ -76,15 +77,28 @@ def main():
     tempfile.tempdir = str(scratch)
     studio_state = Path(request["privateState"])
     os.environ["LOCALAPPDATA"] = str(studio_state)
+    mode = request["mode"]
     legacy = request.get("legacyFFmpeg")
-    if legacy:
+    available = install_ai_addons.verified_media_tool(legacy)
+    if legacy and not available and mode not in ("preflight", "setup"):
+        raise RuntimeError("FFmpeg 7.1 verification failed. Open Advanced → Media tools to repair it.")
+    if available:
         cached_legacy = Path(legacy)
         quality._legacy_ffmpeg_cache_path = lambda: cached_legacy
-    mode = request["mode"]
+    # Studio's original NVENC fallback downloads a wheel automatically.
+    # In CAI, only a separately confirmed setup action may fetch a binary.
+    def local_media_only(status=None, cancel=None):
+        if available:
+            return str(cached_legacy)
+        raise RuntimeError("Install the optional compatible FFmpeg from Advanced → Media tools.")
+
+    quality._ensure_legacy_ffmpeg = local_media_only
     values = request.get("settings", {})
     if mode == "preflight":
         addons = quality.local_addons(root)
-        report = [f"{name}: {'available' if addons.get(name) else 'setup required'}" for name in ("RIFE", "Real-ESRGAN")]
+        media = "verified" if available else ("verification failed" if legacy else "optional, not installed")
+        report = ["FFmpeg 7.1: " + media]
+        report.extend(f"{name}: {'available' if addons.get(name) else 'setup required'}" for name in ("RIFE", "Real-ESRGAN"))
         model = values.get("restoration_model", "Off")
         if model != "Off":
             setup = quality.creative_vsr_preflight(model, values.get("restoration_repo", ""),
@@ -95,8 +109,19 @@ def main():
     cancelled = threading.Event()
     threading.Thread(target=cancellation, args=(cancelled,), daemon=True).start()
     if mode == "setup":
-        import install_ai_addons
         selection = request.get("output")
+        if selection == "FFmpeg":
+            if request.get("mediaApproved") is not True:
+                raise ValueError("Confirm the media tools installation before downloading.")
+            if available:
+                emit("preflight", text=f"FFmpeg 7.1 is already verified at {cached_legacy}")
+                return
+            result = install_ai_addons.install_media_tools(
+                request["mediaRoot"], request["mediaLicense"], cancelled,
+                status=lambda text: emit("status", text=text),
+                progress=lambda pct: emit("progress", percent=pct, text="Installing FFmpeg 7.1"))
+            emit("preflight", text=result)
+            return
         tools = ("RIFE", "RealESRGAN") if selection == "Both" else (selection,)
         for index, tool in enumerate(tools):
             install_ai_addons.install_addon(root, tool, cancelled,
@@ -236,6 +261,7 @@ def main():
                  elapsed=engine.export_clock(elapsed),
                  remaining=engine.export_clock(remaining) if remaining is not None else None)
 
+        protect_temporal_exports(quality)
         quality.render_quality(str(source), str(intermediate), opts,
             status=lambda text: emit("status", text=text), cancel=cancelled,
             root=str(root), sample=request.get("sample", False),

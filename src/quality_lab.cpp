@@ -4,9 +4,11 @@
 #include "editor_viewport.h"
 #include "render_complete_dialog.h"
 #include "storage_paths.h"
+#include "studio_fx.h"
 #include "video_export.h"
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
 #include <QCheckBox>
 #include <QDesktopServices>
@@ -163,34 +165,18 @@ QString workerDirectory()
     return QDir(scratch.isEmpty() ? QDir::tempPath() : scratch).filePath("cazy-quality-worker-XXXXXX");
 }
 
-QString qualityMediaToolPath()
-{
-    return QDir(cazyStorageConfig().primary).filePath("Dependencies/QualityLab/ffmpeg-win-x86_64-v7.1.exe");
-}
-
-QString legacyFFmpeg()
-{
-    const auto own = qualityMediaToolPath();
-    const auto studio = QDir(qEnvironmentVariable("LOCALAPPDATA"))
-        .filePath("CazyStudio/ffmpeg-compat/ffmpeg-win-x86_64-v7.1.exe");
-    for (const auto& path : {own, studio})
-        if (QDir::isAbsolutePath(path) && QFileInfo(path).isFile())
-            return path;
-    return {};
-}
-
 QString workerError(const QString& detail)
 {
     // The editor's smaller FFmpeg distribution may lack filters or encoders
     // used by a recipe. Preserve the original diagnostics, and only suggest
     // the compatibility tool when we know that it's actually missing.
     if ((detail.contains("No such filter", Qt::CaseInsensitive)
+         || detail.contains("hqdn3d=", Qt::CaseInsensitive)
          || detail.contains("Filter not found", Qt::CaseInsensitive)
          || detail.contains("Unknown encoder", Qt::CaseInsensitive)
          || detail.contains("Encoder not found", Qt::CaseInsensitive))
-        && legacyFFmpeg().isEmpty())
-        return "This recipe needs additional FFmpeg filters or encoders. Restore the Quality Lab media tool at "
-            + QDir::toNativeSeparators(qualityMediaToolPath()) + " and retry.\n" + detail;
+        && studioCompatibilityFFmpeg().isEmpty())
+        return "This recipe needs additional FFmpeg filters or encoders. Open Advanced → Media tools to install FFmpeg 7.1, then retry.\n" + detail;
     if (detail.contains("AI Addons Setup"))
         return "Open Advanced → Set up or repair AI to install missing tools.\n" + detail;
     return detail;
@@ -413,14 +399,17 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     pathField("Scratch folder", "customScratch", true);
     auto* tools = new QHBoxLayout;
     tools->setSpacing(8);
-    auto* preflight = button("Check AI setup", "qualityCheckAI");
+    auto* preflight = button("Check tools", "qualityCheckAI");
+    auto* mediaTools = button("Media tools…", "qualityMediaTools");
+    mediaTools->setToolTip("Install or repair the optional FFmpeg 7.1 filters and encoders.");
     auto* setupAddons = button("Set up or repair AI…", "qualitySetupAI");
     tools->addWidget(preflight);
+    tools->addWidget(mediaTools);
     tools->addWidget(setupAddons);
     tools->addStretch();
     advanced->addRow(tools);
-    auto* setupHint = labLabel("Leave all three model paths empty to use a managed RealBasicVSR installation. "
-        "The scratch folder only stores temporary render files.", "muted", controls);
+    auto* setupHint = labLabel("Media tools add color, denoise and Studio Visual FX support. Leave all three model paths "
+        "empty to use managed RealBasicVSR. The scratch folder stores temporary files.", "muted", controls);
     setupHint->setWordWrap(true);
     advanced->addRow(setupHint);
 
@@ -534,6 +523,26 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
 #endif
     connect(open, &QPushButton::clicked, this, &QualityLab::chooseSource);
     connect(preflight, &QPushButton::clicked, this, [this] { start("preflight"); });
+    connect(mediaTools, &QPushButton::clicked, this, [this] {
+        const auto root = studioMediaRoot();
+        if (root.isEmpty()) {
+            status->setText("Choose a local primary folder in Settings → Storage and Resources first.");
+            return;
+        }
+        QMessageBox prompt(QMessageBox::Question, "Quality Lab media tools",
+            "Install or repair FFmpeg 7.1 for Quality Lab and Studio Visual FX?",
+            QMessageBox::Yes | QMessageBox::No, this);
+        prompt.setTextFormat(Qt::PlainText);
+        QString details = "CAI checks existing tools first. If needed, it downloads imageio-ffmpeg 0.6.0 from PyPI "
+            "(31 MB download, 88 MB installed) and verifies the separate GPL 3.0 or later executable. "
+            "An existing damaged copy will be backed up.\n\n";
+        if (cazyStorageConfig().primary.isEmpty())
+            details += "No primary folder is set. To pick a data drive, choose No and open Settings → Storage and Resources.\n\n";
+        details += QDir::toNativeSeparators(QDir(root).filePath("Dependencies/QualityLab"));
+        prompt.setInformativeText(details);
+        prompt.setDefaultButton(QMessageBox::No);
+        if (prompt.exec() == QMessageBox::Yes && studioMediaRoot() == root) start("setup", "FFmpeg");
+    });
     connect(setupAddons, &QPushButton::clicked, this, [this] {
         bool accepted = false;
         const auto name = QInputDialog::getItem(this, "AI addons setup / repair", "Download official upstream package",
@@ -643,7 +652,8 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         else if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
             status->setText(workerError(diagnostics.right(1500)));
         if (code != 0 || exit != QProcess::NormalExit || renderFailed || !ramFailure.isEmpty()) {
-            const bool cancelled = status->text() == "Cancelled by user." || status->text() == "Quality Lab render cancelled.";
+            const bool cancelled = status->text() == "Cancelled by user." || status->text() == "Quality Lab render cancelled."
+                || status->text() == "Media tool setup cancelled." || status->text() == "AI addon setup cancelled.";
             progress->setFormat(cancelled ? "Cancelled · %p%" : "Stopped · %p%");
             timing->setText("Processing stopped. See the error above.");
             timing->setVisible(!cancelled);
@@ -858,7 +868,7 @@ bool QualityLab::verifyEditorTimelineRender(const QString& output)
     return progress->value() == 100;
 }
 
-bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore)
+bool QualityLab::verifyRender(const QString& input, const QString& output, const QJsonArray& effects, bool restore, bool clean)
 {
     persist = false;
     if (!effects.isEmpty()) {
@@ -876,7 +886,7 @@ bool QualityLab::verifyRender(const QString& input, const QString& output, const
         return !isBusy() && worker.exitCode() == 0;
     };
     source = input;
-    setSettings({{"preset", restore ? "Clean" : "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
+    setSettings({{"preset", (restore || clean) ? "Clean" : "TikTok Master"}, {"customScratch", ""}, {"restoration_model", "Off"}});
     start("probe", {}, false, true);
     if (!wait())
         return false;
@@ -1193,9 +1203,10 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;
     }
-    const auto python = QStandardPaths::findExecutable("python");
+    const auto python = studioPython();
     if (python.isEmpty()) {
-        status->setText("Quality Lab needs the local Python runtime on PATH.");
+        status->setText("Quality Lab needs Python. Install Python 3.11 or newer with Add to PATH enabled, "
+                        "or repair the Vector Motion runtime. Restart CAI afterward.");
         return;
     }
 
@@ -1210,7 +1221,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         launchWorker(python, mode, {{"mode", mode}, {"fps", timelineRate()}});
         return;
     }
-    const auto state = QDir(cazyCacheDirectory()).filePath("QualityLab");
+    const bool mediaSetup = mode == "setup" && destination == "FFmpeg";
+    const auto state = mediaSetup ? workspace.path() : QDir(cazyCacheDirectory()).filePath("QualityLab");
     if (!QDir().mkpath(state)) {
         status->setText("Could not create the Quality Lab cache folder.");
         return;
@@ -1253,14 +1265,19 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         }
         scratchPath = customScratch->path();
     }
-    const auto compatibilityTool = legacyFFmpeg();
+    const auto compatibilityTool = studioCompatibilityFFmpeg();
     const auto effects = !timelineInput && editorEffects && useEditorEffects->isChecked() ? editorEffects() : QJsonArray{};
-    const QJsonObject request{{"timelineMaster", editorJob ? masterContract : QJsonObject{}},
+    QJsonObject request{{"timelineMaster", editorJob ? masterContract : QJsonObject{}},
         {"preserveCanvas", editorJob && preserveCanvas->isChecked()}, {"mode", mode}, {"source", source}, {"output", destination}, {"sample", sample},
         {"preset", values.value("preset")}, {"settings", mode == "probe" && (usePreset || !hasRecipe) ? QJsonObject{} : values},
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
         {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
+    if (mediaSetup) {
+        request.insert("mediaApproved", true);
+        request.insert("mediaRoot", studioMediaRoot());
+        request.insert("mediaLicense", QDir(QCoreApplication::applicationDirPath()).filePath("licenses/GPL-3.0.txt"));
+    }
     launchWorker(python, mode, request);
 }
 

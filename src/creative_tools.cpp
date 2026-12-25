@@ -65,6 +65,21 @@ bool validLibraryTransition(const EditClip& clip)
         && clip.transitionOffsetMs >= -EditProject::maxTimelineMs && clip.transitionOffsetMs <= EditProject::maxTimelineMs;
 }
 
+QList<TransformKeyframe> titleAnimationKeys(const EditClip& clip, const QString& animation)
+{
+    const auto duration = clip.durationMs();
+    if (duration < 12 || (animation != "fade" && animation != "pop" && animation != "rise")) return {};
+    auto entrance = clip.transform;
+    entrance.opacity *= .2;
+    if (animation == "pop") entrance.scale = qMax(.05, entrance.scale * .76);
+    if (animation == "rise") entrance.y = qMin(2.0, entrance.y + .065);
+    const auto enterMs = qMin(160LL, duration / 3);
+    const auto exitMs = qMin(120LL, duration / 4);
+    auto exit = clip.transform;
+    exit.opacity = 0;
+    return {{0, entrance}, {enterMs, clip.transform}, {duration - exitMs, clip.transform}, {duration, exit}};
+}
+
 const QList<CreativeTool>& creativeTools()
 {
     static const QList<CreativeTool> tools{
@@ -356,6 +371,16 @@ bool addTextOverlay(EditProject& project, int& selection, int target, const QJso
     return true;
 }
 
+QList<TransformKeyframe> lyricOpeningKeys(const EditClip& title, const QString& animation)
+{
+    if (animation == "none") return {};
+    auto opening = title.transform;
+    opening.opacity = animation == "pop" ? .55 : 0;
+    if (animation == "pop") opening.scale = .88;
+    if (animation == "rise") opening.y += .05;
+    return {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
+}
+
 bool placeLyrics(EditProject& project, int& selection, int target, const QJsonObject& settings, QString& error)
 {
     const auto source = project.clips.at(target);
@@ -407,13 +432,7 @@ bool placeLyrics(EditProject& project, int& selection, int target, const QJsonOb
             title.transform.y = layout.value("y").toDouble();
             title.blend = style.value("blend") == "difference" ? BlendMode::Difference : BlendMode::Normal;
         }
-        if (animation != "none") {
-            auto opening = title.transform;
-            opening.opacity = animation == "pop" ? .55 : 0;
-            if (animation == "pop") opening.scale = .88;
-            if (animation == "rise") opening.y += .05;
-            title.keyframes = {{0, opening}, {qMin(100LL, title.endMs / 2), title.transform}};
-        }
+        title.keyframes = lyricOpeningKeys(title, animation);
         titles.append(std::move(title));
         previous = end;
     }
@@ -452,6 +471,18 @@ QJsonArray titleStyleParameters()
     add("size", 8, 300);
     parameters.append(QJsonObject{{"name", "wholeTrack"}, {"type", "boolean"}, {"default", false}});
     return parameters;
+}
+
+bool customTitleMotion(const EditClip& clip)
+{
+    if (clip.keyframes.isEmpty()) return false;
+    // Old projects have no preset provenance. Recognize only exact matches,
+    // including every transform channel, key time and easing handle.
+    for (const auto* name : {"fade", "rise", "pop"}) {
+        if (clip.keyframes == titleAnimationKeys(clip, name) || clip.keyframes == lyricOpeningKeys(clip, name))
+            return false;
+    }
+    return true;
 }
 
 bool styleTitle(EditProject& project, int target, const QJsonObject& settings, QString& error)
@@ -508,22 +539,11 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
         const auto animation = settings.value("animation").toString();
         if (animation.isEmpty())
             continue;
-        clip.keyframes.clear();
-        if (animation == "none" || clip.durationMs() < 12)
-            continue;
-        auto entrance = clip.transform;
-        entrance.opacity *= .2;
-        if (animation == "pop")
-            entrance.scale = qMax(.05, entrance.scale * .76);
-        if (animation == "rise")
-            entrance.y = qMin(2.0, entrance.y + .065);
-        const auto duration = clip.durationMs();
-        const auto enterMs = qMin(160LL, duration / 3);
-        const auto exitMs = qMin(120LL, duration / 4);
-        clip.keyframes = {{0, entrance}, {enterMs, clip.transform}, {duration - exitMs, clip.transform}};
-        auto exit = clip.transform;
-        exit.opacity = 0;
-        clip.keyframes.append({duration, exit});
+        if (customTitleMotion(clip)) {
+            error = "A title has custom transform keys. Keep the current motion or replace it in Title generator.";
+            return false;
+        }
+        clip.keyframes = titleAnimationKeys(clip, animation);
     }
     return true;
 }
@@ -819,6 +839,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     return true;
 }
 }
+
+bool hasCustomTitleMotion(const EditClip& clip) { return customTitleMotion(clip); }
 
 QJsonObject creativeManifest()
 {

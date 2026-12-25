@@ -1050,15 +1050,16 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
     if (activeStudioFx(settings.studioFx)) {
         studioFxFFmpeg = studioCompatibilityFFmpeg();
         if (studioFxFFmpeg.isEmpty()) {
-            finish(false, tr("Studio Visual FX requires the Quality Lab compatibility FFmpeg."));
+            finish(false, tr("Studio Visual FX needs FFmpeg 7.1. Open Quality Lab → Advanced → Media tools to install it."));
             return;
         }
-        const auto python = QStandardPaths::findExecutable("python");
+        const auto python = studioPython();
         if (python.isEmpty()) {
-            finish(false, tr("Studio Visual FX requires the local Python runtime."));
+            finish(false, tr("Studio Visual FX needs Python. Install Python 3.11 or newer with Add to PATH enabled, "
+                             "or repair the Vector Motion runtime. Restart CAI afterward."));
             return;
         }
-        for (const auto* file : {"engine.py", "quality_engine.py", "studio_fx_worker.py"}) {
+        for (const auto* file : {"engine.py", "quality_engine.py", "install_ai_addons.py", "studio_fx_worker.py"}) {
             if (!QFile::copy(QString(":/quality-lab/") + file, temporary->filePath(file))) {
                 finish(false, tr("Could not prepare the Studio Visual FX worker."));
                 return;
@@ -1071,7 +1072,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
             return;
         }
         request.close();
-        launch(Step::PrepareStudioFx, python, {"-B", "studio_fx_worker.py"});
+        launch(Step::PrepareStudioFx, python, {"-B", "studio_fx_worker.py", studioFxFFmpeg});
         return;
     }
     probeNext();
@@ -1645,7 +1646,13 @@ void VideoExport::render(qsizetype firstVideoLayer)
             if (hasMotion) {
                 const auto first = layer.sourceFrame - layer.prerollFrames - layer.motionStartFrame;
                 const auto last = first + layer.frames + layer.prerollFrames;
-                motionFilters << QString("trim=start_frame=%1:end_frame=%2").arg(first).arg(last) << "setpts=PTS-STARTPTS";
+                // The lossless RIFE / Vector pass already contains exactly one
+                // picture per project frame. Matroska reopens on a millisecond
+                // clock. Rebuild the integer frame clock before framesync
+                // combines it with masks or the 1/fps OpenCL control images.
+                // At 60 fps two OpenCL passes otherwise stretch time 3x each.
+                motionFilters << QString("trim=start_frame=%1:end_frame=%2").arg(first).arg(last)
+                              << QString("settb=1/%1,setpts=N").arg(fps);
                 if (clip.motionBlurFrames > 1 && !blurTransform)
                     motionFilters << QString("tmix=frames=%1").arg(clip.motionBlurFrames);
                 if (!blurTransform && layer.prerollFrames)

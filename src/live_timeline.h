@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <map>
 #include <memory>
+#include <vector>
 
 class QGraphicsVideoItem;
 class QMediaPlayer;
@@ -36,10 +37,12 @@ protected:
 private:
     struct Decoder;
     qint64 cuePosition(const EditClip& clip, qint64 position) const;
+    void holdScene();
     void tick();
     Decoder& prepare(int index, qint64 position);
     EditProject sequence;
     std::map<int, std::unique_ptr<Decoder>> decoders;
+    std::vector<std::unique_ptr<QGraphicsVideoItem>> handoff;
     QElapsedTimer clock;
     QTimer timer;
     int audioMaster = -1;

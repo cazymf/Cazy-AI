@@ -30,16 +30,17 @@ This is a conservative checklist from the Windows investigation. Each number gro
 | 24 | Replacing a file at the same path kept stale media | Replace PNG and MP4, reselect row and inspect thumbnails | Covered |
 | 25 | End of file displayed the first frame | Finish a 360-frame clip, retain frame 359 | Covered |
 | 26 | Enter in a numeric control dismissed dialogs | Test Return and keypad Enter in effects, impact and transitions | Covered |
-| 27 | Fresh installation could lack filters for Anime / Vibrant | Isolate a computer with only the bundled LGPL build | Pending integration |
-| 28 | Optical flow dropped the end of short exports | 24 to 120 fps over 1.25 s produced 141 of 150 frames | Pending integration |
-| 29 | Interpolation could sample the next shot outside the trim | White sentinel after the retained dark shot, including RIFE | Pending integration |
-| 30 | Worker could report success with audio and no video | Check very short trims and an empty interval in a variable-rate file | Pending integration |
-| 31 | Editing text inserted an unrequested position key | Open at 347 ms between two position keys | Pending integration |
-| 32 | Title presets destroyed an existing placement or other titles' motion | Change placement and Pop, then style the track | Pending integration |
-| 33 | Unknown project font was lost on confirmation | Accept without changing a missing font | Pending integration |
+| 27 | Fresh installation could lack filters for Anime / Vibrant | Isolate a computer with only the bundled LGPL build | Covered |
+| 28 | Optical flow dropped the end of short exports | 24 to 120 fps over 1.25 s produced 141 of 150 frames | Covered |
+| 29 | Interpolation could sample the next shot outside the trim | White sentinel after the retained dark shot, including RIFE | Covered |
+| 30 | Worker could report success with audio and no video | Check very short trims and an empty interval in a variable-rate file | Covered |
+| 31 | Editing text inserted an unrequested position key | Open at 347 ms between two position keys | Covered |
+| 32 | Title presets destroyed an existing placement or other titles' motion | Change placement and Pop, then style the track | Covered |
+| 33 | Unknown project font was lost on confirmation | Accept without changing a missing font | Covered |
 
 ## Additional findings
 
-- A live cut could briefly show black before a new decoder returned a frame. Pending integration.
-- Title reveal and animation could disagree with a rendered frame. Pending integration.
+- A live cut could briefly show black before a new decoder returned a frame. Verified a retained picture over 24 seeks including large timelines.
+- Title reveal and animation could disagree with a rendered frame. Verified against the rendered title layer at four desktop scales.
+- Stacking two animated GPU graphics after clip-level RIFE could repeat a picture nine times and jump into a transition. Corrected the intermediate filter clock. Repeated the 126-frame and 42-frame controls plus a full 768-frame edit.
 - Prompted updates and a new UI can introduce regressions in areas beyond this ledger. Keep the native tests, worker checks and small rendered controls in the release gate. This ledger is not a guarantee of defect-free operation.

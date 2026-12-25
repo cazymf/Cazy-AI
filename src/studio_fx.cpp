@@ -8,6 +8,9 @@
 #include <QStandardPaths>
 #include <algorithm>
 #include <array>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 const QJsonObject& studioFxCatalog()
@@ -68,14 +71,31 @@ bool activeStudioFx(const QJsonArray& stack)
     });
 }
 
+QString studioMediaRoot()
+{
+    const auto primary = cazyStorageConfig().primary;
+    if (!primary.isEmpty()) return QDir::isAbsolutePath(primary) ? primary : QString();
+    const auto local = qEnvironmentVariable("LOCALAPPDATA");
+    return QDir::isAbsolutePath(local) ? QDir(local).filePath("CazyAI") : QString();
+}
+
 QString studioCompatibilityFFmpeg()
 {
-    const auto own = QDir(cazyStorageConfig().primary).filePath("Dependencies/QualityLab/ffmpeg-win-x86_64-v7.1.exe");
-    const auto studio = QDir(qEnvironmentVariable("LOCALAPPDATA"))
-        .filePath("CazyStudio/ffmpeg-compat/ffmpeg-win-x86_64-v7.1.exe");
-    for (const auto& path : {own, studio})
-        if (QDir::isAbsolutePath(path) && QFileInfo(path).isFile())
+    // Discovery only. Both workers verify the executable digest off the UI thread.
+    const auto root = studioMediaRoot();
+    const auto primary = cazyStorageConfig().primary;
+    const auto cache = primary.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+                                         : QDir(primary).filePath("Cache");
+    QStringList paths;
+    if (!root.isEmpty()) paths.append(QDir(root).filePath("Dependencies/QualityLab"));
+    const auto local = qEnvironmentVariable("LOCALAPPDATA");
+    if (QDir::isAbsolutePath(local)) paths.append(QDir(local).filePath("CazyStudio/ffmpeg-compat"));
+    if (QDir::isAbsolutePath(cache)) paths.append(QDir(cache).filePath("QualityLab/CazyStudio/ffmpeg-compat"));
+    for (const auto& folder : paths) {
+        const auto path = QDir(folder).filePath("ffmpeg-win-x86_64-v7.1.exe");
+        if (QFileInfo(path).isFile())
             return path;
+    }
     return {};
 }
 
@@ -111,11 +131,80 @@ bool activeStudioMotion(const QJsonObject& settings)
         && settings.value("shutter").toDouble(270) > 0;
 }
 
-QString studioMotionPython()
+namespace {
+#ifdef Q_OS_WIN
+bool localFolder(const QString& folder)
 {
-    const auto runtime = QDir(cazyStorageConfig().primary).filePath("Dependencies/VectorMotion/Scripts/python.exe");
-    return QDir::isAbsolutePath(runtime) && QFileInfo(runtime).isFile() ? runtime : QStandardPaths::findExecutable("python");
+    // Never search relative paths, UNC shares, or disconnected network drives.
+    if (folder.size() < 3 || folder.mid(1, 2) != ":/" || !folder.front().isLetter()) return false;
+    const auto drive = QDir::toNativeSeparators(folder.first(3)).toStdWString();
+    const auto type = GetDriveTypeW(drive.c_str());
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_RAMDISK;
 }
+
+QString localPython(const QString& folder)
+{
+    if (!localFolder(folder)) return {};
+    const auto program = QDir(folder).filePath("python.exe");
+    QFile file(program);
+    // An unconfigured Store alias is a zero-length reparse point. Do not
+    // launch it, a PATHEXT shell wrapper, or a detached venv launcher.
+    if (QFileInfo(program).size() < 4096 || !file.open(QFile::ReadOnly) || file.read(2) != "MZ") return {};
+    auto home = folder;
+    QFile venv(QDir::cleanPath(folder + "/../pyvenv.cfg"));
+    if (venv.exists()) {
+        if (!venv.open(QFile::ReadOnly) || venv.size() > 65536) return {};
+        home.clear();
+        for (const auto& line : venv.readAll().split('\n')) {
+            const auto equals = line.indexOf('=');
+            if (equals > 0 && line.left(equals).trimmed() == "home") {
+                home = QDir::fromNativeSeparators(QString::fromUtf8(line.mid(equals + 1).trimmed()));
+                break;
+            }
+        }
+        if (!localFolder(home) || !QFileInfo(QDir(home).filePath("python.exe")).isFile()) return {};
+    }
+    // A local Python 3 installation is needed to import the bundled workers.
+    // No extra process or package imports on the editor's UI thread.
+    const QDir base(home);
+    if (base.entryList({"python39.dll", "python3[0-9][0-9]*.dll"}, QDir::Files).isEmpty()
+        || !QFileInfo(base.filePath("Lib/json/__init__.py")).isFile()) return {};
+    return program;
+}
+#endif
+
+QString pythonForStudio(bool motion)
+{
+#ifdef Q_OS_WIN
+    QStringList folders;
+    for (const auto& path : qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts)) {
+        auto item = path.trimmed();
+        if (item.size() > 1 && item.front() == '"' && item.back() == '"') item = item.mid(1, item.size() - 2);
+        folders.append(QDir::fromNativeSeparators(item));
+    }
+    const auto root = studioMediaRoot();
+    if (!root.isEmpty()) {
+        const QDir base(QDir(root).filePath("Dependencies"));
+        const QStringList managed{base.filePath("VectorMotion/Scripts"), base.filePath("QualityLab/RealBasicVSRPython/Scripts")};
+        // Vector Motion and RIFE need NumPy and OpenCV. Native Quality Lab
+        // and Studio FX use only the standard library, so prefer the user's PATH.
+        if (motion) folders = managed + folders;
+        else folders << managed << base.filePath("CopilotAudio/Scripts");
+    }
+    for (const auto& folder : folders) {
+        const auto runtime = localPython(folder);
+        if (!runtime.isEmpty()) return runtime;
+    }
+    return {};
+#else
+    Q_UNUSED(motion)
+    return QStandardPaths::findExecutable("python");
+#endif
+}
+}
+
+QString studioPython() { return pythonForStudio(false); }
+QString studioMotionPython() { return pythonForStudio(true); }
 
 QString studioRifeExecutable()
 {

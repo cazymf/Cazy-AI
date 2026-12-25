@@ -129,7 +129,10 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Upgrade returned $($p.ExitCode)" }
           if (!(Select-String -Quiet -LiteralPath $reuseLog -SimpleMatch 'Reusing verified FFmpeg tools in the existing installation.')) { throw 'Upgrade did not reuse the tools in the registered directory' }
           if (Select-String -Quiet -LiteralPath $reuseLog -SimpleMatch 'Downloading temporary file') { throw 'Upgrade unnecessarily downloaded FFmpeg' }
+          $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
           $oldPath=$env:PATH
+          $oldLocal=$env:LOCALAPPDATA
+          $oldCuda=$env:CUDA_VISIBLE_DEVICES
           $env:PATH="$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_PLUGIN_PATH=''
           $env:QT_MEDIA_BACKEND='ffmpeg'
@@ -145,7 +148,27 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Installed FFprobe test failed' }
             $codecs = ($probeJson | ConvertFrom-Json).streams.codec_name
             if ('h264' -notin $codecs -or 'aac' -notin $codecs) { throw 'Installed export tools produced unexpected codecs' }
-          } finally { $env:PATH=$oldPath }
+            # The installed worker must use the installed LGPL tools, never a
+            # runner's FFmpeg, NVIDIA acceleration or a previously cached addon.
+            $license = Join-Path $target 'licenses/GPL-3.0.txt'
+            if ((Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash -ne '8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903') { throw 'Missing or invalid optional media tool license' }
+            $env:PATH = "$(Split-Path -Parent $python);$env:PATH"
+            $env:CUDA_VISIBLE_DEVICES = '-1'
+            $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
+            $output = Join-Path $env:LOCALAPPDATA 'Quality Lab/CPU test.mp4'
+            $p = Start-Process $exe -ArgumentList @('--quality-lab-clean-test', ('"{0}"' -f $fixture), ('"{0}"' -f $output)) -WindowStyle Hidden -PassThru
+            if (!$p.WaitForExit(90000)) { $p.Kill(); throw 'Installed Quality Lab CPU export timed out' }
+            if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $output -PathType Leaf)) { throw "Installed Quality Lab failed: $($p.ExitCode)" }
+            $result = & (Join-Path $toolDir 'ffprobe.exe') -v error -count_frames -show_entries 'stream=codec_name,nb_read_frames,width,height:stream_tags=encoder' -of json $output
+            if ($LASTEXITCODE) { throw 'Quality Lab output is unreadable' }
+            $streams = ($result | ConvertFrom-Json).streams
+            $video = $streams | Where-Object codec_name -EQ h264
+            if ('aac' -notin $streams.codec_name -or $video.nb_read_frames -ne 30 -or $video.width -ne 320 -or $video.height -ne 180 -or $video.tags.encoder -notmatch 'libopenh264') { throw 'Quality Lab CPU fallback lost frames, sound, dimensions or encoder' }
+          } finally {
+            $env:PATH=$oldPath
+            $env:LOCALAPPDATA=$oldLocal
+            $env:CUDA_VISIBLE_DEVICES=$oldCuda
+          }
           $hash=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  CazyAI-Setup.exe" | Set-Content dist/CazyAI-Setup.exe.sha256 -Encoding ascii
       - name: Run editor smoke tests and verify shared creative rendering

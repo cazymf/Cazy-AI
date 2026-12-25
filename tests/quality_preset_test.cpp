@@ -1,18 +1,24 @@
 #include "quality_lab.h"
+#include "studio_fx.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QLabel>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
-#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 #define CHECK_PRESET(test) do { if (!(test)) { \
     qWarning().noquote() << "Quality Lab preset regression" << __LINE__ << #test << message(); \
@@ -20,7 +26,6 @@
 
 int verifyQualityPresets()
 {
-    if (QStandardPaths::findExecutable("python").isEmpty()) return 77;
     QTemporaryDir scratch;
     if (!scratch.isValid()) return 1;
     QCoreApplication::setOrganizationName("CazyQualityPresetTest");
@@ -30,6 +35,35 @@ int verifyQualityPresets()
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, scratch.path());
     QSettings().setValue("storage/primary", scratch.path());
     QSettings().setValue("storage/reserveBytes", 0);
+    const auto python = studioPython();
+    if (python.isEmpty()) return 77;
+#ifdef Q_OS_WIN
+    // The managed fallback must run the actual bundled worker with only
+    // Python's standard library. No package manager or network access.
+    const auto managed = scratch.filePath("Dependencies/VectorMotion");
+    QProcess venv;
+    venv.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags |= CREATE_NO_WINDOW;
+    });
+    venv.start(python, {"-I", "-B", "-m", "venv", "--copies", "--without-pip", managed});
+    if (!venv.waitForFinished(20000) || venv.exitCode() != 0) {
+        qWarning() << "Could not prepare isolated Python runtime" << venv.readAllStandardError();
+        return 1;
+    }
+    const auto launcher = managed + "/Scripts/python.exe";
+    if (studioPython() != python || studioMotionPython() != launcher) return 2;
+    QFile alias(scratch.filePath("python.exe"));
+    if (!alias.open(QFile::WriteOnly)) return 3;
+    alias.close();
+    const auto previousPath = qgetenv("PATH");
+    const auto restore = qScopeGuard([&] { qputenv("PATH", previousPath); });
+    qputenv("PATH", scratch.path().toLocal8Bit() + ";" + previousPath);
+    if (studioPython() != python) return 4;
+    qputenv("PATH", scratch.path().toLocal8Bit() + ";.;.\\relative");
+    if (studioPython() != launcher) return 5;
+    if (!QFile::rename(launcher, launcher + ".tmp") || !studioPython().isEmpty()
+        || !QFile::rename(launcher + ".tmp", launcher)) return 6;
+#endif
 
     int rate = 60, masters = 0, contracts = 0;
     const auto prepare = [&](auto done) {

@@ -16,6 +16,7 @@ set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_ti
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
   src/effect_center_dialog.cpp src/effect_center_dialog.h src/editor_number_field.h
+  src/title_editor.cpp src/title_editor.h
   src/attribute_dialog.cpp src/attribute_dialog.h src/paste_attributes.cpp src/paste_attributes.h
   src/impact_sync.cpp src/impact_sync.h src/editor_viewport.h src/relink_media.h
   src/radial_fx.cpp src/radial_fx.h src/radial_fx.qrc src/radial_fx.cl
@@ -116,6 +117,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   tests/velocity_seek_test.cpp
   tests/trim_phase_test.cpp tests/vector_clock_test.cpp
   tests/transition_edit_test.cpp
+  tests/title_editor_test.cpp
   tests/radial_fx_test.cpp
   tests/split_clock_test.cpp
   tests/crop_clock_test.cpp
@@ -158,6 +160,8 @@ add_test(NAME trim-phase COMMAND CazyCreativeTest --trim-phase-regression)
 add_test(NAME vector-clock COMMAND CazyCreativeTest --vector-clock-regression)
 set_tests_properties(trim-phase vector-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 add_test(NAME transition-editor COMMAND CazyCreativeTest --transition-edit-regression)
+add_test(NAME title-editor COMMAND CazyCreativeTest --title-editor-regression)
+set_tests_properties(title-editor PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 55)
 set_tests_properties(transition-editor PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 55)
 add_test(NAME split-clock COMMAND CazyCreativeTest --split-clock-regression)
 set_tests_properties(split-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
@@ -165,7 +169,8 @@ add_test(NAME crop-clock COMMAND CazyCreativeTest --crop-clock-regression)
 set_tests_properties(crop-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 set_tests_properties(video-scopes PROPERTIES TIMEOUT 25)
 add_test(NAME clip-rife COMMAND CazyCreativeTest --rife-retime-regression)
-set_tests_properties(clip-rife PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
+add_test(NAME clip-rife-radial COMMAND CazyCreativeTest --rife-radial-regression)
+set_tests_properties(clip-rife clip-rife-radial PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
 add_test(NAME gpu-stack COMMAND CazyCreativeTest --gpu-stack-regression)
 add_test(NAME catalog-hover COMMAND CazyCreativeTest --catalog-hover-regression)
 set_tests_properties(gpu-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

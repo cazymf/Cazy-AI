@@ -1,4 +1,5 @@
 """Quality Lab regression cases that run without Qt, a GPU or media tools."""
+import hashlib
 import io
 import json
 import os
@@ -7,13 +8,63 @@ import sys
 import tempfile
 import threading
 import unittest
+import zipfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "quality-lab"), str(ROOT / "third_party" / "cazy-studio-quality")]
 
 import quality_worker as worker
-from quality_compat import normalize_motion
+from quality_compat import normalize_motion, temporal_command, verify_frames
+
+
+class EndpointTests(unittest.TestCase):
+    def test_only_generated_video_passes_change(self):
+        original = ["ffmpeg", "-t", "1", "-vf", "fps=60,scale=640:360,format=yuv420p", "-r", "60", "out.mp4"]
+        self.assertIs(temporal_command(original, 1., 60), original)
+        self.assertIs(temporal_command(original, None, None), original)
+        ai = ["rife-ncnn-vulkan", "-i", "frames", "-o", "rife"]
+        self.assertIs(temporal_command(ai, None, None), ai)
+        cut = ["ffmpeg", "-t", ".206", "-vf", "fps=24,crop=48:48", "-start_number", "0", "%08d.png"]
+        bounded = temporal_command(cut, .206, 24)
+        self.assertEqual(bounded[4], "trim=end=0.20600,fps=24:start_time=0,trim=end_frame=5,crop=48:48")
+        self.assertEqual(cut[4], "fps=24,crop=48:48")
+
+    def test_incomplete_mp4_or_audio_only_output_does_not_pass(self):
+        with patch("quality_compat.subprocess.run") as probe:
+            for result in (b"", b"0\n", b"141\n", b"151\n", b"N/A\n"):
+                probe.return_value.stdout = result
+                with self.subTest(result=result), self.assertRaises(ValueError):
+                    verify_frames("ffprobe", "scratch.mp4", 150)
+            probe.return_value.stdout = b"150\n"
+            verify_frames("ffprobe", "scratch.mp4", 150)
+            self.assertNotIn("-count_frames", probe.call_args.args[0])
+
+    def test_real_flow_retains_last_in_range_pose_and_excludes_next_scene(self):
+        import shutil
+        import subprocess
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            self.skipTest("FFmpeg not on PATH")
+        flow = "minterpolate=fps=120:mi_mode=mci:mc_mode=aobmc:me_mode=bilat:me=epzs"
+        # Input contains a bright later scene. The gapped clip retains its
+        # final in-range sample for 250 ms, with no new source frames there.
+        for vfr, seconds, expected, retained in ((False, .206, 25, 5), (True, .375, 45, 4)):
+            with self.subTest(vfr=vfr):
+                graph = ("select='not(between(n,4,9))'," if vfr else "") + flow
+                cmd = [ff, "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                       "-s", "64x64", "-r", "24", "-i", "-", "-vf", graph,
+                       "-r", "120", "-t", str(seconds), "-f", "rawvideo", "-"]
+                luma = [32 + 8 * i if i < retained else 220 for i in range(14)]
+                source = b"".join(bytes([y])*4096 + b"\x80"*2048 for y in luma)
+                result = subprocess.run(temporal_command(cmd, seconds, 120), input=source,
+                                        capture_output=True, check=True, timeout=20)
+                self.assertEqual(len(result.stdout), 6144 * expected)
+                samples = list(result.stdout[::6144])
+                self.assertEqual(samples[0], 32)
+                self.assertEqual(samples[-1], luma[retained - 1])
+                self.assertLessEqual(max(samples), luma[retained - 1])
 
 
 class TimelinePresetTests(unittest.TestCase):
@@ -48,6 +99,115 @@ class TimelinePresetTests(unittest.TestCase):
             self.assertEqual(json.loads(stream.getvalue()), dict(event="timelinePresets", fps=60,
                                                                  defaults=worker.timeline_presets(60)))
             self.assertEqual(list(Path(folder).iterdir()), [job])
+
+
+class MediaToolTests(unittest.TestCase):
+    """Offline transaction tests. Synthetic archives are never executed."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.tools = worker.install_ai_addons
+        self.license = self.root / "GPL-3.0.txt"
+        self.license.write_bytes(b"fixture license")
+        self.target = self.root / "Dependencies" / "QualityLab" / self.tools._MEDIA_NAME
+        self.target.parent.mkdir(parents=True)
+        self.cancel = threading.Event()
+        self.payload = b"synthetic test bytes"
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("imageio_ffmpeg/binaries/" + self.tools._MEDIA_NAME, self.payload)
+            archive.writestr("imageio_ffmpeg-0.6.0.dist-info/LICENSE", b"wrapper test")
+        self.package = data.getvalue()
+        self.progress = []
+        for item in (
+            patch.object(sys, "platform", "win32"),
+            patch.object(worker.quality, "_LEGACY_FFMPEG_WHEEL_SHA256", hashlib.sha256(self.package).hexdigest()),
+            patch.multiple(self.tools, _MEDIA_SIZE=len(self.payload), _WHEEL_SIZE=len(self.package),
+                           _MEDIA_SHA256=hashlib.sha256(self.payload).hexdigest(),
+                           _GPL_SHA256=hashlib.sha256(self.license.read_bytes()).hexdigest()),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+        network = patch("urllib.request.build_opener")
+        self.network = network.start()
+        self.addCleanup(network.stop)
+        self.network.return_value.open.side_effect = self.open_package
+
+    def open_package(self, url, timeout):
+        self.assertEqual(url, worker.quality._LEGACY_FFMPEG_WHEEL_URL)
+        stream = io.BytesIO(self.package)
+        stream.status = 200
+        stream.geturl = lambda: url
+        return stream
+
+    def install(self):
+        return self.tools.install_media_tools(self.root, self.license, self.cancel, lambda _: None, self.progress.append)
+
+    def test_setup_requires_consent_and_no_implicit_nvenc_download(self):
+        job = self.root / "job.json"
+        job.write_text(json.dumps(dict(mode="setup", output="FFmpeg", primary=str(self.root),
+            scratch=str(self.root), privateState=str(self.root), ffmpeg="", ffprobe="")), encoding="utf-8")
+        with (patch.object(sys, "argv", ["worker", str(job)]), patch.object(sys, "stdin", io.StringIO()),
+              patch.object(tempfile, "tempdir", str(self.root)), patch.dict(os.environ),
+              patch.object(worker.engine, "get_ffmpeg"), patch.object(worker.engine, "get_ffprobe"),
+              patch.object(worker.quality, "_ensure_legacy_ffmpeg")):
+            with self.assertRaisesRegex(ValueError, "Confirm"):
+                worker.main()
+            with self.assertRaisesRegex(RuntimeError, "Advanced"):
+                worker.quality._ensure_legacy_ffmpeg()
+        self.network.assert_not_called()
+
+    def test_verified_repair_notice_and_offline_reuse(self):
+        self.target.write_bytes(b"damaged copy")
+        self.install()
+        self.assertTrue(self.tools.verified_media_tool(self.target))
+        self.assertEqual(self.progress[-1], 100)
+        previous, = self.target.parent.glob("*.backup-*")
+        self.assertEqual(previous.read_bytes(), b"damaged copy")
+        notice = self.target.with_suffix(".NOTICE.txt").read_bytes()
+        for required in (self.license.read_bytes(), b"wrapper test", b"ffmpeg.org",
+                         self.tools._MEDIA_SHA256.encode(), worker.quality._LEGACY_FFMPEG_WHEEL_SHA256.encode()):
+            self.assertIn(required, notice)
+        with self.assertRaisesRegex(RuntimeError, "redirect"):
+            self.network.call_args.args[0]().redirect_request()
+        self.install()
+        self.network.assert_called_once()
+
+    def test_refuse_wrong_origin_license_or_low_space_before_network(self):
+        with patch.object(worker.quality, "_LEGACY_FFMPEG_WHEEL_URL", "https://files.pythonhosted.org.invalid/"):
+            with self.assertRaisesRegex(ValueError, "location"):
+                self.install()
+        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=100)):
+            with self.assertRaisesRegex(OSError, "Free"):
+                self.install()
+        self.license.write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "license"):
+            self.install()
+        self.network.assert_not_called()
+
+    def test_corruption_cancellation_and_failed_publication_keep_previous_copy(self):
+        self.target.write_bytes(b"previous")
+        with patch.object(worker.quality, "_LEGACY_FFMPEG_WHEEL_SHA256", "bad"):
+            with self.assertRaisesRegex(RuntimeError, "package checksum"):
+                self.install()
+        with patch.object(self.tools, "_MEDIA_SHA256", "bad"):
+            with self.assertRaisesRegex(RuntimeError, "executable checksum"):
+                self.install()
+        rename = Path.rename
+
+        def deny_publication(source, target):
+            if target == self.target and source.name == self.target.name:
+                raise PermissionError("fixture locked")
+            return rename(source, target)
+
+        with patch.object(Path, "rename", deny_publication), self.assertRaises(PermissionError):
+            self.install()
+        with self.assertRaisesRegex(RuntimeError, "cancel"):
+            self.tools.install_media_tools(self.root, self.license, self.cancel, lambda _: None, lambda _: self.cancel.set())
+        self.assertEqual(self.target.read_bytes(), b"previous")
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 
 
 class MotionTests(unittest.TestCase):

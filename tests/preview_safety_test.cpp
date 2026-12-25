@@ -88,10 +88,28 @@ bool decoderFrameTiming(const QString& path)
     project.clips = {clip};
     LiveTimeline live(nullptr);
     live.cue(project, 200, project.durationMs(), false);
-    return waitFor([&] {
-        const auto items = live.scene()->items();
-        return !items.isEmpty() && exactFrame(static_cast<QGraphicsVideoItem*>(items.first())->videoSink()->videoFrame(), 31);
-    }, 2000);
+    const auto showing = [&](int index) {
+        for (auto* item : live.scene()->items()) {
+            auto* video = dynamic_cast<QGraphicsVideoItem*>(item);
+            if (video && video->isVisible() && exactFrame(video->videoSink()->videoFrame(), index))
+                return true;
+        }
+        return false;
+    };
+    if (!waitFor([&] { return showing(31); }, 2000)) return false;
+    // Decoding a replacement span is asynchronous. Retain a valid picture
+    // until it arrives, then release it and never show it over a real gap.
+    project.clips[0].startMs = 100;
+    live.cue(project, 200, project.durationMs(), false);
+    if (!showing(31) && !showing(18)) return false;
+    if (!waitFor([&] { return showing(18) && live.scene()->items().size() == 1; }, 2000))
+        return false;
+    project.clips[0].timelineStartMs = 500;
+    live.cue(project, 0, project.durationMs(), false);
+    for (auto* item : live.scene()->items())
+        if (item->isVisible()) return false;
+    live.release();
+    return live.scene()->items().isEmpty();
 }
 
 bool decoderNotificationsExpire(const QString& path)
