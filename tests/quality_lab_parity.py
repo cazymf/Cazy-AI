@@ -30,7 +30,7 @@ for name in ("engine.py", "quality_engine.py"):
     # Git checkouts may use different line endings.
     assert original.read_text(encoding="utf-8") == vendored.read_text(encoding="utf-8"), name
     shutil.copyfile(vendored, bridge / name)
-for name in ("quality_worker.py", "install_ai_addons.py"):
+for name in ("quality_worker.py", "quality_compat.py", "install_ai_addons.py"):
     shutil.copyfile(root / "tools" / "quality-lab" / name, bridge / name)
 
 sys.path.insert(0, str(studio / "source"))

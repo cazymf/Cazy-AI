@@ -1,6 +1,7 @@
 <RCC>
   <qresource prefix="/quality-lab">
     <file>quality_worker.py</file>
+    <file>quality_compat.py</file>
     <file>studio_tools.py</file>
     <file>studio_tools_launcher.py</file>
     <file>quality_ui.py</file>

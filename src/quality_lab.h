@@ -27,6 +27,7 @@ public:
         std::function<QJsonObject()> expectedMaster);
     int timelineScope() const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
+    void setSourceGuard(std::function<bool(const QString&)> guard);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
@@ -45,6 +46,7 @@ private:
     void handleResult(const QJsonObject& response);
     QJsonObject settings() const;
     void setSettings(const QJsonObject& values);
+    void reconcileMotion(bool preferFluid);
     bool isBusy() const;
 
     QTemporaryDir workspace;
@@ -58,10 +60,12 @@ private:
     QString source;
     QString lastOutput;
     bool hasRecipe = false;
+    bool applyingSettings = false;
     bool timelineInput = false;
     bool preparingTimeline = false;
     bool preparedInput = false;
     TimelineProvider timelineProvider;
+    std::function<bool(const QString&)> sourceGuard;
     std::function<QString()> describeTimeline;
     std::function<QJsonObject()> expectedTimelineMaster;
     QJsonObject masterContract;

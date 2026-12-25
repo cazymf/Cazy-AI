@@ -24,12 +24,14 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
 #include <QSlider>
 #include <QPainter>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QVBoxLayout>
 #include <utility>
 #ifdef Q_OS_WIN
@@ -37,6 +39,33 @@
 #endif
 
 namespace {
+bool motionConflict(const QJsonObject& values)
+{
+    return values.value("motion_blur_mode").toString().startsWith("Cazy Fluid Motion")
+        && (values.value("frame_method").toString("Native / Duplicate") != "Native / Duplicate"
+            || values.value("upscale").toString("Lanczos") != "Lanczos");
+}
+
+QString prepareOutput(const QString& destination, const QString& source)
+{
+    const QFileInfo target(destination);
+    if (destination.trimmed().isEmpty() || target.fileName().isEmpty() || target.isDir())
+        return "Choose a file name for the Quality Lab export.";
+    if (!source.isEmpty() && target == QFileInfo(source))
+        return "Choose an output different from the source video.";
+    if (target.exists() && (!target.isFile() || !target.isWritable()))
+        return "Choose a writable output file. Cannot replace " + QDir::toNativeSeparators(destination);
+
+    const auto folder = target.absolutePath();
+    if (!QDir().mkpath(folder))
+        return "Could not create the export folder " + QDir::toNativeSeparators(folder);
+    // Check actual create permission without opening the user's destination for writing.
+    QTemporaryFile probe(QDir(folder).filePath(".cazy-quality-check-XXXXXX.mp4"));
+    if (!probe.open())
+        return "Cannot write to " + QDir::toNativeSeparators(folder) + ". " + probe.errorString();
+    return {};
+}
+
 QString workerDirectory()
 {
     const auto scratch = cazyTempDirectory();
@@ -104,6 +133,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     options->addWidget(scroll, 1);
     const auto combo = [this, form, container](const QString& caption, const QString& key, const QStringList& list) {
         auto* box = new QComboBox(container);
+        box->setObjectName("qualityLab_" + key);
         box->addItems(list);
         fields.insert(key, box);
         form->addRow(caption, box);
@@ -188,11 +218,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     options->addWidget(recipeLabel);
     const auto updateRecipe = [this, recipeLabel] {
         const auto values = settings();
-        recipeLabel->setText(QString("%1 · %2 FPS · %3 · %4\nAI sampling: %5 · Encoder: %6")
+        recipeLabel->setText(QString("%1 · %2 FPS · %3 · %4 · %5\nAI sampling: %6 · Encoder: %7")
             .arg(values.value("resolution").toString())
             .arg(values.value("fps").toInt() ? QString::number(values.value("fps").toInt()) : QString("Source"))
             .arg(values.value("upscale").toString(), values.value("frame_method").toString(),
-                values.value("ai_speed").toString(), values.value("encoder").toString()));
+                values.value("motion_blur_mode").toString(), values.value("ai_speed").toString(),
+                values.value("encoder").toString()));
     };
     auto* inspect = new QPushButton("Quality inspector", controls);
     auto* deletePreset = new QPushButton("Delete preset…", controls);
@@ -219,6 +250,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     });
     layout->addWidget(controls, 1);
     status = new QLabel("Ready", this);
+    status->setObjectName("qualityLabStatus");
     status->setWordWrap(true);
     status->setTextFormat(Qt::PlainText);
     layout->addWidget(status);
@@ -426,6 +458,13 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
     });
     const auto changed = [this, updateRecipe] { recipeAutosave.start(); updateRecipe(); };
+    for (const auto* name : {"frame_method", "upscale", "motion_blur_mode"}) {
+        auto* box = qobject_cast<QComboBox*>(fields.value(name));
+        const bool temporal = box == fields.value("motion_blur_mode");
+        connect(box, &QComboBox::currentIndexChanged, this, [this, temporal] {
+            if (!applyingSettings) reconcileMotion(temporal);
+        });
+    }
     for (auto* field : fields) {
         if (auto* choice = qobject_cast<QComboBox*>(field))
             connect(choice, &QComboBox::currentIndexChanged, this, changed);
@@ -478,6 +517,11 @@ void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QS
     useTimelineTrim->hide();
     media->setText(describeTimeline());
     status->setText("Choose your Quality Lab settings, then render. Timeline edits are included automatically.");
+}
+
+void QualityLab::setSourceGuard(std::function<bool(const QString&)> guard)
+{
+    sourceGuard = std::move(guard);
 }
 
 void QualityLab::setEditorEffectsProvider(std::function<QJsonArray()> provider)
@@ -576,6 +620,8 @@ QJsonObject QualityLab::settings() const
 
 void QualityLab::setSettings(const QJsonObject& values)
 {
+    // Resolve the complete recipe once, independently of JSON key order.
+    const QScopedValueRollback<bool> applying(applyingSettings, true);
     for (auto item = values.constBegin(); item != values.constEnd(); ++item) {
         auto* widget = fields.value(item.key());
         if (auto* choice = qobject_cast<QComboBox*>(widget)) {
@@ -588,6 +634,21 @@ void QualityLab::setSettings(const QJsonObject& values)
             number->setValue(item.value().toDouble());
         else if (auto* path = qobject_cast<QLineEdit*>(widget))
             path->setText(item.value().toString());
+    }
+    reconcileMotion(false);
+}
+
+void QualityLab::reconcileMotion(bool preferFluid)
+{
+    if (!motionConflict(settings())) return;
+    const QScopedValueRollback<bool> applying(applyingSettings, true);
+    if (preferFluid) {
+        qobject_cast<QComboBox*>(fields.value("frame_method"))->setCurrentText("Native / Duplicate");
+        qobject_cast<QComboBox*>(fields.value("upscale"))->setCurrentText("Lanczos");
+        status->setText("Using Native / Duplicate and Lanczos for Fluid Motion.");
+    } else {
+        qobject_cast<QComboBox*>(fields.value("motion_blur_mode"))->setCurrentText("Temporal mix");
+        status->setText("Switched to Temporal mix to keep your frame generation and upscaling settings.");
     }
 }
 
@@ -638,7 +699,11 @@ void QualityLab::renderTimelineMaster(const QString& path, const QString& destin
     useEditorEffects->setChecked(false);
     useEditorEffects->hide();
     forcedRecipe = recipe;
-    setSettings(recipe);
+    // The automated neural export omits the effect. Display the worker's
+    // default instead of carrying over a saved manual Fluid Motion choice.
+    if (!forcedRecipe.contains("motion_blur_mode") || motionConflict(forcedRecipe))
+        forcedRecipe.insert("motion_blur_mode", "Temporal mix");
+    setSettings(forcedRecipe);
     hasRecipe = true;
     media->setText("Composited timeline master · " + QFileInfo(path).fileName());
     timelineSucceeded = false;
@@ -669,6 +734,21 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
 {
     if (isBusy())
         return;
+    if (mode == "render" && !preparedInput) {
+        timelineSucceeded = false;
+        timelineResult.clear();
+        progress->setValue(0);
+        progress->setFormat("%p%");
+        timing->hide();
+        const auto error = sourceGuard && sourceGuard(destination)
+            ? tr("Choose an output different from the original footage.")
+            : prepareOutput(destination, source);
+        if (!error.isEmpty()) {
+            status->setText(error);
+            progress->setFormat("Export not started");
+            return;
+        }
+    }
     if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
         masterContract = expectedTimelineMaster ? expectedTimelineMaster() : QJsonObject{};
         preparingTimeline = true;
@@ -721,7 +801,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         return;
     }
 
-    for (const auto* name : {"engine.py", "quality_engine.py", "quality_worker.py", "install_ai_addons.py"}) {
+    for (const auto* name : {"engine.py", "quality_engine.py", "quality_worker.py", "quality_compat.py", "install_ai_addons.py"}) {
         const auto target = workspace.filePath(name);
         if (!QFile::exists(target) && !QFile::copy(QString(":/quality-lab/") + name, target)) {
             status->setText("Could not prepare the Quality Lab worker.");
