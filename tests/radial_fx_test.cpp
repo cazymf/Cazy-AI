@@ -14,23 +14,23 @@
 namespace {
 constexpr int w = 320, h = 180, fps = 24, bytes = w * h * 3;
 
-bool makePlate(const QString& path, int hidden)
+bool makePlate(const QString& path, int hidden, int scale = 1)
 {
-    QImage image(w, h, QImage::Format_ARGB32);
+    QImage image(w * scale, h * scale, QImage::Format_ARGB32);
     // An odd silhouette cuts through 4:2:0 blocks. Saturated hidden RGB
     // must not bleed into the visible edge during final downsampling.
     image.fill(qRgba(hidden, 0, hidden, 0));
-    for (int y = 24; y < 148; ++y) {
-        for (int x = 37; x < 277; ++x) {
-            const bool light = x >= 101 && x < 134 && y >= 52 && y < 88;
+    for (int y = 24 * scale; y < 148 * scale; ++y) {
+        for (int x = 37 * scale; x < 277 * scale; ++x) {
+            const bool light = x >= 101 * scale && x < 134 * scale && y >= 52 * scale && y < 88 * scale;
             const int v = light ? 255 : 38;
-            image.setPixel(x, y, qRgba(v, v, v, x < 70 ? 128 : 255));
+            image.setPixel(x, y, qRgba(v, v, v, x < 70 * scale ? 128 : 255));
         }
     }
     return image.save(path);
 }
 
-QByteArray render(const EditClip& clip, const QString& destination, bool excerpt = false)
+QByteArray render(const EditClip& clip, const QString& destination, bool excerpt = false, int readFrom = 0)
 {
     ExportSettings options;
     options.width = w;
@@ -39,6 +39,7 @@ QByteArray render(const EditClip& clip, const QString& destination, bool excerpt
     options.canvas = {w, h, fps};
     options.preferHardware = false;
     options.quality = 0;
+    if (readFrom) options.studioEncodeProfile = "High";
     if (excerpt) {
         options.rangeStartMs = 125;
         options.rangeDurationMs = 750;
@@ -58,7 +59,8 @@ QByteArray render(const EditClip& clip, const QString& destination, bool excerpt
 
     QProcess ff;
     ff.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-xerror", "-i", destination,
-        "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
+        "-an", "-vf", QString("trim=start_frame=%1,setpts=PTS-STARTPTS").arg(readFrom),
+        "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
     if (!ff.waitForFinished(10000) || ff.exitStatus() != QProcess::NormalExit || ff.exitCode()) return {};
     return ff.readAllStandardOutput();
 }
@@ -171,5 +173,28 @@ int verifyRadialFx()
     }
     // A missing pass or a frozen output cannot satisfy the pulse test.
     if (difference(a, 4, a, 9) < 2 || difference(a, 9, a, 15) < 2) return 15;
+
+    // Force two export jobs. The first has zero strength throughout. The
+    // second uses the GPU, but starts with the identical zero-strength pose.
+    // An incorrect 4:2:0 conversion produces a magenta pulse at frame 600.
+    clip.endMs = clip.sourceDurationMs = 26000;
+    clip.creativeEffects = {{"blur.zoom", 20, {{0, 0}, {25250, 0}, {25500, 35}, {26000, 0}}, 0, .24, .57}};
+    const auto boundary = render(clip, work.filePath("boundary.mp4"), false, 598);
+    if (boundary.size() != 26 * bytes || difference(boundary, 1, boundary, 2) > .15
+        || difference(boundary, 2, boundary, 14) < 1.5) return 16;
+
+    // Protect the matte during the initial resize too. A subsequent
+    // animated camera changes dimensions, so weighting must happen first.
+    clip.endMs = clip.sourceDurationMs = 1000;
+    clip.creativeEffects = {{"camera.zoom", 0, {{0, 0}, {375, 15}, {1000, 0}}}, spin};
+    const auto largeDark = work.filePath("large-dark.png"), largePink = work.filePath("large-pink.png");
+    if (!makePlate(largeDark, 0, 2) || !makePlate(largePink, 255, 2)) return 17;
+    clip.path = largeDark;
+    const auto dark = render(clip, work.filePath("down-dark.mp4"));
+    clip.path = largePink;
+    const auto pink = render(clip, work.filePath("down-pink.mp4"));
+    if (dark.size() != bytes * fps || pink.size() != bytes * fps) return 18;
+    for (int i = 0; i < fps; ++i)
+        if (difference(dark, i, pink, i) > .1) return 19;
     return 0;
 }

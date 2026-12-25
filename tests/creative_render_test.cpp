@@ -533,6 +533,14 @@ int main(int argc, char** argv)
         extern int verifyEffectStack();
         return verifyEffectStack();
     }
+    if (app.arguments().value(1) == "--attribute-regression") {
+        extern int verifyAttributePaste();
+        return verifyAttributePaste();
+    }
+    if (app.arguments().value(1) == "--color-key-regression") {
+        extern int verifyColorKey();
+        return verifyColorKey();
+    }
     if (app.arguments().value(1) == "--video-scopes-regression") {
         extern int verifyVideoScopes();
         return verifyVideoScopes();

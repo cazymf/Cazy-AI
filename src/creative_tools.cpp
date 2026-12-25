@@ -614,7 +614,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto out = settings.value("outMs").toInteger();
         const auto bound = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.endMs;
         if (out - in < 40 || out > bound
-            || clip.timelineStartMs + qRound64(clip.localTimeForSource(out) - clip.localTimeForSource(in)) > EditProject::maxTimelineMs) {
+            || clip.timelineStartMs + qRound64(clip.sourceSpan(in, out)) > EditProject::maxTimelineMs) {
             error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
             return false;
         }

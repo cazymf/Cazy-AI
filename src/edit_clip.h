@@ -47,6 +47,19 @@ struct TransformKeyframe {
     bool operator==(const TransformKeyframe&) const = default;
 };
 
+// Call at a vacant time found by lower_bound. Split the existing easing so
+// moving just one property leaves the other animated channels undisturbed.
+inline void insertTransformKey(QList<TransformKeyframe>& keys, qsizetype index, TransformKeyframe key)
+{
+    if (index > 0 && index < keys.size() && keys.at(index - 1).ease != TransformEase{}) {
+        auto& left = keys[index - 1];
+        const auto fraction = (key.timeMs - left.timeMs) / double(keys.at(index).timeMs - left.timeMs);
+        key.ease = left.ease.portion(fraction, 1.);
+        left.ease = left.ease.portion(0., fraction);
+    }
+    keys.insert(index, key);
+}
+
 struct ClipFade {
     qint64 spanMs = 0;
     qint64 offsetMs = 0;
@@ -199,10 +212,11 @@ struct EditClip {
     // it in milliseconds so each output rate can recover its own sample grid.
     qint64 sampleOffsetMs = 0;
 
-    double localTimeForSource(double sourceMs) const {
-        return velocity.isEmpty() ? (sourceMs - startMs) / speed
-            : velocityPosition(velocity, speed, sourceMs) - velocityPosition(velocity, speed, startMs);
+    double sourceSpan(double from, double to) const {
+        return velocity.isEmpty() ? (to - from) / speed
+            : velocityPosition(velocity, speed, to) - velocityPosition(velocity, speed, from);
     }
+    double localTimeForSource(double sourceMs) const { return sourceSpan(startMs, sourceMs); }
     double sourceForLocalTime(double localMs) const {
         return velocity.isEmpty() ? startMs + localMs * speed
             : velocitySource(velocity, speed, velocityPosition(velocity, speed, startMs) + localMs);

@@ -2,10 +2,12 @@
 
 #include "creative_tools.h"
 #include "edit_commands.h"
+#include "timeline_index.h"
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 QList<int> linkedClipGroup(const EditProject& project, int index)
 {
@@ -23,6 +25,29 @@ QList<int> linkedClipGroup(const EditProject& project, int index)
             group.append(i);
     }
     return group;
+}
+
+QList<int> expandedClipSelection(const EditProject& project, QSet<int> members, int focus)
+{
+    members.removeIf([&](int index) { return index < 0 || index >= project.clips.size(); });
+    if (members.isEmpty() && focus >= 0 && focus < project.clips.size()) members.insert(focus);
+    // A single click needs one scan. Select All already contains every peer.
+    if (members.size() == 1) {
+        auto indices = linkedClipGroup(project, *members.cbegin());
+        std::sort(indices.begin(), indices.end(), std::greater<int>());
+        return indices;
+    }
+    if (members.size() < project.clips.size()) {
+        TimelineIndex links(project);
+        // Expand only the explicit selection. Ambiguous matches must not
+        // pull in another same-side clip via a shared opposite-side match.
+        const auto explicitSelection = members;
+        for (int index : explicitSelection)
+            for (int peer : links.peers(index)) members.insert(peer);
+    }
+    auto indices = members.values();
+    std::sort(indices.begin(), indices.end(), std::greater<int>());
+    return indices;
 }
 
 int precedingClip(const EditProject& project, int index)
@@ -148,7 +173,7 @@ bool newOverlap(const EditClip& oldA, const EditClip& oldB, const EditClip& a, c
     return overlap(a, b) > overlap(oldA, oldB);
 }
 
-QSet<int> followingEvents(const EditProject& project, int index)
+QSet<int> followingEvents(const EditProject& project, int index, TimelineIndex& timelineIndex)
 {
     QSet<int> events;
     const auto& clip = project.clips.at(index);
@@ -158,26 +183,64 @@ QSet<int> followingEvents(const EditProject& project, int index)
             continue;
         if (other.timelineStartMs < clip.timelineEndMs()
             && (!activeTransition(other) || (other.timelineStartMs - other.transitionOffsetMs + other.transitionMs != clip.timelineEndMs()
-                && precedingClip(project, i) != index))) continue;
-        for (int peer : linkedClipGroup(project, i)) events.insert(peer);
+                && timelineIndex.preceding(i) != index))) continue;
+        for (int peer : timelineIndex.group(i)) events.insert(peer);
     }
     return events;
 }
 
+// Check only clips on the same track whose new intervals intersect. The
+// prefix maximum keeps earlier long clips visible behind short overlays.
+class FixedSpans {
+    struct Span { qint64 start, end, furthest; int id; };
+    QHash<int, QList<Span>> tracks;
+
+public:
+    FixedSpans(const EditProject& project, const QSet<int>& moving, const QSet<int>& changing)
+    {
+        for (int i = 0; i < project.clips.size(); ++i) {
+            if (moving.contains(i) || changing.contains(i)) continue;
+            const auto& clip = project.clips.at(i);
+            tracks[clip.track].append({clip.timelineStartMs, clip.timelineEndMs(), 0, i});
+        }
+        for (auto& track : tracks) {
+            std::sort(track.begin(), track.end(), [](const Span& a, const Span& b) { return a.start < b.start; });
+            qint64 furthest = 0;
+            for (auto& span : track) span.furthest = furthest = qMax(furthest, span.end);
+        }
+    }
+
+    template<class Match>
+    bool intersects(const EditClip& clip, Match match) const
+    {
+        const auto track = tracks.constFind(clip.track);
+        if (track == tracks.cend()) return false;
+        auto it = std::lower_bound(track->cbegin(), track->cend(), clip.timelineEndMs(),
+                                   [](const Span& a, qint64 time) { return a.start < time; });
+        while (it != track->cbegin()) {
+            --it;
+            if (it->furthest <= clip.timelineStartMs) break;
+            if (it->end > clip.timelineStartMs && match(it->id)) return true;
+        }
+        return false;
+    }
+};
+
 bool checkMoves(const EditProject& before, const EditProject& after, const QSet<int>& moved,
                 const QList<int>& changed, const QList<int>& allowed, QString& error)
 {
-    for (int i = 0; i < after.clips.size(); ++i) {
-        if (moved.contains(i) || changed.contains(i)) continue;
-        const auto& other = after.clips.at(i);
-        const auto collides = [&](int j) {
-            return newOverlap(before.clips.at(i), before.clips.at(j), other, after.clips.at(j));
-        };
-        if (std::any_of(moved.cbegin(), moved.cend(), collides)
-            || (!allowed.contains(i) && std::any_of(changed.cbegin(), changed.cend(), collides))) {
-            error = "Another clip is in the way. Move it or enable ripple on this track.";
-            return false;
-        }
+    if (moved.isEmpty() && changed.isEmpty()) return true;
+    const FixedSpans fixed(after, moved, QSet<int>(changed.cbegin(), changed.cend()));
+    const auto collides = [&](int j, bool exemptions) {
+        return fixed.intersects(after.clips.at(j), [&](int i) {
+            return (!exemptions || !allowed.contains(i))
+                && newOverlap(before.clips.at(i), before.clips.at(j), after.clips.at(i), after.clips.at(j));
+        });
+    };
+    if (std::any_of(moved.cbegin(), moved.cend(), [&](int j) { return collides(j, false); })
+        || std::any_of(changed.cbegin(), changed.cend(), [&](int j) { return collides(j, true); })) {
+        error = "Another clip is in the way. Move it or enable ripple on this track.";
+        return false;
     }
     return true;
 }
@@ -188,10 +251,11 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
     error.clear();
     inserted.clear();
     if (indices.isEmpty()) return false;
+    TimelineIndex timelineIndex(project);
     QSet<int> members;
     for (int id : std::as_const(indices)) {
         if (id < 0 || id >= project.clips.size()) return false;
-        for (int peer : linkedClipGroup(project, id)) members.insert(peer);
+        for (int peer : timelineIndex.group(id)) members.insert(peer);
     }
     indices = members.values();
     std::sort(indices.begin(), indices.end());
@@ -216,7 +280,7 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
         if (members.contains(id) || !tracks.contains(item.track)) continue;
         if (item.timelineStartMs < end && !(activeTransition(item)
             && item.timelineStartMs - item.transitionOffsetMs + item.transitionMs == end)) continue;
-        for (int peer : linkedClipGroup(project, id)) moving.insert(peer);
+        for (int peer : timelineIndex.group(id)) moving.insert(peer);
     }
     auto next = project;
     if (!shiftGroup(next, moving, delta, error) || !checkMoves(project, next, moving, {}, {}, error))
@@ -236,27 +300,23 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
         if (c.transitionStyle.isEmpty() || c.track < 0) continue;
         const int previous = ends.value({c.track, c.timelineStartMs - c.transitionOffsetMs + c.transitionMs}, -1);
         if (members.contains(i) && previous < 0)
-            for (int peer : linkedClipGroup(project, i)) detachIn.insert(peer);
+            for (int peer : timelineIndex.group(i)) detachIn.insert(peer);
         if (moving.contains(i) && previous >= 0 && activeTransition(c)) {
             // The incoming clip must composite over the copy.
             first = qMin(first, i);
-            for (int peer : linkedClipGroup(project, previous)) transferOut.insert(peer);
+            for (int peer : timelineIndex.group(previous)) transferOut.insert(peer);
         }
     }
+    const FixedSpans fixed(next, moving, members);
     QList<EditClip> copies;
     QHash<QString, QString> links;
     for (const int index : std::as_const(indices)) {
         const auto& original = project.clips.at(index);
         auto copy = original;
         copy.timelineStartMs += delta;
-        for (int id = 0; id < next.clips.size(); ++id) {
-            if (moving.contains(id) || members.contains(id)) continue;
-            const auto& other = next.clips.at(id);
-            if (other.track == copy.track && other.timelineEndMs() > copy.timelineStartMs
-                && other.timelineStartMs < copy.timelineEndMs()) {
-                error = "The duplicate would overlap an unselected clip. Move the clip or include it in the selection.";
-                return false;
-            }
+        if (fixed.intersects(copy, [](int) { return true; })) {
+            error = "The duplicate would overlap an unselected clip. Move the clip or include it in the selection.";
+            return false;
         }
         if (!copy.audioLink.isEmpty()) {
             if (!links.contains(copy.audioLink))
@@ -321,17 +381,18 @@ bool retimeClip(EditProject& project, int index, double rate, const QList<Veloci
         }
         if ((old.velocity != keys || old.speed != rate) && !retimeAnimation(old, clip, error)) return false;
     }
+    TimelineIndex timelineIndex(project);
     const auto delta = result.clips.at(primary).timelineEndMs() - project.clips.at(primary).timelineEndMs();
     QSet<int> moved;
     if (delta && following == FollowMode::RippleTrack) {
-        moved = followingEvents(project, primary);
+        moved = followingEvents(project, primary, timelineIndex);
         if (!shiftGroup(result, moved, delta, error)) return false;
     }
     if (delta) {
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto& next = project.clips.at(i);
             if (next.track != project.clips.at(primary).track || !activeTransition(next)
-                || precedingClip(project, i) != primary) continue;
+                || timelineIndex.preceding(i) != primary) continue;
             if (!moved.contains(i) || result.clips.at(i).timelineStartMs <= result.clips.at(primary).timelineStartMs) {
                 error = "This clip feeds a transition. Use ripple or adjust the transition first.";
                 return false;
@@ -432,11 +493,12 @@ bool editTransition(EditProject& project, int& selection, int incoming, const Tr
         return false;
     }
     auto result = project;
+    TimelineIndex timelineIndex(project);
     const auto incomingGroup = linkedClipGroup(project, incoming);
     const auto outgoingGroup = linkedClipGroup(project, previous);
     const auto newStart = project.clips.at(previous).timelineEndMs() - duration;
     const auto delta = newStart - project.clips.at(incoming).timelineStartMs;
-    auto following = delta ? followingEvents(project, incoming) : QSet<int>{};
+    auto following = delta ? followingEvents(project, incoming, timelineIndex) : QSet<int>{};
     if (!shiftGroup(result, following, delta, error)) return false;
     const auto crossfade = [&](qint64& length, ClipFade& anchor) {
         if (!edit.replaceFades && !anchor.fromTransition && (length || anchor.spanMs)) return;
@@ -474,7 +536,7 @@ bool editTransition(EditProject& project, int& selection, int incoming, const Tr
             auto& suffix = result.clips[i];
             suffix.transitionStyle.clear();
             suffix.transitionMs = suffix.transitionOffsetMs = 0;
-            for (int peer : linkedClipGroup(project, i)) {
+            for (int peer : timelineIndex.group(i)) {
                 auto& c = result.clips[peer];
                 if (c.audioInFade.fromTransition) { c.audioInFade = {}; c.audioFadeInMs = 0; }
             }

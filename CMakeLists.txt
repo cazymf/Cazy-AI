@@ -15,6 +15,7 @@ configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
+  src/attribute_dialog.cpp src/attribute_dialog.h src/paste_attributes.cpp src/paste_attributes.h
   src/impact_sync.cpp src/impact_sync.h src/editor_viewport.h src/relink_media.h
   src/radial_fx.cpp src/radial_fx.h src/radial_fx.qrc src/radial_fx.cl
   src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h
@@ -103,7 +104,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
-  tests/impact_test.cpp
+  tests/impact_test.cpp tests/attribute_paste_test.cpp tests/color_key_test.cpp
   tests/light_pass_test.cpp
   tests/velocity_audio_test.cpp
   tests/velocity_seek_test.cpp
@@ -127,6 +128,10 @@ add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
 add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
 add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regression)
 add_test(NAME effect-stack COMMAND CazyCreativeTest --effect-stack-regression)
+add_test(NAME paste-attributes COMMAND CazyCreativeTest --attribute-regression)
+set_tests_properties(paste-attributes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 50)
+add_test(NAME color-key COMMAND CazyCreativeTest --color-key-regression)
+set_tests_properties(color-key PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 add_test(NAME video-scopes COMMAND CazyCreativeTest --video-scopes-regression)
 add_test(NAME impact-designer COMMAND CazyCreativeTest --impact-regression)
 add_test(NAME rhythm-accents COMMAND CazyCreativeTest --rhythm-regression)

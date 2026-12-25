@@ -45,6 +45,7 @@ signals:
     void editTitleRequested(int index);
     void editSpeedRequested(int index, bool ramp);
     void editEffectsRequested(int index);
+    void pasteAttributesRequested(int index);
     void editTransitionRequested(int index);
     void clipSelectionModified(int index, Qt::KeyboardModifiers modifiers);
     void clipBoxSelectionRequested(QSet<int> indices);

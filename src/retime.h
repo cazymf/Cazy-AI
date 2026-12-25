@@ -8,6 +8,7 @@
 enum class FollowMode { KeepPositions, RequireSpace, RippleTrack };
 
 QList<int> linkedClipGroup(const EditProject& project, int index);
+QList<int> expandedClipSelection(const EditProject& project, QSet<int> members, int focus);
 bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>& inserted, QString& error);
 bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
                 qint64 start, FollowMode following, QString& error);

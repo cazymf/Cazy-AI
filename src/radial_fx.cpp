@@ -88,6 +88,25 @@ bool isRadialEffect(const CreativeEffect& effect)
     return !kernelFor(effect.id).isEmpty();
 }
 
+QString radialCoverageConversion(qsizetype layer)
+{
+    // A 4:2:0 chroma sample covers several pixels. Average the RGB weighted
+    // by coverage first, then restore straight chroma at half resolution.
+    // Keep the full-resolution luma and alpha and the original backdrop.
+    // This also runs on zero-strength windows so a later GPU pass cannot
+    // reveal a different edge just because it cleared fully hidden RGB.
+    const auto restore = QStringLiteral("lut2=c0='if(eq(y,0),128,clip(round((x-128)*255/y+128),0,255))'");
+    return QStringLiteral("format=gbrap,split=3[%1main][%1pixels][%1matte];"
+        "[%1main]format=yuva420p,extractplanes=y+a[%1y][%1a];"
+        "[%1pixels]format=gbrp[%1rgb];"
+        "[%1matte]alphaextract,split=2[%1weight][%1full];"
+        "[%1rgb][%1weight]blend=all_mode=multiply,format=yuv420p,extractplanes=u+v[%1u][%1v];"
+        "[%1full]scale=iw/2:ih/2:flags=bicubic,split=2[%1au][%1av];"
+        "[%1u][%1au]%2[%1U];[%1v][%1av]%2[%1V];"
+        "[%1y][%1U][%1V][%1a]mergeplanes=format=yuva420p:map0s=0:map1s=1:map2s=2:map3s=3")
+        .arg("radialMatte" + QString::number(layer), restore);
+}
+
 QStringList radialGraph(const QList<CreativeEffect>& passes, QStringList& mask,
                         const QString& instance, int fps, qint64 firstFrame, qint64 frames,
                         const QString& directory, QString& error)

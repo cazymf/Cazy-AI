@@ -4,6 +4,7 @@
 #include <QStringList>
 
 bool isRadialEffect(const CreativeEffect& effect);
+QString radialCoverageConversion(qsizetype layer);
 
 // Consecutive passes share one upload and preserve the independent matte.
 // Directory and instance are private renderer state, never project parameters.

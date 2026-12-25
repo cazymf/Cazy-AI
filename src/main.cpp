@@ -24,6 +24,7 @@
 #include "impact_fx.h"
 #include "impact_dialog.h"
 #include "effect_stack_dialog.h"
+#include "attribute_dialog.h"
 #include "gl_transition_renderer.h"
 #include "transition_dialog.h"
 #include "local_edit_planner.h"
@@ -136,6 +137,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
+#include <optional>
 #include <cmath>
 #include <utility>
 #include <functional>
@@ -623,10 +625,19 @@ public:
         ramp->click();
         if (!entered || project.clips.first().velocity.size() < 6) return false;
         const auto edited = project;
+        const auto rampHead = playhead;
+        if (rampHead == 500 || std::abs(edited.clips.first().sourceForLocalTime(rampHead) - 1000.) > 1.) return false;
         history.undo();
-        if (project != fixture) return false;
+        if (project != fixture || playhead != 500) return false;
         history.redo();
-        if (project != edited) return false;
+        if (project != edited || playhead != rampHead) return false;
+        history.undo();
+        applyClipSpeed(0, .2, 0, 0);
+        if (playhead != 2500) return false;
+        history.undo();
+        if (playhead != 500 || project != fixture) return false;
+        history.redo();
+        if (playhead != 2500) return false;
         input->setText("glow");
         if (!shortcuts->isHidden() || !page->findChild<CatalogGrid*>()->count()) return false;
         const auto* transitions = browser->widget(2);
@@ -730,7 +741,48 @@ public:
         const auto& synced = project.clips.at(1).creativeEffects;
         if (synced.size() != 2 || synced.first().keys.size() != 6 || project.durationMs() != scored.durationMs()) return false;
         history.undo();
-        const bool restored = project == scored;
+        if (project != scored) return false;
+        auto groupFixture = hit;
+        auto& from = groupFixture.clips[1];
+        from.transform.scale = 1.25;
+        from.saturation = 1.4;
+        auto target = clip;
+        target.timelineStartMs = groupFixture.durationMs();
+        target.audioLink = "pair";
+        auto sound = target;
+        sound.track = -1;
+        groupFixture.clips.append(target);
+        groupFixture.clips.append(sound);
+        open(groupFixture, {});
+        selectClip(1);
+        copySelection();
+        selectAllClips();
+        const auto group = multiSelection;
+        QTimer::singleShot(0, &modalTest, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* accept = dialog->findChild<QPushButton*>("pasteApply");
+            auto* compare = dialog->findChild<QPushButton*>("pasteCompare");
+            auto* destinations = dialog->findChild<QComboBox*>("attributesTarget");
+            if (!accept || !compare || !destinations || destinations->count() != 2) { dialog->reject(); return; }
+            destinations->setCurrentIndex(1);
+            compare->click();
+            if (accept->isEnabled()) { dialog->reject(); return; }
+            compare->click();
+            capture(dialog, "attributes");
+            if (accept->isEnabled()) accept->click();
+            if (dialog->isVisible()) dialog->reject();
+        });
+        pasteAttributes();
+        const auto pasted = project;
+        if (pasted.clips.at(1) != groupFixture.clips.at(1) || pasted.clips.last() != sound
+            || pasted.clips.at(0).transform.scale != 1.25 || pasted.clips.at(2).saturation != 1.4
+            || pasted.clips.at(0).creativeEffects.size() != 3 || pasted.clips.at(2).creativeEffects.size() != 3
+            || pasted.durationMs() != groupFixture.durationMs() || group != multiSelection) return false;
+        history.undo();
+        if (project != groupFixture || group != multiSelection) return false;
+        history.redo();
+        const bool restored = project == pasted && group == multiSelection;
         open(EditProject{}, {});
         return restored;
     }
@@ -2359,8 +2411,32 @@ public:
         auto inspectorEdit = project.clips[0];
         inspectorEdit.transform.scale = 1.7;
         emit inspector->settingsApplied(inspectorEdit);
-        return project.clips[0].transform.scale == 1.7 && project.clips[1].transform.scale == 1.7
-            && project.clips[3].transform.scale == 1.7 && project.clips[2] == audio && multiSelection == group;
+        if (project.clips[0].transform.scale != 1.7 || project.clips[1].transform.scale != 1.7
+            || project.clips[3].transform.scale != 1.7 || project.clips[2] != audio || multiSelection != group) return false;
+
+        auto curves = fixture;
+        for (const int i : {0, 1})
+            curves.clips[i].keyframes = {{0, {0, 0, 1.12346, 0, .1}, {0, 1}}, {1000, {.65, .1, 1.12346, 65, 1}}};
+        open(curves, {});
+        selectClip(0);
+        selectAllClips();
+        seek(250);
+        updateControls();
+        canvasZoom->editingFinished();
+        if (history.count() || project != curves) return false;
+        canvasZoom->setValue(160.);
+        canvasZoom->editingFinished();
+        for (const int i : {0, 1}) {
+            const auto& changed = project.clips.at(i);
+            if (changed.keyframes.size() != 3 || transformAt(changed, 250).scale != 1.6) return false;
+            for (int ms = 0; ms <= 1000; ++ms) {
+                const auto a = transformAt(changed, ms), b = transformAt(curves.clips.at(i), ms);
+                if (std::abs(a.x-b.x) > 1e-10 || std::abs(a.y-b.y) > 1e-10
+                    || std::abs(a.rotation-b.rotation) > 1e-10 || std::abs(a.opacity-b.opacity) > 1e-10) return false;
+            }
+        }
+        history.undo();
+        return project == curves;
     }
 
     bool verifyFramingEdits()
@@ -2911,10 +2987,13 @@ private:
         canvasZoom->setKeyboardTracking(false);
         canvasZoom->setToolTip("Set the same scale on all selected visual clips.");
         canvasZoom->setValue(100);
+        connect(canvasZoom, &QDoubleSpinBox::valueChanged, this, [this] { canvasZoomEdited = true; });
         connect(canvasZoom, &QDoubleSpinBox::editingFinished, this, [this] {
-            if (!hasSelection() || project.clips.at(selected).track < 0) return;
+            if (!std::exchange(canvasZoomEdited, false) || !hasSelection() || project.clips.at(selected).track < 0) return;
             const auto zoom = canvasZoom->value() / 100.0;
             const auto& clip = project.clips.at(selected);
+            const auto at = qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs());
+            if (qRound(zoom * 1000) == qRound(transformAt(clip, at).scale * 1000)) return;
             if (sourceMode || playback || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
                 seek(clip.timelineStartMs);
             framingButton->setChecked(true);
@@ -3544,6 +3623,10 @@ private:
             if (index != selected) return;
             manageEffects();
         });
+        connect(timeline, &TimelineView::pasteAttributesRequested, this, [this](int index) {
+            if (index != selected && !multiSelection.contains(index)) selectClip(index);
+            if (index == selected || multiSelection.contains(index)) pasteAttributes();
+        });
         connect(timeline, &TimelineView::editTransitionRequested, this, [this](int index) {
             if (index != selected) selectClip(index);
             if (index == selected) addTransition();
@@ -4008,6 +4091,7 @@ private:
         registerShortcut("edit.delete", edit->addAction("Remove selected clips", this, &Studio::deleteSelection), {"Delete"});
         registerShortcut("edit.copy", edit->addAction("Copy selected clips", this, &Studio::copySelection), {"Ctrl+C"});
         registerShortcut("edit.paste", edit->addAction("Paste clips at playhead", this, &Studio::pasteSelection), {"Ctrl+V"});
+        registerShortcut("edit.pasteAttributes", edit->addAction("Paste attributes…", this, &Studio::pasteAttributes), {"Ctrl+Shift+V"});
         registerShortcut("edit.selectAll", edit->addAction("Select all timeline clips", this, &Studio::selectAllClips), {"Ctrl+A"}, true);
         edit->addAction("Detach gameplay audio", this, &Studio::detachSelectedAudio);
         registerShortcut("timeline.unlinkAudio", edit->addAction("Unlink gameplay events", this, &Studio::unlinkSelectedAudio), {"U"}, true);
@@ -6093,7 +6177,19 @@ private:
             if (shutter >= 0) clip.velocityShutter = shutter;
         }
         if (next != project)
-            commit(QString("Change speed to %1%").arg(qRound(speed * 100)), std::move(next), index);
+            commitRetiming(QString("Change speed to %1%").arg(qRound(speed * 100)), std::move(next), index);
+    }
+
+    void commitRetiming(const QString& title, EditProject next, int index)
+    {
+        const auto& clip = project.clips.at(index);
+        std::optional<qint64> head;
+        if (!sourceMode && playhead >= clip.timelineStartMs && playhead < clip.timelineEndMs()) {
+            const auto source = clip.sourceForLocalTime(playhead - clip.timelineStartMs);
+            const auto& updated = next.clips.at(index);
+            head = updated.timelineStartMs + qBound<qint64>(0, qRound64(updated.localTimeForSource(source)), updated.durationMs() - 1);
+        }
+        commit(title, std::move(next), index, {}, head);
     }
 
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
@@ -6105,7 +6201,7 @@ private:
         auto next = project;
         auto& clip = next.clips[index];
         if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
-            || position > EditProject::maxTimelineMs - qRound64(clip.localTimeForSource(sourceOut) - clip.localTimeForSource(sourceIn)))
+            || position > EditProject::maxTimelineMs - qRound64(clip.sourceSpan(sourceIn, sourceOut)))
             return;
         for (const auto item : linkedEvents(index))
             trimClip(next.clips[item], sourceIn, sourceOut, position);
@@ -6503,21 +6599,15 @@ private:
         stopPlayback();
         const auto before = project;
         const auto index = selected;
-        const auto& clip = before.clips.at(index);
         SpeedRampDialog dialog(before, index, sourceMode ? -1 : playhead, true, this);
         if (dialog.exec() != QDialog::Accepted) return;
-        if (project != before || inspector->hasDraft()) {
+        if (project != before || index != selected || inspector->hasDraft()) {
             statusBar()->showMessage("The project changed. Reopen the speed editor to keep both edits.", 6500);
             return;
         }
         auto next = dialog.resultProject();
         if (next == project) return;
-        if (playhead >= clip.timelineStartMs && playhead < clip.timelineEndMs()) {
-            const auto local = clip.sourceForLocalTime(playhead - clip.timelineStartMs);
-            const auto& updated = next.clips.at(index);
-            playhead = updated.timelineStartMs + qBound(0LL, qRound64(updated.localTimeForSource(local)), updated.durationMs() - 1);
-        }
-        commit("Change speed ramp", std::move(next), index);
+        commitRetiming("Change speed ramp", std::move(next), index);
     }
 
     void splitSelection()
@@ -6603,19 +6693,7 @@ private:
 
     QList<int> selectedClipIndices() const
     {
-        auto indices = multiSelection.values();
-        indices.erase(std::remove_if(indices.begin(), indices.end(), [this](int index) {
-            return index < 0 || index >= project.clips.size();
-        }), indices.end());
-        if (indices.isEmpty() && hasSelection())
-            indices.append(selected);
-        const auto explicitSelection = indices;
-        for (int index : explicitSelection)
-            for (int item : linkedEvents(index))
-                if (!indices.contains(item))
-                    indices.append(item);
-        std::sort(indices.begin(), indices.end(), std::greater<int>());
-        return indices;
+        return expandedClipSelection(project, multiSelection, selected);
     }
 
     void copySelection()
@@ -6640,6 +6718,34 @@ private:
     {
         if (!finishInspectorEdit()) return;
         insertCopiedClips(clipClipboard, playhead, "Paste clips");
+    }
+
+    void pasteAttributes()
+    {
+        if (!finishInspectorEdit()) return;
+        const auto visual = [](const EditClip& clip) { return clip.track >= 0 && !clip.path.isEmpty(); };
+        if (std::none_of(clipClipboard.cbegin(), clipClipboard.cend(), visual)) {
+            statusBar()->showMessage("Copy a video or image clip first, then select the shots to change.", 5500);
+            return;
+        }
+        const auto indices = selectedClipIndices();
+        if (std::none_of(indices.cbegin(), indices.cend(), [&](int i) { return visual(project.clips.at(i)); })) {
+            statusBar()->showMessage("Select one or more video or image clips to receive the attributes.", 5500);
+            return;
+        }
+        stopPlayback();
+        const auto base = project;
+        const auto group = multiSelection;
+        const int focus = selected;
+        AttributeDialog dialog(base, clipClipboard, indices, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        if (project != base || selected != focus || multiSelection != group || inspector->hasDraft()) {
+            statusBar()->showMessage("The timeline changed. Review the selection and paste attributes again.", 6500);
+            return;
+        }
+        commit("Paste attributes", dialog.resultProject(), focus, group);
+        statusBar()->showMessage(dialog.changeCount() == 1 ? QString("Updated 1 clip.")
+            : QString("Updated %1 clips.").arg(dialog.changeCount()), 3500);
     }
 
     void insertCopiedClips(const QList<EditClip>& copies, qint64 position, const QString& label)
@@ -7785,7 +7891,7 @@ private:
             if (key != clip.keyframes.end() && key->timeMs == local)
                 key->transform = transform;
             else
-                clip.keyframes.insert(key, {local, transform});
+                insertTransformKey(clip.keyframes, key - clip.keyframes.begin(), {local, transform});
         }
     }
 
@@ -7813,6 +7919,7 @@ private:
             const QSignalBlocker blocker(canvasZoom);
             const auto& clip = project.clips.at(selected);
             canvasZoom->setValue(transformAt(clip, qBound<qint64>(0, playhead - clip.timelineStartMs, clip.durationMs())).scale * 100);
+            canvasZoomEdited = false;
         }
         refreshFraming();
         updateTime();
@@ -8974,7 +9081,8 @@ private:
         return applyInspectorEdit(edit);
     }
 
-    void commit(const QString& title, EditProject next, int newSelection, const QSet<int>& group = {})
+    void commit(const QString& title, EditProject next, int newSelection, const QSet<int>& group = {},
+                std::optional<qint64> newHead = {})
     {
         if (next == project)
             return;
@@ -8989,15 +9097,18 @@ private:
             next.clips = project.clips;
         }
         const int oldSelection = selected;
-        history.push(new Change(title, [this, before = project, oldSelection, beforeGroup = multiSelection] {
+        const auto oldHead = newHead ? std::optional<qint64>(playhead) : std::nullopt;
+        history.push(new Change(title, [this, before = project, oldSelection, beforeGroup = multiSelection, oldHead] {
             project = before;
             selected = oldSelection;
             multiSelection = beforeGroup;
+            if (oldHead) playhead = *oldHead;
             refresh();
-        }, [this, after = std::move(next), newSelection, group] {
+        }, [this, after = std::move(next), newSelection, group, newHead] {
             project = after;
             selected = newSelection;
             multiSelection = group;
+            if (newHead) playhead = *newHead;
             refresh();
         }));
     }
@@ -10201,6 +10312,7 @@ private:
     QPushButton* play = nullptr;
     QPushButton* framingButton = nullptr;
     QDoubleSpinBox* canvasZoom = nullptr;
+    bool canvasZoomEdited = false;
     QPushButton* cut = nullptr;
     QPushButton* duplicate = nullptr;
     QPushButton* remove = nullptr;

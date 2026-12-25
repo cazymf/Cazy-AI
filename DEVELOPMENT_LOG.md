@@ -1,5 +1,13 @@
 # Development log
 
+## Precision editing checkpoint 5 · 0.8.0 development
+
+- Added selective Paste attributes with timing, layer choice, destination preview and grouped history. Reworked the timeline's linked selection and overlap checks. Protected eased motion on scale changes, the playhead across retiming undo and redo, saves after fractional splits, held color keys and transparent edges in radial effects. Files include paste and attribute dialogs, main editor and timeline, retime and edit commands, project time helpers, radial filters, video export and native coverage. [Reproduction, sources and measured limitations](docs/PRECISION_EDITING.md).
+- DevCore reviewer qwen3.5:9b job 107 suggested isolation, offset and atomicity checks. Verified by native tests rather than assuming proposed behavior. Independent QA compared 25,000 randomized timelines, including ambiguous IDs and overlaps. Repeated the 5,000-pair benchmark and inspected the original and target operations. The scoped index improved large edits and preserved single-click behavior. The timings exclude painting and decode.
+- Confirmed the prior 56% speed split could make saving impossible, and an untouched zoom field could change horizontal position by 0.08125 canvas widths. Covered the actual editing controls and both failures. Rejected a full RGB overlay for alpha edges because it changed untouched moving backdrops. Localized coverage conversion to the affected layer. Three paired 1080p60 checks on an RTX 4080 measured 1612 versus 1617 ms median for a one-second transparent radial overlay, with zero hidden-color contamination on the resize check. CPU sparse color keys and NVENC preview were checked separately.
+- The clean staged-source Windows Release build passed all 52 native tests in 139.67 s. Reviewed the complete staged diff, paths and credentials. No private fixtures included. Previous checkpoint c0e4862 passed Windows CI. Stable updater remains on the earlier release.
+- Next implement the requested editor redesign, inspect monitor scaling, validate the ramp source frame at fractional timestamps and recheck startup, projects and export. Preserve panel names and workspace state. Verify public installer and stable update after the final integrated build.
+
 ## Precision editing checkpoint 4 · 0.8.0 development
 
 - Impact designer can analyze a soundtrack, filter the hits and apply editable accents to a clip in one history entry. Added layer bypass, silent comparison, OpenCL Zoom Blur, Spin Blur and Light Rays with a position control. Changes cover the catalog, planner, impact analysis and dialog, stack, renderer, project codec and tests. See [workflow, references and limits](docs/PRECISION_EDITING.md).

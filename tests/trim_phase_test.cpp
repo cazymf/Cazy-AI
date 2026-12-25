@@ -147,6 +147,65 @@ bool linkedSplit(const QTemporaryDir& dir, EditProject original)
     return true;
 }
 
+bool fractionalSplits(const QTemporaryDir& dir, const QString& sourcePath)
+{
+    EditClip tail;
+    tail.path = sourcePath;
+    tail.endMs = tail.sourceDurationMs = 900;
+    tail.speed = .8;
+    tail.timelineStartMs = EditProject::maxTimelineMs - tail.durationMs();
+    EditProject limit;
+    limit.media = {sourcePath};
+    limit.clips = {tail};
+    // Separate rounding would overrun by a millisecond. Reject atomically.
+    if (splitClip(limit, 0, tail.timelineStartMs + 102) || limit.clips != QList<EditClip>{tail}) return false;
+    // At 56% the old calculation rounded (901 / .56 - 152 / .56)
+    // to 1338 ms, but the right clip itself lasts round(749 / .56)
+    // = 1337 ms. The extra millisecond made a project with a synthesized
+    // end key impossible to save. Exercise both sides of the rounding edge.
+    struct Case { double speed; qint64 length, local; bool ramp = false; };
+    const Case cases[] = {{.56, 901, 271}, {1.12, 901, 317}, {1.36, 901, 250},
+        {2.16, 900, 304}, {2.24, 902, 290}, {2.72, 904, 270},
+        {.2137, 1000, 437}, {3.719, 1000, 201}, {1., 1000, 476, true}};
+    for (const auto& test : cases) {
+        EditClip clip;
+        clip.path = sourcePath;
+        clip.startMs = 200;
+        clip.endMs = clip.startMs + test.length;
+        clip.sourceDurationMs = 2000;
+        clip.speed = test.speed;
+        if (test.ramp) clip.velocity = {{200, .35}, {550, 1.37}, {1200, .2}};
+        clip.timelineStartMs = 80;
+        clip.keyframes = {{0, {}, {0, 1}}, {clip.durationMs(), {.5, .1, 1.2, 30, 1}}};
+        clip.fadeInMs = clip.audioFadeOutMs = clip.durationMs();
+        const auto cut = qRound64(clip.sourceForLocalTime(test.local));
+        const auto advance = qRound64(clip.localTimeForSource(cut));
+        EditProject split;
+        split.media = {sourcePath};
+        split.clips = {clip};
+        if (!splitClip(split, 0, clip.timelineStartMs + test.local)) return false;
+        const auto& left = split.clips.at(0);
+        const auto& right = split.clips.at(1);
+        if (left.endMs != cut || right.startMs != cut || right.endMs != clip.endMs
+            || right.timelineStartMs != clip.timelineStartMs + advance || right.sampleOffsetMs != advance
+            || left.keyframes.last().transform != right.keyframes.first().transform
+            || left.keyframes.last().timeMs != left.durationMs() || right.keyframes.last().timeMs != right.durationMs()
+            || left.audioOutFade.offsetMs != right.durationMs() || right.videoInFade.offsetMs != left.durationMs()) {
+            qWarning() << "Fractional split" << test.speed << "right duration" << right.durationMs()
+                       << "end key" << right.keyframes.last().timeMs << "fade offset" << left.audioOutFade.offsetMs;
+            return false;
+        }
+        QString error;
+        EditProject copy;
+        const auto file = dir.filePath("fractional.cazy");
+        if (!split.save(file, error) || !EditProject::load(file, copy, error) || copy != split) {
+            qWarning() << "Fractional split persistence" << test.speed << error;
+            return false;
+        }
+    }
+    return true;
+}
+
 bool persistentTiming(const QTemporaryDir& dir, const EditProject& trimmed)
 {
     QString error;
@@ -188,6 +247,7 @@ int verifyTrimPhase()
     b.transitionStyle = "fade";
     b.transitionMs = 400;
     if (!source(a.path, 499) || !source(b.path, 733)) return 2;
+    if (!fractionalSplits(dir, a.path)) return 16;
 
     // 600→700 ms advances three frames, not two. Extending to 500 ms
     // instead moves back two. The common part of B must stay put.

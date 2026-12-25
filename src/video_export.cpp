@@ -24,7 +24,9 @@
 #include <QTextBoundaryFinder>
 #include <QTextLayout>
 #include <QMap>
+#include <QSet>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QTimer>
 #include <QVersionNumber>
 #include <QtMath>
@@ -572,7 +574,8 @@ QString opacityFilter(const EditClip& clip, const QString& sourceTime)
     return QStringLiteral("geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='%1':i=nearest").arg(alpha);
 }
 
-QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame)
+QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame,
+                         bool associateBeforeScaling)
 {
     QStringList filters;
     if (clip.cropLeft + clip.cropRight > 0.0 || clip.cropTop + clip.cropBottom > 0.0) {
@@ -582,11 +585,17 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
     }
     const bool fill = settings.canvas.mode == CanvasMode::Fill && !clip.isTitle();
     const bool hq = !settings.preview && !settings.studioEncodeProfile.isEmpty();
+    // Weight before resizing so invisible colors cannot enter the source
+    // seen by the radial sampler. The stack itself expects straight RGB.
+    if (associateBeforeScaling)
+        filters << "format=gbrap" << "premultiply=planes=7:inplace=1";
     filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=%3:"
                               "force_divisible_by=2:reset_sar=1:flags=%4")
                    .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease", fill || hq ? "lanczos" : "bicubic");
     if (fill)
         filters << QStringLiteral("crop=%1:%2").arg(settings.width).arg(settings.height);
+    if (associateBeforeScaling)
+        filters << "format=gbrap" << "unpremultiply=planes=7:inplace=1";
     filters += colorFilters(clip);
     switch (clip.effect) {
     case ClipEffect::None: break;
@@ -1104,7 +1113,7 @@ void VideoExport::probeNext()
         const auto& clip = layers[probeIndex].clip;
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height,channels,time_base:stream_disposition=attached_pic:format=format_name",
+                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,pix_fmt:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
         }
@@ -1630,7 +1639,12 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 inputVideo = QString("[%1:v:0]").arg(inputIndex + 1);
                 filters = motionFilters;
             }
-            filters += imageFilters(clip, settings, filterStart);
+            const bool radial = std::any_of(effects.cbegin(), effects.cend(), isRadialEffect);
+            const bool coveredRadial = radial && (streams.alpha || clip.isTitle() || clip.mask != MaskShape::None);
+            const bool resizeAlpha = radial && streams.alpha && (streams.width != settings.width
+                || streams.height != settings.height || clip.cropLeft + clip.cropRight > 0.
+                || clip.cropTop + clip.cropBottom > 0.);
+            filters += imageFilters(clip, settings, filterStart, resizeAlpha);
             if (clip.effect == ClipEffect::EdgeGlow) {
                 const auto matte = label("matte", i);
                 const auto edges = label("edges", i);
@@ -1648,7 +1662,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 const auto alpha = label("fxalpha", i);
                 const auto matte = label("fxmatte", i);
                 const auto painted = label("fxpainted", i);
-                QStringList color{"format=yuv444p"};
+                // Keep the same color path when the radial curve is at zero.
+                QStringList color{radial ? "format=gbrp" : "format=yuv444p"};
                 QStringList mask{"alphaextract"};
                 qsizetype effectIndex = 0;
                 // Express a fractional lead as an integer frame origin plus
@@ -1705,6 +1720,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 inputVideo = painted + matte;
                 filters = {"alphamerge", "format=gbrap"};
             }
+            // Split/merge planes require a stable size. Camera and transform
+            // keyframes can change dimensions on every subsequent frame.
+            if (coveredRadial) filters << radialCoverageConversion(i);
             filters += transformFilters(clip, settings, filterStart);
             filters << QStringLiteral("format=yuva420p");
             QString position = positionOptions(clip, layer.sourceFrame - layer.firstFrame, settings.fps);
@@ -1972,6 +1990,64 @@ void VideoExport::render(qsizetype firstVideoLayer)
     encodeWindow(std::move(args));
 }
 
+QStringList VideoExport::colorRefreshOptions(RenderWindow window) const
+{
+    // OpenH264 can retain stale chroma for an entire Hold when the
+    // luminance barely changes. Preview NVENC can show a weaker version.
+    // Leave delivery bitrate targets and hardware masters unchanged.
+    if ((encoderIndex != 2 && !(encoderIndex == 0 && settings.preview))
+        || (!settings.preview && studioTargetMbps(settings.studioEncodeProfile) > 0))
+        return {};
+
+    // Sparse cuts only. Never turn a dense animation into an intra-only
+    // export, and don't force the first frame of a new encode twice.
+    const auto fps = settings.fps;
+    const auto budget = qBound(4LL, window.frames * 4 / fps, 8192LL);
+    QSet<qint64> cuts;
+    for (const auto& layer : layers) {
+        if (layer.clip.track < 0 || layer.firstFrame >= window.firstFrame + window.frames
+            || layer.firstFrame + layer.frames <= window.firstFrame)
+            continue;
+        const auto phase = samplePhase(layer.clip, fps);
+        for (const auto& effect : layer.clip.creativeEffects) {
+            if (!effect.enabled || effect.keys.size() < 2 || !effect.id.startsWith("color.")) continue;
+            for (qsizetype i = 1; i < effect.keys.size(); ++i) {
+                const auto& key = effect.keys.at(i);
+                if (key.easing != "hold" || key.value == effect.keys.at(i - 1).value) continue;
+                // First frame whose rounded local millisecond reaches the key.
+                const auto ticks = (2 * (key.timeMs - effect.keyOffsetMs) - 1) * fps - 2 * phase;
+                if (ticks <= 0) continue;
+                const auto local = (ticks + 1999) / 2000 - layer.sourceFrame;
+                const auto frame = layer.firstFrame + local - window.firstFrame;
+                if (local < 0 || local >= layer.frames || frame <= 0 || frame >= window.frames) continue;
+                cuts.insert(frame);
+                if (cuts.size() > budget) return {};
+            }
+        }
+    }
+    if (cuts.isEmpty()) return {};
+    auto ordered = cuts.values();
+    std::sort(ordered.begin(), ordered.end());
+    QByteArray times;
+    for (const auto frame : std::as_const(ordered)) {
+        if (!times.isEmpty()) times += ',';
+        // FFmpeg can round an exact 2/3 second up to the next frame.
+        times += QByteArray::number((frame - .25) / fps, 'f', 7);
+    }
+    if (times.size() <= 1024)
+        return {"-force_key_frames", QString::fromLatin1(times)};
+
+    // Avoid Windows command-line limits for long edits. The file lives
+    // only in this job's temporary directory, including during retries.
+    QTemporaryFile list(temporary->filePath("color-keys-XXXXXX.txt"));
+    if (!list.open() || list.write(times) != times.size() || !list.flush()) {
+        qWarning() << "Cannot write the optional color refresh list:" << list.errorString();
+        return {};
+    }
+    list.setAutoRemove(false);
+    return {"-/force_key_frames", QFileInfo(list.fileName()).fileName()};
+}
+
 void VideoExport::encodeWindow(QStringList args)
 {
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
@@ -1985,6 +2061,7 @@ void VideoExport::encodeWindow(QStringList args)
         return;
     }
     args += encoderSettings(encoderIndex, settings);
+    args += colorRefreshOptions(windows.at(renderIndex));
     const auto timescale = QString::number(std::lcm(settings.fps * 1000, sampleRate));
     args += {"-pix_fmt", "yuv420p"};
     if (settings.studioEncodeProfile.isEmpty() || settings.preview)
@@ -2023,6 +2100,7 @@ void VideoExport::assemble()
         args += {"-vf", QString("setparams=colorspace=bt709:range=tv:color_trc=bt709:color_primaries=bt709,fps=%1")
             .arg(settings.fps), "-frames:v", QString::number(totalFrames)};
         args += encoderSettings(encoderIndex, settings);
+        args += colorRefreshOptions({0, totalFrames});
     } else
         args += {"-c:v", "copy"};
     args += {"-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
@@ -2204,6 +2282,11 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 streams.video = stream.value("index").toInt(-1);
                 streams.width = stream.value("width").toInt();
                 streams.height = stream.value("height").toInt();
+                const auto pixelFormat = stream.value("pix_fmt").toString();
+                streams.alpha = pixelFormat == "pal8" || pixelFormat == "argb" || pixelFormat == "abgr"
+                    || pixelFormat.startsWith("rgba") || pixelFormat.startsWith("bgra")
+                    || pixelFormat.startsWith("yuva") || pixelFormat.startsWith("ayuv")
+                    || pixelFormat.startsWith("gbrap") || pixelFormat.startsWith("ya");
             }
             if (type == "audio" && streams.audio < 0) {
                 streams.audio = stream.value("index").toInt(-1);

@@ -1,6 +1,7 @@
 #include "edit_commands.h"
 #include "creative_tools.h"
 #include "retime.h"
+#include "timeline_index.h"
 
 #include <QMap>
 #include <QRegularExpression>
@@ -48,7 +49,7 @@ ClipTransform transformAt(const EditClip& clip, qint64 timeMs)
 void preserveClipFades(const EditClip& previous, EditClip& edited)
 {
     const auto inAdvance = qRound64(previous.localTimeForSource(edited.startMs));
-    const auto outAdvance = qRound64(previous.localTimeForSource(previous.endMs) - previous.localTimeForSource(edited.endMs));
+    const auto outAdvance = qRound64(previous.sourceSpan(edited.endMs, previous.endMs));
     const auto duration = edited.durationMs();
     trimFade(previous.fadeInMs, previous.videoInFade, edited.fadeInMs, edited.videoInFade, inAdvance, duration);
     trimFade(previous.fadeOutMs, previous.videoOutFade, edited.fadeOutMs, edited.videoOutFade, outAdvance, duration);
@@ -59,8 +60,10 @@ void preserveClipFades(const EditClip& previous, EditClip& edited)
 void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 startMs)
 {
     const auto offset = qRound64(clip.localTimeForSource(sourceInMs));
-    const auto duration = qRound64(clip.localTimeForSource(sourceOutMs) - clip.localTimeForSource(sourceInMs));
     if (!clip.keyframes.isEmpty()) {
+        // Match durationMs() exactly. Subtracting positions relative to an
+        // old in point can leave the last key a millisecond past the clip.
+        const auto duration = qRound64(clip.sourceSpan(sourceInMs, sourceOutMs));
         QList<TransformKeyframe> keys{{0, transformAt(clip, offset)}};
         for (const auto& key : clip.keyframes) {
             const auto shifted = key.timeMs - offset;
@@ -118,6 +121,7 @@ bool splitClip(EditProject& project, int index, qint64 positionMs)
     auto right = left;
     trimClip(left, left.startMs, source, left.timelineStartMs);
     trimClip(right, source, right.endMs, left.timelineEndMs());
+    if (right.timelineEndMs() > EditProject::maxTimelineMs) return false;
     project.clips[index] = std::move(left);
     project.clips.insert(index + 1, std::move(right));
     return true;
@@ -282,6 +286,7 @@ void removeTimelineClips(EditProject& project, const QList<int>& indices, bool r
         }
     }
     lostIncoming.subtract(keptIncoming);
+    TimelineIndex links(project);
     auto clips = original;
     for (int i = 0; i < original.size(); ++i) {
         const auto& old = original.at(i);
@@ -295,7 +300,7 @@ void removeTimelineClips(EditProject& project, const QList<int>& indices, bool r
         }
         if (!clearIn && !clearOut && !ripple) continue;
         const auto shift = ripple ? tracks[old.track].value(old.timelineStartMs).shift : 0;
-        for (const auto j : linkedClipGroup(project, i)) {
+        for (const auto j : links.group(i)) {
             auto& c = clips[j];
             if (clearIn && c.audioInFade.fromTransition) { c.audioInFade = {}; c.audioFadeInMs = 0; }
             if (clearOut && c.audioOutFade.fromTransition) { c.audioOutFade = {}; c.audioFadeOutMs = 0; }
@@ -307,7 +312,7 @@ void removeTimelineClips(EditProject& project, const QList<int>& indices, bool r
     for (int i = 0; i < clips.size(); ++i) {
         if (removed.contains(i)) continue;
         auto& c = clips[i];
-        if (ripple && c.track < 0 && (c.audioLink.isEmpty() || c.audioUnlinked || linkedClipGroup(project, i).size() == 1))
+        if (ripple && c.track < 0 && links.peers(i).isEmpty())
             c.timelineStartMs -= tracks[c.track].value(c.timelineStartMs).shift;
         remaining.append(std::move(c));
     }

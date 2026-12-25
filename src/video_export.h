@@ -66,6 +66,7 @@ private:
         int height = 0;
         int audioChannels = 0;
         bool coarseAudio = false;
+        bool alpha = false;
     };
     struct Layer {
         EditClip clip;
@@ -90,6 +91,7 @@ private:
     void prepareStudioMotion();
     void render(qsizetype firstVideoLayer = 0);
     QStringList gpuResultInputs() const;
+    QStringList colorRefreshOptions(RenderWindow window) const;
     void encodeWindow(QStringList arguments);
     void assemble();
     void publishOutput();

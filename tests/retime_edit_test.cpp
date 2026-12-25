@@ -4,6 +4,7 @@
 #include "local_edit_planner.h"
 #include "retime.h"
 #include "speed_ramp.h"
+#include "timeline_index.h"
 #include "video_export.h"
 
 #include <QApplication>
@@ -23,8 +24,88 @@
     std::fprintf(stderr, "Retiming regression at %d: %s\n", __LINE__, #value); return 1; \
 } } while (false)
 
+static int verifyTimelineIndex()
+{
+    EditClip clip;
+    clip.path = "cuts.mp4";
+    clip.audioLink = QString(32, 'a');
+    clip.endMs = 1000;
+    clip.sourceDurationMs = 2000;
+    EditProject ambiguous;
+    ambiguous.clips = QList<EditClip>(10, clip);
+    ambiguous.clips[2].track = -1;
+    ambiguous.clips[3].track = -2;
+    for (int i = 4; i <= 8; ++i) ambiguous.clips[i].track = -1;
+    ambiguous.clips[4].audioUnlinked = true;
+    ambiguous.clips[5].path = "CUTS.mp4";
+    ambiguous.clips[6].startMs = 100;
+    ambiguous.clips[7].endMs = 900;
+    ambiguous.clips[8].timelineStartMs = 1000;
+    ambiguous.clips[9].timelineStartMs = 1000;
+    TimelineIndex snapshot(ambiguous);
+    for (int i = -1; i <= ambiguous.clips.size(); ++i) {
+        CHECK_EDIT(snapshot.group(i) == linkedClipGroup(ambiguous, i));
+        CHECK_EDIT(snapshot.preceding(i) == precedingClip(ambiguous, i));
+    }
+    CHECK_EDIT(snapshot.group(0) == QList<int>({0, 2, 3}) && snapshot.preceding(9) == 0);
+    // Expanding clip 0 must not select clip 1 indirectly via shared audio.
+    CHECK_EDIT(expandedClipSelection(ambiguous, {0, 9, -1, 99}, 1) == QList<int>({9, 8, 3, 2, 0}));
+    CHECK_EDIT(expandedClipSelection(ambiguous, {-1, 99}, 2) == QList<int>({2, 1, 0}));
+    ambiguous.clips[2].audioUnlinked = true;
+    CHECK_EDIT(snapshot.group(0) == QList<int>({0, 2, 3}));
+    CHECK_EDIT(expandedClipSelection(ambiguous, {0, 9}, -1) == QList<int>({9, 8, 3, 0}));
+
+    // A short, non-overlapping interval must not hide the earlier long clip.
+    EditProject layers;
+    clip.audioLink.clear();
+    clip.sourceDurationMs = clip.endMs = 4000;
+    layers.clips.append(clip);
+    clip.timelineStartMs = 1000;
+    clip.endMs = 200;
+    layers.clips.append(clip);
+    clip.timelineStartMs = 2000;
+    clip.endMs = 400;
+    layers.clips.append(clip);
+    const auto untouched = layers;
+    QString error;
+    CHECK_EDIT(!retimeClip(layers, 2, .5, {}, 2000, FollowMode::RequireSpace, error) && layers == untouched);
+    CHECK_EDIT(retimeClip(layers, 2, 2., {}, 2000, FollowMode::RequireSpace, error));
+
+    constexpr int pairs = 4000;
+    EditProject cuts;
+    QSet<int> videoOnly;
+    clip.audioLink = QString(32, 'a');
+    clip.sourceDurationMs = pairs * 1000;
+    cuts.clips.reserve(2 * pairs);
+    for (int i = 0; i < pairs; ++i) {
+        videoOnly.insert(2 * i);
+        clip.startMs = clip.timelineStartMs = i * 1000;
+        clip.endMs = clip.startMs + 1000;
+        clip.track = 0;
+        cuts.clips.append(clip);
+        clip.track = -1;
+        cuts.clips.append(clip);
+    }
+    const auto all = expandedClipSelection(cuts, videoOnly, 0);
+    CHECK_EDIT(all.size() == 2 * pairs);
+    for (int i = 0; i < all.size(); ++i) CHECK_EDIT(all.at(i) == all.size() - 1 - i);
+    CHECK_EDIT(retimeClip(cuts, 0, .5, {}, 0, FollowMode::RippleTrack, error));
+    int focus = 2;
+    CHECK_EDIT(editTransition(cuts, focus, 2, {"fade", 200}, error));
+    CHECK_EDIT(cuts.clips[2].timelineStartMs == 1800 && cuts.clips[1].audioOutFade.fromTransition);
+    removeTimelineClips(cuts, {2, 3}, true);
+    CHECK_EDIT(!cuts.clips[1].audioOutFade.fromTransition && cuts.durationMs() == pairs * 1000);
+    for (int i = 2; i < cuts.clips.size(); i += 2) {
+        const auto& video = cuts.clips.at(i);
+        const auto& audio = cuts.clips.at(i + 1);
+        CHECK_EDIT(video.timelineStartMs == video.startMs && audio.timelineStartMs == video.startMs);
+    }
+    return 0;
+}
+
 int verifyRetimeEditing()
 {
+    CHECK_EDIT(verifyTimelineIndex() == 0);
     QTemporaryDir scratch;
     CHECK_EDIT(scratch.isValid());
     const auto file = scratch.filePath("fixture.mp4");

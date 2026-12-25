@@ -801,10 +801,12 @@ void TimelineView::contextMenuEvent(QContextMenuEvent* event)
             auto* speed = menu.addAction(tr("Speed / Smooth slow motion…"));
             auto* curve = menu.addAction(tr("Speed ramp / Velocity curve…"));
             auto* stack = blocks.at(index).track >= 0 ? menu.addAction(tr("Edit effect stack…")) : nullptr;
+            auto* paste = blocks.at(index).track >= 0 ? menu.addAction(tr("Paste attributes…")) : nullptr;
             auto* transition = blocks.at(index).track >= 0 ? menu.addAction(tr("Transition editor…")) : nullptr;
             const auto* choice = menu.exec(event->globalPos());
             if (choice == speed || choice == curve) emit editSpeedRequested(index, choice == curve);
             else if (stack && choice == stack) emit editEffectsRequested(index);
+            else if (paste && choice == paste) emit pasteAttributesRequested(index);
             else if (transition && choice == transition) emit editTransitionRequested(index);
             event->accept();
             return;
