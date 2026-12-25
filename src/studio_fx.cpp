@@ -116,3 +116,19 @@ QString studioMotionPython()
     const auto runtime = QDir(cazyStorageConfig().primary).filePath("Dependencies/VectorMotion/Scripts/python.exe");
     return QDir::isAbsolutePath(runtime) && QFileInfo(runtime).isFile() ? runtime : QStandardPaths::findExecutable("python");
 }
+
+QString studioRifeExecutable()
+{
+    // A project may choose the method, never the executable.
+    const auto root = cazyStorageConfig().primary;
+    if (!QDir::isAbsolutePath(root)) return {};
+    const QDir folder(QDir(root).filePath("Dependencies/QualityLab/RIFE"));
+    const auto exe = folder.filePath("rife-ncnn-vulkan.exe");
+    if (!QFileInfo(exe).isFile()) return {};
+    for (const auto* model : {"rife-v4.6", "models/rife-v4.6", "../models/rife-v4.6"}) {
+        const QDir dir(folder.filePath(model));
+        if (QFileInfo(dir.filePath("flownet.param")).size() > 0 && QFileInfo(dir.filePath("flownet.bin")).size() > 0)
+            return exe;
+    }
+    return {};
+}

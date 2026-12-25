@@ -1,6 +1,7 @@
 #include "catalog_grid.h"
 
 #include "creative_tools.h"
+#include "impact_fx.h"
 #include "storage_paths.h"
 
 #include <QCryptographicHash>
@@ -27,6 +28,11 @@ constexpr int columns = 4;
 constexpr int frames = sampleFps / 2;
 constexpr QSize tileSize(sampleWidth / 2, sampleHeight / 2);
 constexpr QSize stripSize(columns * tileSize.width(), frames / columns * tileSize.height());
+
+bool animatedTile(const CatalogTile& tile)
+{
+    return tile.kind == CatalogKind::Transition || tile.kind == CatalogKind::Impact;
+}
 
 QIcon frameIcon(const QImage& strip, int index)
 {
@@ -209,7 +215,7 @@ bool CatalogGrid::viewportEvent(QEvent* event)
 void CatalogGrid::hoverAt(QPoint position)
 {
     auto* target = itemAt(position);
-    if (!target || tile(target).kind != CatalogKind::Transition) {
+    if (!target || !animatedTile(tile(target))) {
         stopHover();
         return;
     }
@@ -284,7 +290,9 @@ void CatalogGrid::setTiles(const QList<CatalogTile>& next)
         auto* row = new QListWidgetItem(QIcon(placeholder), entry.name + "\n" + entry.category, this);
         row->setData(Qt::UserRole, i);
         auto hint = entry.name + " · " + entry.category;
-        if (entry.kind == CatalogKind::Transition)
+        if (entry.kind == CatalogKind::Impact)
+            hint += "\nDrag to place the peak. Double-click to add at the playhead.";
+        if (animatedTile(entry))
             hint += "\nHover to play. Move left or right to scrub.";
         row->setToolTip(hint);
     }
@@ -301,6 +309,7 @@ QMimeData* CatalogGrid::dragPayload(const QListWidgetItem* item) const
     char type = 0;
     switch (entry.kind) {
     case CatalogKind::Effect: type = 'F'; break;
+    case CatalogKind::Impact: type = 'I'; break;
     case CatalogKind::Transition: type = 'T'; break;
     case CatalogKind::Text: type = 'Y'; break;
     case CatalogKind::Generator: type = 'G'; break;
@@ -345,7 +354,7 @@ void CatalogGrid::resizeEvent(QResizeEvent* event)
 
 QString CatalogGrid::key(const CatalogTile& entry) const
 {
-    const int version = entry.kind == CatalogKind::Transition ? 3 : 2;
+    const int version = animatedTile(entry) ? 3 : 2;
     const auto identity = QJsonDocument(QJsonArray{version, int(entry.kind), entry.id, entry.data}).toJson(QJsonDocument::Compact);
     return QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
 }
@@ -376,7 +385,7 @@ QImage CatalogGrid::cachedImage(const QString& identity, bool transition)
 
 void CatalogGrid::present(QListWidgetItem* row, const QImage& image)
 {
-    const bool transition = tile(row).kind == CatalogKind::Transition;
+    const bool transition = animatedTile(tile(row));
     if (image.isNull())
         row->setToolTip(tile(row).name + "\nPreview unavailable. The preset can still be applied.");
     else if (transition)
@@ -412,7 +421,7 @@ void CatalogGrid::pump()
             continue;
         const auto& entry = tile(row);
         const auto identity = key(entry);
-        const QImage cached = cachedImage(identity, entry.kind == CatalogKind::Transition);
+        const QImage cached = cachedImage(identity, animatedTile(entry));
         if (!cached.isNull()) {
             present(row, cached);
             continue;
@@ -420,7 +429,7 @@ void CatalogGrid::pump()
         if (failures.contains(identity))
             continue;
         active = identity;
-        renderingTransition = entry.kind == CatalogKind::Transition;
+        renderingTransition = animatedTile(entry);
         cancelled = false;
         if (entry.kind == CatalogKind::Generator) {
             finish(catalogGenerator(entry.id, QSize(sampleWidth, sampleHeight)));
@@ -449,7 +458,15 @@ void CatalogGrid::pump()
         settings.rangeDurationMs = 250;
         settings.preview = true;
         settings.preferHardware = false;
-        if (renderingTransition) {
+        if (entry.kind == CatalogKind::Impact) {
+            clips.first().endMs = clips.first().sourceDurationMs = 1500;
+            QString error;
+            if (!applyImpact(clips.first(), entry.id, 1250, 440, 100, true, error)) {
+                finish({});
+                return;
+            }
+            settings.rangeDurationMs = 1500;
+        } else if (renderingTransition) {
             auto second = first;
             second.path = secondPath;
             clips.first().endMs = clips.first().sourceDurationMs = 1500;

@@ -1,5 +1,6 @@
 #include "edit_commands.h"
 #include "creative_tools.h"
+#include "retime.h"
 
 #include <QRegularExpression>
 #include <QUuid>
@@ -79,7 +80,7 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
         clip.keyframes = std::move(keys);
     }
     for (auto& effect : clip.creativeEffects)
-        if (!effect.keys.isEmpty())
+        if (!effect.keys.isEmpty() || effect.id == "camera.shake")
             effect.keyOffsetMs = qBound(-EditProject::maxTimelineMs, effect.keyOffsetMs + offset, EditProject::maxTimelineMs);
     auto previous = clip;
     if (!clip.transitionStyle.isEmpty())
@@ -118,30 +119,10 @@ bool splitClip(EditProject& project, int index, qint64 positionMs)
 
 bool duplicateClip(EditProject& project, int index)
 {
-    if (index < 0 || index >= project.clips.size())
-        return false;
-    auto copy = project.clips[index];
-    const auto duration = copy.durationMs();
-    const auto insertion = copy.timelineEndMs();
-    const int track = copy.track;
-    if (duration <= 0 || insertion > EditProject::maxTimelineMs - duration)
-        return false;
-    for (const auto& clip : std::as_const(project.clips))
-        if (clip.track == track && clip.timelineStartMs >= insertion
-            && clip.timelineEndMs() > EditProject::maxTimelineMs - duration)
-            return false;
-    for (auto& clip : project.clips)
-        if (clip.track == track && clip.timelineStartMs >= insertion)
-            clip.timelineStartMs += duration;
-    copy.timelineStartMs = insertion;
-    if (!copy.audioLink.isEmpty()) {
-        copy.audioLink = QUuid::createUuid().toString(QUuid::Id128);
-        copy.audioUnlinked = true;
-    }
-    project.clips.insert(index + 1, std::move(copy));
-    return true;
+    QSet<int> copies;
+    QString error;
+    return duplicateTimelineGroup(project, {index}, copies, error);
 }
-
 bool validAudioLink(const QString& link)
 {
     static const QRegularExpression identifier("^[a-zA-Z0-9_-]{1,64}$");

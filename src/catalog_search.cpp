@@ -34,6 +34,11 @@ QString catalogKeywords(const CatalogTile& tile)
     if (labels.contains("rgb") || labels.contains("chroma")) labels += " chromatic aberration rgb split color shift";
     if (labels.contains("shake") || labels.contains("handheld")) labels += " shake jitter camera vibration";
     if (labels.contains("impact") || labels.contains("punch")) labels += " impact hit combat burst";
+    if (tile.kind == CatalogKind::Impact && (tile.id == "impact.strike" || tile.id == "impact.burst" || tile.id == "impact.recoil"))
+        labels += " shake punch zoom";
+    if (tile.id == "impact.burst") labels += " flash glow explosion chromatic rgb";
+    if (tile.id == "impact.rush") labels += " speed blur focus";
+    if (labels.contains("halation") || labels.contains("streak")) labels += " glow light lens flare";
     if (labels.contains("whip")) labels += " swipe pan whip fast";
     if (labels.contains("wipe")) labels += " reveal slide wipe";
     if (labels.contains("zoom")) labels += " push punch zoom";

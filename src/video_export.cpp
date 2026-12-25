@@ -1,5 +1,7 @@
 #include "video_export.h"
+#include "edit_commands.h"
 #include "storage_paths.h"
+#include "impact_fx.h"
 #include "studio_fx.h"
 #include <QStorageInfo>
 #include "creative_tools.h"
@@ -23,12 +25,14 @@
 #include <QMap>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QVersionNumber>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
 #include <numeric>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -58,6 +62,67 @@ qint64 frameHistory(const EditClip& clip, qint64 position, int fps)
 {
     const int timeHistory = clip.motionInterpolation ? qMax(4, fps / 2) : (!clip.velocity.isEmpty() ? 2 : 0);
     return qMin(position, qint64(qMax(timeHistory, clip.motionBlurFrames - 1)));
+}
+
+bool completeTransformSpan(const EditClip& clip)
+{
+    if (clip.keyframes.size() < 2 || clip.keyframes.constFirst().timeMs != 0
+        || clip.keyframes.constLast().timeMs != clip.durationMs())
+        return false;
+    for (qsizetype i = 1; i < clip.keyframes.size(); ++i)
+        if (clip.keyframes.at(i).timeMs <= clip.keyframes.at(i - 1).timeMs)
+            return false;
+    return true;
+}
+
+bool reproducesSplit(const EditClip& actual, EditClip expected)
+{
+    // trimClip computes a Bézier subcurve even for whole intervals.
+    // Repeat that arithmetic for the comparison, without relaxing any
+    // transform, timing or other property comparisons.
+    for (qsizetype i = 0; i + 1 < expected.keyframes.size(); ++i) {
+        auto& ease = expected.keyframes[i].ease;
+        ease = ease.portion(0, 1);
+    }
+    return actual == expected;
+}
+
+// Re-seeking after a split rounds the source trim separately from the
+// timeline. At 24 fps, 600 -> 700 ms spans frames 14 -> 17, while a
+// fresh 100 ms source seek advances only two frames. Keep one sampling
+// clock only when the editor can reproduce both fragments exactly.
+bool joinUnchangedSplit(EditClip& left, const EditClip& right)
+{
+    if (left.path.isEmpty() || left.path != right.path || left.track != right.track
+        || left.endMs != right.startMs || left.timelineEndMs() != right.timelineStartMs
+        || left.speed != right.speed || left.velocity != right.velocity)
+        return false;
+    auto whole = left;
+    whole.keyframes.clear();
+    trimClip(whole, left.startMs, right.endMs, left.timelineStartMs);
+    if (whole.timelineEndMs() != right.timelineEndMs())
+        return false;
+    if (!left.keyframes.isEmpty() || !right.keyframes.isEmpty()) {
+        if (!completeTransformSpan(left) || !completeTransformSpan(right)
+            || left.keyframes.constLast().transform != right.keyframes.constFirst().transform)
+            return false;
+        // Keep every authored key. At the shared pose the right side owns
+        // the outgoing easing into its next key.
+        whole.keyframes = left.keyframes;
+        whole.keyframes.removeLast();
+        const auto offset = right.timelineStartMs - left.timelineStartMs;
+        for (auto key : right.keyframes) {
+            key.timeMs += offset;
+            whole.keyframes.append(key);
+        }
+    }
+    EditProject check;
+    check.clips = {whole};
+    if (!splitClip(check, 0, right.timelineStartMs)
+        || !reproducesSplit(check.clips.at(0), left) || !reproducesSplit(check.clips.at(1), right))
+        return false;
+    left = std::move(whole);
+    return true;
 }
 
 QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
@@ -92,6 +157,89 @@ QString findMediaTool(const QString& name)
 qint64 samplesFor(qint64 frames, int fps)
 {
     return qRound64(frames * (sampleRate / double(fps)));
+}
+
+struct AudioSpan {
+    qint64 firstMs;
+    qint64 lastMs;
+};
+
+AudioSpan stretchSpan(const EditClip& clip, qint64 firstFrame, qint64 frames, qint64 history, int fps)
+{
+    if (!clip.velocity.isEmpty())
+        return {clip.startMs, clip.endMs};
+    // Give the stretcher context at both ends of a cropped render. The
+    // bounds are in media time, independent of the length of the source.
+    constexpr qint64 paddingMs = 125;
+    const auto first = clip.sourceForLocalTime((firstFrame - history) * 1000. / fps);
+    const auto last = clip.sourceForLocalTime((firstFrame + frames + 1) * 1000. / fps);
+    return {qMax(clip.startMs, qint64(std::floor(first)) - paddingMs),
+            qMin(clip.endMs, qint64(std::ceil(last)) + paddingMs)};
+}
+
+QByteArray stretchMap(const EditClip& clip, bool alignAnalysis)
+{
+    constexpr qint64 perMs = sampleRate / 1000;
+    const auto samples = (clip.endMs - clip.startMs) * perMs;
+    const auto position = [&](qint64 sample) {
+        return clip.localTimeForSource(clip.startMs + sample / double(perMs)) * perMs;
+    };
+    const auto total = position(samples);
+    // Verified only for Rubber Band 4.0.0, offline R2 short windows at
+    // 48 kHz. R2Stretcher chooses the input increment from the total
+    // ratio. StretchCalculator floors input anchors to these chunks.
+    // Align the analysis points and include the leading synthesis hop on
+    // both clocks. Other versions receive ordinary sample-to-sample maps.
+    qint64 hop = 0;
+    if (alignAnalysis) {
+        const auto ratio = total / samples;
+        hop = ratio < 1 ? 256 : qint64(170 / ratio);
+        while (hop > 1 && 4 * hop > samples)
+            hop /= 2;
+    }
+    QByteArray map;
+    qint64 lastInput = 0, lastOutput = 0;
+    const auto append = [&](qint64 sample) {
+        const auto aligned = hop ? qRound64(sample / double(hop)) * hop : sample;
+        const auto in = aligned + hop;
+        if (aligned <= 0 || in <= lastInput || in >= samples)
+            return;
+        const auto out = qRound64(position(aligned)) + hop;
+        if (out <= lastOutput || out >= qRound64(total))
+            return;
+        map += QByteArray::number(in) + ' ' + QByteArray::number(out) + '\n';
+        lastInput = in;
+        lastOutput = out;
+    };
+    // Densify only curved spans where linear interpolation would miss
+    // the integrated source clock by more than one millisecond.
+    const auto segment = [&](auto&& self, qint64 a, qint64 b, double start, double end) -> void {
+        if (b - a > 4 * perMs) {
+            const auto middle = (a + b) / 2;
+            const auto value = position(middle);
+            if (std::abs(value - (start + end) / 2) > perMs) {
+                self(self, a, middle, start, value);
+                self(self, middle, b, value, end);
+                return;
+            }
+        }
+        append(b);
+    };
+    qint64 cursor = 0;
+    const auto advance = [&](qint64 end) {
+        while (cursor < end) {
+            const auto next = qMin(end, cursor + sampleRate / 8);
+            segment(segment, cursor, next, position(cursor), position(next));
+            cursor = next;
+        }
+    };
+    for (const auto& key : clip.velocity)
+        if (key.sourceMs > clip.startMs && key.sourceMs < clip.endMs)
+            advance((key.sourceMs - clip.startMs) * perMs);
+    advance(samples);
+    // The origin is implicit. Never emit a zero-to-zero first ratio.
+    map += QByteArray::number(samples) + ' ' + QByteArray::number(qRound64(total)) + '\n';
+    return map;
 }
 
 QString label(const QString& prefix, qsizetype index)
@@ -369,23 +517,34 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
         break;
     }
     filters << QStringLiteral("format=gbrap");
-    const auto timeOffset = number(sourceFrame / double(settings.fps));
-    const auto opacity = opacityFilter(clip, QStringLiteral("(T+%1)").arg(timeOffset));
+    // geq sees the already trimmed constant-rate layer, starting at N=0.
+    const auto opacity = opacityFilter(clip, QStringLiteral("((N+(%1))/%2)").arg(sourceFrame).arg(settings.fps));
     if (!opacity.isEmpty())
         filters << opacity;
     return filters;
 }
 
+// Resolve the window-local PTS back to an integer frame before adding the
+// clip offset. At 24 fps, adding two rounded seconds can turn exactly 110 px
+// into 109.999999 and a chroma-aligned crop then jumps to 108 px.
+QString transformClock(qint64 sourceFrame, int fps)
+{
+    return QStringLiteral("((round(t*%1)+(%2))/%1)").arg(fps).arg(sourceFrame);
+}
+
 QStringList transformFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame)
 {
     QStringList filters;
-    const auto time = QStringLiteral("(t+%1)").arg(number(sourceFrame / double(settings.fps)));
+    const auto time = transformClock(sourceFrame, settings.fps);
     const auto rotation = animated(clip, &ClipTransform::rotation, time);
     if (rotation != "0") {
         filters << QStringLiteral("rotate=angle='(%1)*PI/180':ow='ceil(hypot(iw,ih)/2)*2':"
                                   "oh='ceil(hypot(iw,ih)/2)*2':fillcolor=black@0").arg(rotation);
     }
-    const auto scale = animated(clip, &ClipTransform::scale, time);
+    auto scale = animated(clip, &ClipTransform::scale, time);
+    const auto camera = cameraMotion(clip, time);
+    if (!camera.scale.isEmpty())
+        scale = QString("min(4,(%1)*%2)").arg(scale, camera.scale);
     if (scale != "1") {
         filters << QStringLiteral("scale=w='max(2,2*trunc(iw*(%1)/2))':"
                                   "h='max(2,2*trunc(ih*(%1)/2))':eval=frame:flags=%2").arg(scale,
@@ -394,11 +553,26 @@ QStringList transformFilters(const EditClip& clip, const ExportSettings& setting
     return filters;
 }
 
-QString positionOptions(const EditClip& clip, double timelineOrigin)
+QString positionOptions(const EditClip& clip, qint64 sourceFrame, int fps)
 {
-    const auto time = QStringLiteral("(t-(%1))").arg(number(timelineOrigin));
+    const auto time = transformClock(sourceFrame, fps);
+    auto x = animated(clip, &ClipTransform::x, time);
+    auto y = animated(clip, &ClipTransform::y, time);
+    const auto camera = cameraMotion(clip, time);
+    if (!camera.x.isEmpty()) {
+        // Round to chroma-aligned coordinates and keep the shake inside
+        // the real overscan after scaling. A .1% displacement may otherwise
+        // round down to -2 when the scaled clip has no margin at all.
+        const auto offset = [](const QString& extent, const QString& base, const QString& shake) {
+            const auto size = extent.toLower();
+            return QString("2*floor(%1*(%3)/2)+clip(2*floor((%1-%2)/4+(%1*(%4))/2),"
+                           "if(gte(%2,%1),%1-%2,-%1),if(gte(%2,%1),0,%1))")
+                .arg(extent, size, base, shake);
+        };
+        return QStringLiteral("x='%1':y='%2'").arg(offset("W", x, camera.x), offset("H", y, camera.y));
+    }
     return QStringLiteral("x='2*floor((W*(0.5+(%1))-w/2)/2)':y='2*floor((H*(0.5+(%2))-h/2)/2)'")
-        .arg(animated(clip, &ClipTransform::x, time), animated(clip, &ClipTransform::y, time));
+        .arg(x, y);
 }
 
 QString normalOverlay(const QString& position, bool gpu)
@@ -410,7 +584,10 @@ QString normalOverlay(const QString& position, bool gpu)
 
 bool fitsCudaFrame(const EditClip& clip)
 {
-    if (clip.blend != BlendMode::Normal)
+    // A changing overscan changes the frame size. Avoid an unsuccessful
+    // CUDA upload pass. Final encoding can still run on NVENC.
+    if (clip.blend != BlendMode::Normal
+        || std::any_of(clip.creativeEffects.cbegin(), clip.creativeEffects.cend(), isCameraEffect))
         return false;
     const auto scale = clip.keyframes.isEmpty() ? clip.transform.scale : clip.keyframes.first().transform.scale;
     const auto fits = [scale](const ClipTransform& t) {
@@ -442,8 +619,8 @@ int studioTargetMbps(const QString& profile)
     return 0;
 }
 
-// Mirrors Studio v0.4.29 quality_engine.ultra_encode_args; native preview
-// and legacy export settings remain unchanged unless explicitly selected.
+// Mirrors Studio v0.4.29 quality_engine.ultra_encode_args for NVENC and
+// x264. The bundled LGPL build can fall back to OpenH264 on Windows.
 QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
 {
     const auto quality = QString::number(settings.quality);
@@ -477,7 +654,31 @@ QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
     switch (encoder) {
     case 0: return {"-c:v", "h264_nvenc", "-preset", settings.preview ? "p3" : "p5", "-rc", "constqp", "-qp", quality};
     case 1: return {"-c:v", "libx264", "-preset", "fast", "-crf", quality};
-    case 2: return {"-c:v", "libopenh264", "-b:v", bitRate};
+    case 2: {
+        QStringList options{"-c:v", "libopenh264", "-profile:v", "high", "-coder", "cabac",
+            "-g", QString::number(settings.fps * 2)};
+        const int target = settings.preview ? 0 : studioTargetMbps(settings.studioEncodeProfile);
+        if (target > 0) {
+            // A delivery profile takes precedence over a quantizer bound.
+            options += {"-b:v", QString::number(target) + "M", "-maxrate", QString::number(target * 1.5) + "M",
+                "-rc_mode", "bitrate"};
+        } else {
+            options += {"-b:v", bitRate};
+            // Rate control alone smears detailed frames during short bursts.
+            // Preserve a quality floor on final encodes without forcing
+            // high bitrates for cache and preview generation.
+            if (!settings.preview) {
+                const int ceiling = qBound(10, settings.quality + 4, 51);
+                options += {"-qmin", QString::number(qBound(1, settings.quality - 4, 20)),
+                    "-qmax", QString::number(ceiling)};
+            }
+        }
+        if (!settings.preview && !settings.studioEncodeProfile.isEmpty())
+            options += {"-pix_fmt", "yuv420p", "-color_range", "tv", "-colorspace", "bt709",
+                "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v",
+                "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"};
+        return options;
+    }
     default: return {"-c:v", "h264_mf", "-b:v", bitRate};
     }
 }
@@ -518,7 +719,11 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
     connect(&process, &QProcess::readyReadStandardOutput, this, &VideoExport::readOutput);
     connect(&process, &QProcess::readyReadStandardError, this, &VideoExport::readErrors);
     connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
+        if (error != QProcess::FailedToStart)
+            return;
+        if (step == Step::CheckRubberBand || step == Step::VelocityStretch)
+            processFinished(-1, QProcess::CrashExit);
+        else
             finish(false, tr("Could not start the media tools. %1").arg(process.errorString()));
     });
 }
@@ -604,17 +809,21 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     studioFxGraph.clear();
     studioFxFFmpeg.clear();
     rubberBand.clear();
+    stretchTool = StretchTool::Unchecked;
 
     const QFileInfo output(target);
     const auto canonicalTarget = output.canonicalFilePath();
     const auto storage = cazyStorageConfig();
     QHash<QString, QString> resolvedSources;
+    QList<EditClip> samplingClips;
+    samplingClips.reserve(input.size());
     qint64 sequenceEnd = 0;
     for (const auto& clip : input) {
         const bool validTiming = clip.startMs >= 0 && clip.endMs > clip.startMs && clip.timelineStartMs >= 0
             && std::isfinite(clip.speed) && clip.speed >= 0.10 && clip.speed <= 4.0;
         if (!validTiming || !validVelocityKeys(clip.velocity) || clip.durationMs() <= 0
             || clip.velocityShutter < 0 || clip.velocityShutter > 360
+            || (clip.rifeInterpolation && !clip.motionInterpolation)
             || ((clip.motionInterpolation || clip.velocityShutter) && (clip.isTitle() || clip.track < 0))
             || (clip.isTitle() && !clip.velocity.isEmpty()) || clip.timelineStartMs > std::numeric_limits<qint64>::max() / 100000
             || clip.endMs > std::numeric_limits<qint64>::max() / 100000) {
@@ -635,7 +844,12 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
             emit finished(false, tr("Choose a separate MP4 destination to preserve the original media."));
             return;
         }
-        sequenceEnd = qMax(sequenceEnd, qMax(frameAt(clip.timelineStartMs) + 1, frameAt(clip.timelineEndMs())));
+        // Reconstruct before cropping so an excerpt starting on the right
+        // fragment retains the same phase as a full-sequence render.
+        if (samplingClips.isEmpty() || !joinUnchangedSplit(samplingClips.last(), clip))
+            samplingClips.append(clip);
+        const auto& span = samplingClips.constLast();
+        sequenceEnd = qMax(sequenceEnd, qMax(frameAt(span.timelineStartMs) + 1, frameAt(span.timelineEndMs())));
     }
 
     const auto windowStart = qMin(sequenceEnd - 1, frameAt(qMin(options.rangeStartMs,
@@ -645,7 +859,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
                                                                      std::numeric_limits<qint64>::max() / 100000))));
     const auto windowEnd = windowStart + totalFrames;
     layers.clear();
-    for (const auto& clip : input) {
+    for (const auto& clip : std::as_const(samplingClips)) {
         const auto first = frameAt(clip.timelineStartMs);
         const auto last = qMax(first + 1, frameAt(clip.timelineEndMs()));
         const auto visibleStart = qMax(first, windowStart);
@@ -814,6 +1028,40 @@ void VideoExport::prepareVelocityAudio()
             finish(false, tr("Motion interpolation and vector shutter require moving video."));
             return;
         }
+        const bool audible = streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
+            && settings.trackVolumes.value(clip.track, 1) > 0;
+        const bool ramp = !clip.velocity.isEmpty();
+        const bool needsStretch = audible && (ramp || clip.speed < .5);
+        if (needsStretch && stretchTool == StretchTool::Unchecked) {
+            const auto managed = QDir(cazyStorageConfig().primary).filePath("Dependencies/RubberBand/rubberband.exe");
+            rubberBand = QDir::isAbsolutePath(managed) && QFileInfo(managed).isFile()
+                ? managed : QStandardPaths::findExecutable("rubberband");
+            if (!rubberBand.isEmpty()) {
+                launch(Step::CheckRubberBand, rubberBand, {"--version"});
+                const auto pid = process.processId();
+                QTimer::singleShot(5000, this, [this, pid] {
+                    if (step == Step::CheckRubberBand && process.processId() == pid)
+                        process.kill();
+                });
+                return;
+            }
+            stretchTool = StretchTool::Missing;
+        }
+        const bool stretch = needsStretch && (stretchTool == StretchTool::Version400 || stretchTool == StretchTool::Portable);
+        if (needsStretch && !stretch) {
+            const auto problem = stretchTool == StretchTool::Missing
+                ? tr("Rubber Band is missing.") : tr("Rubber Band version 3 or newer is required.");
+            if (ramp) {
+                finish(false, problem + tr(" Install Rubber Band or mute the source audio for a visual-only ramp."));
+                return;
+            }
+            if (layer.stereoAudio.isEmpty()) {
+                const auto message = problem + tr(" Using FFmpeg atempo for slow audio. Timing may be less precise.");
+                qWarning().noquote() << message;
+                emit stageChanged(message);
+            }
+        }
+        const auto span = stretchSpan(clip, layer.sourceFrame, layer.frames, layer.prerollFrames, settings.fps);
         // Repeated seeks in a coarse container timebase can shift a mono
         // waveform by several samples across a segment boundary. Decode the
         // visible source span once if this clip actually crosses a boundary.
@@ -828,14 +1076,13 @@ void VideoExport::prepareVelocityAudio()
         // channels. Canonicalize by channel index in a simple, continuous PCM
         // pass before the time-based mixing graph. Remapping inside that graph
         // alone would let FFmpeg reinitialize its clocks and duplicate audio.
-        if ((streams.audioChannels == 2 || splitMono) && clip.builtInAudioEnabled() && clip.volume > 0
-            && settings.trackVolumes.value(clip.track, 1) > 0 && layer.stereoAudio.isEmpty()) {
+        if ((streams.audioChannels == 2 || splitMono) && audible && layer.stereoAudio.isEmpty()) {
             const auto localStart = qMax(0LL, layer.sourceFrame - layer.prerollFrames) * 1000. / settings.fps;
             const auto localEnd = (layer.sourceFrame + layer.frames + 1) * 1000. / settings.fps;
-            layer.stereoSourceStartMs = clip.velocity.isEmpty()
-                ? qMax(clip.startMs, qint64(std::floor(clip.sourceForLocalTime(localStart)))) : clip.startMs;
-            const qint64 sourceEnd = clip.velocity.isEmpty()
-                ? qMin(clip.endMs, qint64(std::ceil(clip.sourceForLocalTime(localEnd)))) : clip.endMs;
+            layer.stereoSourceStartMs = stretch ? span.firstMs
+                : qMax(clip.startMs, qint64(std::floor(clip.sourceForLocalTime(localStart))));
+            const qint64 sourceEnd = stretch ? span.lastMs
+                : qMin(clip.endMs, qint64(std::ceil(clip.sourceForLocalTime(localEnd))));
             layer.stereoAudio = QString("pcm-source-%1.wav").arg(velocityIndex);
             emit stageChanged(splitMono ? tr("Preparing continuous mono audio") : tr("Preparing continuous stereo audio"));
             launch(Step::NormalizeStereo, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -846,49 +1093,22 @@ void VideoExport::prepareVelocityAudio()
                 "-c:a", "pcm_f32le", "-rf64", "auto", layer.stereoAudio});
             return;
         }
-        if (!clip.velocity.isEmpty() && streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
-            && settings.trackVolumes.value(clip.track, 1) > 0) {
-            if (rubberBand.isEmpty()) {
-                const auto managed = QDir(cazyStorageConfig().primary).filePath("Dependencies/RubberBand/rubberband.exe");
-                rubberBand = QDir::isAbsolutePath(managed) && QFileInfo(managed).isFile()
-                    ? managed : QStandardPaths::findExecutable("rubberband");
+        if (stretch) {
+            if (ramp) {
+                const auto map = stretchMap(clip, stretchTool == StretchTool::Version400);
+                QFile file(temporary->filePath("velocity-map.txt"));
+                if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    || file.write(map) != map.size() || !file.flush()) {
+                    finish(false, tr("Could not write the velocity audio sample map."));
+                    return;
+                }
             }
-            if (rubberBand.isEmpty()) {
-                finish(false, tr("Clip audio on a speed ramp needs the local Rubber Band utility. Separate the music or mute the source audio to render visual-only ramps."));
-                return;
-            }
-            const auto sourceSamples = (clip.endMs - clip.startMs) * (sampleRate / 1000);
-            const auto outputSamples = qRound64(clip.localTimeForSource(clip.endMs) * (sampleRate / 1000));
-            QList<qint64> anchors{0, sourceSamples};
-            for (qint64 sample = sampleRate / 8; sample < sourceSamples; sample += sampleRate / 8)
-                anchors.append(sample);
-            for (const auto& key : clip.velocity)
-                if (key.sourceMs > clip.startMs && key.sourceMs < clip.endMs)
-                    anchors.append((key.sourceMs - clip.startMs) * (sampleRate / 1000));
-            std::sort(anchors.begin(), anchors.end());
-            QByteArray map;
-            qint64 lastInput = -1;
-            qint64 lastOutput = -1;
-            for (const auto sample : anchors) {
-                const auto position = qRound64(clip.localTimeForSource(clip.startMs + sample * (1000.0 / sampleRate))
-                    * (sampleRate / 1000));
-                if (sample == sourceSamples || sample == lastInput || position <= lastOutput || position >= outputSamples)
-                    continue;
-                map += QByteArray::number(sample) + ' ' + QByteArray::number(position) + '\n';
-                lastInput = sample;
-                lastOutput = position;
-            }
-            map += QByteArray::number(sourceSamples) + ' ' + QByteArray::number(outputSamples) + '\n';
-            QFile file(temporary->filePath("velocity-map.txt"));
-            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                || file.write(map) != map.size() || !file.flush()) {
-                finish(false, tr("Could not write the velocity audio sample map."));
-                return;
-            }
-            file.close();
+            const auto sourceSamples = (span.lastMs - span.firstMs) * (sampleRate / 1000);
+            layer.stereoSourceStartMs = span.firstMs;
             layer.velocityAudio = QString("velocity-audio-%1.wav").arg(velocityIndex);
+            emit stageChanged(tr("Aligning pitch-preserved audio with Rubber Band"));
             launch(Step::VelocityDecode, ffmpeg, {"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-ss", number(layer.stereoAudio.isEmpty() ? clip.startMs / 1000.0 : 0),
+                "-ss", number(layer.stereoAudio.isEmpty() ? span.firstMs / 1000.0 : 0),
                 "-protocol_whitelist", "file", "-i", layer.stereoAudio.isEmpty() ? clip.path : layer.stereoAudio,
                 "-map", layer.stereoAudio.isEmpty() ? QString("0:%1").arg(streams.audio) : QString("0:a:0"), "-af",
                 QString("aresample=48000:async=1000:first_pts=0,apad,atrim=end_sample=%1").arg(sourceSamples),
@@ -898,7 +1118,7 @@ void VideoExport::prepareVelocityAudio()
         ++velocityIndex;
     }
     if (activeStudioMotion(settings.studioMotion) || std::any_of(layers.cbegin(), layers.cend(),
-        [](const Layer& layer) { return layer.clip.velocityShutter > 0; })) {
+        [](const Layer& layer) { return layer.clip.velocityShutter > 0 || layer.clip.rifeInterpolation; })) {
         prepareStudioMotion();
         return;
     }
@@ -908,14 +1128,15 @@ void VideoExport::prepareVelocityAudio()
 void VideoExport::prepareStudioMotion()
 {
     QJsonArray jobs;
+    QString rife;
     for (auto& layer : layers) {
         const auto& clip = layer.clip;
         const auto streams = streamCache.value(clip.path);
         if (clip.track < 0 || clip.isTitle() || streams.still || streams.video < 0
-            || (!clip.velocityShutter && !activeStudioMotion(settings.studioMotion)))
+            || (!clip.rifeInterpolation && !clip.velocityShutter && !activeStudioMotion(settings.studioMotion)))
             continue;
         if (streams.width <= 0 || streams.height <= 0) {
-            finish(false, tr("Vector Motion requires the source frame size."));
+            finish(false, tr("Motion processing requires the source frame size."));
             return;
         }
         const auto history = qMin(layer.sourceFrame, qMax<qint64>(1, layer.prerollFrames));
@@ -945,7 +1166,23 @@ void VideoExport::prepareStudioMotion()
             motion.insert("shutter", clip.velocityShutter);
             job.insert("motion", motion);
         }
-        if (retimeFirst) {
+        if (clip.rifeInterpolation) {
+            if (rife.isEmpty()) rife = studioRifeExecutable();
+            if (rife.isEmpty()) {
+                finish(false, tr("Install RIFE v4.6 in Quality Lab, or select Optical flow in Speed ramp."));
+                return;
+            }
+            // Pass at most 24 source-time knots. Serializing millions of
+            // per-frame timestamps here would block the editor and Cancel.
+            QJsonArray knots;
+            for (const auto& key : clip.velocity)
+                knots.append(QJsonArray{key.sourceMs, key.rate, clip.localTimeForSource(key.sourceMs)});
+            job.insert("rifeClock", QJsonObject{{"firstFrame", layer.motionStartFrame}, {"knots", knots}});
+            job.insert("sourceStart", clip.startMs / 1000.0);
+            job.insert("sourceEnd", clip.endMs / 1000.0);
+            job.insert("retimeStream", streams.video);
+            job.insert("vector", clip.velocityShutter > 0 || activeStudioMotion(settings.studioMotion));
+        } else if (retimeFirst) {
             const auto seek = qMin(clip.endMs - 1.0, clip.sourceForLocalTime(layer.motionStartFrame * 1000.0 / settings.fps));
             const auto stop = qMin(double(clip.endMs), clip.sourceForLocalTime(
                 (layer.sourceFrame + layer.frames + 1) * 1000.0 / settings.fps) + (clip.motionInterpolation ? 250.0 : 0.0));
@@ -962,17 +1199,18 @@ void VideoExport::prepareStudioMotion()
     }
     const auto python = studioMotionPython();
     if (python.isEmpty()) {
-        finish(false, tr("Vector Motion requires Python with OpenCV and NumPy."));
+        finish(false, tr("RIFE and Vector Motion require Python with OpenCV and NumPy."));
         return;
     }
-    for (const auto* file : {"engine.py", "quality_engine.py", "studio_motion_worker.py"}) {
+    for (const auto* file : {"engine.py", "quality_engine.py", "studio_motion_worker.py", "rife_retime.py"}) {
         const auto target = temporary->filePath(file);
         if (!QFile::exists(target) && !QFile::copy(QString(":/quality-lab/") + file, target)) {
             finish(false, tr("Could not prepare the Vector Motion worker."));
             return;
         }
     }
-    const QJsonObject request{{"clips", jobs}, {"settings", settings.studioMotion}, {"ffmpeg", ffmpeg}, {"fps", settings.fps}};
+    const QJsonObject request{{"clips", jobs}, {"settings", settings.studioMotion}, {"ffmpeg", ffmpeg},
+        {"ffprobe", ffprobe}, {"rifeExe", rife}, {"fps", settings.fps}};
     const auto data = QJsonDocument(request).toJson(QJsonDocument::Compact);
     QFile file(temporary->filePath("studio-motion.json"));
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.flush()) {
@@ -982,8 +1220,21 @@ void VideoExport::prepareStudioMotion()
     file.close();
     motionActivity.start();
     motionProgress = -1;
-    emit stageChanged(tr("Preparing optical flow / vector motion"));
+    emit stageChanged(rife.isEmpty() ? tr("Preparing optical flow / vector motion") : tr("Preparing RIFE frame interpolation"));
     launch(Step::PrepareStudioMotion, python, {"-B", "studio_motion_worker.py"});
+}
+
+namespace {
+// Round the two absolute positions, not the distance between them. A
+// 600 ms transition split at 700 ms at 24 fps still starts at frame 14.
+qint64 transitionOffsetFrames(const EditClip& clip, int fps)
+{
+    if (!clip.transitionOffsetMs)
+        return 0;
+    const double rate = fps / 1000.0;
+    return qRound64(clip.timelineStartMs * rate)
+        - qRound64((clip.timelineStartMs - clip.transitionOffsetMs) * rate);
+}
 }
 
 void VideoExport::boundGpuWindows()
@@ -1002,15 +1253,28 @@ void VideoExport::boundGpuWindows()
             for (auto cut = first + 600; cut < end; cut += 600)
                 cuts.append(cut);
         }
-        if (!layer.clip.transitionStyle.startsWith("gpu."))
+        if (layer.clip.transitionStyle.isEmpty())
             continue;
         const auto first = layer.firstFrame - layer.sourceFrame
-            - qRound64(layer.clip.transitionOffsetMs * settings.fps / 1000.0);
-        const auto end = qMin(totalFrames, first + qMax<qint64>(1, frameAt(layer.clip.transitionMs)));
-        for (qint64 i = qMax<qint64>(0, first); i < end; i += block)
-            cuts.append(i);
-        if (end > 0)
-            cuts.append(end);
+            - transitionOffsetFrames(layer.clip, settings.fps);
+        const auto end = first + qMax<qint64>(1, frameAt(layer.clip.transitionMs));
+        const auto visibleStart = qMax(first, layer.firstFrame);
+        const auto visibleEnd = qMin(end, layer.firstFrame + layer.frames);
+        if (visibleStart >= visibleEnd)
+            continue;
+        // A split keeps the original transition clock on each segment.
+        // Both xfade and GL operate on a whole composite. Isolate the
+        // segments so a wipe cannot distort an adjacent segment's frames.
+        if (layer.clip.transitionStyle.startsWith("gpu.")) {
+            for (auto i = visibleStart; i < visibleEnd; i += block)
+                cuts.append(i);
+            cuts.append(visibleEnd);
+        } else {
+            if (visibleStart > first && visibleStart > 0)
+                cuts.append(visibleStart);
+            if (visibleEnd < end && visibleEnd < totalFrames)
+                cuts.append(visibleEnd);
+        }
     }
     if (cuts.isEmpty())
         return;
@@ -1101,7 +1365,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
         // A shader joins the two images at this point in the layer stack.
         // Defer only the video above it. Mix audio from every track once
         // during the initial pass, including audio on deferred clips.
-        const bool visual = clip.track >= 0 && streams.video >= 0;
+        const auto transitionFrame = layer.firstFrame - layer.sourceFrame - transitionOffsetFrames(clip, settings.fps);
+        // Extending the in point can place an entire window before the
+        // transition. Preserve its underlying image and still mix the audio.
+        const bool visual = clip.track >= 0 && streams.video >= 0
+            && (clip.transitionStyle.isEmpty() || transitionFrame < layer.firstFrame + layer.frames);
         if (visual && !glShader.isEmpty() && glNextLayer == 0)
             glNextLayer = i;
         const bool hasVideo = visual && glNextLayer == 0;
@@ -1170,7 +1438,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 "-i", layer.stereoAudio};
         if (hasVideo) {
             QStringList filters;
-            const bool blurTransform = clip.motionBlurFrames > 1 && clip.keyframes.size() > 1;
+            const auto& effects = clip.creativeEffects;
+            const bool blurTransform = clip.motionBlurFrames > 1 && (clip.keyframes.size() > 1
+                || std::any_of(effects.cbegin(), effects.cend(), isCameraEffect));
             const auto filterStart = layer.sourceFrame - (blurTransform ? layer.prerollFrames : 0);
             // Integrate intermediate motion samples over the same shutter span.
             // Leave transform blur, Studio vector motion and fast previews on their own paths.
@@ -1251,7 +1521,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 inputVideo = processed + edges;
                 filters = {QStringLiteral("alphamerge,format=gbrap")};
             }
-            if (!clip.creativeEffects.isEmpty()) {
+            if (!std::all_of(effects.cbegin(), effects.cend(), isCameraEffect)) {
                 const auto rgb = label("fxcolor", i);
                 const auto alpha = label("fxalpha", i);
                 const auto matte = label("fxmatte", i);
@@ -1260,9 +1530,13 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 QStringList mask{"alphaextract"};
                 qsizetype effectIndex = 0;
                 for (const auto& effect : clip.creativeEffects) {
-                    const auto stack = creativeRenderFilters(effect, settings.fps, filterStart,
-                        layer.frames + (blurTransform ? layer.prerollFrames : 0),
-                        QString("cazy%1_%2").arg(i).arg(effectIndex++));
+                    if (isCameraEffect(effect)) continue;
+                    const auto instance = QString("cazy%1_%2").arg(i).arg(effectIndex++);
+                    const auto count = layer.frames + (blurTransform ? layer.prerollFrames : 0);
+                    const auto stack = isLightEffect(effect)
+                        ? glowGraph(effect, mask, instance, qMin(settings.width, settings.height),
+                                    settings.fps, filterStart, count)
+                        : creativeRenderFilters(effect, settings.fps, filterStart, count, instance);
                     if (stack.isEmpty()) {
                         finish(false, tr("The clip contains an invalid creative effect."));
                         return;
@@ -1274,14 +1548,14 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 color << "format=gbrp";
                 filters << "format=gbrap" << "split=2";
                 graph << (inputVideo + filters.join(',') + rgb + alpha);
-                graph << (rgb + color.join(',') + painted);
                 graph << (alpha + mask.join(',') + matte);
+                graph << (rgb + color.join(',') + painted);
                 inputVideo = painted + matte;
                 filters = {"alphamerge", "format=gbrap"};
             }
             filters += transformFilters(clip, settings, filterStart);
             filters << QStringLiteral("format=yuva420p");
-            QString position = positionOptions(clip, (layer.firstFrame - layer.sourceFrame) / double(settings.fps));
+            QString position = positionOptions(clip, layer.sourceFrame - layer.firstFrame, settings.fps);
             if (blurTransform) {
                 const auto unblurred = label("unblurred", i);
                 const auto empty = label("blurCanvas", i);
@@ -1289,7 +1563,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 graph << (QStringLiteral("color=c=black@0:s=%1:r=%2,trim=end_frame=%3,format=yuva420p")
                                    .arg(size, fps).arg(layer.frames + layer.prerollFrames) + empty);
                 inputVideo = empty + unblurred;
-                filters = {QStringLiteral("overlay=") + positionOptions(clip, -filterStart / double(settings.fps))
+                filters = {QStringLiteral("overlay=") + positionOptions(clip, filterStart, settings.fps)
                                + QStringLiteral(":eof_action=pass:repeatlast=0:format=auto:alpha=straight"),
                            "format=gbrap", "premultiply=planes=7:inplace=1",
                            QStringLiteral("tmix=frames=%1").arg(clip.motionBlurFrames),
@@ -1304,11 +1578,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
             graph << (inputVideo + filters.join(',') + layerVideo);
 
             const auto composed = label("base", i + 1);
-            const qint64 transitionFrame = layer.firstFrame - layer.sourceFrame
-                - qRound64(clip.transitionOffsetMs * settings.fps / 1000.0);
-            const qint64 transitionFrames = qMax<qint64>(1, qRound64(clip.transitionMs * settings.fps / 1000.0));
+            const qint64 transitionFrames = qMax<qint64>(1, frameAt(clip.transitionMs));
             const bool withTransition = !clip.transitionStyle.isEmpty()
-                && transitionFrame + transitionFrames > layer.firstFrame && transitionFrame < renderFrames;
+                && transitionFrame + transitionFrames > layer.firstFrame;
             const bool nativeGl = withTransition && clip.transitionStyle.startsWith("gpu.");
             QString backdrop = base;
             const auto under = label("xfunder", i);
@@ -1389,7 +1661,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
             auto audioOffset = preroll;
             if (hasVelocityAudio) {
                 audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
-                audioOffset = local;
+                const auto origin = qRound64(clip.localTimeForSource(layer.stereoSourceStartMs) * (sampleRate / 1000));
+                audioOffset = qMax<qint64>(0, local - origin);
             } else {
                 if (hasStereoAudio)
                     audioInput = QString("[%1:a:0]").arg(inputIndex + 1 + int(hasMotion));
@@ -1510,7 +1783,9 @@ void VideoExport::encodeWindow(QStringList args)
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
     // Studio HQ segmented renders retain lossless video/PCM until the final encode.
     if (windows.size() > 1 && !settings.preview && !settings.studioEncodeProfile.isEmpty()) {
-        args += {"-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+        args += {"-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p",
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:a", "pcm_s16le",
             renderPartName(renderIndex, true)};
         launch(Step::Render, studioFxGraph.isEmpty() ? ffmpeg : studioFxFFmpeg, args);
         return;
@@ -1549,7 +1824,10 @@ void VideoExport::assemble()
         "-progress", "pipe:1", "-abort_on", "empty_output_stream", "-protocol_whitelist", "file",
         "-f", "concat", "-i", "composition.ffconcat", "-map", "0:v:0", "-map", "0:a:0"};
     if (lossless) {
-        args += {"-vf", QString("fps=%1").arg(settings.fps), "-frames:v", QString::number(totalFrames)};
+        // NUT preserves the fine timebase but drops the matrix and range.
+        // Declare the window's actual encoding to prevent a second conversion.
+        args += {"-vf", QString("setparams=colorspace=bt709:range=tv:color_trc=bt709:color_primaries=bt709,fps=%1")
+            .arg(settings.fps), "-frames:v", QString::number(totalFrames)};
         args += encoderSettings(encoderIndex, settings);
     } else
         args += {"-c:v", "copy"};
@@ -1584,7 +1862,7 @@ void VideoExport::launch(Step nextStep, const QString& program, const QStringLis
 void VideoExport::readOutput()
 {
     standardOutput += process.readAllStandardOutput();
-    if (step == Step::Probe || step == Step::PrepareStudioFx)
+    if (step == Step::Probe || step == Step::PrepareStudioFx || step == Step::CheckRubberBand)
         return;
     for (auto end = standardOutput.indexOf('\n'); end >= 0; end = standardOutput.indexOf('\n')) {
         const auto line = standardOutput.first(end).trimmed();
@@ -1643,16 +1921,45 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         finish(false, ramFailure.isEmpty() ? tr("Export cancelled.") : ramFailure);
         return;
     }
-    if (code != 0 || status != QProcess::NormalExit) {
+    const bool failed = code != 0 || status != QProcess::NormalExit;
+    if (step == Step::CheckRubberBand) {
+        const auto version = QString::fromLatin1(standardOutput + standardError).trimmed();
+        if (failed || QVersionNumber::fromString(version).majorVersion() < 3)
+            stretchTool = StretchTool::Unsupported;
+        else
+            stretchTool = version == "4.0.0" ? StretchTool::Version400 : StretchTool::Portable;
+        prepareVelocityAudio();
+        return;
+    }
+    if (step == Step::VelocityStretch || step == Step::VelocityDecode) {
+        auto& layer = layers[velocityIndex];
+        const QFileInfo output(temporary->filePath(layer.velocityAudio));
+        const bool missing = step == Step::VelocityStretch && (!output.isFile() || output.size() <= 44);
+        if ((failed || missing) && layer.clip.velocity.isEmpty()) {
+            const auto warning = tr("Rubber Band failed. Using FFmpeg atempo for slow audio. Timing may be less precise.");
+            qWarning().noquote() << warning << QString::fromLocal8Bit(standardError).trimmed();
+            emit stageChanged(warning);
+            layer.velocityAudio.clear();
+            QFile::remove(temporary->filePath("velocity-input.wav"));
+            ++velocityIndex;
+            prepareVelocityAudio();
+            return;
+        }
+        if (missing && !failed) {
+            finish(false, tr("Rubber Band did not produce speed-ramped audio."));
+            return;
+        }
+    }
+    if (failed) {
         if ((step == Step::Render || step == Step::StudioFxIntermediate) && gpuComposite) {
             gpuEnabled = false;
             render();
             return;
         }
-        // LGPL media tools may lack libx264; use the existing native H.264
-        // software encoders for a High timeline master rather than abandoning it.
+        // OpenH264 now supports the Studio targets. Media Foundation lacks
+        // the same controls, so keep it for legacy, preview and High only.
         const int lastEncoder = !settings.studioEncodeProfile.isEmpty() && !settings.preview
-            && settings.studioEncodeProfile != "High" ? 1 : 3;
+            && settings.studioEncodeProfile != "High" ? 2 : 3;
         if (step == Step::Assemble && !settings.preview && !settings.studioEncodeProfile.isEmpty() && encoderIndex < lastEncoder) {
             ++encoderIndex;
             assemble();
@@ -1721,15 +2028,25 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
     if (step == Step::VelocityDecode) {
         const auto& layer = layers[velocityIndex];
         const auto& clip = layer.clip;
-        launch(Step::VelocityStretch, rubberBand, {"-3", "--duration",
-            number(clip.localTimeForSource(clip.endMs) / 1000.0), "--timemap", "velocity-map.txt",
-            "velocity-input.wav", layer.velocityAudio});
+        const auto span = stretchSpan(clip, layer.sourceFrame, layer.frames, layer.prerollFrames, settings.fps);
+        const auto duration = clip.localTimeForSource(span.lastMs) - clip.localTimeForSource(span.firstMs);
+        // R3 keeps very long constant stretches sharper. For ordinary
+        // slow motion and changing rates the short R2 window tracks the
+        // map more closely without transient-driven timing adjustments.
+        QStringList args = clip.velocity.isEmpty() && clip.speed < .2
+            ? QStringList{"-3"} : QStringList{"-2", "--window-short", "--no-transients"};
+        args += {"--duration", number(duration / 1000.)};
+        if (!clip.velocity.isEmpty())
+            args += {"--timemap", "velocity-map.txt"};
+        args += {"velocity-input.wav", layer.velocityAudio};
+        launch(Step::VelocityStretch, rubberBand, args);
         return;
     }
     if (step == Step::VelocityStretch) {
-        if (QFileInfo(temporary->filePath(layers[velocityIndex].velocityAudio)).size() <= 44) {
-            finish(false, tr("Rubber Band did not produce speed-ramped audio."));
-            return;
+        auto& layer = layers[velocityIndex];
+        if (!layer.stereoAudio.isEmpty()) {
+            QFile::remove(temporary->filePath(layer.stereoAudio));
+            layer.stereoAudio.clear();
         }
         QFile::remove(temporary->filePath("velocity-input.wav"));
         QFile::remove(temporary->filePath("velocity-map.txt"));

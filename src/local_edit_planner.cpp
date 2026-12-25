@@ -34,6 +34,20 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
         return {QJsonObject{{"tool", "clip.beatRamp"}, {"parameters", QJsonObject{{"impactMs", context.playheadMs}, {"bassHit", true}}}}};
     if (command == "remove the speed ramp" || command == "reset velocity")
         return {QJsonObject{{"tool", "clip.velocity"}, {"parameters", QJsonObject{{"points", QJsonArray{}}}}}};
+    if (command == "enable rife" || command == "use rife interpolation" || command == "use rife")
+        return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"rife", true}}}}};
+    if (command == "disable interpolation" || command == "disable optical flow" || command == "disable rife")
+        return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", false}}}}};
+    static const QRegularExpression hit(
+        R"(^(?:add |apply |give me |put )?(?:an? )?(impact punch|impact|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom)(?: here| at the playhead)?( without flash)?$)");
+    if (const auto match = hit.match(command); match.hasMatch()) {
+        const auto name = match.captured(1);
+        const auto style = name.contains("burst") ? "impact.burst"
+            : name.contains("shake") || name.contains("recoil") ? "impact.recoil"
+            : name == "dream bloom" ? "impact.dream" : name == "rush focus" ? "impact.rush" : "impact.strike";
+        return {QJsonObject{{"tool", style}, {"parameters", QJsonObject{
+            {"impactMs", context.playheadMs}, {"flash", match.captured(2).isEmpty()}}}}};
+    }
     if (command == "enable optical flow" || command == "use optical flow interpolation")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", true}}}}};
     if (command == "add cinematic motion blur" || command == "add smooth motion blur")
@@ -110,7 +124,7 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
         emit failed("Enter an instruction of up to 4,000 characters for a project with clips.");
         return;
     }
-    const auto serialized = localPlanningContext(project, selection, editor);
+    const auto serialized = localPlanningContext(project, selection, editor, instruction);
     if (serialized.isEmpty()) {
         emit failed("The tool catalog exceeds the local planning budget. Use a direct editing command.");
         return;
@@ -122,7 +136,8 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
     discover(ports, serialized, instruction, editor.model);
 }
 
-QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor)
+QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor,
+                               const QString& instruction)
 {
     QJsonArray timeline;
     for (int index = 0; index < project.clips.size(); ++index) {
@@ -139,6 +154,7 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
             {"timelineMs", clip.timelineStartMs}, {"durationMs", clip.durationMs()},
             {"inMs", clip.startMs}, {"outMs", clip.endMs}, {"isTitle", clip.isTitle()},
             {"constantSpeed", clip.speed}, {"velocity", velocity}, {"motionInterpolation", clip.motionInterpolation},
+            {"rifeInterpolation", clip.rifeInterpolation},
             {"velocityShutter", clip.velocityShutter}});
         if (clip.isTitle() && index == selection) {
             auto current = timeline.last().toObject();
@@ -180,15 +196,51 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
     if (serialized.size() <= budget)
         return serialized;
 
-    // Remove duplicated UI-only tool metadata, not the validated action schema.
+    // Keep the full validation schema. In the model's short description,
+    // collapse repeated metadata and rank transition IDs by the prompt.
     auto registry = creativeManifest();
     auto tools = registry.value("tools").toArray();
+    QJsonArray easings;
     for (qsizetype i = 0; i < tools.size(); ++i) {
         auto tool = tools.at(i).toObject();
         for (const auto* key : {"input", "output", "renderer", "undo", "category"})
             tool.remove(key);
+        const auto modes = tool.take("easing").toArray();
+        if (!modes.isEmpty()) easings = modes;
+        if (!tool.value("keyframes").toBool()) tool.remove("keyframes");
+        if (tool.value("id") == QStringLiteral("transition.library")) {
+            auto parameters = tool.value("parameters").toArray();
+            auto style = parameters.first().toObject();
+            const auto known = style.value("choices").toArray();
+            auto words = instruction.toCaseFolded();
+            words.remove(QRegularExpression("[^a-z0-9]"));
+            QList<QPair<int, QString>> candidates;
+            for (const auto& entry : known) {
+                const auto id = entry.toString();
+                auto match = id.section('.', -1).toCaseFolded();
+                match.remove(QRegularExpression("[^a-z0-9]"));
+                if (match.size() >= 3 && words.contains(match))
+                    candidates.append({int(match.size()), id});
+            }
+            std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            QStringList examples;
+            if (selection >= 0 && selection < project.clips.size() && !project.clips.at(selection).transitionStyle.isEmpty())
+                examples.append(project.clips.at(selection).transitionStyle);
+            for (const auto& item : std::as_const(candidates)) {
+                if (examples.size() >= 24) break;
+                if (!examples.contains(item.second)) examples.append(item.second);
+            }
+            for (const QString& id : {QString("fade"), QString("slideleft"), QString("wipeleft"), QString("gpu.CrossWarp"),
+                    QString("gpu.CrossZoom"), QString("circleopen"), QString("dissolve"), QString("smoothright")})
+                if (known.contains(id) && !examples.contains(id)) examples.append(id);
+            style.insert("choices", QJsonArray::fromStringList(examples));
+            style.insert("partialList", true);
+            parameters.replace(0, style);
+            tool.insert("parameters", parameters);
+        }
         tools.replace(i, tool);
     }
+    registry.insert("easing", easings);
     registry.insert("tools", tools);
     context.insert("registry", registry);
     serialized = encode();
@@ -212,24 +264,28 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
     context.insert("totalClipCount", timeline.size());
     context.insert("timelineIsPartial", true);
     context.insert("timeline", QJsonArray{});
-    if (encode().size() > budget) {
+    const auto selectedBytes = selection >= 0 && selection < timeline.size()
+        ? QJsonDocument(timeline.at(selection).toObject()).toJson(QJsonDocument::Compact).size() : 0;
+    if (encode().size() + selectedBytes > budget) {
         context.remove("recentConversation");
         context.remove("projectAssets");
     }
-    if (encode().size() > budget)
-        return {};
+    if (encode().size() + selectedBytes > budget) context.remove("referenceFiles");
+    const auto fixedBytes = encode().size();
+    if (fixedBytes + selectedBytes > budget) return {};
+    auto remaining = budget - fixedBytes;
     QJsonArray visible;
     for (const auto index : order) {
-        auto candidate = visible;
-        candidate.append(timeline.at(index));
-        context.insert("timeline", candidate);
-        if (encode().size() > budget) {
-            context.insert("timeline", visible);
+        const auto cost = QJsonDocument(timeline.at(index).toObject()).toJson(QJsonDocument::Compact).size()
+            + (visible.isEmpty() ? 0 : 1);
+        if (cost > remaining) {
             // Never silently omit the selected clip.
             if (index == selection) return {};
             continue;
         }
-        visible = std::move(candidate);
+        visible.append(timeline.at(index));
+        remaining -= cost;
+        if (remaining < 100) break;
     }
     context.insert("timeline", visible);
     return encode();

@@ -13,3 +13,4 @@ QJsonObject studioMotionPresets();
 bool validStudioMotion(const QJsonObject& settings);
 bool activeStudioMotion(const QJsonObject& settings);
 QString studioMotionPython();
+QString studioRifeExecutable();

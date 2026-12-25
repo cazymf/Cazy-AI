@@ -14,7 +14,8 @@ set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repo
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
-  src/effect_stack_dialog.cpp src/effect_stack_dialog.h)
+  src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
+  src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h)
 set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
 set(CAZY_GL_SOURCES src/gl_transition_renderer.cpp third_party/gl-transitions/catalog.qrc)
 qt_add_executable(CazyAI WIN32
@@ -74,6 +75,10 @@ add_test(NAME title-timing COMMAND CazyAI --title-timing-test)
 add_test(NAME source-slip COMMAND CazyAI --slip-test)
 set_tests_properties(title-timing source-slip PROPERTIES TIMEOUT 30)
 add_test(NAME project-recovery COMMAND CazyAI --recovery-test)
+add_test(NAME project-safety COMMAND CazyAI --project-safety-test)
+set_tests_properties(project-safety PROPERTIES TIMEOUT 45)
+add_test(NAME inspector-draft COMMAND CazyAI --inspector-draft-test)
+set_tests_properties(inspector-draft PROPERTIES TIMEOUT 45)
 set_tests_properties(project-recovery PROPERTIES TIMEOUT 30)
 add_test(NAME timeline-tools COMMAND CazyAI --timeline-tools-test)
 set_tests_properties(timeline-tools PROPERTIES TIMEOUT 40)
@@ -93,7 +98,12 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
-  tests/retime_edit_test.cpp tests/effect_stack_test.cpp
+  tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
+  tests/impact_test.cpp
+  tests/light_pass_test.cpp
+  tests/velocity_audio_test.cpp
+  tests/split_clock_test.cpp
+  tests/crop_clock_test.cpp
   tests/gpu_stack_test.cpp tests/catalog_hover_test.cpp src/catalog_grid.cpp src/catalog_grid.h
   ${CAZY_EDIT_SOURCES} tests/preview_safety_test.cpp src/live_timeline.cpp src/live_timeline.h
   src/edit_commands.cpp src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
@@ -109,6 +119,20 @@ add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
 add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
 add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regression)
 add_test(NAME effect-stack COMMAND CazyCreativeTest --effect-stack-regression)
+add_test(NAME video-scopes COMMAND CazyCreativeTest --video-scopes-regression)
+add_test(NAME impact-designer COMMAND CazyCreativeTest --impact-regression)
+set_tests_properties(impact-designer PROPERTIES TIMEOUT 80 SKIP_RETURN_CODE 77)
+add_test(NAME light-pass COMMAND CazyCreativeTest --light-pass-regression)
+set_tests_properties(light-pass PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+add_test(NAME velocity-audio COMMAND CazyCreativeTest --velocity-audio-regression)
+set_tests_properties(velocity-audio PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_test(NAME split-clock COMMAND CazyCreativeTest --split-clock-regression)
+set_tests_properties(split-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+add_test(NAME crop-clock COMMAND CazyCreativeTest --crop-clock-regression)
+set_tests_properties(crop-clock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+set_tests_properties(video-scopes PROPERTIES TIMEOUT 25)
+add_test(NAME clip-rife COMMAND CazyCreativeTest --rife-retime-regression)
+set_tests_properties(clip-rife PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
 add_test(NAME gpu-stack COMMAND CazyCreativeTest --gpu-stack-regression)
 add_test(NAME catalog-hover COMMAND CazyCreativeTest --catalog-hover-regression)
 set_tests_properties(gpu-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

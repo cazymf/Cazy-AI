@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -62,7 +63,8 @@ QDoubleSpinBox* decimal(double minimum, double maximum, double step, int decimal
     result->setRange(minimum, maximum);
     result->setSingleStep(step);
     result->setSuffix(suffix);
-    result->setKeyboardTracking(false);
+    // A Save shortcut can arrive before focus leaves the numeric editor.
+    result->setKeyboardTracking(true);
     result->setAccelerated(true);
     return result;
 }
@@ -155,9 +157,33 @@ ClipInspector::ClipInspector(QWidget* parent) : QWidget(parent)
     layout->addWidget(status);
 
     applyButton = new QPushButton(tr("Apply clip settings"));
+    applyButton->setObjectName("applyClipSettings");
     applyButton->setProperty("primary", true);
-    layout->addWidget(applyButton);
+    revertButton = new QPushButton(tr("Revert"));
+    revertButton->setObjectName("revertClipSettings");
+    revertButton->setToolTip(tr("Discard unapplied changes to this clip."));
+    auto* actions = new QHBoxLayout;
+    actions->addWidget(revertButton);
+    actions->addWidget(applyButton, 1);
+    layout->addLayout(actions);
     connect(applyButton, &QPushButton::clicked, this, &ClipInspector::apply);
+    connect(revertButton, &QPushButton::clicked, this, [this] {
+        if (hasClip) setClip(original, sourceDuration);
+    });
+    for (auto* field : findChildren<QDoubleSpinBox*>())
+        connect(field, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : findChildren<QSpinBox*>())
+        connect(field, &QSpinBox::valueChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : findChildren<QAbstractSpinBox*>()) {
+        if (auto* editor = field->findChild<QLineEdit*>())
+            connect(editor, &QLineEdit::textEdited, this, &ClipInspector::refreshDraft);
+        connect(field, &QAbstractSpinBox::editingFinished, this, &ClipInspector::refreshDraft);
+    }
+    for (auto* field : findChildren<QComboBox*>())
+        if (field != keyframeList)
+            connect(field, &QComboBox::currentIndexChanged, this, &ClipInspector::refreshDraft);
+    for (auto* field : {title, titleColor})
+        connect(field, &QLineEdit::textChanged, this, &ClipInspector::refreshDraft);
     connect(sourceIn, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
     connect(sourceOut, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
     connect(speed, &QDoubleSpinBox::valueChanged, this, &ClipInspector::refreshPlayhead);
@@ -213,7 +239,7 @@ void ClipInspector::buildClipTab()
     titleSize = new QSpinBox;
     titleSize->setRange(8, 300);
     titleSize->setSuffix(" px");
-    titleSize->setKeyboardTracking(false);
+    titleSize->setKeyboardTracking(true);
     details->addRow(tr("Text"), title);
     details->addRow(tr("Color"), colorRow);
     details->addRow(tr("Size"), titleSize);
@@ -300,6 +326,7 @@ void ClipInspector::buildMotionTab()
     baseTransformControls = baseForm->parentWidget();
     baseTransformControls->setToolTip(tr("Used when this clip has no transform keyframes."));
     placement = buildTransformFields(baseForm);
+    placement.scale->setObjectName("clipScale");
 
     auto* animation = section(layout, tr("Transform keyframes"));
     keyframePosition = new QLabel;
@@ -392,6 +419,7 @@ double ClipInspector::number(const QDoubleSpinBox* field) const
 
 void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
 {
+    const QScopedValueRollback<bool> guard(loading, true);
     hasClip = true;
     original = clip;
     keyframes = clip.keyframes;
@@ -433,6 +461,7 @@ void ClipInspector::setClip(const EditClip& clip, qint64 sourceDurationMs)
     refreshKeyframes(keyframes.isEmpty() ? -1 : 0);
     refreshClipMode();
     status->hide();
+    setDirty(false);
 }
 
 void ClipInspector::setSourceDuration(qint64 sourceDurationMs)
@@ -465,6 +494,7 @@ void ClipInspector::clear()
     sourceDuration = 0;
     refreshClipMode();
     status->hide();
+    setDirty(false);
 }
 
 void ClipInspector::refreshClipMode()
@@ -522,6 +552,7 @@ void ClipInspector::refreshKeyframes(int index)
 
 void ClipInspector::selectKeyframe(int index)
 {
+    const QScopedValueRollback<bool> guard(loading, true);
     saveKeyframe();
     activeKeyframe = index;
     const bool valid = index >= 0 && index < keyframes.size();
@@ -559,6 +590,7 @@ void ClipInspector::addKeyframe()
     }
     keyframes.insert(index, inserted);
     refreshKeyframes(index);
+    refreshDraft();
 }
 
 void ClipInspector::removeKeyframe()
@@ -568,34 +600,72 @@ void ClipInspector::removeKeyframe()
     const auto removed = activeKeyframe;
     keyframes.removeAt(removed);
     refreshKeyframes(qMin(removed, int(keyframes.size()) - 1));
+    refreshDraft();
+}
+
+void ClipInspector::setDirty(bool pending)
+{
+    revertButton->setEnabled(pending);
+    if (dirty == pending) return;
+    dirty = pending;
+    emit draftChanged(dirty);
+}
+
+void ClipInspector::refreshDraft()
+{
+    if (loading || !hasClip) return;
+    EditClip edited;
+    setDirty(!collectSettings(edited, false) || edited != original);
+    if (dirty)
+        showDraftError(tr("Pending edits apply when you play, save, export or switch clips."));
+    else
+        status->hide();
+}
+
+void ClipInspector::showDraftError(const QString& message) const
+{
+    status->setText(message);
+    status->show();
+}
+
+bool ClipInspector::readDraft(EditClip& edited, bool feedback) const
+{
+    if (!collectSettings(edited, feedback)) return false;
+    // Older generated titles may retain the old title duration as source
+    // metadata. Unlike file-backed clips, title text has no physical limit.
+    edited.sourceDurationMs = edited.isTitle() && edited.endMs > sourceDuration ? 0 : sourceDuration;
+    return true;
 }
 
 void ClipInspector::apply()
 {
     EditClip edited;
-    if (!collectSettings(edited)) return;
-    edited.sourceDurationMs = sourceDuration;
-    emit settingsApplied(edited);
+    if (readDraft(edited, true)) emit settingsApplied(edited);
 }
 
 bool ClipInspector::canEditSpeedRamp()
 {
     EditClip edited;
-    if (!hasClip || original.isTitle() || !collectSettings(edited)) return false;
+    if (!hasClip || original.isTitle() || !collectSettings(edited, true)) return false;
     if (edited == original) return true;
     status->setText(tr("Apply clip settings before editing the speed ramp. Your changes are still here."));
     status->show();
     return false;
 }
 
-bool ClipInspector::collectSettings(EditClip& edited)
+bool ClipInspector::collectSettings(EditClip& edited, bool feedback) const
 {
     if (!hasClip) return false;
-    const auto showError = [this](const QString& message, InspectorTab tab) {
+    const auto showError = [this, feedback](const QString& message, InspectorTab tab) {
+        if (!feedback) return;
         tabs->setCurrentIndex(tab);
-        status->setText(message);
-        status->show();
+        showDraftError(message);
     };
+    const auto* active = qobject_cast<QAbstractSpinBox*>(focusWidget());
+    if (active && active->hasFocus() && !active->hasAcceptableInput()) {
+        if (feedback) showDraftError(tr("Finish the number before applying your changes."));
+        return false;
+    }
     edited = original;
     edited.startMs = milliseconds(sourceIn);
     edited.endMs = milliseconds(sourceOut);
@@ -657,21 +727,22 @@ bool ClipInspector::collectSettings(EditClip& edited)
             showError(tr("Video fades must fit within the edited clip."), VisualTab);
             return false;
         }
-        saveKeyframe();
+        // Reading a draft (including recovery) must not alter the user's edits.
+        edited.keyframes = keyframes;
+        if (activeKeyframe >= 0 && activeKeyframe < edited.keyframes.size())
+            edited.keyframes[activeKeyframe].transform = keyPlacement.value();
         // The editor trims untouched tracks and maps existing transform times
         // to their source frames on speed changes. New keys must already fit.
         const bool trimmed = edited.startMs != original.startMs || edited.endMs != original.endMs;
-        const bool remapExisting = !titleClip && (trimmed ? keyframes == original.keyframes
+        const bool remapExisting = !titleClip && (trimmed ? edited.keyframes == original.keyframes
             : original.velocity.isEmpty() && edited.speed != original.speed
-                && std::equal(keyframes.cbegin(), keyframes.cend(), original.keyframes.cbegin(), original.keyframes.cend(),
+                && std::equal(edited.keyframes.cbegin(), edited.keyframes.cend(), original.keyframes.cbegin(), original.keyframes.cend(),
                     [](const auto& a, const auto& b) { return a.timeMs == b.timeMs; }));
-        if (!remapExisting && !keyframes.isEmpty() && keyframes.constLast().timeMs > duration) {
+        if (!remapExisting && !edited.keyframes.isEmpty() && edited.keyframes.constLast().timeMs > duration) {
             showError(tr("Remove keyframes past the new clip end, or extend the clip."), MotionTab);
             return false;
         }
         edited.transform = placement.value();
-        edited.keyframes = keyframes;
     }
-    status->hide();
     return true;
 }

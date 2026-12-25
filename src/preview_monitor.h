@@ -23,6 +23,7 @@ public:
     quint64 cacheHits() const { return hits; }
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play);
     void showStill(QImage frame);
+    QImage scopeSample() const;
     void clear();
     void pause();
     void showLive(QWidget* surface);
@@ -37,6 +38,7 @@ signals:
     void cueReady();
     void framingEdited(const ClipTransform& transform);
     void monitorResized();
+    void pictureChanged();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

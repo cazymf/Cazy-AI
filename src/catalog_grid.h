@@ -8,7 +8,7 @@
 #include <QSet>
 #include <QTimer>
 
-enum class CatalogKind { Effect, Transition, Text, Generator, Preset, Profile, Studio };
+enum class CatalogKind { Effect, Transition, Text, Generator, Preset, Profile, Studio, Impact };
 
 struct CatalogTile {
     CatalogKind kind;

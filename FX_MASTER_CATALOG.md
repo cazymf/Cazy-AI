@@ -2,6 +2,9 @@
 
 ## Precision editing
 
+- Impact designer offers Impact punch, Prismatic burst, Camera recoil, Rush focus and Dream bloom. Each is a short editable layer sequence. The renderer supports punch zoom, shake with overscan, highlight bloom, warm halation and lens streaks. Silent loop comparison, drag placement, preset and project reload, title overlays, alpha coverage, range rendering and trimmed phase have Windows regression coverage.
+- Clip RIFE, Optical flow and optional Vector Motion are separate stages. Per-clip RIFE can interpolate a changing rate against original presentation timestamps. Four monitor scopes are available under Workspace for sampled SDR preview analysis.
+
 - The library contains 58 FFmpeg transitions, 12 existing expression ports and 450 existing GPU shaders. The Windows test draws all 450 shaders on one GPU. Pixel comparisons cover a subset. A 12-frame strip from the transition render supports hover playback and scrubbing.
 - Video FX exposes clip effects, Studio project effects, saved stacks and speed search shortcuts. Animated Gaussian blur changes both axes. The clip stack editor exposes only controls supported by that tool.
 - See [Precision editing](docs/PRECISION_EDITING.md) for test scope, limitations and the difference between clip motion interpolation and output frame generation.

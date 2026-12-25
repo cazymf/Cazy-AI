@@ -1,9 +1,11 @@
 #include "speed_ramp.h"
 
 #include "retime.h"
+#include "studio_fx.h"
 #include "video_export.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
@@ -552,8 +554,13 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     point->addStretch();
     auto* raw = button(point, tr("Edit as text…"), "rampText");
     outer->addLayout(point);
-    auto* interpolation = new QCheckBox(tr("Optical flow · Generate intermediate frames"), this);
+    auto* interpolation = new QCheckBox(tr("Generate frames"), this);
     interpolation->setObjectName("rampInterpolation");
+    auto* method = new QComboBox(this);
+    method->setObjectName("rampMethod");
+    const bool rifeReady = visual >= 0 && !studioRifeExecutable().isEmpty() && !studioMotionPython().isEmpty();
+    method->addItems({tr("Optical flow"), rifeReady ? tr("RIFE AI · GPU") : tr("RIFE AI · Setup needed")});
+    method->setToolTip(tr("Reconstruct between source frames before applying titles and effects. RIFE needs the local Quality Lab and Vector Motion runtimes."));
     auto* shutter = new QSpinBox(this);
     shutter->setRange(0, 360);
     shutter->setSuffix("°");
@@ -561,14 +568,17 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     shutter->setSingleStep(15);
     if (visual >= 0) {
         interpolation->setChecked(initial.clips.at(visual).motionInterpolation);
+        method->setCurrentIndex(initial.clips.at(visual).rifeInterpolation ? 1 : 0);
+        method->setEnabled(interpolation->isChecked());
         shutter->setValue(initial.clips.at(visual).velocityShutter);
         auto* motion = new QHBoxLayout;
         motion->addWidget(interpolation);
+        motion->addWidget(method);
         motion->addStretch();
         motion->addWidget(new QLabel(tr("Vector blur"), this));
         motion->addWidget(shutter);
         outer->addLayout(motion);
-    } else { interpolation->hide(); shutter->hide(); }
+    } else { interpolation->hide(); method->hide(); shutter->hide(); }
     auto* ripple = new QCheckBox(tr("Ripple following clips on this track and their linked audio"), this);
     ripple->setObjectName("rampRipple");
     outer->addWidget(ripple);
@@ -616,7 +626,13 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         }
         if (visual >= 0) {
             edited.clips[visual].motionInterpolation = interpolation->isChecked();
+            edited.clips[visual].rifeInterpolation = interpolation->isChecked() && method->currentIndex() == 1;
             edited.clips[visual].velocityShutter = shutter->value();
+            if (edited.clips.at(visual).rifeInterpolation && !rifeReady && !initial.clips.at(visual).rifeInterpolation) {
+                message->setText(tr("Install RIFE v4.6 in Quality Lab and the Vector Motion runtime, or choose Optical flow."));
+                apply->setEnabled(false);
+                return;
+            }
         }
         int moved = 0;
         for (qsizetype i = 0; i < initial.clips.size(); ++i)
@@ -645,6 +661,8 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     connect(new QShortcut(QKeySequence::Undo, this), &QShortcut::activated, graph, &SpeedGraph::undo);
     connect(new QShortcut(QKeySequence::Redo, this), &QShortcut::activated, graph, &SpeedGraph::redo);
     connect(ripple, &QCheckBox::toggled, graph, graph->changed);
+    connect(interpolation, &QCheckBox::toggled, method, &QWidget::setEnabled);
+    connect(method, &QComboBox::currentIndexChanged, graph, graph->changed);
     connect(interpolation, &QCheckBox::toggled, graph, graph->changed);
     connect(shutter, &QSpinBox::valueChanged, graph, graph->changed);
     connect(apply, &QPushButton::clicked, this, &QDialog::accept);

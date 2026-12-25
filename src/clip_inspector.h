@@ -25,9 +25,14 @@ public:
     void setLocalPlayhead(qint64 timeMs);
     void setTrackingAvailable(bool available);
     bool canEditSpeedRamp();
+    bool hasDraft() const { return dirty; }
+    bool editing(const EditClip& clip) const { return hasClip && original == clip; }
+    bool readDraft(EditClip& edited, bool feedback) const;
+    void showDraftError(const QString& message) const;
     void clear();
 
 signals:
+    void draftChanged(bool pending);
     void settingsApplied(const EditClip& settings);
     void speedRampRequested();
     void trackRequested();
@@ -61,7 +66,9 @@ private:
     void addKeyframe();
     void removeKeyframe();
     void apply();
-    bool collectSettings(EditClip& edited);
+    void refreshDraft();
+    void setDirty(bool pending);
+    bool collectSettings(EditClip& edited, bool feedback) const;
     void loadNumber(QDoubleSpinBox* field, double value, double units = 100.);
     double number(const QDoubleSpinBox* field) const;
     qint64 editedDuration() const;
@@ -79,6 +86,8 @@ private:
     qint64 localPlayhead = -1;
     int activeKeyframe = -1;
     bool hasClip = false;
+    bool loading = false;
+    bool dirty = false;
     bool trackingAvailable = false;
 
     QLabel* heading = nullptr;
@@ -86,6 +95,7 @@ private:
     QLabel* keyframePosition = nullptr;
     QTabWidget* tabs = nullptr;
     QPushButton* applyButton = nullptr;
+    QPushButton* revertButton = nullptr;
     QPushButton* speedRampButton = nullptr;
     QPushButton* addKeyframeButton = nullptr;
     QPushButton* removeKeyframeButton = nullptr;

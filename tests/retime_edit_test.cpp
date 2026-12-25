@@ -1,12 +1,14 @@
 #include "creative_tools.h"
 #include "catalog_search.h"
 #include "edit_commands.h"
+#include "local_edit_planner.h"
 #include "retime.h"
 #include "speed_ramp.h"
 #include "video_export.h"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QLabel>
@@ -51,6 +53,19 @@ int verifyRetimeEditing()
         return p.save(destination, error) && EditProject::load(destination, saved, error) && p == saved;
     };
     CHECK_EDIT(roundTrip(base));
+    auto aiMotion = base;
+    int focusMotion = 0;
+    auto command = [&](const QString& words) {
+        return applyCreativeBatch(aiMotion, focusMotion, directCopilotCommand(words, {}), error);
+    };
+    CHECK_EDIT(command("Use RIFE interpolation") && aiMotion.clips[0].motionInterpolation
+        && aiMotion.clips[0].rifeInterpolation && roundTrip(aiMotion));
+    CHECK_EDIT(command("Enable optical flow") && aiMotion.clips[0].motionInterpolation
+        && !aiMotion.clips[0].rifeInterpolation && roundTrip(aiMotion));
+    CHECK_EDIT(command("Disable interpolation") && aiMotion == base);
+    aiMotion.clips[0].rifeInterpolation = true;
+    CHECK_EDIT(!roundTrip(aiMotion));
+    error.clear();
     auto presetSource = base.clips.first();
     CreativeEffect layer{"blur.gaussian", 3};
     for (int i = 0; i < 128; ++i) layer.keys.append({qint64(i) * 5, 1.0 + i / 10., "smoothstep"});
@@ -99,6 +114,34 @@ int verifyRetimeEditing()
     CHECK_EDIT(p.clips[1].timelineStartMs == 600 && p.clips[4].timelineStartMs == 600);
     CHECK_EDIT(p.clips[2].timelineStartMs == 1600 && p.clips[5].timelineStartMs == 1600);
     CHECK_EDIT(p.clips[3].audioFadeOutMs == 400 && p.clips[4].audioFadeInMs == 400);
+    {
+        auto split = p;
+        int item = 1;
+        CopilotContext context;
+        context.playheadMs = 800;
+        CHECK_EDIT(applyCreativeBatch(split, item, directCopilotCommand("Split here", context), error));
+        CHECK_EDIT(split.clips.size() == 8 && item == 1 && split.clips[2].transitionOffsetMs == 200);
+        CHECK_EDIT(linkedClipGroup(split, 1).size() == 2 && linkedClipGroup(split, 2).size() == 2);
+        CHECK_EDIT(split.clips[1].audioLink != split.clips[2].audioLink);
+        item = 0;
+        CHECK_EDIT(applyCreativeBatch(split, item, directCopilotCommand("Duplicate this clip", context), error));
+        CHECK_EDIT(split.clips.size() == 10 && item == 8 && split.clips[item].timelineStartMs == 1000);
+        CHECK_EDIT(split.clips[1].timelineStartMs == 1600 && split.clips[2].timelineStartMs == 1800);
+        CHECK_EDIT(split.clips[3].timelineStartMs == 2600 && split.clips[0].audioLink != split.clips[item].audioLink);
+        for (int i = 0; i < split.clips.size(); ++i) CHECK_EDIT(linkedClipGroup(split, i).size() == 2);
+        CHECK_EDIT(roundTrip(split));
+        const QJsonArray cut{QJsonObject{{"tool", "clip.cutRange"},
+            {"parameters", QJsonObject{{"startMs", 1200}, {"endMs", 1300}}}}};
+        CHECK_EDIT(applyCreativeBatch(split, item, cut, error) && split.clips.size() == 12);
+        for (int i = 0; i < split.clips.size(); ++i) CHECK_EDIT(linkedClipGroup(split, i).size() == 2);
+        CHECK_EDIT(roundTrip(split));
+        auto afterTransition = p;
+        item = 1;
+        context.playheadMs = 1250;
+        CHECK_EDIT(applyCreativeBatch(afterTransition, item, directCopilotCommand("Split here", context), error));
+        CHECK_EDIT(retimeClip(afterTransition, 1, 1.1, {}, 600, FollowMode::RequireSpace, error));
+        CHECK_EDIT(roundTrip(afterTransition));
+    }
     CHECK_EDIT(addWipe(150));
     CHECK_EDIT(p.clips[1].timelineStartMs == 850 && p.clips[2].timelineStartMs == 1850);
     CHECK_EDIT(p.clips[5].timelineStartMs == 1850 && p.clips[3].audioFadeOutMs == 150);
@@ -120,12 +163,18 @@ int verifyRetimeEditing()
     auto* frame = dialog.findChild<QLabel*>("rampSource");
     auto* ripple = dialog.findChild<QCheckBox*>("rampRipple");
     auto* flow = dialog.findChild<QCheckBox*>("rampInterpolation");
+    auto* method = dialog.findChild<QComboBox*>("rampMethod");
+    CHECK_EDIT(method && !method->isEnabled());
     auto* rate = dialog.findChild<QDoubleSpinBox*>("rampRate");
     CHECK_EDIT(graph && frame && ripple && flow && rate && button("burst20") && button("applyRamp"));
     button("burst20")->click();
     CHECK_EDIT(!button("applyRamp")->isEnabled());
     ripple->setChecked(true);
     flow->setChecked(true);
+    CHECK_EDIT(method->isEnabled());
+    method->setCurrentIndex(1);
+    CHECK_EDIT(dialog.resultProject().clips[1].rifeInterpolation && !dialog.resultProject().clips[4].rifeInterpolation);
+    method->setCurrentIndex(0);
     CHECK_EDIT(button("applyRamp")->isEnabled());
     const auto preset = dialog.resultProject();
     CHECK_EDIT(preset.clips[1].velocity.size() >= 6 && preset.clips[1].velocity == preset.clips[4].velocity);

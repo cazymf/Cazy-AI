@@ -3,6 +3,7 @@
 #include "creative_tools.h"
 #include "edit_commands.h"
 #include <QSet>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -46,6 +47,12 @@ qint64 maximumTransition(const EditProject& project, int index)
 }
 
 namespace {
+bool activeTransition(const EditClip& clip)
+{
+    return !clip.transitionStyle.isEmpty() && clip.transitionOffsetMs < clip.transitionMs
+        && clip.transitionOffsetMs + clip.durationMs() > 0;
+}
+
 // Compressing time can round several keys to the same millisecond. Keep the
 // values in order, using the nearest free time, or reject an impossible edit.
 template<class Keys, class Remap>
@@ -74,7 +81,7 @@ bool retimeAnimation(const EditClip& original, EditClip& edited, QString& error)
         return false;
     }
     for (auto& effect : edited.creativeEffects) {
-        if (effect.keys.isEmpty()) continue;
+        if (effect.keys.isEmpty() && effect.id != "camera.shake") continue;
         const auto offset = effect.keyOffsetMs;
         const auto origin = map(-offset);
         effect.keyOffsetMs = -origin;
@@ -139,7 +146,8 @@ QSet<int> followingEvents(const EditProject& project, int index)
         if (other.track != clip.track || i == index || other.timelineStartMs <= clip.timelineStartMs)
             continue;
         if (other.timelineStartMs < clip.timelineEndMs()
-            && (other.transitionStyle.isEmpty() || precedingClip(project, i) != index)) continue;
+            && (!activeTransition(other) || (other.timelineStartMs - other.transitionOffsetMs + other.transitionMs != clip.timelineEndMs()
+                && precedingClip(project, i) != index))) continue;
         for (int peer : linkedClipGroup(project, i)) events.insert(peer);
     }
     return events;
@@ -162,6 +170,81 @@ bool checkMoves(const EditProject& before, const EditProject& after, const QSet<
     }
     return true;
 }
+}
+
+bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>& inserted, QString& error)
+{
+    error.clear();
+    inserted.clear();
+    if (indices.isEmpty()) return false;
+    QSet<int> members;
+    for (int id : std::as_const(indices)) {
+        if (id < 0 || id >= project.clips.size()) return false;
+        for (int peer : linkedClipGroup(project, id)) members.insert(peer);
+    }
+    indices = members.values();
+    std::sort(indices.begin(), indices.end());
+    qint64 begin = EditProject::maxTimelineMs, end = 0;
+    QSet<int> tracks;
+    for (const int index : std::as_const(indices)) {
+        const auto& item = project.clips.at(index);
+        tracks.insert(item.track);
+        begin = qMin(begin, item.timelineStartMs);
+        end = qMax(end, item.timelineEndMs());
+    }
+    const auto delta = end - begin;
+    if (delta <= 0 || end > EditProject::maxTimelineMs - delta) {
+        error = "The duplicate would extend past the timeline limit.";
+        return false;
+    }
+    // Move a transition as a unit, including split fragments starting before
+    // the edit. Otherwise the duplicate obscures the incoming clip.
+    QSet<int> moving;
+    for (int id = 0; id < project.clips.size(); ++id) {
+        const auto& item = project.clips.at(id);
+        if (members.contains(id) || !tracks.contains(item.track)) continue;
+        if (item.timelineStartMs < end && !(activeTransition(item)
+            && item.timelineStartMs - item.transitionOffsetMs + item.transitionMs == end)) continue;
+        for (int peer : linkedClipGroup(project, id)) moving.insert(peer);
+    }
+    auto next = project;
+    if (!shiftGroup(next, moving, delta, error) || !checkMoves(project, next, moving, {}, {}, error))
+        return false;
+    QList<EditClip> copies;
+    QHash<QString, QString> links;
+    for (const int index : std::as_const(indices)) {
+        const auto& original = project.clips.at(index);
+        auto copy = original;
+        copy.timelineStartMs += delta;
+        for (int id = 0; id < next.clips.size(); ++id) {
+            if (moving.contains(id) || members.contains(id)) continue;
+            const auto& other = next.clips.at(id);
+            if (other.track == copy.track && other.timelineEndMs() > copy.timelineStartMs
+                && other.timelineStartMs < copy.timelineEndMs()) {
+                error = "The duplicate would overlap an unselected clip. Move the clip or include it in the selection.";
+                return false;
+            }
+        }
+        if (!copy.audioLink.isEmpty()) {
+            if (!links.contains(copy.audioLink))
+                links.insert(copy.audioLink, QUuid::createUuid().toString(QUuid::Id128));
+            copy.audioLink = links.value(copy.audioLink);
+        }
+        if (activeTransition(original) && !members.contains(precedingClip(project, index))) {
+            copy.transitionStyle.clear();
+            copy.transitionMs = copy.transitionOffsetMs = 0;
+        }
+        copies.append(std::move(copy));
+    }
+    // A single duplicate keeps the legacy insertion index. Multi-clip
+    // copies append together in the original layer order.
+    const int first = indices.size() == 1 ? indices.first() + 1 : int(next.clips.size());
+    for (int n = 0; n < copies.size(); ++n) {
+        next.clips.insert(first + n, std::move(copies[n]));
+        inserted.insert(first + n);
+    }
+    project = std::move(next);
+    return true;
 }
 
 bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
@@ -194,7 +277,7 @@ bool retimeClip(EditProject& project, int index, double rate, const QList<Veloci
         }
         // Transitions use timeline milliseconds. Scaling them with clip speed
         // breaks the overlap and can create projects that cannot be reopened.
-        if (!clip.transitionStyle.isEmpty() && (start != old.timelineStartMs
+        if (activeTransition(old) && (start != old.timelineStartMs
             || clip.durationMs() < clip.transitionMs - clip.transitionOffsetMs)) {
             error = "Shorten or remove the incoming transition before changing this clip.";
             return false;
@@ -210,7 +293,7 @@ bool retimeClip(EditProject& project, int index, double rate, const QList<Veloci
     if (delta) {
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto& next = project.clips.at(i);
-            if (next.track != project.clips.at(primary).track || next.transitionStyle.isEmpty()
+            if (next.track != project.clips.at(primary).track || !activeTransition(next)
                 || precedingClip(project, i) != primary) continue;
             if (!moved.contains(i) || result.clips.at(i).timelineStartMs <= result.clips.at(primary).timelineStartMs) {
                 error = "This clip feeds a transition. Use ripple or adjust the transition first.";

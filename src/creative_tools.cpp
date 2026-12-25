@@ -1,4 +1,5 @@
 #include "creative_tools.h"
+#include "impact_fx.h"
 #include "edit_commands.h"
 #include "retime.h"
 #include "gl_transition_renderer.h"
@@ -8,6 +9,7 @@
 #include <QJsonArray>
 #include <QMap>
 #include <QRegularExpression>
+#include <QUuid>
 #include <algorithm>
 #include <cmath>
 
@@ -56,11 +58,16 @@ const QList<CreativeTool>& creativeTools()
     static const QList<CreativeTool> tools{
         // gblur only inherits sigmaV from sigma at init. Update both for each key.
         {"blur.gaussian", "Gaussian blur", "Motion", "sigma", 0.1, 30, 4, "gblur=sigma=%1:sigmaV=%1"},
-        {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=%1:sigmaV=0"},
+        {"blur.horizontal", "Horizontal directional blur", "Motion", "sigma", 0, 30, 6, "gblur=sigma=%1:sigmaV=0"},
         {"blur.vertical", "Vertical directional blur", "Motion", "sigma", 0.1, 30, 6, "gblur=sigma=0:sigmaV=%1"},
         {"distort.chroma", "Chroma displacement", "Distortion", "pixels", 1, 32, 6, "chromashift=cbh=%1:crh=-%1", true},
         {"distort.lens", "Lens distortion", "Distortion", "coefficient", -0.5, 0.5, 0.18, "lenscorrection=k1=%1"},
-        {"retro.rgb", "RGB split", "Retro", "pixels", 1, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
+        {"retro.rgb", "RGB split", "Retro", "pixels", 0, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
+        {"camera.zoom", "Punch zoom", "Motion", "percent", 0, 55, 12, ""},
+        {"camera.shake", "Camera shake", "Motion", "percent", 0, 6, 1.2, ""},
+        {"light.bloom", "Highlight bloom", "Light", "strength", 0, 1, .62, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
+        {"light.halation", "Warm halation", "Light", "strength", 0, 1, .5, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
+        {"light.streak", "Lens streaks", "Light", "strength", 0, 1, .78, "blend=all_mode=screen:c0_opacity=%1:c1_opacity=%1:c2_opacity=%1"},
         {"retro.grain", "Film grain", "Retro", "strength", 1, 40, 12, "noise=all_seed=4271:all_strength=%1:all_flags=u", true},
         {"color.cas", "Contrast adaptive sharpening", "Color", "strength", 0, 1, 0.45, "cas=strength=%1"},
         {"color.deband", "Debanding", "Color", "threshold", 0.002, 0.12, 0.02, "deband=1thr=%1:2thr=%1:3thr=%1"},
@@ -155,7 +162,7 @@ QString easedExpression(const QString& p, const QString& mode)
 }
 
 enum class EditOperation { Move, Trim, TrimRange, Split, Duplicate, CutRange, Remove, ClearEffects,
-    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion };
+    MotionBlur, TransitionDuration, CutAtBeats, AlignImpact, BeatRamp, VelocityMotion, Impact };
 
 struct EditParameter {
     const char* name;
@@ -174,7 +181,8 @@ struct EditTool {
 
 const QList<EditTool>& editingTools()
 {
-    static const QList<EditTool> tools{
+    static const QList<EditTool> tools = [] {
+    QList<EditTool> commands{
         {"clip.move", "Move a clip to a timeline position and track", EditOperation::Move,
             {{"timelineMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"track", -EditProject::maxTracks, EditProject::maxTracks - 1, QJsonValue::Null}}},
@@ -196,8 +204,9 @@ const QList<EditTool>& editingTools()
             EditOperation::BeatRamp, {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
                 {"slowPercent", 10, 100, 45}, {"leadSourceMs", 40, 10000, 450}, {"exitSourceMs", 40, 10000, 450},
                 {"bassHit", 0, 0, false, true}}},
-        {"clip.velocityMotion", "Set motion-compensated frame interpolation or vector-directed motion blur. The shutter is measured in degrees; zero disables blur.",
+        {"clip.velocityMotion", "Interpolate source frames before compositing. Set rife true to use local RIFE GPU or interpolate true for optical flow. Shutter degrees control vector blur, with 0 disabling blur.",
             EditOperation::VelocityMotion, {{"interpolate", 0, 0, QJsonValue::Null, true},
+                {"rife", 0, 0, QJsonValue::Null, true},
                 {"shutter", 0, 360, QJsonValue::Null}}},
         {"clip.motionBlur", "Set motion trail strength for a video clip using 1 to 8 frames, with 1 disabling the blur",
             EditOperation::MotionBlur, {{"frames", 1, 8, QJsonValue::Undefined}}},
@@ -210,6 +219,12 @@ const QList<EditTool>& editingTools()
             {{"ripple", 0, 0, false, true}}},
         {"effects.clear", "Clear the registered effect stack", EditOperation::ClearEffects, {}},
     };
+    for (const auto& style : impactStyles())
+        commands.append({style.id, style.description + ". Place the peak at a timeline time.", EditOperation::Impact,
+            {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
+             {"durationMs", 120, 3000, style.durationMs}, {"strength", 1, 200, 100}, {"flash", 0, 0, true, true}}});
+    return commands;
+    }();
     return tools;
 }
 
@@ -493,6 +508,36 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
     return true;
 }
 
+// Match the timeline's linked A/V edit semantics. Work from the back so
+// inserts and erases cannot invalidate the remaining original indices.
+QList<int> linkedDescending(const EditProject& project, int index)
+{
+    auto group = linkedClipGroup(project, index);
+    std::sort(group.begin(), group.end(), std::greater<int>());
+    return group;
+}
+
+bool splitLinked(EditProject& project, int& target, int& selection, qint64 position)
+{
+    const auto group = linkedDescending(project, target);
+    const auto id = group.size() > 1 ? QUuid::createUuid().toString(QUuid::Id128) : QString{};
+    for (const auto peer : group) {
+        if (!splitClip(project, peer, position)) return false;
+        if (!id.isEmpty()) project.clips[peer + 1].audioLink = id;
+        if (selection > peer) ++selection;
+        if (target > peer) ++target;
+    }
+    return true;
+}
+
+void removeLinked(EditProject& project, int target, int& selection, bool ripple)
+{
+    for (const auto peer : linkedDescending(project, target)) {
+        removeClip(project, peer, ripple);
+        if (selection >= peer) selection = selection == peer ? -1 : selection - 1;
+    }
+}
+
 bool editTimeline(EditProject& project, int& selection, int target, const EditTool& tool,
     const QJsonObject& settings, QString& error)
 {
@@ -514,6 +559,13 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     }
     auto& clip = project.clips[target];
     switch (tool.operation) {
+    case EditOperation::Impact: {
+        const auto* style = findImpactStyle(tool.id);
+        if (!style) { error = "Unknown impact type."; return false; }
+        return applyImpact(clip, tool.id, settings.value("impactMs").toInteger() - clip.timelineStartMs,
+            settings.value("durationMs").toInt(style->durationMs), settings.value("strength").toInt(100),
+            settings.value("flash").toBool(true), error);
+    }
     case EditOperation::Move: {
         const auto position = settings.value("timelineMs").toInteger();
         const auto track = settings.value("track").toInt(clip.track);
@@ -523,6 +575,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The clip cannot be placed on that track or at that position.";
             return false;
         }
+        for (const auto peer : linkedClipGroup(project, target))
+            project.clips[peer].timelineStartMs = position;
         clip.track = track;
         clip.timelineStartMs = position;
         break;
@@ -536,7 +590,10 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
             return false;
         }
-        trimClip(clip, in, out, clip.timelineStartMs);
+        for (const auto peer : linkedClipGroup(project, target)) {
+            auto& item = project.clips[peer];
+            trimClip(item, in, out, item.timelineStartMs);
+        }
         break;
     }
     case EditOperation::TrimRange:
@@ -556,7 +613,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         if (tool.operation == EditOperation::TrimRange) {
-            trimClip(clip, in, out, start);
+            for (int peer : linkedClipGroup(project, target))
+                trimClip(project.clips[peer], in, out, start);
             break;
         }
         const bool keepLeft = start > origin;
@@ -566,20 +624,25 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         if (!keepLeft && !keepRight) {
-            removeClip(project, target, false);
-            if (selection >= target)
-                selection = selection == target ? -1 : selection - 1;
-        } else if (keepLeft && keepRight) {
-            auto right = clip;
-            trimClip(right, out, right.endMs, end);
-            trimClip(clip, clip.startMs, in, origin);
-            project.clips.insert(target + 1, std::move(right));
-            if (selection > target)
-                ++selection;
-        } else if (keepLeft) {
-            trimClip(clip, clip.startMs, in, origin);
+            removeLinked(project, target, selection, false);
         } else {
-            trimClip(clip, out, clip.endMs, end);
+            const auto group = linkedDescending(project, target);
+            const auto id = group.size() > 1 ? QUuid::createUuid().toString(QUuid::Id128) : QString{};
+            for (int peer : group) {
+                auto& item = project.clips[peer];
+                if (keepLeft && keepRight) {
+                    auto right = item;
+                    trimClip(right, out, right.endMs, end);
+                    if (!id.isEmpty()) right.audioLink = id;
+                    trimClip(item, item.startMs, in, origin);
+                    project.clips.insert(peer + 1, std::move(right));
+                    if (selection > peer) ++selection;
+                } else if (keepLeft) {
+                    trimClip(item, item.startMs, in, origin);
+                } else {
+                    trimClip(item, out, item.endMs, end);
+                }
+            }
         }
         break;
     }
@@ -599,13 +662,11 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             return false;
         }
         for (auto beat = beats.crbegin(); beat != beats.crend(); ++beat) {
-            if (!splitClip(project, target, *beat)) {
+            if (!splitLinked(project, target, selection, *beat)) {
                 error = "A detected beat would leave a fragment shorter than 40 source milliseconds.";
                 return false;
             }
         }
-        if (selection > target)
-            selection += int(beats.size());
         break;
     }
     case EditOperation::AlignImpact: {
@@ -623,7 +684,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "The nearest beat would place the clip outside the timeline.";
             return false;
         }
-        clip.timelineStartMs = start;
+        for (int peer : linkedClipGroup(project, target))
+            project.clips[peer].timelineStartMs = start;
         break;
     }
     case EditOperation::BeatRamp: {
@@ -663,7 +725,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             error = "Select a video clip and choose interpolation, a shutter angle, or both.";
             return false;
         }
-        clip.motionInterpolation = settings.value("interpolate").toBool(clip.motionInterpolation);
+        if (settings.value("rife").toBool() && !settings.value("interpolate").toBool(true)) {
+            error = "RIFE requires frame interpolation.";
+            return false;
+        }
+        if (settings.contains("interpolate") || settings.contains("rife")) {
+            clip.rifeInterpolation = settings.value("rife").toBool();
+            clip.motionInterpolation = clip.rifeInterpolation || settings.value("interpolate").toBool(clip.motionInterpolation);
+        }
         clip.velocityShutter = settings.value("shutter").toInt(clip.velocityShutter);
         break;
     case EditOperation::MotionBlur:
@@ -681,27 +750,24 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         return applyTransition(project, selection, target, {{"style", clip.transitionStyle},
             {"durationMs", settings.value("durationMs")}}, error);
     case EditOperation::Split:
-        if (!splitClip(project, target, settings.value("timelineMs").toInteger())) {
+        if (!splitLinked(project, target, selection, settings.value("timelineMs").toInteger())) {
             error = "Split inside the clip with at least 40 source milliseconds on either side.";
             return false;
         }
-        if (selection > target)
+        break;
+    case EditOperation::Duplicate: {
+        QSet<int> copies;
+        if (!duplicateTimelineGroup(project, {target}, copies, error)) return false;
+        if (selection == target) {
+            const auto track = project.clips.at(target).track;
+            for (int copy : copies)
+                if (project.clips.at(copy).track == track) selection = copy;
+        } else if (copies.size() == 1 && selection > target)
             ++selection;
         break;
-    case EditOperation::Duplicate:
-        if (!duplicateClip(project, target)) {
-            error = "The duplicate or a following clip would extend past the timeline limit.";
-            return false;
-        }
-        if (selection >= target)
-            ++selection;
-        break;
+    }
     case EditOperation::Remove:
-        removeClip(project, target, settings.value("ripple").toBool());
-        if (selection == target)
-            selection = -1;
-        else if (selection > target)
-            --selection;
+        removeLinked(project, target, selection, settings.value("ripple").toBool());
         break;
     case EditOperation::ClearEffects:
         clip.creativeEffects.clear();
@@ -957,30 +1023,44 @@ double creativeValueAt(const CreativeEffect& effect, qint64 timeMs)
     return left.value;
 }
 
+QString creativeEnvelope(const CreativeEffect& effect, const QString& localSeconds)
+{
+    const auto number = [](double v) { return QString::number(v, 'f', 9); };
+    if (effect.keys.isEmpty()) return number(effect.value);
+    if (effect.keys.size() == 1) return number(effect.keys.first().value);
+    // Compare on the same integral millisecond clock as creativeValueAt.
+    const auto time = QStringLiteral("floor((%1)*1000+(%2)+0.500001)").arg(localSeconds).arg(effect.keyOffsetMs);
+    // A balanced decision tree bounds evaluator depth for long curves.
+    const auto range = [&](auto&& self, int first, int last) -> QString {
+        if (last == first + 1) {
+            const auto& a = effect.keys.at(first);
+            const auto& b = effect.keys.at(last);
+            if (a.value == b.value) return number(a.value);
+            const auto phase = QStringLiteral("clip((%1-%2)/%3,0,1)").arg(time).arg(a.timeMs).arg(b.timeMs - a.timeMs);
+            return QStringLiteral("(%1+(%2)*(%3))").arg(number(a.value), number(b.value - a.value),
+                                                       easedExpression(phase, b.easing));
+        }
+        const auto mid = (first + last) / 2;
+        return QStringLiteral("if(lt(%1,%2),%3,%4)").arg(time).arg(effect.keys.at(mid).timeMs)
+            .arg(self(self, first, mid), self(self, mid, last));
+    };
+    return range(range, 0, int(effect.keys.size()) - 1);
+}
+
 QString creativeFilter(const CreativeEffect& effect, double offsetSeconds)
 {
-    if (!validCreativeEffect(effect))
+    if (!validCreativeEffect(effect) || isCameraEffect(effect))
         return {};
     const auto& tool = *findTool(effect.id);
     const QString filter = QString::fromLatin1(tool.filter);
     if (!*tool.parameter)
         return filter;
     if (!effect.keys.isEmpty() && expressionAnimation(effect.id)) {
-        const auto number = [](double v) { return QString::number(v, 'f', 9); };
-        const QString time = QStringLiteral("(t+(%1))").arg(number(offsetSeconds + effect.keyOffsetMs / 1000.0));
-        QString expr = number(effect.keys.first().value);
-        for (int i = 1; i < effect.keys.size(); ++i) {
-            const auto& a = effect.keys[i - 1];
-            const auto& b = effect.keys[i];
-            const auto phase = QStringLiteral("clip((%1-%2)/%3,0,1)")
-                .arg(time, number(a.timeMs / 1000.0), number((b.timeMs - a.timeMs) / 1000.0));
-            expr += QStringLiteral("+(%1)*(%2)").arg(number(b.value - a.value), easedExpression(phase, b.easing));
-        }
-        return filter.arg("'" + expr + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
+        const QString time = QStringLiteral("(t+(%1))").arg(offsetSeconds, 0, 'f', 10);
+        return filter.arg("'" + creativeEnvelope(effect, time) + "'") + (effect.id == "color.vignette" ? ":eval=frame" : "");
     }
     return tool.integral ? filter.arg(qRound(effect.value)) : filter.arg(effect.value, 0, 'f', 6);
 }
-
 QStringList creativeRenderFilters(const CreativeEffect& effect, int fps, qint64 firstFrame, qint64 frames, const QString& instance)
 {
     if (!validCreativeEffect(effect))
@@ -1044,8 +1124,8 @@ bool executeCreativeAction(EditClip& clip, const QJsonObject& action, QString& e
         effect.keys.append({key.value("timeMs").toInteger(-1), key.value("value").toDouble(qQNaN()),
             key.value("easing").toString("linear")});
     }
-    if (!keys.toArray().isEmpty())
-        effect.keyOffsetMs = action.value("keyOffsetMs").toInteger();
+    if (action.contains("keyOffsetMs"))
+        effect.keyOffsetMs = action.value("keyOffsetMs").toInteger(EditProject::maxTimelineMs + 1);
     if (!validCreativeEffect(effect)) {
         error = "The effect parameter is out of range or has the wrong numeric type.";
         return false;
@@ -1129,12 +1209,12 @@ QJsonObject creativePreset(const EditClip& clip)
         if (*tool->parameter)
             parameters.insert(tool->parameter, effect.value);
         actions.append(QJsonObject{{"tool", effect.id}, {"parameters", parameters}});
-        if (!effect.keys.isEmpty()) {
+        if (!effect.keys.isEmpty() || effect.keyOffsetMs != 0) {
             auto action = actions.last().toObject();
             QJsonArray keys;
             for (const auto& key : effect.keys)
                 keys.append(QJsonObject{{"timeMs", key.timeMs}, {"value", key.value}, {"easing", key.easing}});
-            action.insert("keyframes", keys);
+            if (!keys.isEmpty()) action.insert("keyframes", keys);
             if (effect.keyOffsetMs)
                 action.insert("keyOffsetMs", effect.keyOffsetMs);
             actions[actions.size() - 1] = action;

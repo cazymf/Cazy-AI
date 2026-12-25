@@ -1,3 +1,4 @@
+#include "edit_commands.h"
 #include "gl_transition_renderer.h"
 #include "video_export.h"
 
@@ -59,13 +60,115 @@ bool video(const QString& path, int frames, QByteArray& output)
         && output.size() == frames * frameBytes;
 }
 
+bool audio(const QString& path, QByteArray& samples)
+{
+    return ffmpeg({"-i", path, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"}, &samples);
+}
+
+// Flat colours conceal a second application of a geometric wipe. Choose
+// checks that don't line up with the distance travelled in a single frame.
+bool splitParity(const QTemporaryDir& dir, const QString& style, bool moving = false)
+{
+    const auto pattern = [&](bool second) {
+        if (moving && second) {
+            const auto path = dir.filePath(style + "-moving.mkv");
+            return ffmpeg({"-f", "lavfi", "-i", "nullsrc=s=320x180:r=24:d=1.2,"
+                "geq=lum='if(mod(floor((X+9*N)/17)+floor(Y/29),2),190,35)':cb='128':cr='128'",
+                "-f", "lavfi", "-i", "sine=frequency=733:sample_rate=48000:duration=1.2",
+                "-c:v", "ffv1", "-c:a", "pcm_s16le", path}) ? path : QString{};
+        }
+        QImage image(width, height, QImage::Format_RGB32);
+        const QRgb color = second ? qRgb(26, 134, 235) : qRgb(235, 87, 24);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const bool bright = (x / 17 + y / 29) % 2 == int(second);
+                image.setPixel(x, y, bright ? color : qRgb(24, 24, 36));
+            }
+        }
+        const auto path = dir.filePath(second ? "pattern-b.png" : "pattern-a.png");
+        return image.save(path) ? path : QString{};
+    };
+    EditClip a;
+    a.path = pattern(false);
+    a.endMs = a.sourceDurationMs = 1000;
+    EditClip b = a;
+    b.path = pattern(true);
+    b.startMs = 200;
+    b.endMs = b.sourceDurationMs = 1200;
+    b.timelineStartMs = 600;
+    b.transitionStyle = style;
+    b.transitionMs = 400;
+    if (a.path.isEmpty() || b.path.isEmpty()) return false;
+
+    ExportSettings settings;
+    settings.width = width;
+    settings.height = height;
+    settings.fps = 24;
+    settings.canvas = {width, height, 24};
+    settings.preferHardware = false;
+    // Keep intermediate frames lossless and encode equal-length runs. A
+    // short excerpt and a full export have different H.264 rate control.
+    settings.studioEncodeProfile = "High";
+    settings.quality = 14;
+    const QList<EditClip> original{a, b};
+    EditProject edited;
+    edited.clips = original;
+    // At 24 fps, 700 ms and 100 ms round to 17 and 2 frames separately,
+    // but the original transition starts at frame 14, not 15. The first
+    // two fragments also end before the 400 ms transition has completed.
+    if (!splitClip(edited, 1, 700) || !splitClip(edited, 2, 850)) return false;
+    // Keep the original fragmented transition test independent of any
+    // lossless coalescing. The static image has no audio to affect.
+    if (!moving) edited.clips[2].volume = .75;
+    const auto compare = [&](const QString& name, int startMs, int durationMs, int count) {
+        settings.rangeStartMs = startMs;
+        settings.rangeDurationMs = durationMs;
+        const auto base = dir.filePath(style + (moving ? "-moving-" : "-") + name);
+        const auto control = base + "-original.mp4";
+        const auto changed = base + "-edited.mp4";
+        QByteArray expected, actual;
+        if (!render(control, original, settings) || !video(control, count, expected)
+            || !render(changed, edited.clips, settings) || !video(changed, count, actual)) return false;
+        const auto* baseline = reinterpret_cast<const uchar*>(expected.constData());
+        const auto* result = reinterpret_cast<const uchar*>(actual.constData());
+        double peak = 0;
+        for (int f = 0; f < count; ++f) {
+            int error = 0;
+            for (int i = 0; i < frameBytes; ++i)
+                error += std::abs(int(*baseline++) - int(*result++));
+            peak = qMax(peak, double(error) / frameBytes);
+        }
+        qInfo() << style << (moving ? "moving" : "static") << name << "peak frame RGB MAE" << peak;
+        if (moving) {
+            QByteArray a, b;
+            if (!audio(control, a) || !audio(changed, b) || a.isEmpty() || a == QByteArray(a.size(), 0) || a != b)
+                return false;
+        }
+        return peak < 2;
+    };
+    const bool whole = compare("split", 0, 0, 38);
+    const bool excerpt = compare("split-excerpt", moving ? 750 : 625, 250, 6);
+    if (moving) {
+        // An actual edit on just one fragment must remain local.
+        edited.clips[3].volume = 0;
+        settings.rangeStartMs = 1125;
+        const auto muted = dir.filePath(style + "-muted-tail.mp4");
+        QByteArray samples;
+        return whole && excerpt && render(muted, edited.clips, settings) && audio(muted, samples)
+            && !samples.isEmpty() && samples == QByteArray(samples.size(), 0);
+    }
+    // Extend B to the left. Its original transition still starts at
+    // 600 ms, so this earlier range should show only the first image.
+    edited.clips = original;
+    trimClip(edited.clips[1], 0, 1200, 400);
+    const bool extension = compare("extended-in", 400, 150, 4);
+    return whole && excerpt && extension;
+}
+
 bool audioMatches(const QString& control, const QString& layered)
 {
-    auto read = [](const QString& path, QByteArray& samples) {
-        return ffmpeg({"-i", path, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"}, &samples);
-    };
     QByteArray a, b;
-    if (!read(control, a) || !read(layered, b) || a.size() != b.size() || a.size() < 2 * 76800) return false;
+    if (!audio(control, a) || !audio(layered, b) || a.size() != b.size() || a.size() < 2 * 76800) return false;
     // Check all three windows independently so loss of sound under the
     // overlap cannot be hidden by the parts that do not use shaders.
     for (int start : {0, 28800, 48000}) {
@@ -115,14 +218,19 @@ bool inspect(const QByteArray& full, const QByteArray& crop)
 
 int verifyGpuStack()
 {
-    QString error;
-    GlTransitionRenderer device;
-    if (!VideoExport::isAvailable() || !device.initialize(error)) {
-        qWarning() << "Skipping GPU stack" << error;
-        return 77;
-    }
+    if (!VideoExport::isAvailable()) return 77;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
+    if (!splitParity(dir, "slideleft")) return 10;
+    if (!splitParity(dir, "slideleft", true)) return 12;
+    QString error;
+    GlTransitionRenderer device;
+    if (!device.initialize(error)) {
+        qWarning() << "Skipping GPU stack after CPU split check" << error;
+        return 77;
+    }
+    if (!splitParity(dir, "gpu.CrossWarp")) return 11;
+    if (!splitParity(dir, "gpu.CrossWarp", true)) return 13;
     EditClip a;
     a.path = dir.filePath("red.mkv");
     a.endMs = a.sourceDurationMs = 1000;

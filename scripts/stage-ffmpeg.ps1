@@ -8,6 +8,31 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+function Save-ReleaseDependency([string]$Uri, [string]$Destination) {
+    # GitHub can temporarily return 503 for a pinned archive or license.
+    # Keep validation outside this loop. A bad hash or a denied request
+    # is a build failure, never a reason to change sources.
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -TimeoutSec 240
+            return
+        } catch {
+            $failure = $_.Exception
+            $status = [int]$failure.Response.StatusCode
+            $retry = $status -in @(408, 429, 500, 502, 503, 504)
+            if (!$status) {
+                $retry = $failure.Status -in @('ConnectFailure', 'ConnectionClosed', 'ReceiveFailure',
+                    'SendFailure', 'Timeout', 'NameResolutionFailure') -or
+                    $failure -is [System.Threading.Tasks.TaskCanceledException] -or
+                    $failure.GetType().FullName -eq 'System.Net.Http.HttpRequestException'
+            }
+            if (!$retry -or $attempt -eq 4) { throw }
+            $delay = 2 -shl ($attempt - 1)
+            Write-Warning "Temporary download error ($status). Retrying in $delay seconds."
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
 $stage = (Resolve-Path -LiteralPath $StagePath).Path
 if (!$SkipExportTools) {
     # Use the same pin as the published installer.
@@ -27,7 +52,7 @@ if (!$SkipExportTools) {
             $temporaryArchive = [System.IO.Path]::GetTempFileName()
             $ArchivePath = $temporaryArchive
             $downloadUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$buildTag/$package.zip"
-            Invoke-WebRequest -Uri $downloadUrl -OutFile $ArchivePath -UseBasicParsing
+            Save-ReleaseDependency $downloadUrl $ArchivePath
         }
         if ((Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash -ne $archiveSha256) {
             throw 'The FFmpeg archive does not match the pinned SHA-256.'
@@ -89,7 +114,7 @@ foreach ($license in $licenseFiles) {
     if ($existing -and (Test-Path -LiteralPath $existing -PathType Leaf)) {
         Copy-Item -LiteralPath $existing -Destination $destination
     } else {
-        Invoke-WebRequest -Uri $license.Url -OutFile $destination -UseBasicParsing
+        Save-ReleaseDependency $license.Url $destination
     }
     if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $license.Hash) {
         throw "The license file does not match its pinned SHA-256: $($license.Name)"

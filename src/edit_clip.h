@@ -136,6 +136,9 @@ struct EditClip {
     double speed = 1.0;
     QList<VelocityKey> velocity;
     bool motionInterpolation = false;
+    // Preserve the established motionInterpolation flag for older readers.
+    // When enabled, this selects the managed per-clip GPU backend.
+    bool rifeInterpolation = false;
     int velocityShutter = 0;
     double volume = 1.0;
     struct AudioGainKey {

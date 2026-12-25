@@ -34,6 +34,9 @@ jobs:
           if ($LASTEXITCODE) { throw 'Studio Python syntax verification failed' }
           python -B tests/test_quality_lab_guards.py
           if ($LASTEXITCODE) { throw 'Quality Lab regression tests failed' }
+          python -B tests/test_rife_retime.py
+          if ($LASTEXITCODE) { throw 'RIFE retiming contract tests failed' }
+          ./tests/test_release_download.ps1
       - name: Configure and compile
         id: compile
         shell: pwsh

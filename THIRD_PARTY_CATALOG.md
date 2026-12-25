@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+The clip interpolator calls the separately installed [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) command line and uses the existing local RIFE v4.6 model files. It uses the existing Vector Motion environment for OpenCV and NumPy. The audio mapper invokes the standalone [Rubber Band](https://github.com/breakfastquay/rubberband) CLI, tested at 4.0.0. No model, external runtime or library binary has been added to the installer. RIFE wrapper code is MIT. Model licensing is separate. Rubber Band is GPL v2 or later or available under a separate commercial license. These remain external executables. Profile-specific compression, glow, transform and blur processing use the pinned Windows FFmpeg installation. New scope rendering uses Qt. Vendor documentation provided workflow comparisons only. See [implementation and measurements](docs/PRECISION_EDITING.md).
+
 Reuses the shipped Qt 6.8.3 libraries, the pinned FFmpeg executable below and the current [GL Transitions](https://github.com/gl-transitions/gl-transitions) bundle with its existing per-file notices. No external effect packs, models or vendor UI assets were copied. The graph, retiming and stack editor are CAI implementations. See the [comparison and test notes](docs/PRECISION_EDITING.md). On Windows with RTX 4080 the shader sweep compiled and drew all 450 entries. This checks availability on one driver. Animated tiles use cached frames from the renderer.
 
 ## MMD Studio runtime

@@ -2,6 +2,8 @@
 
 #include <QLabel>
 #include <QFontMetricsF>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStackedLayout>
@@ -16,6 +18,7 @@ namespace {
 class ImagePreview final : public QWidget {
 public:
     void setFrame(QImage next) { frame = std::move(next); update(); }
+    const QImage& picture() const { return frame; }
     void setFraming(const QSize& size, const QSizeF& unscaled, const ClipTransform& next)
     {
         if (gesture == Gesture::None) {
@@ -183,6 +186,7 @@ PreviewMonitor::PreviewMonitor(QWidget* parent)
     video->setAspectRatioMode(Qt::KeepAspectRatio);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, &PreviewMonitor::showFrame);
     connect(video->videoSink(), &QVideoSink::videoFrameChanged, this, [this](const QVideoFrame& frame) {
+        if (!external && !seekPending) emit pictureChanged();
         if (!external && !seekPending && player.isPlaying() && frame.isValid())
             emit sampleReady(frame.startTime(), frame.endTime() - frame.startTime());
     });
@@ -250,6 +254,7 @@ void PreviewMonitor::showLive(QWidget* surface)
     seekPending = playPending = holdingFrame = false;
     player.pause();
     views->setCurrentWidget(surface);
+    emit pictureChanged();
 }
 
 void PreviewMonitor::clear()
@@ -264,6 +269,7 @@ void PreviewMonitor::clear()
     static_cast<ImagePreview*>(image)->setFrame({});
     empty->setText("Import a video or audio file to start");
     views->setCurrentWidget(empty);
+    emit pictureChanged();
 }
 
 void PreviewMonitor::showStill(QImage frame)
@@ -271,6 +277,41 @@ void PreviewMonitor::showStill(QImage frame)
     clear();
     static_cast<ImagePreview*>(image)->setFrame(std::move(frame));
     views->setCurrentWidget(image);
+    emit pictureChanged();
+}
+
+QImage PreviewMonitor::scopeSample() const
+{
+    // Read the displayed picture, excluding the monitor's chrome, bars
+    // and edit handles. Only requested by the visible scopes panel.
+    const QSize bounds(384, 216);
+    const auto* current = views->currentWidget();
+    if (current == empty || seekPending || holdingFrame || framing) return {};
+    if (current == image) {
+        const auto& still = static_cast<ImagePreview*>(image)->picture();
+        return still.isNull() ? QImage{} : still.scaled(still.size().boundedTo(bounds), Qt::KeepAspectRatio);
+    }
+    if (external) {
+        const auto* live = qobject_cast<const QGraphicsView*>(current);
+        if (!live || !live->scene() || live->sceneRect().isEmpty() || live->scene()->items().isEmpty()) return {};
+        QImage result(live->sceneRect().size().toSize().scaled(bounds, Qt::KeepAspectRatio), QImage::Format_RGB32);
+        result.fill(Qt::black);
+        QPainter painter(&result);
+        live->scene()->render(&painter, QRectF(result.rect()), live->sceneRect());
+        painter.end();
+        return result;
+    }
+    auto frame = video->videoSink()->videoFrame();
+    if (!frame.isValid()) return {};
+    const bool portrait = frame.rotation() == QtVideo::Rotation::Clockwise90
+        || frame.rotation() == QtVideo::Rotation::Clockwise270;
+    const auto size = portrait ? frame.size().transposed() : frame.size();
+    QImage result(size.scaled(size.boundedTo(bounds), Qt::KeepAspectRatio), QImage::Format_RGB32);
+    result.fill(Qt::black);
+    QPainter painter(&result);
+    frame.paint(&painter, QRectF(result.rect()), {});
+    painter.end();
+    return result;
 }
 
 void PreviewMonitor::setFraming(const EditClip& clip, const ClipTransform& transform, const ProjectCanvas& canvas,

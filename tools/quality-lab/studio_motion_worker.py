@@ -21,7 +21,7 @@ def main():
     jobs = request["clips"]
     # Report actual frame progress from both the retiming and vector passes.
     # Work is weighted by frame count; the C++ caller reserves a share for composition.
-    total = max(1, sum(job["frames"] * (2 if "retimeFilter" in job else 1) for job in jobs))
+    total = max(1, sum(job["frames"] * (2 if "retimeFilter" in job or job.get("vector") else 1) for job in jobs))
     done = 0
     def report(value):
         print(f"motion_progress={min(10000, int(10000 * value / total))}", flush=True)
@@ -35,6 +35,23 @@ def main():
         clip = SimpleNamespace(path=job["path"], start=job["start"], end=job["end"], speed=job["speed"])
         info = SimpleNamespace(width=job["width"], height=job["height"])
         ffmpeg = request["ffmpeg"]
+        if "rifeClock" in job or "rifeTimes" in job:
+            from rife_retime import render_rife
+            print("motion_stage=RIFE frame generation", flush=True)
+            with tempfile.TemporaryDirectory(prefix="interpolation-") as folder:
+                normalized = str(Path(folder) / "frames.mkv") if job["vector"] else job["output"]
+                render_rife(job, request, normalized, cancelled,
+                            progress=lambda fraction: report(done + fraction * job["frames"]))
+                done += job["frames"]
+                report(done)
+                if job["vector"]:
+                    print("motion_stage=Vector motion blur", flush=True)
+                    clip = SimpleNamespace(path=normalized, start=0, end=job["frames"] / project.fps, speed=1)
+                    quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled,
+                        progress=lambda fraction: report(done + fraction * job["frames"]))
+                    done += job["frames"]
+                    report(done)
+            continue
         if "retimeFilter" not in job:
             print("motion_stage=Vector motion blur", flush=True)
             quality.render_vector_motion_clip(ffmpeg, project, clip, info, job["output"], job["frames"], cancelled,

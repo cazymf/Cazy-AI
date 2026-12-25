@@ -533,9 +533,37 @@ int main(int argc, char** argv)
         extern int verifyEffectStack();
         return verifyEffectStack();
     }
+    if (app.arguments().value(1) == "--video-scopes-regression") {
+        extern int verifyVideoScopes();
+        return verifyVideoScopes();
+    }
+    if (app.arguments().value(1) == "--impact-regression") {
+        extern int verifyImpacts();
+        return verifyImpacts();
+    }
     if (app.arguments().value(1) == "--gpu-stack-regression") {
         extern int verifyGpuStack();
         return verifyGpuStack();
+    }
+    if (app.arguments().value(1) == "--crop-clock-regression") {
+        extern int verifyCropClock();
+        return verifyCropClock();
+    }
+    if (app.arguments().value(1) == "--split-clock-regression") {
+        extern int verifySplitClock();
+        return verifySplitClock();
+    }
+    if (app.arguments().value(1) == "--velocity-audio-regression") {
+        extern int verifyVelocityAudio();
+        return verifyVelocityAudio();
+    }
+    if (app.arguments().value(1) == "--light-pass-regression") {
+        extern int verifyLightPass();
+        return verifyLightPass();
+    }
+    if (app.arguments().value(1) == "--rife-retime-regression") {
+        extern int verifyClipRife();
+        return verifyClipRife();
     }
     if (app.arguments().value(1) == "--catalog-hover-regression") {
         extern int verifyCatalogHover();
@@ -1258,14 +1286,16 @@ int main(int argc, char** argv)
         QStringLiteral("add a text on top of the clip says \"hutao back in 2022\""), overlayContext);
     QString overlayError;
     const auto selectedSource = dense.clips.at(120);
-    const auto packed = localPlanningContext(dense, 120, overlayContext);
+    const auto packed = localPlanningContext(dense, 120, overlayContext, "Use a cross warp transition");
     const auto packedObject = QJsonDocument::fromJson(packed).object();
     bool selectedVisible = false;
     for (const auto& entry : packedObject.value("timeline").toArray())
         selectedVisible |= entry.toObject().value("clipIndex").toInt(-1) == 120;
-    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible
-        || !packedObject.value("timelineIsPartial").toBool())
+    if (packed.isEmpty() || packed.size() > 24000 || !selectedVisible || !packed.contains("gpu.CrossWarp")
+        || !packedObject.value("timelineIsPartial").toBool()) {
+        qWarning() << "Dense planning context invalid. Bytes" << packed.size() << "selected" << selectedVisible;
         return 67;
+    }
     if (!validateCopilotPlan(dense, 120, overlayActions, overlayError))
         return 68;
     int titleSelection = 120;

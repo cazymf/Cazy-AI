@@ -471,7 +471,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
     connect(removeKey, &QPushButton::clicked, this, [this] {
         auto effect = state.stack.at(state.row);
         effect.keys.removeAt(state.key);
-        if (effect.keys.isEmpty()) effect.keyOffsetMs = 0;
+        if (effect.keys.isEmpty() && effect.id != "camera.shake") effect.keyOffsetMs = 0;
         replaceEffect(effect, qMin(state.key, int(effect.keys.size()) - 1));
     });
     connect(json, &QPushButton::clicked, this, &EffectStackDialog::editJson);
@@ -764,7 +764,7 @@ void EffectStackDialog::editJson()
             candidate.keys.append(CreativeEffect::Key{obj.value("timeMs").toInteger(-1),
                 obj.value("value").toDouble(), obj.value("easing").toString("linear")});
         }
-        if (candidate.keys.isEmpty()) candidate.keyOffsetMs = 0;
+        if (candidate.keys.isEmpty() && candidate.id != "camera.shake") candidate.keyOffsetMs = 0;
         if (!validCreativeEffect(candidate)) {
             notice->setText("Check that times are increasing whole milliseconds, values fit this effect and easing names are valid.");
             return;

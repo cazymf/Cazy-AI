@@ -201,7 +201,7 @@ void TimelineView::dragMoveEvent(QDragMoveEvent* event)
     if (!row || row->track < 0 || event->position().x() < gutterWidth || payload.size() < 2 || payload.size() > 256)
         return;
     if (payload.startsWith('Y') || payload.startsWith('G')
-        || ((payload.startsWith('F') || payload.startsWith('T')) && clipAt(*row, event->position()) >= 0))
+        || ((payload.startsWith('F') || payload.startsWith('T') || payload.startsWith('I')) && clipAt(*row, event->position()) >= 0))
         event->acceptProposedAction();
 }
 
@@ -216,9 +216,11 @@ void TimelineView::dropEvent(QDropEvent* event)
         emit generatedPresetDropped(id, payload.startsWith('Y'), timeAt(event->position().x()), row->track);
     } else {
         const auto index = clipAt(*row, event->position());
-        if (index < 0 || (!payload.startsWith('T') && !payload.startsWith('F')))
+        if (index < 0)
             return;
-        emit effectDropped(index, id, payload.startsWith('T'));
+        if (payload.startsWith('I')) emit impactDropped(index, id, timeAt(event->position().x()));
+        else if (payload.startsWith('T') || payload.startsWith('F')) emit effectDropped(index, id, payload.startsWith('T'));
+        else return;
     }
     event->acceptProposedAction();
 }
@@ -382,19 +384,32 @@ const TimelineView::Row* TimelineView::rowAt(double y, bool clamp) const
     return clamp ? &rows.back() : nullptr;
 }
 
+QRectF TimelineView::viewportClipRect(int index) const
+{
+    if (index < 0 || index >= blocks.size()) return {};
+    const auto& block = blocks.at(index);
+    const auto* row = rowForTrack(block.track);
+    return row ? bounds(*row, block) : QRectF{};
+}
+
 int TimelineView::clipAt(const Row& row, const QPointF& position) const
 {
     if (position.x() < gutterWidth)
         return -1;
     const auto time = timeAt(position.x());
+    int endHandle = -1;
     for (const int index : row.clips) {
         const auto& block = blocks[index];
         if (block.start > time)
             break;
-        if (block.end >= time && bounds(row, block).adjusted(-1, -1, 1, 1).contains(position))
-            return index;
+        if (block.end >= time && bounds(row, block).adjusted(-1, -1, 1, 1).contains(position)) {
+            // The next clip owns a shared cut. Retain the final right-hand
+            // trim target when there is no clip starting on this boundary.
+            if (time < block.end) return index;
+            endHandle = index;
+        }
     }
-    return -1;
+    return endHandle;
 }
 
 QRectF TimelineView::bounds(const Row& row, const Block& block) const

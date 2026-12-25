@@ -55,8 +55,9 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, PrepareStudioFx, Probe, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
+    enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
         GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer };
+    enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
     struct Streams { int video = -1; int audio = -1; bool still = false; int width = 0; int height = 0; int audioChannels = 0; };
     struct Layer {
         EditClip clip;
@@ -109,6 +110,7 @@ private:
     qsizetype probeIndex = 0;
     qsizetype velocityIndex = 0;
     QString rubberBand;
+    StretchTool stretchTool = StretchTool::Unchecked;
     qsizetype renderIndex = 0;
     qint64 totalFrames = 0;
     qsizetype encoderIndex = 0;

@@ -61,6 +61,21 @@ int verifyEffectStack()
     const auto cropped = blurFrame(1, 1);
     CHECK_FX(cropped.size() == 160 * 90 * 3 && blurSequence.size() == 2 * cropped.size());
     CHECK_FX(!blurSequence.startsWith(cropped) && blurSequence.endsWith(cropped));
+    const auto hueFrame = [](qint64 start, int frames) {
+        QProcess render;
+        const auto filters = creativeRenderFilters({"color.hue", 0, {{100, 0}, {300, 120, "hold"}}},
+            30, start, frames, "holdTest");
+        render.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-f", "lavfi",
+            "-i", "color=red:size=96x64:rate=30", "-vf", filters.join(',') + ",format=gbrp",
+            "-frames:v", QString::number(frames), "-f", "rawvideo", "pipe:1"});
+        if (!render.waitForFinished(10000) || render.exitCode()) return QByteArray{};
+        return render.readAllStandardOutput();
+    };
+    const auto holds = hueFrame(0, 11);
+    const auto atHold = hueFrame(9, 1);
+    CHECK_FX(atHold.size() == 96 * 64 * 3 && holds.size() == 11 * atHold.size());
+    CHECK_FX(!holds.startsWith(atHold) && holds.endsWith(atHold + atHold));
+    CHECK_FX(holds.mid(8 * atHold.size(), atHold.size()) == holds.first(atHold.size()));
     EditClip clip;
     clip.path = "source.mp4";
     clip.startMs = 500;

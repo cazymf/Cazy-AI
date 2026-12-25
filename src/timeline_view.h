@@ -19,6 +19,7 @@ class TimelineView final : public QAbstractScrollArea {
 public:
     explicit TimelineView(QWidget* parent = nullptr);
     void setClips(const QList<EditClip>& clips);
+    QRectF viewportClipRect(int index) const;
     void setPlayhead(qint64 sequenceMs);
     void setSelectedClip(int index);
     void setSelectedClips(const QSet<int>& indices);
@@ -48,6 +49,7 @@ signals:
     void clipBoxSelectionRequested(QSet<int> indices);
     void clipFadeRequested(int index, bool fadeIn, qint64 durationMs);
     void effectDropped(int index, QString id, bool transition);
+    void impactDropped(int index, QString id, qint64 position);
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
