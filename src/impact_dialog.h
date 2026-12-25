@@ -35,6 +35,7 @@ private:
     RenderLoop* preview;
     QComboBox *styles, *placement, *sources;
     QSpinBox *length, *strength, *step, *phase, *gap;
+    QSpinBox *originX, *originY;
     QCheckBox* flash;
     QLabel *message, *description, *counter;
     QPushButton *apply, *before, *analyze;

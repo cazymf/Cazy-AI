@@ -151,6 +151,7 @@ private:
     QRectF bounds(const Row& row, const Block& block) const;
     qint64 snapDelta(qint64 start, std::optional<qint64> end, int skip) const;
     void drawBlock(QPainter& painter, const Block& block, const QRectF& rect, bool highlighted, bool ghost) const;
+    void revealLane(const Row& row, int lane);
     void selectTrack(int track);
     void selectAdjacentClip(int direction);
     void seek(qint64 timeMs);

@@ -2,6 +2,8 @@
 
 ## Precision editing
 
+Anime focus lines, Shockwave, Prism dispersion, Manga rush and Shock ring use the existing FFmpeg OpenCL path. CAI supplies the sampling, edge behavior and key curves. No external code, shaders, effects packs or preview art were imported. [Workflow references and usage](docs/PRECISION_EDITING.md#directing-the-viewers-eye). Tested on Windows with FFmpeg 8.1.3 and an RTX 4080, including alpha edges, portrait framing, cut windows, half speed and GPU error reporting. Other drivers need separate qualification. Timeline preset lookup reuses the local Python recipe definitions with a frame-rate key.
+
 The editor refresh uses Qt 6.8 Widgets, Multimedia and Concurrent plus the existing Windows Shell thumbnail provider and FFmpeg. The assets and drawn icons are original. [Qt layout and saved state](https://doc.qt.io/qt-6/qmainwindow.html), [color schemes](https://doc.qt.io/qt-6/qstylehints.html) and [device independent coordinates](https://doc.qt.io/qt-6/highdpi.html) informed platform checks. The cursor sample uses the bundled FFmpeg timestamp, pad, frame rate and scale filters. No new external icon packs, fonts, binaries or runtime licenses are required.
 
 Selective paste and the timeline index use existing Qt and C++ facilities. Matte handling and sparse color refresh use existing [FFmpeg filters](https://ffmpeg.org/ffmpeg-filters.html) and [encoder options](https://ffmpeg.org/ffmpeg.html). Validated the shipped CLI with Windows OpenH264 and NVENC. No additional components packaged.

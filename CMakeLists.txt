@@ -106,6 +106,8 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 )
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
+  tests/timeline_focus_test.cpp src/timeline_view.cpp src/timeline_view.h
+  tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
   tests/impact_test.cpp tests/attribute_paste_test.cpp tests/color_key_test.cpp
   tests/light_pass_test.cpp
@@ -129,6 +131,9 @@ target_include_directories(CazyInspectorTest PRIVATE src)
 target_link_libraries(CazyInspectorTest PRIVATE Qt6::Widgets)
 add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
 add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
+add_test(NAME timeline-focus COMMAND CazyCreativeTest --timeline-focus-regression)
+add_test(NAME quality-preset-lookup COMMAND CazyCreativeTest --quality-preset-regression)
+set_tests_properties(quality-preset-lookup PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regression)
 add_test(NAME effect-stack COMMAND CazyCreativeTest --effect-stack-regression)
 add_test(NAME paste-attributes COMMAND CazyCreativeTest --attribute-regression)

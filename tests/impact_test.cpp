@@ -6,6 +6,7 @@
 #include "edit_commands.h"
 #include "edit_project.h"
 #include "local_edit_planner.h"
+#include "radial_fx.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -130,6 +131,42 @@ int verifyImpactSync()
         && alt.first().toObject().value("parameters").toObject().value("every").toInt() == 3
         && alt.first().toObject().value("parameters").toObject().value("rhythm").toInt() == 2);
     const auto copy = scene;
+    const auto anime = directCopilotCommand("Add a manga rush here without flash", {});
+    CHECK_HIT(anime.size() == 1 && anime.first().toObject().value("tool") == "impact.manga"
+              && !anime.first().toObject().value("parameters").toObject().value("flash").toBool(true));
+    const auto rings = directCopilotCommand("Shockwaves on every other beat", {});
+    CHECK_HIT(rings.size() == 1 && rings.first().toObject().value("tool") == "impact.wave.sync");
+    auto timed = original;
+    QJsonObject wave = rings.first().toObject();
+    auto where = wave["parameters"].toObject();
+    where.insert("centerX",.18);
+    where.insert("centerY",.84);
+    wave.insert("parameters",where);
+    CHECK_HIT(applyCreativeBatch(timed,cursor,{wave},error) && timed.clips.at(1) == sound);
+    int radialCount = 0;
+    for (const auto& layer : timed.clips.at(0).creativeEffects) {
+        if (!isRadialEffect(layer)) continue;
+        ++radialCount;
+        CHECK_HIT(layer.centerX == .18 && layer.centerY == .84);
+    }
+    CHECK_HIT(radialCount == 2);
+    const auto accepted = timed;
+    where.insert("centerX",1.01);
+    wave.insert("parameters",where);
+    CHECK_HIT(!applyCreativeBatch(timed,cursor,{wave},error) && timed == accepted);
+    // A reached endpoint is visually clear. Interpolating back to zero
+    // between hits would create a second, backwards-moving ring.
+    auto two = video;
+    CHECK_HIT(applyImpactSeries(two,"impact.wave",{130,900},300,100,false,error));
+    bool foundRing = false;
+    for (const auto& layer : std::as_const(two.creativeEffects)) {
+        if (layer.id != "distort.shockwave") continue;
+        foundRing = true;
+        CHECK_HIT(creativeValueAt(layer,130) == 24 && creativeValueAt(layer,900) == 24);
+        for (int t=370;t<872;++t) CHECK_HIT(creativeValueAt(layer,t) == 100);
+        for (int t=873;t<1160;++t) CHECK_HIT(creativeValueAt(layer,t) >= creativeValueAt(layer,t-1));
+    }
+    CHECK_HIT(foundRing);
     auto bad = actions[0].toObject();
     bad.insert("parameters", QJsonObject{{"sourceIndex", 98}});
     CHECK_HIT(!applyCreativeBatch(scene, cursor, {bad}, error) && scene == copy);
@@ -276,6 +313,9 @@ int verifyImpacts()
     QString error;
     QByteArray base;
     CHECK_HIT(render(source, file("without.mp4"), base));
+    extern int radialTestDevice();
+    const int device = radialTestDevice();
+    CHECK_HIT(device == 0 || device == 77);
     for (const auto& style : impactStyles()) {
         auto edited = source;
         CHECK_HIT(applyImpact(edited, style.id, 500, style.durationMs, 100, true, error));
@@ -288,6 +328,10 @@ int verifyImpacts()
         CHECK_HIT(project.save(saved, error) && EditProject::load(saved, restored, error) && project == restored);
         auto replay = source;
         CHECK_HIT(applyCreativePreset(replay, creativePreset(edited), error) && replay == edited);
+        if (style.hasCenter && device == 77) {
+            qInfo() << "No GPU for" << style.name << "render. Project and timing checks active.";
+            continue;
+        }
         QByteArray with;
         CHECK_HIT(render(replay, file(style.id + ".mp4"), with));
         const auto change = difference(with, 15, base, 15);
@@ -358,6 +402,18 @@ int verifyImpacts()
     auto* pos = dialog.findChild<QSlider*>("impactPosition");
     auto* monitor = dialog.findChild<QLabel*>("impactMonitor");
     CHECK_HIT(style && flash && value && compare && apply && play && pos && monitor);
+    auto* cx = dialog.findChild<QSpinBox*>("impactCenterX");
+    auto* cy = dialog.findChild<QSpinBox*>("impactCenterY");
+    auto* home = dialog.findChild<QPushButton*>("impactRecenter");
+    CHECK_HIT(cx && cy && home && !cx->isVisible());
+    style->setCurrentIndex(style->findData("impact.manga"));
+    CHECK_HIT(cx->isVisible() && cy->isVisible());
+    cx->setValue(27);
+    cy->setValue(75);
+    const auto custom = dialog.resultClip();
+    CHECK_HIT(custom.creativeEffects.at(2).centerX == .27 && custom.creativeEffects.at(3).centerY == .75);
+    home->click();
+    CHECK_HIT(dialog.resultClip().creativeEffects.at(2).centerX == .5 && cy->value() == 50);
     const auto ready = [&] {
         QElapsedTimer timer;
         timer.start();

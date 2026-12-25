@@ -23,7 +23,7 @@ RenderLoop::RenderLoop(const QString& prefix, QWidget* parent)
     body->setContentsMargins(0, 0, 0, 0);
     picture = new QLabel(this);
     picture->setObjectName(prefix + "Monitor");
-    picture->setStyleSheet("background:#090e16;color:#bac6db;border:1px solid #263649;border-radius:6px");
+    picture->setStyleSheet("background:#0B0D10;color:#BDC3CF;border:1px solid #2B303A;border-radius:5px");
     picture->setMinimumSize(246, 160);
     picture->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     picture->setAlignment(Qt::AlignCenter);
@@ -39,6 +39,7 @@ RenderLoop::RenderLoop(const QString& prefix, QWidget* parent)
     position->setObjectName(prefix + "Position");
     position->setAccessibleName("Preview frame");
     positionText = new QLabel(this);
+    positionText->setProperty("role","muted");
     positionText->setMinimumWidth(positionText->fontMetrics().horizontalAdvance("360 / 360  ·  30 fps") + 6);
     positionText->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     transport->addWidget(play);

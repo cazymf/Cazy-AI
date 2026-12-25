@@ -17,6 +17,9 @@ QString kernelFor(const QString& id)
     if (id == "blur.zoom") return "zoom";
     if (id == "blur.spin") return "spin";
     if (id == "light.rays") return "rays";
+    if (id == "style.focus_lines") return "focusLines";
+    if (id == "distort.shockwave") return "shockwave";
+    if (id == "distort.prism") return "prism";
     return {};
 }
 
@@ -70,7 +73,9 @@ bool writeControls(const CreativeEffect& effect, int fps, qint64 firstFrame, qin
             error = "A radial effect keyframe contains an invalid value.";
             return false;
         }
-        active |= value != 0;
+        // At 100% the wave has exited the frame. Held tails should not
+        // require a GPU, including when an excerpt starts after the pulse.
+        active |= value != 0 && !(effect.id == "distort.shockwave" && value == 100);
         write(int(frame - start) + 3, value);
     }
     if (!active) return true;
@@ -178,10 +183,17 @@ QString radialDeviceError(const QStringList& arguments, const QByteArray& diagno
     if (text.contains("more than one matching device"))
         return "Multiple OpenCL GPUs detected. Set CAZY_OPENCL_DEVICE to the desired platform and GPU index, "
                "for example 0.0, then restart CAI. You can also remove the radial effects.";
+    if (text.contains("no matching devices") || text.contains("no such device")) {
+        for (const auto& argument : arguments) {
+            if (argument.startsWith("opencl=cazyRadial:") && !argument.startsWith("opencl=cazyRadial:,"))
+                return "No OpenCL GPU matches CAZY_OPENCL_DEVICE. Remove that setting for automatic selection "
+                       "or choose a valid platform and GPU index such as 0.0, then restart CAI.";
+        }
+    }
     if (text.contains("opencl") || text.contains("hwupload") || text.contains("hwdownload")
         || text.contains("device creation failed") || text.contains("no matching devices")
         || text.contains("cazyradial"))
-        return "Zoom Blur, Spin Blur and Light Rays need an OpenCL GPU. Update the graphics driver, "
-               "check the selected GPU and bundled FFmpeg, or remove these effects and retry.";
+        return "These effects need an OpenCL GPU. Check the graphics driver and bundled FFmpeg, "
+               "or disable the GPU effects in the clip's effect stack and retry.";
     return {};
 }

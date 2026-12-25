@@ -50,8 +50,23 @@ def publish(source, target, cancelled):
             staged.unlink(missing_ok=True)
 
 
+def timeline_presets(fps):
+    """Return the pinned engine's defaults without opening or rendering any media."""
+    if type(fps) is not int or not 1 <= fps <= 240:
+        raise ValueError("A timeline preset requires a project frame rate between 1 and 240.")
+    info = engine.MediaInfo(fps=fps)
+    return {name: quality.encode_settings(quality.suggested_settings(info, name))
+            for name in quality.PRESETS}
+
+
 def main():
     request = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    if request.get("mode") == "timelinePresets":
+        # The pinned preset policy reads only the project's output rate.
+        # Do not probe a source file or build a throwaway edited master.
+        fps = request.get("fps")
+        emit("timelinePresets", fps=fps, defaults=timeline_presets(fps))
+        return
     ffmpeg = request["ffmpeg"]
     ffprobe = request["ffprobe"]
     engine.get_ffmpeg = lambda: ffmpeg

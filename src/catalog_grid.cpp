@@ -32,7 +32,9 @@ constexpr QSize stripSize(columns * tileSize.width(), frames / columns * tileSiz
 
 bool animatedTile(const CatalogTile& tile)
 {
-    return tile.kind == CatalogKind::Transition || tile.kind == CatalogKind::Impact;
+    return tile.kind == CatalogKind::Transition || tile.kind == CatalogKind::Impact
+        || (tile.kind == CatalogKind::Effect
+            && (tile.id == "style.focus_lines" || tile.id == "distort.shockwave" || tile.id == "distort.prism"));
 }
 
 QIcon frameIcon(const QImage& strip, int index)
@@ -41,7 +43,7 @@ QIcon frameIcon(const QImage& strip, int index)
     return QPixmap::fromImage(strip.copy(QRect(topLeft, tileSize)));
 }
 
-QImage sample(bool second)
+QImage sample(bool second, bool nightSkyline = false)
 {
     QImage image(sampleWidth, sampleHeight, QImage::Format_RGB32);
     QPainter painter(&image);
@@ -57,6 +59,19 @@ QImage sample(bool second)
     painter.drawPolygon(QPolygon{{0, 150}, {90, second ? 90 : 123}, {151, 143}, {260, second ? 109 : 87}, {320, 124}, {320, 180}, {0, 180}});
     painter.setBrush(second ? QColor("#321a39") : QColor("#102643"));
     painter.drawPolygon(QPolygon{{0, 172}, {60, 145}, {160, 172}, {247, 140}, {320, 161}, {320, 180}, {0, 180}});
+    if (nightSkyline) {
+        // Dispersion needs high-contrast details near the edges. Give the
+        // renderer actual window lights, leaving all fringing to the effect.
+        const int tops[]{99, 117, 130, 152, 130, 88, 113, 71, 42, 78};
+        for (int i = 0; i < 10; ++i) {
+            const int x = i < 4 ? i * 17 : 218 + (i - 4) * 17;
+            painter.fillRect(x, tops[i], 17, sampleHeight - tops[i], i % 2 ? QColor("#101633") : QColor("#142448"));
+            for (int y = tops[i] + 4; y < sampleHeight; y += 8)
+                for (int j = 0; j < 2; ++j)
+                    if ((i * 7 + y / 8 + 3 * j) % 5 > 1)
+                        painter.fillRect(x + 3 + j * 7, y, 4, 4, QColor("#FFF6D0"));
+        }
+    }
     painter.setPen(QPen(QColor("#eeeaf5"), 2));
     painter.drawLine(12, 14, 45, 14);
     painter.drawLine(12, 14, 12, 33);
@@ -201,7 +216,13 @@ CatalogGrid::CatalogGrid(QWidget* parent)
         connect(bar, &QScrollBar::valueChanged, this, [this] { stopHover(); refresh(); });
     connect(&renderer, &VideoExport::finished, this, [this](bool ok, const QString& path) {
         if (!ok || cancelled) {
-            finish({});
+            // Do not propagate process arguments or raw driver output to the tile.
+            QString hint;
+            if (path.contains("CAZY_OPENCL_DEVICE"))
+                hint = tr("Check CAZY_OPENCL_DEVICE. Use a valid OpenCL GPU index such as 0.0, then restart CAI.");
+            else if (path.contains("OpenCL", Qt::CaseInsensitive))
+                hint = tr("Check your OpenCL GPU driver and CAI’s bundled FFmpeg.");
+            finish({}, hint);
             return;
         }
         QStringList args{"-v", "error", "-nostdin", "-i", path, "-an"};
@@ -336,6 +357,10 @@ void CatalogGrid::setTiles(const QList<CatalogTile>& next)
         auto hint = entry.name + " · " + entry.category;
         if (entry.kind == CatalogKind::Impact)
             hint += "\nDrag to place the peak. Double-click to add at the playhead.";
+        if (entry.kind == CatalogKind::Effect && entry.id == "distort.shockwave")
+            hint += "\nAnimate Progress from 0 to 100 for an expanding wave. Both endpoints are clear.";
+        if (entry.kind == CatalogKind::Effect && animatedTile(entry))
+            hint += "\nOpenCL GPU. The preview shows keyframes. Add the effect to edit its center and timing.";
         if (animatedTile(entry))
             hint += "\nHover to play. Move left or right to scrub.";
         row->setToolTip(hint);
@@ -396,7 +421,9 @@ void CatalogGrid::resizeEvent(QResizeEvent* event)
     // Reserve the gutter even when the last row fits. Otherwise the
     // scrollbar's own appearance can change the number and size of tiles.
     const int available = qMax(1, maximumViewportSize().width() - verticalScrollBar()->sizeHint().width());
-    const int tileWidth = available / qMax(1,available/145);
+    // QListView wraps an icon whose trailing edge coincides with the
+    // viewport edge. Leave one logical pixel for that inclusive boundary.
+    const int tileWidth = qMax(1, (available - 1) / qMax(1, available / 145));
     const QSize cell(tileWidth,52 + qMax(1,qRound((tileWidth - 14)*9.0/16)));
     if (gridSize() != cell)
         setGridSize(cell);
@@ -438,7 +465,7 @@ void CatalogGrid::present(QListWidgetItem* row, const QImage& image)
 {
     const bool transition = animatedTile(tile(row));
     if (image.isNull())
-        row->setToolTip(tile(row).name + "\nPreview unavailable. The preset can still be applied.");
+        row->setToolTip(tile(row).name + "\nPreview unavailable. Export may still work.");
     else if (transition)
         row->setIcon(frameIcon(image, frames / 2));
     else
@@ -493,9 +520,10 @@ void CatalogGrid::pump()
         }
 
         EditClip first;
-        first.path = work.filePath("sample-a.png");
+        const bool nightSkyline = entry.kind == CatalogKind::Effect && entry.id == "distort.prism";
+        first.path = work.filePath(nightSkyline ? "sample-prism.png" : "sample-a.png");
         const auto secondPath = work.filePath("sample-b.png");
-        if ((!QFile::exists(first.path) && !sample(false).save(first.path))
+        if ((!QFile::exists(first.path) && !sample(false, nightSkyline).save(first.path))
             || (entry.kind == CatalogKind::Transition && !QFile::exists(secondPath) && !sample(true).save(secondPath))) {
             finish({});
             return;
@@ -518,7 +546,7 @@ void CatalogGrid::pump()
                 return;
             }
             settings.rangeDurationMs = 1500;
-        } else if (renderingTransition) {
+        } else if (entry.kind == CatalogKind::Transition) {
             auto second = first;
             second.path = secondPath;
             clips.first().endMs = clips.first().sourceDurationMs = 1500;
@@ -545,13 +573,27 @@ void CatalogGrid::pump()
                 finish({});
                 return;
             }
+            if (renderingTransition && !clips.first().creativeEffects.isEmpty()) {
+                // Illustrate the range in a preview-only curve. Frame six,
+                // the static poster, always shows the actual stock value.
+                auto& fx = clips.first().creativeEffects.first();
+                fx.keys = {{1000, 0}, {1250, fx.value}, {1458, 0}};
+                if (fx.id == "distort.shockwave") {
+                    fx.keys.last().value = 100;
+                } else {
+                    fx.keys[1].easing = fx.keys[2].easing = "smoothstep";
+                    if (fx.id == "distort.prism")
+                        fx.keys.insert(2, {1333, 95, "smoothstep"});
+                }
+                clips.first().endMs = clips.first().sourceDurationMs = settings.rangeDurationMs = 1500;
+            }
         }
         renderer.start(clips, work.filePath(identity + ".mp4"), settings);
         return;
     }
 }
 
-void CatalogGrid::finish(QImage image)
+void CatalogGrid::finish(QImage image, const QString& hint)
 {
     if (active.isEmpty())
         return;
@@ -575,6 +617,7 @@ void CatalogGrid::finish(QImage image)
             if (key(tile(row)) != completed)
                 continue;
             present(row, image);
+            if (image.isNull() && !hint.isEmpty()) row->setToolTip(row->toolTip() + "\n" + hint);
         }
     }
     refresh();

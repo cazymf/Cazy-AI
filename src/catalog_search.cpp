@@ -64,9 +64,14 @@ QString catalogKeywords(const CatalogTile& tile)
         labels += " shake punch zoom";
     if (tile.id == "impact.burst") labels += " flash glow explosion chromatic rgb";
     if (tile.id == "impact.rush") labels += " speed blur focus";
+    if (tile.id == "impact.manga") labels += " anime comic speed lines focus manga rush punch camera shake opencl";
+    if (tile.id == "impact.wave") labels += " shockwave shock wave distortion impact ring explosion ripple opencl";
     if (tile.id == "blur.zoom") labels += " zoom burst motion speed lens radial blur opencl";
     if (tile.id == "blur.spin") labels += " rotation spin whirl twist circular radial blur opencl";
     if (tile.id == "light.rays") labels += " light rays shaft sunbeam god rays flare volumetric opencl";
+    if (tile.id == "style.focus_lines") labels += " anime manga comic speed lines action impact radial burst streaks opencl";
+    if (tile.id == "distort.shockwave") labels += " shock wave impact explosion ripple ring pulse expanding warp radial distortion opencl";
+    if (tile.id == "distort.prism") labels += " edge prism prismatic dispersion lens chromatic aberration rgb split color fringe refraction radial opencl";
     if (tile.kind == CatalogKind::Impact) labels += " beat sync music audio rhythm bass transient";
     if (labels.contains("halation") || labels.contains("streak")) labels += " glow light lens flare";
     if (labels.contains("whip")) labels += " swipe pan whip fast";
@@ -91,7 +96,9 @@ bool matchesCatalogQuery(const QString& keywords, QString query)
 
 bool isSpeedQuery(const QString& query)
 {
-    const auto text = words(query);
+    static const QRegularExpression focusLines(R"(\bspeed ?lines?\b)");
+    auto text = words(query);
+    text.remove(focusLines); // Comic speed lines do not change clip timing.
     if (text.isEmpty()) return false;
     static const QRegularExpression timing(
         R"((?:^| )(?:slow(?:er|mo|motion)?|slo ?mo|flow|optical(?:flow)?|speed(?:ramp|up)?|ramp(?:ing)?|velocity|retim(?:e|ing)|time ?remap(?:ping)?|interpolat(?:e|ion)|rife|frame generation)(?: |$))");

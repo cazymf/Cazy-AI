@@ -16,6 +16,40 @@ import quality_worker as worker
 from quality_compat import normalize_motion
 
 
+class TimelinePresetTests(unittest.TestCase):
+    def test_defaults_match_probed_master_at_every_supported_project_rate(self):
+        for fps in range(1, 241):
+            defaults = worker.timeline_presets(fps)
+            self.assertEqual(set(defaults), set(worker.quality.PRESETS))
+            # A future change to a size-, duration- or audio-dependent default
+            # must update the metadata contract before this shortcut is used.
+            for w, h, audio in ((720, 1280, False), (2560, 1440, True)):
+                info = worker.engine.MediaInfo(12.5, w, h, float(fps), audio, "video")
+                for name, recipe in defaults.items():
+                    expected = worker.quality.suggested_settings(info, name)
+                    self.assertEqual(recipe, worker.quality.encode_settings(expected))
+                    self.assertEqual(worker.quality.output_specs(info, worker.quality.decode_settings(recipe)),
+                                     worker.quality.output_specs(info, expected))
+
+    def test_invalid_project_rates_do_not_fabricate_defaults(self):
+        for rate in (None, -1, 0, 241, True, "60", 29.97, float("inf")):
+            with self.subTest(fps=rate), self.assertRaises(ValueError):
+                worker.timeline_presets(rate)
+
+    def test_worker_needs_no_source_or_media_tools_for_timeline_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder) / "recipe.json"
+            job.write_text(json.dumps({"mode": "timelinePresets", "fps": 60}), encoding="utf-8")
+            stream = io.StringIO()
+            with (patch.object(sys, "argv", ["worker", str(job)]), patch.object(sys, "stdout", stream),
+                  patch.object(worker.engine, "probe", side_effect=AssertionError("unexpected media probe")),
+                  patch.object(worker.quality, "render_quality", side_effect=AssertionError("unexpected render"))):
+                worker.main()
+            self.assertEqual(json.loads(stream.getvalue()), dict(event="timelinePresets", fps=60,
+                                                                 defaults=worker.timeline_presets(60)))
+            self.assertEqual(list(Path(folder).iterdir()), [job])
+
+
 class MotionTests(unittest.TestCase):
     def test_presets_and_valid_fluid_are_unchanged(self):
         for preset in worker.quality.PRESETS:

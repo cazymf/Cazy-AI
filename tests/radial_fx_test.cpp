@@ -1,5 +1,7 @@
 #include "creative_tools.h"
+#include "edit_commands.h"
 #include "radial_fx.h"
+#include "retime.h"
 #include "video_export.h"
 
 #include <QEventLoop>
@@ -9,6 +11,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <bit>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -28,6 +31,65 @@ bool makePlate(const QString& path, int hidden, int scale = 1)
         }
     }
     return image.save(path);
+}
+
+bool actionPlate(const QString& path, int hidden)
+{
+    QImage image(w, h, QImage::Format_ARGB32);
+    image.fill(qRgba(hidden, 0, hidden, 0));
+    for (int y = 9; y < h - 8; ++y) {
+        for (int x = 13; x < w - 12; ++x) {
+            if (x > 134 && x < 164 && y < 63) continue;
+            const bool band = (x / 25 + y / 22) % 2;
+            image.setPixel(x, y, qRgba(band ? 184 : 48, band ? 130 : 69, band ? 108 : 165, x < 69 ? 128 : 255));
+        }
+    }
+    return image.save(path);
+}
+
+// Check the real graph before the predictive video encoder. Opaque and
+// translucent pixels must retain every alpha byte. Held frames and both
+// ends of the wave must be bit-identical, even on a high-contrast plate.
+bool exactActionFrames(const QList<CreativeEffect>& action, const QString& source, const QString& directory)
+{
+    QString error;
+    QStringList mask{"alphaextract"};
+    const auto passes = radialGraph(action, mask, "raw", fps, 0, fps, directory, error).join(',');
+    if (!error.isEmpty() || passes.count("program_opencl") != 3 || passes.count("hwupload") != 4
+        || passes.count("hwdownload") != 1) return false;
+    const auto filters = "[0:v]format=rgba,split=2[color][mask];[mask]" + mask.join(',')
+        + "[alpha];[color]" + passes + "[filtered];[filtered][alpha]alphamerge,format=rgba";
+    auto arguments = radialDeviceOptions(error);
+    arguments += {"-v", "error", "-nostdin", "-xerror", "-loop", "1", "-framerate", QString::number(fps),
+                  "-i", source, "-filter_complex", filters, "-frames:v", QString::number(fps),
+                  "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"};
+    QProcess process;
+    process.setWorkingDirectory(directory);
+    process.start(VideoExport::ffmpegExecutable(), arguments);
+    if (!process.waitForFinished(15000) || process.exitStatus() != QProcess::NormalExit || process.exitCode()) {
+        qWarning() << process.readAllStandardError();
+        return false;
+    }
+    const auto raw = process.readAllStandardOutput();
+    const QImage input = QImage(source).convertToFormat(QImage::Format_RGBA8888);
+    const int stride = w * h * 4;
+    if (input.size() != QSize(w, h) || raw.size() != stride * fps) return false;
+    for (int i = 0; i < fps; ++i) {
+        const auto* frame = reinterpret_cast<const uchar*>(raw.constData()) + i * stride;
+        const bool held = (i > 4 && i < 9) || (i > 15 && i < 20);
+        if (held && std::memcmp(frame, frame - stride, stride)) return false;
+        if ((i < 4 || i >= 20) && std::memcmp(frame, input.constBits(), stride)) return false;
+        for (int j = 3; j < stride; j += 4)
+            if (frame[j] != input.constBits()[j]) return false;
+        if (i == 4 || i == 15) {
+            // Both effects leave the region around the off-center subject intact.
+            for (int y = 88; y < 103; ++y) {
+                const int start = (y * w + 111) * 4;
+                if (std::memcmp(frame + start, input.constBits() + start, 16 * 4)) return false;
+            }
+        }
+    }
+    return true;
 }
 
 QByteArray render(const EditClip& clip, const QString& destination, bool excerpt = false, int readFrom = 0)
@@ -75,8 +137,34 @@ double difference(const QByteArray& a, int ia, const QByteArray& b, int ib)
 }
 } // namespace
 
+// Shared with the impact suite. Exercise CPU styles even on a host which
+// cannot upload a frame to an OpenCL GPU.
+int radialTestDevice()
+{
+    QString error;
+    auto options = radialDeviceOptions(error);
+    if (!error.isEmpty()) return 10;
+    options += {"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=32x32,format=rgba",
+                "-vf", "hwupload,hwdownload,format=rgba", "-frames:v", "1", "-f", "null", "-"};
+    QProcess probe;
+    probe.start(VideoExport::ffmpegExecutable(), options);
+    if (!probe.waitForFinished(10000) || probe.exitStatus() != QProcess::NormalExit) return 11;
+    if (!probe.exitCode()) return 0;
+    const auto reason = radialDeviceError(options, probe.readAllStandardError());
+    if (reason.isEmpty()) return 12;
+    qWarning() << reason;
+    return 77;
+}
+
 int verifyRadialFx()
 {
+    const auto adapterIssue = radialDeviceError(
+        {"opencl=cazyRadial:999.999,device_type=gpu", "cazyRadial"}, "No matching devices found.");
+    const auto noGpu = radialDeviceError(
+        {"opencl=cazyRadial:,device_type=gpu", "cazyRadial"}, "No matching devices found.");
+    if (!adapterIssue.contains("CAZY_OPENCL_DEVICE") || !adapterIssue.contains("automatic selection")
+        || noGpu.contains("CAZY_OPENCL_DEVICE") || !noGpu.contains("OpenCL GPU")
+        || !radialDeviceError({"cpu"}, "No matching devices found.").isEmpty()) return 30;
     QTemporaryDir work;
     if (!work.isValid()) return 1;
     QString error;
@@ -93,6 +181,42 @@ int verifyRadialFx()
     const QList<CreativeEffect> passes{zoom, spin, rays};
     if (graph(passes, 0, 4) != QStringList{"null"} || graph(passes, 20, 1000000) != QStringList{"null"}
         || matte != QStringList{"alphaextract"}) return 2;
+    const CreativeEffect lines{"style.focus_lines", 75, {{0, 0}, {267, 75, "hold"}, {475, 0, "hold"}}, 100, .37, .53};
+    const CreativeEffect wave{"distort.shockwave", 40, {{0, 0}, {475, 22, "hold"}, {683, 68}, {725, 100}}, 100, .37, .53};
+    const CreativeEffect prism{"distort.prism", 85, {{0, 0}, {725, 85, "hold"}, {933, 0, "hold"}}, 100, .37, .53};
+    const QList<CreativeEffect> action{lines, wave, prism};
+    EditClip stock;
+    stock.path = "source.mp4";
+    stock.endMs = stock.sourceDurationMs = 1000;
+    for (const auto& effect : action) {
+        auto outOfRange = effect;
+        outOfRange.value = 101;
+        if (!creativeCanAnimate(effect.id) || !isRadialEffect(effect)
+            || !validCreativeEffect(effect) || validCreativeEffect(outOfRange)
+            || !executeCreativeAction(stock, {{"tool", effect.id}}, error)) return 20;
+    }
+    if (stock.creativeEffects != QList<CreativeEffect>{{"style.focus_lines", 58},
+        {"distort.shockwave", 40}, {"distort.prism", 36}}) return 25;
+    stock.creativeEffects = action;
+    EditProject cut;
+    cut.clips = {stock};
+    if (!splitClip(cut, 0, 250)) return 26;
+    auto& tail = cut.clips.last();
+    trimClip(tail, 375, 900, 375);
+    if (!retimeClip(cut, 1, .5, {}, 375, FollowMode::KeepPositions, error)) return 27;
+    for (qsizetype i = 0; i < action.size(); ++i) {
+        const auto& edited = cut.clips.last().creativeEffects.at(i);
+        if (edited.centerX != action.at(i).centerX || edited.centerY != action.at(i).centerY) return 28;
+        for (qint64 ms = 0; ms < 525; ++ms) {
+            if (qAbs(creativeValueAt(edited, ms * 2) - creativeValueAt(action.at(i), 375 + ms)) > 1e-8)
+                return 29;
+        }
+    }
+    // A finished wave remains stopped even when a trimmed clip starts
+    // past the end of the curve. It must not require a device or matte.
+    if (graph(action, 0, 4) != QStringList{"null"} || graph(action, 20, 1000000) != QStringList{"null"}
+        || graph({{"distort.shockwave", 100}}, 0, fps) != QStringList{"null"}
+        || matte != QStringList{"alphaextract"}) return 21;
     auto invalid = zoom;
     invalid.centerX = std::numeric_limits<double>::quiet_NaN();
     if (!graph({invalid}, 0, fps).isEmpty() || error.isEmpty()
@@ -138,19 +262,7 @@ int verifyRadialFx()
         || uchar(baseline.at((63 * w + 110) * 3)) > 53 || uchar(baseline.at((109 * w + 55) * 3)) > 28)
         return 9;
 
-    auto options = radialDeviceOptions(error);
-    if (!error.isEmpty()) return 10;
-    options += {"-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=32x32,format=rgba",
-                "-vf", "hwupload,hwdownload,format=rgba", "-frames:v", "1", "-f", "null", "-"};
-    QProcess probe;
-    probe.start(VideoExport::ffmpegExecutable(), options);
-    if (!probe.waitForFinished(10000) || probe.exitStatus() != QProcess::NormalExit) return 11;
-    if (probe.exitCode()) {
-        const auto reason = radialDeviceError(options, probe.readAllStandardError());
-        if (reason.isEmpty()) return 12;
-        qWarning() << reason;
-        return 77;
-    }
+    if (const int device = radialTestDevice()) return device;
 
     clip.creativeEffects = {{"style.flip"}, zoom, spin, rays};
     const auto a = render(clip, work.filePath("dark.mp4"));
@@ -196,5 +308,29 @@ int verifyRadialFx()
     if (dark.size() != bytes * fps || pink.size() != bytes * fps) return 18;
     for (int i = 0; i < fps; ++i)
         if (difference(dark, i, pink, i) > .1) return 19;
+
+    // Excite one pass at a time. The wave alone changes on frames 9..14
+    // while both adjacent runs are intentionally held still.
+    if (!actionPlate(black, 0) || !actionPlate(magenta, 255) || !exactActionFrames(action, black, work.path())) return 22;
+    clip.creativeEffects = action;
+    clip.path = black;
+    const auto impacts = render(clip, work.filePath("impacts.mp4"));
+    clip.path = magenta;
+    const auto colored = render(clip, work.filePath("colored.mp4"));
+    const auto trimmed = render(clip, work.filePath("trimmed.mp4"), true);
+    if (impacts.size() != bytes * fps || colored.size() != bytes * fps || trimmed.size() != bytes * 18) return 23;
+    for (int i = 0; i < fps; ++i) {
+        const double change = difference(impacts, i, impacts, 0);
+        const double hidden = difference(impacts, i, colored, i);
+        const double excerpt = i >= 3 && i < 21 ? difference(colored, i, trimmed, i - 3) : 0;
+        const double delta = i ? difference(impacts, i, impacts, i - 1) : 0;
+        const bool active = i >= 4 && i < 20;
+        const bool held = (i > 4 && i < 9) || (i > 15 && i < 20);
+        if ((active ? change < 1.5 : change > 1.2) || hidden > .1 || excerpt > .8
+            || (held ? delta > .2 : active && delta < 1.5)) {
+            qWarning() << "Action GPU frame, change, masked RGB, excerpt, step" << i << change << hidden << excerpt << delta;
+            return 24;
+        }
+    }
     return 0;
 }

@@ -86,7 +86,7 @@ bool impactSchedule(const EditClip& video, const EditClip& audio, int fps,
 }
 
 bool applyImpactSeries(EditClip& clip, const QString& style, const QList<qint64>& peaks,
-                       int durationMs, int strength, bool flash, QString& error)
+                       int durationMs, int strength, bool flash, QString& error, QPointF center)
 {
     error.clear();
     if (peaks.isEmpty() || peaks.first() < 0 || peaks.last() >= clip.durationMs()
@@ -96,10 +96,10 @@ bool applyImpactSeries(EditClip& clip, const QString& style, const QList<qint64>
         return false;
     }
     if (peaks.size() == 1)
-        return applyImpact(clip, style, peaks.first(), durationMs, strength, flash, error);
+        return applyImpact(clip, style, peaks.first(), durationMs, strength, flash, error, center);
     auto recipe = clip;
     recipe.creativeEffects.clear();
-    if (!applyImpact(recipe, style, 0, durationMs, strength, flash, error)) return false;
+    if (!applyImpact(recipe, style, 0, durationMs, strength, flash, error, center)) return false;
 
     // Use the same keyed envelopes as a single hit. Compact multiple peaks
     // into editable stack layers. Preserve the 128-key project/preset limit.

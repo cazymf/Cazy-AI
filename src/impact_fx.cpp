@@ -11,7 +11,9 @@ const QList<ImpactStyle>& impactStyles()
         {"impact.burst", "Prismatic burst", "Lens bloom, color separation, punch and recoil", 510},
         {"impact.recoil", "Camera recoil", "Tight handheld kick with a damped return", 300},
         {"impact.rush", "Rush focus", "Horizontal speed blur that snaps into focus on the beat", 490},
-        {"impact.dream", "Dream bloom", "Warm light and a slower, softer push toward the subject", 950}
+        {"impact.dream", "Dream bloom", "Warm light and a slower, softer push toward the subject", 950},
+        {"impact.manga", "Manga rush", "Converging speed lines, lens dispersion and a quick camera recoil", 420,true},
+        {"impact.wave", "Shock ring", "A single expanding shockwave with a short color fringe and camera kick", 580,true}
     };
     return styles;
 }
@@ -24,21 +26,28 @@ const ImpactStyle* findImpactStyle(const QString& id)
 }
 
 bool applyImpact(EditClip& clip, const QString& style, qint64 localMs, int durationMs, int strength,
-                 bool flash, QString& error)
+                 bool flash, QString& error, QPointF center)
 {
     error.clear();
-    if (!findImpactStyle(style) || clip.track < 0 || clip.path.isEmpty() || localMs < 0
+    const auto* recipe = findImpactStyle(style);
+    if (!recipe || clip.track < 0 || clip.path.isEmpty() || localMs < 0
         || localMs >= clip.durationMs() || durationMs < 120 || durationMs > 3000 || strength < 1 || strength > 200) {
         error = "Choose an impact in a video or image clip, a duration of 120–3000 ms, and strength of 1–200%.";
         return false;
     }
-    const auto hit = qRound(durationMs * (style == "impact.rush" ? .4 : style == "impact.dream" ? .36 : .2));
+    if (recipe->hasCenter && !(center.x() >= 0 && center.x() <= 1 && center.y() >= 0 && center.y() <= 1)) {
+        error = "The impact center must be within the image.";
+        return false;
+    }
+    const auto hit = qRound(durationMs * (style == "impact.rush" ? .4 : style == "impact.dream" ? .36
+                                          : style == "impact.manga" ? .33 : .2));
     const auto gain = strength / 100.;
     QList<CreativeEffect> stack;
     // Each layer is an ordinary editable stack entry. Keeping the original
     // envelope on a trimmed shot allows handles to be extended again later.
     const auto add = [&](const QString& id, double amount, double attack, double decay, QString easing = "ease-out") {
-        const double scaled = id == "retro.rgb" ? qMax(1, qRound(amount * gain)) : amount * gain;
+        const double scaled = id == "retro.rgb" ? qMax(1, qRound(amount * gain))
+                            : id == "style.focus_lines" ? qMin(100.,amount * gain) : amount * gain;
         CreativeEffect fx{id, scaled};
         fx.keyOffsetMs = hit - localMs;
         fx.keys = {{qMax(0, hit - qRound(attack * hit)), 0, "linear"},
@@ -66,6 +75,30 @@ bool applyImpact(EditClip& clip, const QString& style, qint64 localMs, int durat
         streak.keys = {{0, 0}, {qRound(hit * .68), 12 * gain, "ease-in"}, {hit, 0, "ease-out"}};
         stack.append(streak);
         if (flash) add("color.exposure", .53, .18, .43);
+    } else if (recipe->hasCenter) {
+        const bool manga = style == "impact.manga";
+        add("camera.zoom", manga ? 16. : 9., 1., 1.);
+        add("camera.shake", manga ? 1.1 : 1.5, .35, .7);
+        // Consecutive radial passes share a single GPU upload. Their origin
+        // belongs to the layer input before the camera transform.
+        if (manga) {
+            add("style.focus_lines",72.,1.,1.);
+            stack.last().centerX = center.x();
+            stack.last().centerY = center.y();
+        } else {
+            CreativeEffect wave{"distort.shockwave",24};
+            wave.keyOffsetMs = hit - localMs;
+            wave.centerX = center.x();
+            wave.centerY = center.y();
+            // Progress expands in one direction. Both 100 and 0 are clear
+            // frames. Hold the clear endpoint until the next pulse starts.
+            wave.keys = {{qRound(.54 * hit),0,"hold"},{hit,24,"linear"},{durationMs,100,"ease-out"}};
+            stack.append(wave);
+        }
+        add("distort.prism",manga ? 21. : 32., .64,.54);
+        stack.last().centerX = center.x();
+        stack.last().centerY = center.y();
+        if (flash) add("color.exposure",manga ? .48 : .68,.35,.31);
     } else {
         add("light.halation", .42, 1., 1., "smoothstep");
         add("light.bloom", .39, .9, .88, "smoothstep");

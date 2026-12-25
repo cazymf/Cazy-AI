@@ -1,4 +1,5 @@
 #include "catalog_grid.h"
+#include "catalog_search.h"
 #include "storage_paths.h"
 
 #include <QApplication>
@@ -82,6 +83,14 @@ int fail(const char* detail)
 
 int verifyCatalogHover()
 {
+    const CatalogTile focus{CatalogKind::Effect, "style.focus_lines", "Anime focus lines", "GPU motion"};
+    const CatalogTile wave{CatalogKind::Effect, "distort.shockwave", "Shockwave", "GPU motion"};
+    const CatalogTile prism{CatalogKind::Effect, "distort.prism", "Prism dispersion", "GPU light"};
+    if (!matchesCatalogQuery(catalogKeywords(focus), "manga speed lines")
+        || !matchesCatalogQuery(catalogKeywords(wave), "shock wave ripple")
+        || !matchesCatalogQuery(catalogKeywords(prism), "lens chromatic aberration")
+        || isSpeedQuery("Anime speed lines") || !isSpeedQuery("Speed ramp"))
+        return fail("action effect search");
     if (!VideoExport::isAvailable())
         return 77;
     // The regression runs in its own process. Never read, corrupt or
@@ -205,6 +214,32 @@ int verifyCatalogHover()
         qWarning() << "Cached size" << poster.size() << "now" << fresh.gridSize()
                    << "viewport" << fresh.viewport()->size() << "tile" << fresh.visualItemRect(fresh.item(0));
         return fail("warm cache did not reuse the original preview");
+    }
+
+    // An unavailable OpenCL device must not expose FFmpeg commands or
+    // disable drag-and-drop. Keep this check deterministic on CPU-only CI.
+    const auto adapter = qgetenv("CAZY_OPENCL_DEVICE");
+    qputenv("CAZY_OPENCL_DEVICE", "invalid-test-adapter");
+    fresh.setTiles({wave});
+    const bool done = ready(fresh);
+    if (adapter.isNull()) qunsetenv("CAZY_OPENCL_DEVICE");
+    else qputenv("CAZY_OPENCL_DEVICE", adapter);
+    const auto hint = fresh.item(0)->toolTip();
+    std::unique_ptr<QMimeData> effectPayload(fresh.dragPayload(fresh.item(0)));
+    if (!done || !fresh.item(0)->data(Qt::UserRole + 2).toBool() || !hint.contains("CAZY_OPENCL_DEVICE")
+        || hint.contains("invalid-test-adapter") || hint.contains("-filter_complex") || !effectPayload
+        || effectPayload->data("application/x-cazy-creative-id") != "Fdistort.shockwave")
+        return fail("OpenCL preview failure did not preserve a usable effect");
+    // An exact fit used to wrap column two every other pixel of a resize.
+    fresh.setTiles({still, still, still});
+    for (int width = 327; width <= 332; ++width) {
+        fresh.resize(width, 188);
+        QApplication::processEvents();
+        if (!waitUntil([&] {
+            const auto first = fresh.visualItemRect(fresh.item(0));
+            const auto other = fresh.visualItemRect(fresh.item(1));
+            return !other.isEmpty() && other.top() == first.top() && other.left() > first.right();
+        }, 500)) return fail("exact-fit column wrapped on resize");
     }
     return 0;
 }

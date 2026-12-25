@@ -19,6 +19,7 @@
 #include <QPainter>
 #include <QPolygonF>
 #include <QProcess>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <QtConcurrentRun>
@@ -275,7 +276,7 @@ void TimelineView::setPlayhead(qint64 sequenceMs)
         updateScrollRanges();
     const double x = positionAt(playheadMs);
     const double width = viewport()->width() - gutterWidth;
-    if (width > 0 && (x < gutterWidth || x >= viewport()->width()))
+    if (oldTime != playheadMs && width > 0 && (x < gutterWidth || x >= viewport()->width()))
         setScrollOffset(playheadMs * scale() - width * 0.6);
     if (oldOffset != scrollOffset()) {
         invalidateTracks();
@@ -289,7 +290,21 @@ void TimelineView::setPlayhead(qint64 sequenceMs)
 
 void TimelineView::setSelectedClip(int index)
 {
-    selected = (index >= 0 && index < blocks.size()) ? index : -1;
+    const auto next = index >= 0 && index < blocks.size() ? index : -1;
+    if (selected == next)
+        return;
+    selected = next;
+    if (selected >= 0 && gesture == Gesture::None) {
+        const auto& block = blocks.at(selected);
+        if (const auto* row = rowForTrack(block.track)) {
+            revealLane(*row, block.lane);
+            const auto rect = bounds(*row, block);
+            if (rect.left() >= viewport()->width() || rect.right() <= gutterWidth) {
+                const auto at = playheadMs >= block.start && playheadMs < block.end ? playheadMs : block.start;
+                setScrollOffset(at * scale() - .6 * (viewport()->width() - gutterWidth));
+            }
+        }
+    }
     invalidateTracks();
 }
 
@@ -367,18 +382,26 @@ void TimelineView::setTrackCounts(int videoTracks, int audioTracks)
     rebuildRows();
 }
 
+void TimelineView::revealLane(const Row& row, int lane)
+{
+    const int span = trackLaneSizes.value(row.track, laneHeight);
+    const int top = row.top + lane * span;
+    const int space = qMax(1, viewport()->height() - rulerHeight);
+    auto* bar = verticalScrollBar();
+    // Move only as far as necessary. A lane taller than the viewport
+    // aligns at its top, keeping the trim and fade handles in view.
+    bar->setValue(std::clamp(bar->value(), top + qMin(span, space) - space, top));
+}
+
 void TimelineView::setSelectedTrack(int track)
 {
     const auto* row = rowForTrack(track);
-    if (!row)
+    if (!row || selectedTrack == track)
         return;
     selectedTrack = track;
-    auto* bar = verticalScrollBar();
-    const int visibleHeight = viewport()->height() - rulerHeight;
-    if (row->top < bar->value())
-        bar->setValue(row->top);
-    else if (row->top + std::min(row->height, laneHeight) > bar->value() + visibleHeight)
-        bar->setValue(row->top + std::min(row->height, laneHeight) - visibleHeight);
+    const bool focused = selected >= 0 && blocks.at(selected).track == track;
+    if (gesture == Gesture::None && !(focused && selection.contains(selected)))
+        revealLane(*row, focused ? blocks.at(selected).lane : 0);
     invalidateTracks();
 }
 
@@ -617,7 +640,9 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
     const bool loaded = !ghost && media != previews.cend();
     const bool showWave = loaded && block.showAudio && !media->peaks.isEmpty() && rect.width() >= minWaveWidth;
     const auto visible = rect.intersected(window);
-    auto label = visible.adjusted(10., 0., -9., 0.);
+    // Follow the visible horizontal range only. Re-centering a poster on
+    // a thin vertical slice can paint over the next lane's trim handles.
+    QRectF label(visible.left() + 10., rect.top(), visible.width() - 19., rect.height());
     if (showWave) {
         // Leave a dedicated text row above the envelope, even on short tracks.
         label.setBottom(qMin(label.bottom(), rect.top() + 19.));
@@ -855,6 +880,9 @@ void TimelineView::drawTracks(QPainter& painter)
         painter.fillRect(QRect(0, top, gutterWidth, row.height - 1), current ? raised : surface);
         if (current)
             painter.fillRect(QRect(0, top + 1, 3, row.height - 3), mint);
+        // A newly revealed lane can leave just a sliver of the previous row.
+        if (!audio && qMin(top + row.height, height) - qMax(top, rulerHeight) < 20)
+            continue;
         // Audio widgets stay in their existing hit band as tracks resize.
         const int center = audio ? top + 19 : (qMax(top, rulerHeight) + qMin(top + row.height, height)) / 2;
         const auto name = audio ? tr("A%1").arg(-row.track) : tr("V%1").arg(row.track + 1);
@@ -1128,8 +1156,18 @@ void TimelineView::requestMedia()
 
 void TimelineView::resizeEvent(QResizeEvent* event)
 {
+    const auto before = viewportClipRect(selected);
+    const auto old = event->oldSize();
     QAbstractScrollArea::resizeEvent(event);
     updateScrollRanges();
+    // Retain a visible focus when the dock shrinks. Respect a user who
+    // already scrolled the selection out of view.
+    if (gesture == Gesture::None && !before.isEmpty() && blocks.at(selected).track == selectedTrack
+        && (!old.isValid() || (event->size().height() < old.height()
+            && before.top() >= rulerHeight && before.bottom() <= old.height()))) {
+        if (const auto* row = rowForTrack(selectedTrack))
+            revealLane(*row, blocks.at(selected).lane);
+    }
     invalidateTracks();
 }
 

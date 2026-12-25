@@ -1,4 +1,5 @@
 #include "creative_tools.h"
+#include "radial_fx.h"
 #include "audio_waveform.h"
 #include "edit_project.h"
 #include "edit_commands.h"
@@ -518,6 +519,14 @@ int main(int argc, char** argv)
         || automaticPreviewLongEdge(initial, {3840, 2160}) != 1920)
         return 1;
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == "--timeline-focus-regression") {
+        extern int verifyTimelineFocus();
+        return verifyTimelineFocus();
+    }
+    if (app.arguments().value(1) == "--quality-preset-regression") {
+        extern int verifyQualityPresets();
+        return verifyQualityPresets();
+    }
     if (!VideoExport::isAvailable())
         return 77;
     QTemporaryDir settingsDirectory;
@@ -1328,6 +1337,45 @@ int main(int argc, char** argv)
         qWarning() << "Dense planning context invalid. Bytes" << packed.size() << "selected" << selectedVisible;
         return 67;
     }
+    // Pressure the UTF-8 budget with real metadata, including an off-screen
+    // selection. The model still needs the ranges and IDs it can actually use.
+    {
+        auto loaded = dense;
+        auto& chosen = loaded.clips[247];
+        chosen.path = QString(100, QChar(0x96EA)) + ".mp4";
+        chosen.creativeEffects.append({"distort.shockwave", 37});
+        chosen.rifeInterpolation = true;
+        for (int i = 0; i < 24; ++i)
+            chosen.velocity.append({chosen.startMs + 20 * i, i == 12 ? .2 : 1.});
+        for (auto& clip : loaded.clips)
+            clip.music.beats = {clip.startMs, clip.startMs + 100, clip.startMs + 200};
+        auto state = overlayContext;
+        state.rangeStartMs = 240000;
+        state.rangeEndMs = 244000;
+        state.conversation.append(QString(12000, QChar(0x96EA)));
+        state.attachments = {chosen.path};
+        const auto bytes = localPlanningContext(loaded, 247, state, "apply CAI Glass Prism");
+        const auto input = QJsonDocument::fromJson(bytes).object();
+        const auto visible = input.value("timeline").toArray();
+        const auto target = visible.isEmpty() ? QJsonObject{} : visible.first().toObject();
+        const auto tools = input.value("registry").toObject().value("tools").toArray();
+        QJsonObject shock;
+        for (const auto& item : tools)
+            if (item.toObject().value("id") == QStringLiteral("distort.shockwave"))
+                shock = item.toObject();
+        const auto fields = shock.value("parameters").toObject();
+        if (bytes.size() > 24000 || visible.size() < 3 || target.value("clipIndex").toInt(-1) != 247
+            || target.value("asset").toString() != chosen.path || !target.value("rifeInterpolation").toBool()
+            || target.value("velocity").toArray().size() != 24 || !input.contains("selectedRange")
+            || !input.contains("detectedBeatTimesMs") || !bytes.contains("gpu.CAIGlassPrism")
+            || tools.size() != creativeManifest().value("tools").toArray().size()
+            || shock.value("keyframeParameter").toString() != "progress"
+            || !fields.value("progress").toString().contains("[0,100]")
+            || !fields.value("centerX").toString().contains("[0,1]")) {
+            qWarning() << "Planner lost selected clip or tool metadata:" << bytes.size() << visible.size() << shock;
+            return 67;
+        }
+    }
     if (!validateCopilotPlan(dense, 120, overlayActions, overlayError))
         return 68;
     int titleSelection = 120;
@@ -1430,9 +1478,8 @@ int main(int argc, char** argv)
     const QSet<QString> staticFilters{"retro.grain", "color.lift", "color.contrast"};
     // The GPU suite drives each radial operator with alpha masks and
     // independent keyframes. Keep the CPU export runnable without OpenCL.
-    const QSet<QString> openClFilters{"blur.zoom", "blur.spin", "light.rays"};
     for (const auto& tool : creativeTools())
-        if (!expandedLooks.contains(tool.id) && !openClFilters.contains(tool.id)
+        if (!expandedLooks.contains(tool.id) && !isRadialEffect({tool.id})
             && !executeCreativeAction(edited, *tool.parameter && !staticFilters.contains(tool.id) ? QJsonObject{{"tool", tool.id},
                 {"keyframes", QJsonArray{QJsonObject{{"timeMs", 0}, {"value", tool.defaultValue}},
                     QJsonObject{{"timeMs", 900}, {"value", tool.maximum}, {"easing", "smoothstep"}}}}} : QJsonObject{{"tool", tool.id}}, detail))

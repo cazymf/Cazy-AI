@@ -49,16 +49,16 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const auto line = rect().adjusted(1, 1, -1, -1);
-        p.setBrush(QColor("#0a111c"));
-        p.setPen(QColor(hasFocus() ? "#9884ff" : "#30405b"));
+        p.setBrush(QColor("#101216"));
+        p.setPen(QColor(hasFocus() ? "#57E3BF" : "#343C49"));
         p.drawRoundedRect(line, 5, 5);
         const auto x = [&](qint64 t) { return 8 + qRound((width() - 16) * double(t) / length); };
         for (const auto time : std::as_const(times))
-            p.fillRect(x(time) - 1, 9, 2, height() - 18, QColor("#a699ed"));
+            p.fillRect(x(time) - 1, 9, 2, height() - 18, QColor("#8BB4E6"));
         if (times.isEmpty()) return;
         const int active = x(times.at(value()));
-        p.fillRect(active - 2, 5, 4, height() - 10, QColor("#43ddca"));
-        p.setBrush(QColor("#43ddca"));
+        p.fillRect(active - 2, 5, 4, height() - 10, QColor("#FF796E"));
+        p.setBrush(QColor("#FF796E"));
         p.setPen(Qt::NoPen);
         p.drawEllipse(QPoint(active, height()/2), 5, 5);
     }
@@ -88,12 +88,14 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
       at(initial)
 {
     setWindowTitle("Impact designer");
-    EditorViewport surface(this, {640, 666});
+    EditorViewport surface(this, {786, 724});
     auto* body = surface.body;
     auto* header = new QHBoxLayout;
     styles = new QComboBox(this);
     styles->setObjectName("impactStyle");
-    for (const auto& style : impactStyles()) styles->addItem(style.name, style.id);
+    styles->setAccessibleName("Impact style");
+    for (const auto& style : impactStyles())
+        styles->addItem(style.name + (style.hasCenter ? "  ·  GPU" : ""), style.id);
     header->addWidget(styles, 1);
     before = new QPushButton("Show original", this);
     before->setCheckable(true);
@@ -140,6 +142,31 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     options->addStretch();
     fields->addRow("Duration", options);
     body->addLayout(fields);
+
+    auto* origin = new QWidget;
+    auto* axes = new QHBoxLayout(origin);
+    axes->setContentsMargins(0,0,0,0);
+    const auto coordinate = [axes](const char* name, const QString& label) {
+        auto* spin = new QSpinBox;
+        spin->setObjectName(name);
+        spin->setAccessibleName("Effect center " + label);
+        spin->setRange(0,100);
+        spin->setSuffix("%");
+        spin->setValue(50);
+        spin->setKeyboardTracking(false);
+        axes->addWidget(new QLabel(label));
+        axes->addWidget(spin,1);
+        return spin;
+    };
+    axes->addWidget(new QLabel("Center"));
+    originX = coordinate("impactCenterX","X");
+    originY = coordinate("impactCenterY","Y");
+    auto* recenter = new QPushButton("Recenter");
+    recenter->setAutoDefault(false);
+    recenter->setObjectName("impactRecenter");
+    axes->addWidget(recenter);
+    origin->setToolTip("Position within the effect input before clip transforms. X runs left to right and Y runs top to bottom.");
+    body->addWidget(origin);
 
     rhythm = new QWidget;
     auto* pattern = new QVBoxLayout(rhythm);
@@ -214,6 +241,14 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     connect(strength, &QSpinBox::valueChanged, this, &ImpactDialog::updateControls);
     connect(length, &QSpinBox::valueChanged, this, &ImpactDialog::updateControls);
     connect(flash, &QCheckBox::toggled, this, &ImpactDialog::updateControls);
+    connect(originX,&QSpinBox::valueChanged,this,&ImpactDialog::updateControls);
+    connect(originY,&QSpinBox::valueChanged,this,&ImpactDialog::updateControls);
+    connect(recenter,&QPushButton::clicked,this,[this] {
+        const QSignalBlocker lockX(originX), lockY(originY);
+        originX->setValue(50);
+        originY->setValue(50);
+        updateControls();
+    });
     connect(before, &QPushButton::toggled, this, &ImpactDialog::updateControls);
     connect(placement, &QComboBox::currentIndexChanged, this, [this](int mode) {
         analysisError.clear();
@@ -254,11 +289,15 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         }
         updateControls();
     });
-    auto selectStyle = [this] {
+    auto selectStyle = [this,origin] {
         const auto& style = impactStyles().at(styles->currentIndex());
         const QSignalBlocker block(length);
         length->setValue(style.durationMs);
-        description->setText(style.description);
+        origin->setVisible(style.hasCenter);
+        description->setText(style.description + (style.hasCenter ? ". Requires an OpenCL GPU." : "."));
+        strength->setToolTip(style.id == "impact.wave"
+            ? "Adjust recoil and color fringe. Duration controls how fast the ring expands."
+            : "Adjust the strength of the effect layers.");
         flash->setVisible(style.id != "impact.recoil" && style.id != "impact.dream");
         updateControls();
     };
@@ -333,7 +372,8 @@ void ImpactDialog::updateControls()
     }
     if (error.isEmpty())
         applyImpactSeries(edited, styles->currentData().toString(), schedule.localPeaks,
-                          length->value(), strength->value(), flash->isChecked(), error);
+                          length->value(), strength->value(), flash->isChecked(), error,
+                          QPointF(originX->value()/100.,originY->value()/100.));
     if (!error.isEmpty()) {
         strip->updatePeaks({}, original.durationMs(), 0);
         counter->clear();

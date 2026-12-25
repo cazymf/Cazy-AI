@@ -33,6 +33,7 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSlider>
 #include <QPainter>
@@ -555,7 +556,27 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (accepted && QMessageBox::question(this, "Delete preset", "Delete " + name + "?") == QMessageBox::Yes)
             store.remove(QString::fromLatin1(name.toUtf8().toHex()));
     });
-    connect(preset, &QComboBox::activated, this, [this] {
+    connect(preset, &QComboBox::activated, this, [this, preset] {
+        const int fps = timelineProvider && timelineRate ? timelineRate() : 0;
+        if (fps >= 1 && fps <= 240) {
+            // Keep the current recipe and name together until a complete
+            // response arrives. A failed lookup must leave the edit intact.
+            requestedPreset = preset->currentText();
+            {
+                const QSignalBlocker blocked(preset);
+                preset->setCurrentText(appliedPreset);
+            }
+            progress->hide();
+            timing->hide();
+            if (timelinePresets.value("fps").toInt() == fps) applyTimelinePreset();
+            else {
+                timelinePresets = {};
+                start("timelinePresets");
+            }
+            return;
+        }
+        // File inputs and providers without a known rate still use the
+        // regular probe, including all timeline master safeguards.
         if (!source.isEmpty() || timelineProvider)
             start("probe", {}, false, true);
         else
@@ -631,6 +652,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         controls->setEnabled(true);
         cancel->setEnabled(false);
         cancel->hide();
+        if (currentMode == "timelinePresets") {
+            if (code == 0 && exit == QProcess::NormalExit && !renderFailed && ramFailure.isEmpty())
+                applyTimelinePreset();
+            else
+                timelinePresets = {};
+        }
         if (timelineCompletion) {
             auto done = std::exchange(timelineCompletion, {});
             forcedRecipe = {};
@@ -907,8 +934,33 @@ void QualityLab::setSettings(const QJsonObject& values)
         else if (auto* path = qobject_cast<QLineEdit*>(widget))
             path->setText(item.value().toString());
     }
+    appliedPreset = qobject_cast<QComboBox*>(fields.value("preset"))->currentText();
     reconcileMotion(false);
     refreshRecipe();
+}
+
+void QualityLab::applyTimelinePreset()
+{
+    auto values = timelinePresets.value("defaults").toObject().value(requestedPreset).toObject();
+    bool complete = true;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+        if (it.key() == "customScratch" || it.key() == "start" || it.key() == "duration") continue;
+        if (!values.contains(it.key())) { complete = false; break; }
+    }
+    if (!complete || values.value("preset").toString() != requestedPreset || !timelineRate
+        || timelinePresets.value("fps").toInt() != timelineRate()) {
+        timelinePresets = {};
+        status->setText("Could not match the preset to the current timeline. Choose the preset again.");
+        return;
+    }
+    if (preserveCanvas->isChecked()) {
+        values.insert("resolution", "Source");
+        values.insert("fit", "Fit / black bars");
+    }
+    setSettings(values);
+    hasRecipe = true;
+    if (describeTimeline) media->setText(describeTimeline());
+    status->setText(requestedPreset + " applied. Timeline edits will be included when rendering.");
 }
 
 void QualityLab::reconcileMotion(bool preferFluid)
@@ -1092,7 +1144,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             return;
         }
     }
-    if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight") {
+    const bool defaultsOnly = mode == "timelinePresets";
+    if (timelineProvider && !preparedInput && mode != "setup" && mode != "preflight" && !defaultsOnly) {
         masterContract = expectedTimelineMaster ? expectedTimelineMaster() : QJsonObject{};
         preparingTimeline = true;
         media->setText(describeTimeline());
@@ -1134,7 +1187,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         status->setText(pressure);
         return;
     }
-    if ((source.isEmpty() && mode != "preflight" && mode != "setup") || !workspace.isValid() || !VideoExport::isAvailable()) {
+    if (!workspace.isValid() || (!defaultsOnly && (!VideoExport::isAvailable()
+        || (source.isEmpty() && mode != "preflight" && mode != "setup")))) {
         status->setText("Quality Lab needs a source video, a writable workspace and the media tools.");
         return;
     }
@@ -1150,6 +1204,10 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
             status->setText("Could not prepare the Quality Lab worker.");
             return;
         }
+    }
+    if (defaultsOnly) {
+        launchWorker(python, mode, {{"mode", mode}, {"fps", timelineRate()}});
+        return;
     }
     const auto state = QDir(cazyCacheDirectory()).filePath("QualityLab");
     if (!QDir().mkpath(state)) {
@@ -1202,6 +1260,11 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
         {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
+    launchWorker(python, mode, request);
+}
+
+void QualityLab::launchWorker(const QString& python, const QString& mode, const QJsonObject& request)
+{
     QSaveFile job(workspace.filePath("job.json"));
     const auto bytes = QJsonDocument(request).toJson(QJsonDocument::Compact);
     if (!job.open(QIODevice::WriteOnly) || job.write(bytes) != bytes.size() || !job.commit()) {
@@ -1221,7 +1284,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     timing->setText("Elapsed 00:00:00 · ETA estimating…");
     timing->setVisible(mode == "render" || mode == "setup" || mode == "compare");
     if (mode == "render" || mode == "setup" || mode == "compare") timingExpiry.start();
-    status->setText("Starting Quality Lab…");
+    status->setText(mode == "timelinePresets" ? "Loading timeline presets…" : "Starting Quality Lab…");
     worker.setWorkingDirectory(workspace.path());
     worker.start(python, {"-B", workspace.filePath("quality_worker.py"), workspace.filePath("job.json")});
 }
@@ -1239,6 +1302,10 @@ void QualityLab::readResults()
 void QualityLab::handleResult(const QJsonObject& response)
 {
     const auto event = response.value("event").toString();
+    if (currentMode == "timelinePresets" && event != "error") {
+        if (event == "timelinePresets") timelinePresets = response;
+        return;
+    }
     if (event == "preflight") {
         status->setText(response.value("text").toString());
         if (currentMode == "setup") {

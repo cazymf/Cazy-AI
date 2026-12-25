@@ -75,6 +75,9 @@ const QList<CreativeTool>& creativeTools()
         {"blur.zoom", "Radial zoom blur", "GPU motion", "percent", 0, 65, 24, ""},
         {"blur.spin", "Spin blur", "GPU motion", "degrees", -45, 45, 14, ""},
         {"light.rays", "Light rays", "GPU light", "strength", 0, 1.5, .65, ""},
+        {"style.focus_lines", "Anime focus lines", "GPU motion", "percent", 0, 100, 58, ""},
+        {"distort.shockwave", "Shockwave", "GPU motion", "progress", 0, 100, 40, ""},
+        {"distort.prism", "Prism dispersion", "GPU light", "percent", 0, 100, 36, ""},
         {"distort.chroma", "Chroma displacement", "Distortion", "pixels", 1, 32, 6, "chromashift=cbh=%1:crh=-%1", true},
         {"distort.lens", "Lens distortion", "Distortion", "coefficient", -0.5, 0.5, 0.18, "lenscorrection=k1=%1"},
         {"retro.rgb", "RGB split", "Retro", "pixels", 0, 32, 6, "rgbashift=rh=%1:bh=-%1", true},
@@ -171,6 +174,7 @@ struct EditParameter {
     qint64 maximum;
     QJsonValue fallback;
     bool flag = false;
+    bool normalized = false;
 };
 
 struct EditTool {
@@ -233,6 +237,11 @@ const QList<EditTool>& editingTools()
             {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, 3, 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
              {"gapMs", 20, 5000, 150}, {"durationMs", 120, 3000, style.durationMs},
              {"strength", 1, 200, 100}, {"flash", 0, 0, false, true}}});
+        if (style.hasCenter) {
+            for (const qsizetype i : {commands.size()-2, commands.size()-1})
+                for (const auto* axis : {"centerX","centerY"})
+                    commands[i].parameters.append({axis,0,1,.5,false,true});
+        }
     }
     return commands;
     }();
@@ -559,7 +568,10 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         if (value.isUndefined() && !parameter.fallback.isUndefined())
             continue;
         const auto numeric = value.toInteger(parameter.minimum - 1);
-        if (parameter.flag ? !value.isBool() : numeric < parameter.minimum || numeric > parameter.maximum) {
+        const bool invalid = parameter.flag ? !value.isBool()
+            : parameter.normalized ? !(value.toDouble(-1.) >= 0. && value.toDouble(-1.) <= 1.)
+            : numeric < parameter.minimum || numeric > parameter.maximum;
+        if (invalid) {
             error = QString("Invalid or missing parameter: %1").arg(parameter.name);
             return false;
         }
@@ -570,6 +582,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         return false;
     }
     auto& clip = project.clips[target];
+    const QPointF impactCenter(settings.value("centerX").toDouble(.5),settings.value("centerY").toDouble(.5));
     switch (tool.operation) {
     case EditOperation::RhythmImpact: {
         const auto* style = findImpactStyle(tool.id.chopped(5));
@@ -585,14 +598,14 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         ImpactSchedule schedule;
         if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
         return applyImpactSeries(clip, style->id, schedule.localPeaks, settings.value("durationMs").toInt(style->durationMs),
-            settings.value("strength").toInt(100), settings.value("flash").toBool(false), error);
+            settings.value("strength").toInt(100), settings.value("flash").toBool(false), error, impactCenter);
     }
     case EditOperation::Impact: {
         const auto* style = findImpactStyle(tool.id);
         if (!style) { error = "Unknown impact type."; return false; }
         return applyImpact(clip, tool.id, settings.value("impactMs").toInteger() - clip.timelineStartMs,
             settings.value("durationMs").toInt(style->durationMs), settings.value("strength").toInt(100),
-            settings.value("flash").toBool(true), error);
+            settings.value("flash").toBool(true), error, impactCenter);
     }
     case EditOperation::Move: {
         const auto position = settings.value("timelineMs").toInteger();
@@ -832,7 +845,7 @@ QJsonObject creativeManifest()
     for (const auto& tool : editingTools()) {
         QJsonArray parameters;
         for (const auto& definition : tool.parameters) {
-            QJsonObject value{{"name", definition.name}, {"type", definition.flag ? "boolean" : "integer"},
+            QJsonObject value{{"name", definition.name}, {"type", definition.flag ? "boolean" : definition.normalized ? "number" : "integer"},
                 {"required", definition.fallback.isUndefined()}};
             if (!definition.flag) {
                 value.insert("minimum", definition.minimum);

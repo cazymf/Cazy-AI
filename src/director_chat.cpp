@@ -94,9 +94,18 @@ QString describeDirectorActions(const QJsonArray& actions)
         if (id == "clip.remove")
             line = options.value("ripple").toBool() ? "Remove clip and linked media, then close the gap"
                                                     : "Remove clip and linked media, leaving a gap";
-        if (const auto* impact = findImpactStyle(id)) {
+        const bool sync = id.endsWith(".sync");
+        if (const auto* impact = findImpactStyle(sync ? id.chopped(5) : id)) {
             line = impact->name;
-            if (options.contains("flash"))
+            if (sync) {
+                const auto rhythm = options.value("rhythm").toInt(1);
+                const int interval = options.value("every").toInt(1);
+                const auto source = rhythm == 2 ? "bass hits" : rhythm == 3 ? "transients" : "beats";
+                line += QString(" on %1").arg(source);
+                if (interval > 1) line += QString(" (1 in %1)").arg(interval);
+            }
+            if (impact->hasCenter) line += " · OpenCL GPU";
+            if (options.contains("flash") && impact->id != "impact.dream" && impact->id != "impact.recoil")
                 line += options.value("flash").toBool() ? " with flash" : " without flash";
         }
         if (id == "clip.beatRamp")

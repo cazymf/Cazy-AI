@@ -43,6 +43,8 @@ private:
     void chooseSource();
     void chooseDestination(bool sample);
     void start(const QString& mode, const QString& destination = {}, bool sample = false, bool usePreset = false);
+    void launchWorker(const QString& python, const QString& mode, const QJsonObject& request);
+    void applyTimelinePreset();
     void readResults();
     void handleResult(const QJsonObject& response);
     QJsonObject settings() const;
@@ -83,6 +85,8 @@ private:
     QHash<QString, QLabel*> recipeRows;
     QLabel* recipeHint = nullptr;
     QString frameRateIssue;
+    QString appliedPreset, requestedPreset;
+    QJsonObject timelinePresets;
     QWidget* sourceTrim = nullptr;
     QLabel* status = nullptr;
     QLabel* timing = nullptr;

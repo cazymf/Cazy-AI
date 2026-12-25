@@ -46,7 +46,7 @@ private:
     void present(QListWidgetItem* row, const QImage& image);
     void refresh();
     void pump();
-    void finish(QImage image);
+    void finish(QImage image, const QString& hint = {});
     void cancel();
     QString key(const CatalogTile& tile) const;
     QString cachePath(const QString& key) const;

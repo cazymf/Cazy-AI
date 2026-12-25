@@ -42,10 +42,12 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
     if (command == "disable interpolation" || command == "disable optical flow" || command == "disable rife")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", false}}}}};
     static const QRegularExpression hit(
-        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient)s?)?( (?:with|without) flash)?$)");
+        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom|manga rush|anime impact|shock ?waves?|shock rings?)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient)s?)?( (?:with|without) flash)?$)");
     if (const auto match = hit.match(command); match.hasMatch()) {
         const auto name = match.captured(1);
         const auto style = name.contains("burst") ? "impact.burst"
+            : name.startsWith("shock") ? "impact.wave"
+            : name == "manga rush" || name == "anime impact" ? "impact.manga"
             : name.contains("shake") || name.contains("recoil") ? "impact.recoil"
             : name == "dream bloom" ? "impact.dream" : name == "rush focus" ? "impact.rush" : "impact.strike";
         if (!match.captured(3).isEmpty()) {
@@ -147,6 +149,40 @@ void LocalEditPlanner::request(const EditProject& project, int selection, const 
     discover(ports, serialized, instruction, editor.model);
 }
 
+// The planner only needs a readable inventory. Keep the authoritative
+// manifest and the structured reply schema unchanged for validation.
+static void compactPlannerParameters(QJsonObject& tool)
+{
+    const auto primary = tool.take("parameter").toObject();
+    auto fields = tool.take("parameters").toArray();
+    if (!primary.isEmpty())
+        fields.prepend(primary);
+    QJsonObject parameters;
+    for (const auto& field : std::as_const(fields)) {
+        const auto spec = field.toObject();
+        const auto name = spec.value("name").toString();
+        auto type = spec.value("type").toString();
+        if (spec.contains("minimum") && spec.contains("maximum"))
+            type += QString(" [%1,%2]").arg(spec.value("minimum").toVariant().toString(),
+                                             spec.value("maximum").toVariant().toString());
+        if (spec.contains("choices")) {
+            QStringList choices;
+            for (const auto& option : spec.value("choices").toArray())
+                choices.append(option.toString());
+            type += (spec.value("partialList").toBool() ? " examples " : " choices ") + choices.join('|');
+        }
+        if (spec.value("required").toBool())
+            type += " required";
+        if (spec.contains("default"))
+            type += " default " + spec.value("default").toVariant().toString();
+        parameters.insert(name, type);
+    }
+    if (!parameters.isEmpty())
+        tool.insert("parameters", parameters);
+    if (tool.take("keyframes").toBool())
+        tool.insert("keyframeParameter", primary.value("name"));
+}
+
 QByteArray localPlanningContext(const EditProject& project, int selection, const CopilotContext& editor,
                                const QString& instruction)
 {
@@ -209,7 +245,7 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
 
     // Keep the full validation schema. In the model's short description,
     // collapse repeated metadata and rank transition IDs by the prompt.
-    auto registry = creativeManifest();
+    auto registry = context.take("registry").toObject();
     auto tools = registry.value("tools").toArray();
     QJsonArray easings;
     for (qsizetype i = 0; i < tools.size(); ++i) {
@@ -218,7 +254,6 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
             tool.remove(key);
         const auto modes = tool.take("easing").toArray();
         if (!modes.isEmpty()) easings = modes;
-        if (!tool.value("keyframes").toBool()) tool.remove("keyframes");
         if (tool.value("id") == QStringLiteral("transition.library")) {
             auto parameters = tool.value("parameters").toArray();
             auto style = parameters.first().toObject();
@@ -249,6 +284,7 @@ QByteArray localPlanningContext(const EditProject& project, int selection, const
             parameters.replace(0, style);
             tool.insert("parameters", parameters);
         }
+        compactPlannerParameters(tool);
         tools.replace(i, tool);
     }
     registry.insert("easing", easings);

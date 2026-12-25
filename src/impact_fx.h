@@ -2,6 +2,7 @@
 
 #include "edit_clip.h"
 #include <QJsonObject>
+#include <QPointF>
 #include <QStringList>
 
 struct ImpactStyle {
@@ -9,12 +10,13 @@ struct ImpactStyle {
     QString name;
     QString description;
     int durationMs;
+    bool hasCenter = false;
 };
 
 const QList<ImpactStyle>& impactStyles();
 const ImpactStyle* findImpactStyle(const QString& id);
 bool applyImpact(EditClip& clip, const QString& style, qint64 localMs, int durationMs, int strength,
-                 bool flash, QString& error);
+                 bool flash, QString& error, QPointF center = {.5,.5});
 bool isCameraEffect(const CreativeEffect& effect);
 bool isLightEffect(const CreativeEffect& effect);
 // Camera effects are evaluated on top of the user's independent transform.

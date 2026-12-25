@@ -2,6 +2,9 @@
 
 ## Precision editing
 
+- 41 registered clip effects include six OpenCL passes. New controls are `style.focus_lines` and `distort.prism` (0–100%) plus `distort.shockwave` (0–100 progress). The ring expands once, with clear endpoints for consecutive hits. Center values range from 0 to 1 in the effect input. The last clip transform can reposition the whole result.
+- Seven impact recipes include `impact.manga` and `impact.wave` with optional flashes and single-peak or beat-synchronized placement. Every hit remains editable. Search for “speed lines” for the graphic and “slow motion” for time controls. [Workflow and reference links](docs/PRECISION_EDITING.md#directing-the-viewers-eye).
+
 - Effects and Transitions use responsive preview tiles. Search, categories, favorites, hover playback and drag to timeline still use the same preset IDs. Ctrl+Shift+P searches existing menu commands, including speed, effects, impact and scopes. The inspector, viewer, timeline and Quality Lab share the new editor theme. [Workspace guide and checks](docs/PRECISION_EDITING.md).
 
 - Paste attributes transfers selected layers and keyed settings to a group. Choose between retaining timing or fitting each clip, and appending or replacing effects. Windows tests cover saved results, atomic rejection, grouped history, alpha edges around radial passes, held color changes, easing and duration boundaries. See [usage and measurements](docs/PRECISION_EDITING.md).
