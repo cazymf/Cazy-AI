@@ -23,12 +23,13 @@ public:
     void clear();
     quint64 cacheHits() const { return hits; }
     qsizetype cachedBytes() const { return recent.totalCost(); }
-    bool refining() const { return originalDelay.isActive() || finalDelay.isActive() || finalRequested; }
+    bool refining() const;
     bool hasRequest() const { return bool(wanted); }
     void setSeekCacheEnabled(bool enabled);
     QString seekCacheSummary() const { return seeks.summary(); }
     quint64 acceleratedSeeks() const { return accelerated; }
     quint64 reusedOriginals() const { return reused; }
+    quint64 spatialFrames() const { return spatial; }
     bool sharpening() const { return originalDelay.isActive(); }
 
 signals:
@@ -43,6 +44,8 @@ private:
         bool refine = true;
         bool proxy = false;
         bool needsHistory = false;
+        bool usedSpatial = false;
+        qsizetype spatialClip = -1;
         QList<PreviewFileStamp> slow;
         PausedFrames originals;
     };
@@ -99,5 +102,5 @@ private:
     QCache<FrameKey, Cached> recent{128 * 1024 * 1024};
     Edit currentEdit, previousEdit;
     quint64 nextEdit = 0;
-    quint64 hits = 0, accelerated = 0, reused = 0;
+    quint64 hits = 0, accelerated = 0, reused = 0, spatial = 0;
 };

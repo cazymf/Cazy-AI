@@ -18,7 +18,7 @@ Start with the [editor audit](docs/EDITOR_AUDIT.md). Split-title timing is cover
 
 The development build now reuses source samples for supported paused effects and checks reordered AVC preroll. The [cold seek benchmark](docs/PAUSED_SEEK.md) measures first pictures and final effects separately, including a 55-second recording, variable-rate and rotated material, repeated shutter edits, overlapping tracks and Maximum. Next validate a multi-minute recording and the full edit below, with special attention to retiming and transitions that still take the independent file path.
 
-Static zoom on a matching Fit canvas now preserves source detail in paused and exported video. Centered zoom also uses the visible crop during limited live playback. The viewer retains two recent edits under one image budget, including different resolutions of each. See the [zoom and playback checks](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits). Next measure the first optical-flow request and animated zoom on the same chart without moving effects across their input coordinate system.
+The Fit sampler now keeps available detail through static zoom, crop, pan and point colour changes. Limited live playback also samples a fully covered matching-aspect pan directly. Eligible paused edits can use the bundled software filters without launching a separate process. The viewer retains two recent edits under one image budget, including different resolutions of each. See the [zoom and playback checks](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls). Next measure the first optical-flow request and animated zoom on the same chart without changing effect coordinates, timing or predictor history.
 
 ## Precision editing release
 

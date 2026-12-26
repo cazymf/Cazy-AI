@@ -226,7 +226,7 @@ bool liveZoom(const QString& directory)
         ++frames;
         pts = at;
     });
-    const auto check = [&](int width, const QString& stage, bool green = false) {
+    const auto check = [&](int width, const QString& stage, bool green = false, QPoint offset = {}) {
         const int height = width * 9 / 16;
         const int stripe = width / 640;
         QImage image(width, height, QImage::Format_RGB32);
@@ -236,10 +236,10 @@ bool liveZoom(const QString& directory)
         painter.end();
         int response = 0;
         for (int x = 0; x < width; ++x)
-            response += ((x & stripe) ? 1 : -1) * qGray(image.pixel(x, height / 2));
+            response += (((x - offset.x()) & stripe) ? 1 : -1) * qGray(image.pixel(x, height / 2 + offset.y()));
         const auto contrast = response * 2. / width;
-        const auto marker = image.pixelColor(260 * stripe, 120 * stripe);
-        const auto background = image.pixelColor(225 * stripe, 120 * stripe);
+        const auto marker = image.pixelColor(QPoint(260 * stripe, 120 * stripe) + offset);
+        const auto background = image.pixelColor(QPoint(225 * stripe, 120 * stripe) + offset);
         const auto out = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
         if (!out.isEmpty()) image.save(QDir(out).filePath("live-zoom-" + stage + ".png"));
         qInfo() << "Live zoom" << stage << width << "contrast" << contrast << "marker" << marker;
@@ -261,7 +261,16 @@ bool liveZoom(const QString& directory)
     live.cue(project, 1250, project.durationMs(), true);
     if (!waitFor([&] { return pts >= 1'200'000 && live.running(); })) return false;
     const bool resumed = check(1280, "resumed", true);
-    return high && low && held && restored && resumed;
+    project.clips[0].transform.x = .125;
+    project.clips[0].transform.y = .1;
+    const auto prior = frames;
+    live.cue(project, 0, project.durationMs(), true);
+    if (!waitFor([&] { return frames > prior + 1 && pts >= 0 && pts < 1'000'000 && live.running(); })) return false;
+    const bool panned = check(1280, "panned", false, {160, 72});
+    live.pause();
+    live.setPlaybackLimit(640);
+    const bool pannedLow = check(640, "panned-low", false, {80, 36});
+    return high && low && held && restored && resumed && panned && pannedLow;
 }
 
 bool preciseStillCache(const QString& directory)

@@ -14,7 +14,7 @@ Seeking can display a temporary image while the production graph renders one fra
 
 The [paused effects check](docs/PAUSED_SEEK.md) covers a graded and sharpened video, a title, a second overlapping video, a four-frame shutter and a second inspector adjustment on the same frame. Matching inputs can share already decoded original planes. Mixed colour formats, missing history, retiming, Studio processing and transitions keep their file-based paths. Export still opens the original inputs independently.
 
-[Static zoom](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits) preserves detail on eligible matching-aspect Fit video by sampling the output geometry once. A one-to-one centered crop of opaque, limited-range BT.709 YUV420P avoids an extra RGB conversion. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. Live playback samples centered zoom directly into the viewer-sized buffer. No filter identifier or project format changed.
+[Static zoom](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) preserves source detail through eligible Fit crops, pan and point colour controls by sampling the output geometry once. An opaque one-to-one crop with no grade, fully covered by limited-range BT.709 YUV420P, avoids an extra RGB conversion. Live playback can sample the visible pan directly into the viewer-sized buffer. The paused software filter graph can also process Sharpen at normal scale. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. No filter identifier or project format changed.
 
 ## Precision editing
 

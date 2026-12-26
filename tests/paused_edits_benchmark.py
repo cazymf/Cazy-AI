@@ -8,8 +8,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 from cold_seek_benchmark import ffmpeg, require, run
 
@@ -31,7 +33,8 @@ def fixture(args):
            "[band][2:v]overlay=1296:842:shortest=1,drawbox=x=1140:y=585:w=43:h=30:c=white:t=fill,setsar=1",
            "-an", "-c:v", "libx264", "-crf", "13", "-threads", "2", "-preset", "fast", "-pix_fmt", "yuv420p",
            "-colorspace", "bt709", "-color_trc", "bt709", "-color_primaries", "bt709", "-color_range", "tv",
-           "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:"
+           "-bsf:v", "h264_metadata=sample_aspect_ratio=1/1:colour_primaries=1:transfer_characteristics=1:"
+           "matrix_coefficients=1:"
            "video_full_range_flag=0", path)
     tags = json.loads(run([args.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                            "stream=color_range,color_space,color_primaries,color_transfer,sample_aspect_ratio,pix_fmt",
@@ -133,15 +136,72 @@ def inspect(args, source, test, name):
     return rows
 
 
+def compare_optional_filter(args, source, current):
+    # Exercise the documented fallback in a separate, temporary install.
+    # The actual filter remains visible on PATH. A bare-name DLL lookup
+    # would incorrectly select the accelerated path and fail this check.
+    expected = {"scale169", "scale101", "grade360", "grade720"}
+    require({key for key, row in current.items() if row["spatial"]} == expected, "Unexpected spatial route")
+    active = args.output / "after"
+    for key in expected:
+        require((active / f"{key}-first.png").read_bytes() == (active / f"{key}-final.png").read_bytes(),
+                f"Unnecessary draft at a parked playhead for {key}")
+    # Some game recorders put the sample aspect only in the video
+    # bitstream. Replace the single square-pixel MP4 box of our own
+    # generated fixture with a same-sized 'free' box. Keep samples intact.
+    box = bytes.fromhex("00000010") + b"pasp" + bytes.fromhex("0000000100000001")
+    payload = source.read_bytes()
+    require(payload.count(box) == 1, "Missing sample-aspect fixture box")
+    recording = args.output / "bitstream-aspect.mp4"
+    recording.write_bytes(payload.replace(box, box.replace(b"pasp", b"free")))
+    destination = args.output / "bitstream-aspect"
+    run([args.test, "--measure-seeks", recording, destination, "inspect", "60"])
+    rows = {row["step"]: row for row in json.loads((destination / "timing.json").read_bytes())}
+    require(rows.keys() == current.keys() and {k for k, r in rows.items() if r["spatial"]} == expected,
+            "Bitstream-only aspect lost the native route")
+    for key in expected | {"zoom360", "zoom720"}:
+        require((destination / f"{key}-final.png").read_bytes() == (active / f"{key}-final.png").read_bytes(),
+                f"Bitstream-only aspect changed pixels for {key}")
+    source_libs = args.test.parent / "tools" / "ffmpeg"
+    env = dict(os.environ, PATH=os.pathsep.join([str(source_libs.resolve()), os.environ["PATH"]]))
+    result = {"bitstreamAspect": rows}
+    with tempfile.TemporaryDirectory(dir=args.output) as work:
+        test = Path(work) / args.test.name
+        shutil.copy2(args.test, test)
+        bundled = test.parent / "tools" / "ffmpeg"
+        bundled.mkdir(parents=True)
+        for library in ("avutil-60", "swresample-6", "avcodec-62", "avformat-62", "swscale-9"):
+            shutil.copy2(source_libs / f"{library}.dll", bundled)
+        for variant in ("missing", "incompatible"):
+            if variant == "incompatible":
+                # Another bundled library deliberately lacks the filter API.
+                shutil.copy2(bundled / "swresample-6.dll", bundled / "avfilter-11.dll")
+            target = args.output / variant
+            run([test, "--measure-seeks", source, target, "inspect", "60"], env=env)
+            rows = {row["step"]: row for row in json.loads((target / "timing.json").read_bytes())}
+            require(rows.keys() == current.keys(), f"Incomplete {variant} run")
+            for key, row in rows.items():
+                require(not row["spatial"] and (key not in expected or row["original"]),
+                        f"{variant} library did not fall back for {key}")
+                require((target / f"{key}-final.png").read_bytes() == (active / f"{key}-final.png").read_bytes(),
+                        f"{variant} library changed settled pixels for {key}")
+            result[variant] = rows
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--require-native", action="store_true")
+    parser.add_argument("--check-spatial", action="store_true",
+                        help="Compare the Windows filter graph with missing and incompatible DLL fallbacks")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     args = parser.parse_args()
+    if args.check_spatial:
+        args.require_native = True
     args.output.mkdir(parents=True)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_FORCE_STDERR_LOGGING"] = "1"
@@ -152,6 +212,9 @@ def main():
     if args.baseline:
         report["before"] = inspect(args, source, args.baseline, "before")
     report["after"] = inspect(args, source, args.test, "after")
+    if args.check_spatial:
+        report.update(compare_optional_filter(args, source, report["after"]))
+        print("Verified the spatial path, bitstream-only aspect and two independent fallback runs.")
     (args.output / "results.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print("Verified source markers, settled pixels, A/B toggles and 480 rendered frames per build.")
 

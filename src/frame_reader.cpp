@@ -1,4 +1,5 @@
 #include "frame_reader.h"
+#include "paused_spatial.h"
 #include "preview_stamp.h"
 
 #include <QByteArrayView>
@@ -6,6 +7,7 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QTransform>
 #include <algorithm>
 #include <cmath>
@@ -15,9 +17,13 @@
 #include <qt_windows.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
 #include <libavutil/display.h>
 #include <libavutil/pixdesc.h>
+#include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
 
@@ -25,18 +31,7 @@ namespace {
 // Do not search the working directory or change PATH. Installed tools use
 // FFmpeg 8 whereas Qt's own multimedia backend uses FFmpeg 7. If the optional
 // libraries aren't present the editor's ordinary preview path stays usable.
-struct MediaApi {
-    static HMODULE load(const QString& name)
-    {
-        const auto path = QDir::toNativeSeparators(
-            QCoreApplication::applicationDirPath() + "/tools/ffmpeg/" + name + ".dll");
-        return LoadLibraryExW(reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
-                             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-    }
-    HMODULE util = load("avutil-60");
-    HMODULE codec = load("avcodec-62");
-    HMODULE format = load("avformat-62");
-    HMODULE scale = load("swscale-9");
+struct Symbols {
     bool ready = true;
 
     template<class Function>
@@ -49,7 +44,41 @@ struct MediaApi {
         std::memcpy(&function, &proc, sizeof(function));
         return function;
     }
+};
+
+struct MediaApi : Symbols {
+    static HMODULE load(const QString& name)
+    {
+        const auto file = name + ".dll";
+        const auto path = QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + "/tools/ffmpeg/" + file);
+        // The Windows loader can reuse a previously loaded dependency by
+        // basename. Never mix a plugin's DLLs with the bundled SDK.
+        const auto matches = [&](HMODULE module) {
+            QString actual(32768, Qt::Uninitialized);
+            const auto n = GetModuleFileNameW(module, reinterpret_cast<LPWSTR>(actual.data()), DWORD(actual.size()));
+            return n > 0 && n < actual.size() && QStringView(actual).left(n).compare(path, Qt::CaseInsensitive) == 0;
+        };
+        if (auto* existing = GetModuleHandleW(reinterpret_cast<LPCWSTR>(file.utf16())); existing && !matches(existing))
+            return nullptr;
+        auto* module = LoadLibraryExW(reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
+                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module || matches(module)) return module;
+        FreeLibrary(module);
+        return nullptr;
+    }
+    // Load bundled transitive dependencies first, including the audio
+    // runtime used by the decoder even for silent video.
+    HMODULE util = load("avutil-60");
+    HMODULE resample = util ? load("swresample-6") : nullptr;
+    HMODULE codec = resample ? load("avcodec-62") : nullptr;
+    HMODULE format = codec ? load("avformat-62") : nullptr;
+    HMODULE scale = format ? load("swscale-9") : nullptr;
 #define IMPORT_FUNCTION(library, name) decltype(&::name) name = symbol<decltype(&::name)>(library, #name)
+    IMPORT_FUNCTION(util, avutil_version);
+    IMPORT_FUNCTION(resample, swresample_version);
+    IMPORT_FUNCTION(codec, avcodec_version);
+    IMPORT_FUNCTION(format, avformat_version);
+    IMPORT_FUNCTION(scale, swscale_version);
     IMPORT_FUNCTION(util, av_frame_alloc);
     IMPORT_FUNCTION(util, av_frame_free);
     IMPORT_FUNCTION(util, av_frame_unref);
@@ -83,7 +112,13 @@ struct MediaApi {
     IMPORT_FUNCTION(scale, sws_getCoefficients);
     IMPORT_FUNCTION(scale, sws_scale);
     IMPORT_FUNCTION(scale, sws_freeContext);
-#undef IMPORT_FUNCTION
+
+    MediaApi()
+    {
+        ready = ready && avutil_version() == LIBAVUTIL_VERSION_INT && swresample_version() == LIBSWRESAMPLE_VERSION_INT
+            && avcodec_version() == LIBAVCODEC_VERSION_INT && avformat_version() == LIBAVFORMAT_VERSION_INT
+            && swscale_version() == LIBSWSCALE_VERSION_INT;
+    }
 };
 
 const MediaApi& mediaApi()
@@ -93,6 +128,26 @@ const MediaApi& mediaApi()
     static const MediaApi api;
     return api;
 }
+
+// Optional and independent of decoding. The installer already supplies
+// this build beside the reader. A missing or different build falls back
+// to the normal separate FFmpeg renderer, without changing loader paths.
+struct FilterApi : Symbols {
+    HMODULE filter = MediaApi::load("avfilter-11");
+    IMPORT_FUNCTION(filter, avfilter_version);
+    IMPORT_FUNCTION(filter, avfilter_graph_alloc);
+    IMPORT_FUNCTION(filter, avfilter_graph_free);
+    IMPORT_FUNCTION(filter, avfilter_graph_parse_ptr);
+    IMPORT_FUNCTION(filter, avfilter_graph_get_filter);
+    IMPORT_FUNCTION(filter, avfilter_graph_config);
+    IMPORT_FUNCTION(filter, av_buffersrc_add_frame_flags);
+    IMPORT_FUNCTION(filter, av_buffersink_get_frame);
+    IMPORT_FUNCTION(mediaApi().util, av_frame_get_buffer);
+
+    FilterApi() { ready = ready && avfilter_version() == LIBAVFILTER_VERSION_INT; }
+};
+#undef IMPORT_FUNCTION
+
 constexpr AVRational micros{1, 1000000};
 }
 
@@ -503,7 +558,12 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& so
     result->transfer = frame.color_trc;
     result->range = frame.color_range;
     result->chroma = frame.chroma_location;
-    result->squareLimited709 = decoder->video->sample_aspect_ratio.num > 0 && frame.color_range == AVCOL_RANGE_MPEG
+    // Some game recorders omit the MP4 sample-aspect box. When the
+    // bitstream and decoded picture both declare square pixels this
+    // is still a known shape. Conflicting ratios were rejected above.
+    const bool declaredSquare = decoder->video->sample_aspect_ratio.num > 0
+        || (frame.sample_aspect_ratio.num > 0 && info.sample_aspect_ratio.num > 0);
+    result->squareLimited709 = declaredSquare && frame.color_range == AVCOL_RANGE_MPEG
         && frame.colorspace == AVCOL_SPC_BT709 && frame.color_primaries == AVCOL_PRI_BT709
         && frame.color_trc == AVCOL_TRC_BT709;
     result->planes.resizeForOverwrite(frame.width * frame.height * 3 / 2);
@@ -521,6 +581,80 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& so
 #else
     Q_UNUSED(source)
     Q_UNUSED(edgeUs)
+    return {};
+#endif
+}
+
+QImage renderPausedSpatial(const EditClip& clip, const PausedSourceFrame& source, const QSize& canvas,
+                           int fps, const FrameReader::Abort& abort)
+{
+#ifdef CAZY_NATIVE_FRAME_READER
+    const auto stopped = [&] { return abort && abort(); };
+    const auto w = source.size.width(), h = source.size.height();
+    if (stopped() || !source.squareLimited709 || w < 2 || h < 2 || w > 8192 || h > 8192 || w % 2 || h % 2
+        || qint64(w) * h > 4096LL * 2160 || source.planes.size() != qint64(w) * h * 3 / 2
+        || source.stream < 0 || source.edgeUs <= 0 || source.matrix != AVCOL_SPC_BT709
+        || source.primaries != AVCOL_PRI_BT709 || source.transfer != AVCOL_TRC_BT709
+        || source.range != AVCOL_RANGE_MPEG || source.chroma < 0 || source.chroma >= AVCHROMA_LOC_NB
+        || !source.source.intact()) return {};
+    const auto filters = pausedSpatialGraph(clip, source.size, canvas, fps).toUtf8();
+    if (filters.isEmpty() || stopped()) return {};
+    const auto& api = mediaApi();
+    if (!api.ready) return {};
+    static const FilterApi local;
+    if (!local.ready || stopped()) return {};
+
+    // This graph owns only one source frame and one output. Never share
+    // filter state across seeks. Keep the worker's existing cancellation
+    // boundary between each phase and limit graph parallelism explicitly.
+    auto* graph = local.avfilter_graph_alloc();
+    if (!graph) return {};
+    const auto cleanup = qScopeGuard([&] { local.avfilter_graph_free(&graph); });
+    graph->nb_threads = 2;
+    if (local.avfilter_graph_parse_ptr(graph, filters.constData(), nullptr, nullptr, nullptr) < 0) return {};
+    auto* input = local.avfilter_graph_get_filter(graph, "buffer@picture");
+    auto* output = local.avfilter_graph_get_filter(graph, "buffersink@display");
+    if (!input || !output || stopped() || local.avfilter_graph_config(graph, nullptr) < 0 || stopped()) return {};
+
+    auto* frame = api.av_frame_alloc();
+    if (!frame) return {};
+    const auto release = qScopeGuard([&] { api.av_frame_free(&frame); });
+    frame->width = w;
+    frame->height = h;
+    frame->format = AV_PIX_FMT_YUV420P;
+    frame->sample_aspect_ratio = {1, 1};
+    frame->colorspace = AVCOL_SPC_BT709;
+    frame->color_range = AVCOL_RANGE_MPEG;
+    frame->color_primaries = AVCOL_PRI_BT709;
+    frame->color_trc = AVCOL_TRC_BT709;
+    frame->chroma_location = static_cast<AVChromaLocation>(source.chroma);
+    frame->pts = 0;
+    frame->duration = 1;
+    if (local.av_frame_get_buffer(frame, 32) < 0) return {};
+    const char* bytes = source.planes.constData();
+    for (int plane = 0; plane < 3; ++plane) {
+        const auto width = plane ? w / 2 : w;
+        const auto height = plane ? h / 2 : h;
+        for (int row = 0; row < height; ++row) {
+            if (!(row % 64) && stopped()) return {};
+            std::memcpy(frame->data[plane] + qsizetype(row) * frame->linesize[plane], bytes, width);
+            bytes += width;
+        }
+    }
+    // add_frame takes the references and resets the frame on success, so
+    // the same empty shell can receive the output without extra buffers.
+    if (stopped() || local.av_buffersrc_add_frame_flags(input, frame, 0) < 0
+        || local.av_buffersrc_add_frame_flags(input, nullptr, 0) < 0 || stopped()
+        || local.av_buffersink_get_frame(output, frame) < 0 || stopped()
+        || frame->format != AV_PIX_FMT_RGBA || frame->width != canvas.width() || frame->height != canvas.height()
+        || !frame->data[0] || frame->linesize[0] < frame->width * 4 || !source.source.unchanged()) return {};
+    return QImage(frame->data[0], frame->width, frame->height, frame->linesize[0], QImage::Format_RGBA8888).copy();
+#else
+    Q_UNUSED(clip)
+    Q_UNUSED(source)
+    Q_UNUSED(canvas)
+    Q_UNUSED(fps)
+    Q_UNUSED(abort)
     return {};
 #endif
 }

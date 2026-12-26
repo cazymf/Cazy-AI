@@ -1,6 +1,7 @@
 #include "video_export.h"
 #include "frame_reader.h"
 #include "static_zoom.h"
+#include "paused_spatial.h"
 #include "edit_commands.h"
 #include "storage_paths.h"
 #include "impact_fx.h"
@@ -677,6 +678,24 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
     return filters;
 }
 
+QStringList inputImageFilters(const EditClip& clip, const ExportSettings& settings, qint64 start,
+                              bool resizeAlpha, const QRect& crop, QSize zoomed, bool limited709)
+{
+    QStringList filters;
+    if (crop.isValid()) {
+        filters << QStringLiteral("crop=%1:%2:%3:%4").arg(crop.width()).arg(crop.height())
+                       .arg(crop.x()).arg(crop.y());
+        zoomed = crop.size();
+    }
+    if (crop.isValid() && limited709 && opaqueZoom(clip) && !hasGrade(clip)) {
+        // Avoid quantizing an unnecessary YUV/RGB round trip.
+        filters << QStringLiteral("setsar=1");
+    } else {
+        filters += imageFilters(clip, settings, start, resizeAlpha, zoomed);
+    }
+    return filters;
+}
+
 // Resolve the window-local PTS back to an integer frame before adding the
 // clip offset. At 24 fps, adding two rounded seconds can turn exactly 110 px
 // into 109.999999 and a chroma-aligned crop then jumps to 108 px.
@@ -848,6 +867,40 @@ QImage titleRasterPreview(const EditClip& clip, int width, int height, double lo
     settings.width = width;
     settings.height = height;
     return rasterTitle(clip, settings, localMs);
+}
+
+QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSize& canvas, int fps)
+{
+    // This runs on the paused worker. No file input, device, script,
+    // user-supplied filter syntax, temporal history or model is allowed.
+    if (!spatialCandidate(clip, CanvasMode::Fit) || fps <= 0 || fps > 240
+        || canvas.isEmpty() || source.isEmpty() || canvas.width() % 2 || canvas.height() % 2
+        || canvas.width() > 4096 || canvas.height() > 4096 || qint64(canvas.width()) * canvas.height() > 1920LL * 1080
+        || clip.cropLeft < 0 || clip.cropRight < 0 || clip.cropTop < 0 || clip.cropBottom < 0
+        || clip.cropLeft + clip.cropRight >= 1 || clip.cropTop + clip.cropBottom >= 1) return {};
+    for (const auto value : {clip.transform.scale, clip.transform.x, clip.transform.y, clip.cropLeft, clip.cropRight,
+                             clip.cropTop, clip.cropBottom, clip.brightness, clip.contrast, clip.saturation})
+        if (!std::isfinite(value) || std::abs(value) > 8.) return {};
+    const auto zoomed = sourceZoomTarget(clip, source, canvas, CanvasMode::Fit);
+    if ((clip.transform.scale > 1 && !zoomed.isValid()) || zoomed.width() > 8192 || zoomed.height() > 8192
+        || qint64(zoomed.width()) * zoomed.height() > 4096LL * 2160) return {};
+
+    ExportSettings settings;
+    settings.width = canvas.width();
+    settings.height = canvas.height();
+    settings.canvas = {settings.width, settings.height, fps};
+    settings.fps = fps;
+    settings.preview = true;
+    const auto crop = staticZoomCrop(clip, source, zoomed, canvas);
+    auto filters = inputImageFilters(clip, settings, 0, false, crop, zoomed, true);
+    filters << QStringLiteral("format=yuva420p");
+    const auto overlay = normalOverlay(crop.isValid() ? "x=0:y=0" : positionOptions(clip, 0, fps), false);
+    return QStringLiteral("buffer@picture=video_size=%1x%2:pix_fmt=yuv420p:sar=1/1:time_base=1/%3:"
+                          "frame_rate=%3/1:colorspace=bt709:range=tv,%4[layer];"
+                          "color=c=black:s=%5x%6:r=%3,format=yuv420p[bg];"
+                          "[bg][layer]%7,format=rgba,buffersink@display")
+        .arg(source.width()).arg(source.height()).arg(fps).arg(filters.join(','))
+        .arg(canvas.width()).arg(canvas.height()).arg(overlay);
 }
 
 VideoExport::VideoExport(QObject* parent) : QObject(parent)
@@ -1932,28 +1985,15 @@ void VideoExport::render(qsizetype firstVideoLayer)
             const bool resizeAlpha = radial && streams.alpha && (streams.width != settings.width
                 || streams.height != settings.height || clip.cropLeft + clip.cropRight > 0.
                 || clip.cropTop + clip.cropBottom > 0.);
-            // A larger, matching-aspect source should not be reduced
-            // to the canvas and then enlarged again. This is also used
-            // by the paused graph, including original-frame handoffs.
+            // Preserve source detail through eligible static transforms,
+            // including nonuniform crops and point colour adjustments.
             QSize zoomed;
+            const QSize sourceSize(streams.width, streams.height);
             if (!inputStill && !hasMotion && !streams.still && !streams.alpha && streams.squareUnrotated
-                && streams.displayFilter.isEmpty() && streams.width > settings.width
-                && qint64(streams.width) * settings.height == qint64(streams.height) * settings.width)
-                zoomed = staticZoomSize(clip, {settings.width, settings.height}, settings.canvas.mode);
-            const auto crop = staticZoomCrop(clip, {streams.width, streams.height}, zoomed,
-                                             {settings.width, settings.height});
-            if (crop.isValid()) {
-                filters << QStringLiteral("crop=%1:%2:%3:%4")
-                               .arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y());
-                zoomed = crop.size();
-            }
-            if (crop.isValid() && streams.limited709 && opaqueZoom(clip)) {
-                // Keep declared, limited-range BT.709 source planes intact
-                // instead of quantizing an unnecessary YUV/RGB round trip.
-                filters << QStringLiteral("setsar=1");
-            } else {
-                filters += imageFilters(clip, settings, filterStart, resizeAlpha, zoomed);
-            }
+                && streams.displayFilter.isEmpty())
+                zoomed = sourceZoomTarget(clip, sourceSize, {settings.width, settings.height}, settings.canvas.mode);
+            const auto crop = staticZoomCrop(clip, sourceSize, zoomed, {settings.width, settings.height});
+            filters += inputImageFilters(clip, settings, filterStart, resizeAlpha, crop, zoomed, streams.limited709);
             if (clip.effect == ClipEffect::EdgeGlow) {
                 const auto matte = label("matte", i);
                 const auto edges = label("edges", i);
@@ -2041,7 +2081,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
             if (coveredRadial) filters << radialCoverageConversion(i);
             if (!zoomed.isValid()) filters += transformFilters(clip, settings, filterStart);
             filters << QStringLiteral("format=yuva420p");
-            QString position = positionOptions(clip, layer.sourceFrame - layer.firstFrame, settings.fps);
+            // Exact crops already include the transform's translation.
+            QString position = crop.isValid() ? QStringLiteral("x=0:y=0")
+                : positionOptions(clip, layer.sourceFrame - layer.firstFrame, settings.fps);
             if (blurTransform) {
                 const auto unblurred = label("unblurred", i);
                 const auto empty = label("blurCanvas", i);

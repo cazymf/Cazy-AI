@@ -1,5 +1,6 @@
 #include "paused_timeline.h"
 #include "frame_reader.h"
+#include "paused_spatial.h"
 
 #include <QCoreApplication>
 
@@ -28,12 +29,10 @@ bool ffmpeg(const QStringList& args, QByteArray* output = nullptr)
 
 // Exercise the real asynchronous path, including any delayed replacement
 // of a low-resolution picture. A good draft cannot mask a bad final frame.
-QImage settled(PausedTimeline& timeline, const EditClip& clip, int frame, CanvasMode mode = CanvasMode::Fit,
-               QString* failure = nullptr, int rate = fps, PreviewSettings options = {0, 0})
+QImage settledProject(PausedTimeline& timeline, const EditProject& project, int frame, QString* failure = nullptr,
+                      PreviewSettings options = {0, 0})
 {
-    EditProject project;
-    project.canvas = {width, height, rate, mode};
-    project.clips = {clip};
+    const auto rate = project.canvas.fps;
     const auto expectedSize = previewDimensions(project.canvas, options.longEdge);
     const auto clock = options.maxFps > 0 ? qMin(rate, options.maxFps) : rate;
     const auto target = qRound64(frame * 1000. / clock);
@@ -57,6 +56,15 @@ QImage settled(PausedTimeline& timeline, const EditClip& clip, int frame, Canvas
     if (!finished) wait.exec();
     if (!finished) timeline.cancel();
     return result;
+}
+
+QImage settled(PausedTimeline& timeline, const EditClip& clip, int frame, CanvasMode mode = CanvasMode::Fit,
+               QString* failure = nullptr, int rate = fps, PreviewSettings options = {0, 0})
+{
+    EditProject project;
+    project.canvas = {width, height, rate, mode};
+    project.clips = {clip};
+    return settledProject(timeline, project, frame, failure, options);
 }
 
 bool verifyCrop(const QTemporaryDir& dir)
@@ -201,7 +209,7 @@ QImage fileRender(const EditClip& clip, int frame, PausedFrames samples = {}, bo
     return ok ? render.pausedFrame() : QImage{};
 }
 
-bool supersedeDuringRefine(const EditClip& clip)
+bool supersedeDuringRefine(const EditClip& clip, int from = 73)
 {
     PausedTimeline view;
     EditProject project;
@@ -210,7 +218,7 @@ bool supersedeDuringRefine(const EditClip& clip)
     PreviewSettings options;
     options.maxFps = options.longEdge = 0;
     QEventLoop wait;
-    const auto target = qRound64(73. * 1000 / fps);
+    const auto target = qRound64(from * 1000. / fps);
     bool superseded = false;
     QImage received;
     QObject::connect(&view, &PausedTimeline::picture, &wait, [&](const QImage& frame, qint64 at, bool draft) {
@@ -233,7 +241,7 @@ bool supersedeDuringRefine(const EditClip& clip)
     QTimer::singleShot(10000, &wait, &QEventLoop::quit);
     view.request(project, 125, options);
     wait.exec();
-    return !received.isNull() && received == fileRender(clip, 73);
+    return !received.isNull() && received == fileRender(clip, from);
 }
 
 bool cancelSourceWrite(const EditClip& clip, const PausedFrames& samples)
@@ -287,10 +295,10 @@ bool verifyOriginals(const QTemporaryDir& dir)
     {
         PausedTimeline timeline;
         const auto check = [&](int index, bool expectReuse, CanvasMode mode = CanvasMode::Fit, int rate = fps) {
-            const auto before = timeline.reusedOriginals();
+            const auto before = timeline.reusedOriginals() + timeline.spatialFrames();
             const auto actual = settled(timeline, clip, index, mode, nullptr, rate);
             const auto expected = fileRender(clip, index, {}, nullptr, mode, rate);
-            const auto reused = timeline.reusedOriginals() != before;
+            const auto reused = timeline.reusedOriginals() + timeline.spatialFrames() != before;
             if (actual.isNull() || actual != expected || reused != (native && expectReuse)) {
                 qWarning() << "Paused source mismatch" << index << clip.motionBlurFrames
                            << clip.speed << "native" << native << "reused" << reused
@@ -349,6 +357,154 @@ QImage decodedFrame(const QString& source, const QString& filter)
     return QImage(reinterpret_cast<const uchar*>(pixels.constData()), width, height, QImage::Format_RGBA8888).copy();
 }
 
+bool renderClips(const QList<EditClip>& clips, const QString& movie, qint64 duration)
+{
+    VideoExport render;
+    ExportSettings options{width, height, fps, 14, false};
+    options.canvas = {width, height, fps};
+    options.rangeDurationMs = duration;
+    QEventLoop wait;
+    bool ok = false;
+    QObject::connect(&render, &VideoExport::finished, &wait, [&](bool success, const QString& detail) {
+        if (!success) qWarning() << detail;
+        ok = success;
+        wait.quit();
+    });
+    QTimer::singleShot(20000, &wait, &QEventLoop::quit);
+    render.start(clips, movie, options);
+    if (render.isRunning()) wait.exec();
+    return ok;
+}
+
+QImage exportedFrame(const EditClip& clip, const QString& movie)
+{
+    return renderClips({clip}, movie, 250) ? decodedFrame(movie, "null") : QImage{};
+}
+
+bool verifyGradedCut(const QTemporaryDir& dir, EditClip graded)
+{
+    // Reload a real edit. Unmodified neighbours bracket the half-second
+    // colour and scale change so a one-frame spill is observable.
+    EditClip before;
+    before.path = graded.path;
+    before.sourceDurationMs = graded.sourceDurationMs;
+    before.endMs = graded.startMs = graded.timelineStartMs = 250;
+    EditClip after = before;
+    after.startMs = after.timelineStartMs = graded.endMs = 750;
+    after.endMs = graded.sourceDurationMs;
+    EditProject source, project;
+    source.canvas = {width, height, fps};
+    source.media = {graded.path};
+    source.clips = {before, graded, after};
+    const auto path = dir.filePath("graded.cazyai");
+    const auto movie = dir.filePath("graded-output.mp4");
+    QString error;
+    if (!source.save(path, error) || !EditProject::load(path, project, error) || source.clips != project.clips
+        || !renderClips(project.clips, movie, project.durationMs())) {
+        qWarning() << "Spatial project or export failed" << error;
+        return false;
+    }
+    QByteArray pixels;
+    constexpr int stride = width * height * 4;
+    if (!ffmpeg({"-i", movie, "-pix_fmt", "rgba", "-f", "rawvideo", "-"}, &pixels)
+        || pixels.size() != fps * stride) return false;
+    PausedTimeline timeline;
+    for (int frame : {14, 15, 30, 44, 45}) {
+        const auto preview = settledProject(timeline, project, frame);
+        const auto* buffer = reinterpret_cast<const uchar*>(pixels.constData()) + frame * stride;
+        const QImage output(buffer, width, height, QImage::Format_RGBA8888);
+        if (preview.isNull() || preview.size() != output.size()) return false;
+        qint64 difference = 0;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto a = preview.pixel(x, y);
+                const auto b = output.pixel(x, y);
+                difference += qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b)) + qAbs(qBlue(a) - qBlue(b));
+            }
+        }
+        const auto mae = difference / double(width * height * 3);
+        qInfo() << "Spatial graded MP4 frame" << frame << "RGB MAE" << mae;
+        const auto out = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
+        if (!out.isEmpty()) {
+            preview.save(QDir(out).filePath(QString("graded-preview-%1.png").arg(frame)));
+            output.save(QDir(out).filePath(QString("graded-movie-%1.png").arg(frame)));
+        }
+        if (mae >= 5.) return false;
+    }
+    return true;
+}
+
+bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
+{
+    bool native = false;
+#ifdef CAZY_NATIVE_FRAME_READER
+    native = QFileInfo::exists(QCoreApplication::applicationDirPath() + "/tools/ffmpeg/avfilter-11.dll");
+#endif
+    PausedTimeline timeline;
+    const auto check = [&](int frame, const QString& stage, bool eligible = true) {
+        const auto prior = timeline.spatialFrames();
+        const auto actual = settled(timeline, clip, frame);
+        const auto expected = fileRender(clip, frame);
+        const bool filtered = timeline.spatialFrames() != prior;
+        qInfo() << "Spatial" << stage << "local graph" << filtered << "equal to file" << (actual == expected);
+        return !actual.isNull() && actual == expected && filtered == (native && eligible);
+    };
+
+    // Asymmetric, non-integer crops require exact crop rounding before
+    // Fit and even transform sizing. A second operation reuses the same
+    // original, and must not show a cached picture from another edit.
+    clip.transform.scale = 1.69;
+    clip.transform.x = -.133;
+    clip.transform.y = .061;
+    clip.cropLeft = .083;
+    clip.cropRight = .146;
+    clip.cropTop = .029;
+    clip.cropBottom = .192;
+    if (!check(17, "crop pan")) return false;
+    clip.brightness = .061;
+    clip.contrast = 1.09;
+    clip.saturation = .64;
+    if (!check(17, "grade")) return false;
+    clip.look = ClipLook::Warm;
+    if (!check(17, "warm") || !check(43, "warm seek") || !verifyGradedCut(dir, clip)) return false;
+    clip.look = ClipLook::Monochrome;
+    if (!check(43, "mono")) return false;
+    clip.transform.x = .65;
+    if (!check(17, "exposed edge")) return false;
+    clip.effect = ClipEffect::Sharpen;
+    if (!check(17, "scale after sharpen", false)) return false;
+    clip.transform = {};
+    if (!check(17, "sharpen crop")) return false;
+    clip.effect = ClipEffect::None;
+    clip.cropLeft = clip.cropRight = clip.cropTop = clip.cropBottom = 0.;
+    if (!check(17, "grade only")) return false;
+    clip.transform.scale = 1.69;
+    if (!check(17, "zoom grade")) return false;
+    if (native) {
+        if (!supersedeDuringRefine(clip, 43)) return false;
+        FrameReader reader;
+        const auto source = reader.readOriginal(clip.path, qRound64(17.5e6 / fps), {});
+        if (!source || !source->squareLimited709) return false;
+        const auto draw = [&](const PausedSourceFrame& sample, const FrameReader::Abort& stop = {}) {
+            return renderPausedSpatial(clip, sample, {width, height}, fps, stop);
+        };
+        int polls = 0;
+        if (!draw(*source, [&] { return ++polls >= 8; }).isNull() || polls < 8) return false;
+        auto damaged = *source;
+        damaged.planes.chop(1);
+        if (!draw(damaged).isNull()) return false;
+        damaged = *source;
+        damaged.range = 0;
+        if (!draw(damaged).isNull()) return false;
+        damaged = *source;
+        damaged.source.bytes += 1;
+        if (!draw(damaged).isNull() || draw(*source) != fileRender(clip, 17)) return false;
+        clip.motionInterpolation = true;
+        if (!draw(*source).isNull()) return false;
+    }
+    return true;
+}
+
 bool verifyStaticZoom(const QTemporaryDir& dir)
 {
     // At 400% the middle 320x180 of a 1280x720 source maps one to one
@@ -372,23 +528,7 @@ bool verifyStaticZoom(const QTemporaryDir& dir)
     PausedTimeline timeline;
     const auto viewer = settled(timeline, clip, 0);
     const auto graph = fileRender(clip, 0);
-    const auto movie = dir.filePath("zoom-output.mp4");
-    VideoExport render;
-    ExportSettings options{width, height, fps, 14, false};
-    options.canvas = {width, height, fps};
-    options.rangeDurationMs = 250;
-    QEventLoop wait;
-    bool ok = false;
-    QObject::connect(&render, &VideoExport::finished, &wait, [&](bool success, const QString& detail) {
-        if (!success) qWarning() << detail;
-        ok = success;
-        wait.quit();
-    });
-    QTimer::singleShot(20000, &wait, &QEventLoop::quit);
-    render.start({clip}, movie, options);
-    if (render.isRunning()) wait.exec();
-    if (!ok) return false;
-    const auto output = decodedFrame(movie, "null");
+    const auto output = exportedFrame(clip, dir.filePath("zoom-output.mp4"));
     const auto check = [&](const QImage& image, const QString& what, const QImage& expected) {
         if (image.isNull() || image.size() != expected.size()) return false;
         int response = 0;
@@ -431,6 +571,19 @@ bool verifyStaticZoom(const QTemporaryDir& dir)
     const auto shifted = decodedFrame(clip.path, "crop=320:180:440:252");
     if (!check(settled(timeline, clip, 0), "offset viewer", shifted)
         || !check(fileRender(clip, 0), "offset graph", shifted)) return false;
+
+    if (!verifySpatial(clip, dir)) return false;
+
+    // The middle 75% of this source is 960x540. At 300% its center
+    // maps exactly to the same 320x180 region as the 400% control.
+    clip.transform = {};
+    clip.transform.scale = 3.;
+    clip.cropLeft = clip.cropRight = clip.cropTop = clip.cropBottom = .125;
+    if (!check(settled(timeline, clip, 0), "cropped viewer", reference)
+        || !check(fileRender(clip, 0), "cropped graph", reference)
+        || !check(exportedFrame(clip, dir.filePath("cropped-output.mp4")), "cropped MP4", reference))
+        return false;
+    clip.cropLeft = clip.cropRight = clip.cropTop = clip.cropBottom = 0.;
 
     // Encoded dimensions can match the canvas while display dimensions
     // do not. Both transforms must keep the fitted side bars at 150%.
