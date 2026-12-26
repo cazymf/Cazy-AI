@@ -10,6 +10,7 @@
 
 ## Two-actor contact solver · development
 
+- Added [lateral evasion](docs/COMBAT_SOLVER.md#lateral-evasion) for both fighters, with foot plant times and a clearance check across the strike. A fixed two-angle render verified weight transfers and counter contacts. In a compact opening kick the support fix cut peak ankle speed from 39.83 to 7.44 m/s. Of 120 deliberately dense hand, kick and sword edits, 28 still triggered speed warnings and four needed blade review. All three original samples remained byte-identical.
 - The [rush plan and aerial kick](docs/COMBAT_SOLVER.md#running-jump-and-aerial-strike) add a projected mass trajectory, ground-to-air transitions and explicit launch and landing markers. In 80 dense edits the support fix reduced unintended gaps from 13 to zero. Three combinations retain speed warnings. Checked the original cast at contact from three angles and decoded the full 90-frame side view. The earlier hand and sword sample outputs are unchanged.
 - Added the editable [paired combat solver](docs/COMBAT_SOLVER.md) and headless regressions. A stationary Blender check caught the boot stopping 33.19 mm from the guard even with exact landmark agreement. Calibrating the contact proxies reduced the opening to 0.33 mm. Blade centerlines still overlap at a bind.
 - All 180 individual exchanges and both plans at 24/30/60 fps passed. Of 100 deliberately dense test sequences, 78 triggered speed or grip warnings. Review those marks visually. Integration, installation and release testing remain separate.
