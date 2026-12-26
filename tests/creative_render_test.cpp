@@ -519,6 +519,10 @@ int main(int argc, char** argv)
         || automaticPreviewLongEdge(initial, {3840, 2160}) != 1920)
         return 1;
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == "--timeline-filmstrip-regression") {
+        extern int verifyTimelineFilmstrip();
+        return verifyTimelineFilmstrip();
+    }
     if (app.arguments().value(1) == "--timeline-focus-regression") {
         extern int verifyTimelineFocus();
         return verifyTimelineFocus();

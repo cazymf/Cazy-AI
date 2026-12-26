@@ -1,5 +1,13 @@
 # Find a shot and adjust it while paused
 
+## See the contents of a clip as you edit
+
+Click the film icon beside the timeline zoom slider, choose **Tracks → Show timeline filmstrips**, or press **Ctrl+Alt+F**. The same command is in Playback and can be remapped. Use **Fit** for the overview and zoom in for closer spacing. Drag a video track divider to change the height. Compact view retains its own heights. The switch is saved on this computer, and resetting the layout turns it off.
+
+The pictures show the original source along the timeline. They follow trims and speed changes, including local ramps. They do not include grading, transitions, generated frames or text overlays. Click the time ruler for the composited frame. On a wide overview CAI can pick a nearby sync frame inside the tile to avoid decoding seconds of footage. At a closer zoom it samples at the tile's center. The portable decoder can pick the next available frame.
+
+Pictures fill in as you work. Hidden tracks and offscreen cells do not request new pictures. An unreadable cell stays blank. The audio waveform remains in its own lane or below the pictures.
+
 ## Choose clips by picture
 
 Open **Import media**. Large thumbnails appear for visible video and image files. Scroll to bring more into view. Use the size menu, right-click in the file view or hold **Ctrl** and turn the mouse wheel. There are four sizes up to **Extra large thumbnails**. **Details** keeps small pictures beside the names and adds file information. The chooser remembers the view and sorting.

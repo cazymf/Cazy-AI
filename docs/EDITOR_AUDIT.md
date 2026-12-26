@@ -28,3 +28,18 @@ Build the native Release targets. Run CTest with output on failure. The title-ed
 The timeline-integrity test invokes the real editor controls and history. It also checks for duplicate default shortcuts, split pair identity after reopening, gain and pan transfer, changed audio effects, altered playback rates, cancellation and redo. The split operation works on a temporary pair and rebuilds the result once. Cases with ambiguous duplicate linked sections are left uncut. Existing stack order is retained.
 
 Set CAZY_TIME_GROUP_SPLIT=1 to include a benchmark. The old source with only the test harness added failed all six guards. Seven alternating CTest runs on the same machine measured 80.95–135.49 ms (median 81.70) before and 1.33–1.71 ms (median 1.46) after for Select All then cut on 500 linked pairs. This times the command from invocation until the model and UI refresh calls return. It excludes later asynchronous decode and display.
+
+## E08–E11 · Imports and speed edits
+
+| Case | Observed | Verification |
+| --- | --- | --- |
+| E08 | An import popup could receive viewport events after Qt had destroyed its file view. | Retire both filters before teardown. The combined build passed 25 consecutive import-thumbnails runs opening and cancelling the picker. |
+| E09 | Sixty one-frame steps moved the speed cursor by 1,020 ms at 60 fps. | Keep an anchor and an integer step count. Verify forward, backward and alternating steps. |
+| E10 | Opening the curve from simple speed discarded edits made in the unconfirmed dialog. | The uncommitted speed, interpolation, shutter and ripple values transfer to the curve. Apply creates one undo step. |
+| E11 | Interpolation was difficult to find, with no single operation across selected videos. | The editing-controls test checks the search terms, mixed selection, linked audio, title preservation and undo. A reloaded 25-to-60 fps motion-marker export produced 172 pictures. All 172 native marker choices agreed with the independent source clock. The 120-frame slow section showed 10 unique rounded positions with native repetition and 51 with optical flow. This simple motion test does not cover occlusions. |
+
+## Timeline picture benchmark
+
+The filmstrip applies the original rate curve to each cell. At wide zoom a sync sample can come from up to 24% of a cell before its midpoint, capped at 2.5 s. If that interval is less than 0.5 s the native reader selects the sample covering the center. The default compact mode uses the original in-point poster. Display changes are outside project history.
+
+In a 1,198 × 248 offscreen widget, 13 visible cells from a 147.816-second 2560 × 1440 120 fps recording each matched the corresponding part of the original. The check compared a crop inside every tile against pictures independently decoded from the source with an allowance for raster alignment. The coarsest overview differed from exact centers by up to 2.04 s. This timing tolerance never applies to the playhead, edits, renders or exports. Timings in the development log include UI scheduling and the first file lookup, measured on one Windows machine.

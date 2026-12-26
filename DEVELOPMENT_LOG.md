@@ -1,5 +1,13 @@
 # Development log
 
+## Timeline pictures and decoder isolation
+
+TimelineView and the new TimelineFilmstrip use a visible-cell queue and a two-thread background FrameReader. The first visible cell is returned separately, followed by batches of up to six. Up to 240 visible requests share a 384-picture cache of images bounded to 128 × 72. File replacement, changing the view and switching modes cancel obsolete work. The main window unregisters its global key handler before child teardown. See [visual editing](docs/VISUAL_EDITING.md).
+
+On a local 147.816 s, 1440p120 AVC capture at fit zoom, the initial exact-centered prototype took 4,836 ms for one tile and 9,827 ms for the row. The coarse-grid path measured 257–281 ms first and 712–779 ms for all 13. Each tile matched its expected interval in an independent FFmpeg comparison. Twelve short cuts measured 4,504 ms before grouping lookups and 343–394 ms after. A detached waveform initially went missing in the grouped path. The regression now inspects the sound lane after the pictures appear.
+
+Windows Release native and portable filmstrip and workspace checks passed. Six focused tests at each of 100, 125, 150 and 200 percent scaling passed on the native build. The optional real-footage test accepts CAZY_TEST_FILMSTRIP_SOURCE, CAZY_TEST_FILMSTRIP_MS and a local CAZY_TEST_SCREENSHOTS folder. Keep private media and screenshots outside the repository. Next verify the export, project recovery and timing paths in the combined editor before delivery.
+
 ## Editing audit · safer linked editing and group cuts
 
 An isolated run on 97839c5 reproduced six timeline failures. Restoring sound now checks the exact source and matching sections. The editor asks before discarding independent audio timing or changing track processing. Group moves keep track types and undo history stores the old playhead. Explicit split respects selection, keeps the active right-hand pieces and uses a single pass over the sequence. Ctrl+Alt+K splits all tracks under the playhead unless already assigned. See [editor audit](docs/EDITOR_AUDIT.md).

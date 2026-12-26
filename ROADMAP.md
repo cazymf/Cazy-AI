@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Timeline source previews
+
+Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Test one-frame edits across project rates, including linked media, and audit saved projects against independently decoded renders. Complete merged Quality Lab, audio and preview regression checks before a stable build.
+
 ## Timeline command and file browser checks
 
 The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.

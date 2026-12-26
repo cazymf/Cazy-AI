@@ -5,7 +5,7 @@
 #include "audio_waveform.h"
 #include "edit_project.h"
 #include "storage_paths.h"
-#include "video_export.h"
+#include "timeline_filmstrip.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -13,19 +13,14 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
-#include <QImageReader>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
-#include <QProcess>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <QtConcurrentRun>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
 
 #include <algorithm>
 #include <array>
@@ -46,6 +41,8 @@ constexpr qint64 minimumSourceLength = 40;
 constexpr double defaultScale = 0.055;
 constexpr double maxScale = 0.8;
 constexpr int minPosterWidth = 145;
+constexpr int minStripWidth = 44;
+constexpr int stripLaneHeight = 94;
 constexpr int minWaveWidth = 22;
 constexpr int previewLimit = 160;
 const QColor background(0x101216);
@@ -63,49 +60,6 @@ QFont labelFont(int pixels, QFont::Weight weight = QFont::Normal)
     font.setPixelSize(pixels);
     font.setWeight(weight);
     return font;
-}
-
-// Use the clip's actual source in-point, including split or trimmed events.
-// This runs on a worker and never seeks the editor's playback decoder.
-QImage readPoster(const QString& path, qint64 inMs, bool still)
-{
-    if (still) {
-        // A split still has a nonzero timeline in-point but only one source
-        // frame. Use Qt's scaled image decoder, then FFmpeg at zero if needed.
-        QImageReader reader(path);
-        reader.setAutoTransform(true);
-        if (const auto size = reader.size(); size.isValid()) {
-            reader.setScaledSize(size.scaled(128, 72, Qt::KeepAspectRatio));
-            const auto image = reader.read();
-            if (!image.isNull())
-                return image;
-        }
-        inMs = 0;
-    }
-    const auto ffmpeg = VideoExport::ffmpegExecutable();
-    if (ffmpeg.isEmpty() || !QFileInfo(path).isFile())
-        return {};
-    QProcess process;
-#ifdef Q_OS_WIN
-    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-        args->flags |= CREATE_NO_WINDOW;
-    });
-#endif
-    process.setStandardErrorFile(QProcess::nullDevice());
-    process.start(ffmpeg, {"-nostdin", "-v", "error", "-protocol_whitelist", "file",
-        "-ss", QString::number(inMs / 1000., 'f', 3), "-threads", "1", "-i", path,
-        "-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1", "-filter_threads", "1",
-        "-vf", "scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2:color=0x101216",
-        "-threads", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"});
-    if (!process.waitForFinished(3000)) {
-        process.kill();
-        process.waitForFinished(1000);
-        return {};
-    }
-    const auto bytes = process.readAllStandardOutput();
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() || bytes.size() != 128 * 72 * 4)
-        return {};
-    return QImage(reinterpret_cast<const uchar*>(bytes.constData()), 128, 72, QImage::Format_RGBA8888).copy();
 }
 
 QString timestamp(qint64 ms, bool fractional)
@@ -156,12 +110,14 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
     verticalScrollBar()->setSingleStep(laneHeight);
     dragScroll.setInterval(24);
     connect(&dragScroll, &QTimer::timeout, this, &TimelineView::scrollDuringDrag);
+    filmstrip = new TimelineFilmstrip(this, [this] { invalidateTracks(); });
     mediaDelay.setSingleShot(true);
     mediaDelay.setInterval(120);
     connect(&mediaDelay, &QTimer::timeout, this, &TimelineView::requestMedia);
     mediaWatcher = new QFileSystemWatcher(this);
     connect(mediaWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
         ++mediaRevision;
+        filmstrip->forget(path);
         for (auto it = previews.begin(); it != previews.end();) {
             if (it->resolvedPath == path || it->originalPath == path) {
                 previewOrder.removeOne(it.key());
@@ -179,6 +135,7 @@ void TimelineView::setClips(const QList<EditClip>& clips)
 {
     clearGesture();
     ++mediaRevision;
+    filmstrip->cancel(false);
     // Give missing or previously offline media a new chance after a relink.
     for (auto it = previews.begin(); it != previews.end();) {
         if (it->resolvedPath.isEmpty() || (it->originalPath.isEmpty()
@@ -384,7 +341,7 @@ void TimelineView::setTrackCounts(int videoTracks, int audioTracks)
 
 void TimelineView::revealLane(const Row& row, int lane)
 {
-    const int span = trackLaneSizes.value(row.track, laneHeight);
+    const int span = laneSize(row.track);
     const int top = row.top + lane * span;
     const int space = qMax(1, viewport()->height() - rulerHeight);
     auto* bar = verticalScrollBar();
@@ -408,6 +365,34 @@ void TimelineView::setSelectedTrack(int track)
 void TimelineView::setSnapping(bool enabled)
 {
     snapEnabled = enabled;
+}
+
+int TimelineView::laneSize(int track) const
+{
+    return showFilmstrips && track >= 0
+        ? filmstripLaneSizes.value(track, qMax(stripLaneHeight, trackLaneSizes.value(track)))
+        : trackLaneSizes.value(track, laneHeight);
+}
+
+void TimelineView::setFilmstrips(bool enabled)
+{
+    if (showFilmstrips == enabled) return;
+    clearGesture();
+    showFilmstrips = enabled;
+    filmstrip->cancel(!enabled);
+    rebuildRows();
+    if (const auto* row = rowForTrack(selectedTrack)) {
+        const bool focus = selected >= 0 && selected < blocks.size() && blocks.at(selected).track == selectedTrack;
+        revealLane(*row, focus ? blocks.at(selected).lane : 0);
+    }
+}
+
+void TimelineView::hideEvent(QHideEvent* event)
+{
+    mediaDelay.stop();
+    filmstrip->cancel(false);
+    tracksDirty = true;
+    QAbstractScrollArea::hideEvent(event);
 }
 
 void TimelineView::rebuildRows()
@@ -451,7 +436,7 @@ void TimelineView::rebuildRows()
             else
                 *lane = block.end;
         }
-        row.height = std::max(1, int(laneEnds.size())) * trackLaneSizes.value(row.track, laneHeight);
+        row.height = std::max(1, int(laneEnds.size())) * laneSize(row.track);
         top += row.height;
     }
     if (!rowForTrack(selectedTrack))
@@ -573,7 +558,7 @@ int TimelineView::clipAt(const Row& row, const QPointF& position) const
 QRectF TimelineView::bounds(const Row& row, const Block& block) const
 {
     const double left = positionAt(block.start);
-    const auto lane = trackLaneSizes.value(row.track, laneHeight);
+    const auto lane = laneSize(row.track);
     const double top = rulerHeight + row.top + block.lane * lane - verticalScrollBar()->value();
     return {left, top + lanePadding, std::max(1.0, (block.end - block.start) * scale() - 1.0),
             lane - 2.0 * lanePadding};
@@ -607,6 +592,45 @@ qint64 TimelineView::snapDelta(qint64 start, std::optional<qint64> end, int skip
     if (end)
         find(*end);
     return delta;
+}
+
+void TimelineView::drawFilmstrip(QPainter& painter, const Block& block, const QRectF& rect,
+                                 const QRectF& visible, const MediaPreview& media, bool wave) const
+{
+    if (media.resolvedPath.isEmpty() || block.in >= block.out || block.start >= block.end) return;
+    const auto band = rect.adjusted(3., 20., -3., wave ? -18. : -3.);
+    const auto window = band.intersected(visible);
+    if (window.isEmpty()) return;
+    // Anchor the grid to the event, not the viewport. At maximum zoom a
+    // single long take may span millions of pixels. Never visit hidden cells.
+    const int count = qMax(1, qRound(band.width() / (band.height() * 16. / 9.)));
+    const double pitch = band.width() / count;
+    const int first = qBound(0, int((window.left() - band.left()) / pitch), count - 1);
+    const int last = qBound(first, int((window.right() - band.left()) / pitch), count - 1);
+    const double origin = velocityPosition(block.velocity, block.speed, block.in);
+    const double span = velocityPosition(block.velocity, block.speed, block.out) - origin;
+    painter.save();
+    painter.setClipRect(window, Qt::IntersectClip);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.fillRect(window, QColor(0x111e2c));
+    for (int i = first; i <= last; ++i) {
+        const QRectF cell(band.left() + pitch * i, band.top(), pitch - 1., band.height());
+        const double t = (cell.center().x() - rect.left()) / rect.width();
+        const double ms = velocitySource(block.velocity, block.speed, origin + t * span);
+        const auto us = qBound(block.in * 1000, qRound64(ms * 1000.), block.out * 1000 - 1);
+        // Allow at most the central quarter-cell preceding the midpoint on
+        // coarse grids. Integrate the rate curve before bounding the window.
+        const auto earlyT = t - .24 * pitch / rect.width();
+        const auto early = velocitySource(block.velocity, block.speed, origin + earlyT * span);
+        const auto radius = qMin(2500000LL, us - qRound64(early * 1000.));
+        const auto image = media.still ? media.poster
+            : filmstrip->picture(media.resolvedPath, us, radius >= 500000 ? radius : 0);
+        if (image.isNull()) continue;
+        const auto size = QSizeF(image.size()).scaled(cell.size(), Qt::KeepAspectRatio);
+        const auto offset = QPointF(size.width() * .5, size.height() * .5);
+        painter.drawImage(QRectF(cell.center() - offset, size), image);
+    }
+    painter.restore();
 }
 
 void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF& rect, bool highlighted, bool ghost) const
@@ -643,11 +667,17 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
     // Follow the visible horizontal range only. Re-centering a poster on
     // a thin vertical slice can paint over the next lane's trim handles.
     QRectF label(visible.left() + 10., rect.top(), visible.width() - 19., rect.height());
+    const bool strip = showFilmstrips && !ghost && !audio && !block.title && rect.width() >= minStripWidth;
+    if (strip) {
+        label.setBottom(qMin(label.bottom(), rect.top() + 19.));
+        if (loaded) drawFilmstrip(painter, block, rect, visible, *media,
+            showWave || (block.showAudio && !media->triedAudio && !media->still));
+    }
     if (showWave) {
         // Leave a dedicated text row above the envelope, even on short tracks.
         label.setBottom(qMin(label.bottom(), rect.top() + 19.));
         const auto& samples = media->peaks;
-        const double amplitude = qMax(2., (rect.height() - 21.) / 2.);
+        const double amplitude = strip ? 7. : qMax(2., (rect.height() - 21.) / 2.);
         const double center = rect.bottom() - amplitude - 2.;
         const double span = rect.width() - 14.;
         const double start = rect.left() + 7.;
@@ -698,7 +728,7 @@ void TimelineView::drawBlock(QPainter& painter, const Block& block, const QRectF
         }
     }
 
-    if (loaded && !audio && !media->poster.isNull() && label.width() > 106. && rect.width() >= minPosterWidth) {
+    if (loaded && !strip && !audio && !media->poster.isNull() && label.width() > 106. && rect.width() >= minPosterWidth) {
         const auto h = showWave ? 15. : qMin(43., rect.height() - 8.);
         const auto size = QSizeF(media->poster.size()).scaled(h * 16. / 9., h, Qt::KeepAspectRatio);
         const QRectF image(QPointF(label.left(), label.center().y() - size.height() / 2.), size);
@@ -855,6 +885,7 @@ void TimelineView::drawCursor(QPainter& painter) const
 
 void TimelineView::drawTracks(QPainter& painter)
 {
+    filmstrip->begin();
     const int width = viewport()->width();
     const int height = viewport()->height();
     const int rowScroll = verticalScrollBar()->value();
@@ -975,7 +1006,9 @@ void TimelineView::drawTracks(QPainter& painter)
             if (!needsMedia && !block.mediaKey.isEmpty() && rect.width() >= minWaveWidth) {
                 const auto media = previews.constFind(block.mediaKey);
                 needsMedia = (block.showAudio && (media == previews.cend() || !media->triedAudio))
-                    || (block.track >= 0 && rect.width() >= minPosterWidth && (media == previews.cend() || !media->triedPoster));
+                    || (block.track >= 0 && (showFilmstrips
+                        ? rect.width() >= minStripWidth && (media == previews.cend() || !media->located)
+                        : rect.width() >= minPosterWidth && (media == previews.cend() || !media->triedPoster)));
             }
             const bool dragged = change && index == pressedClip;
             if (dragged)
@@ -1058,6 +1091,7 @@ void TimelineView::drawTracks(QPainter& painter)
 
     painter.fillRect(QRect(gutterWidth - 1, 0, 1, height), divider);
     painter.fillRect(QRect(0, rulerHeight - 1, width, 1), divider);
+    filmstrip->end();
     if (needsMedia && !mediaJob && !mediaDelay.isActive())
         mediaDelay.start();
 }
@@ -1071,10 +1105,19 @@ void TimelineView::requestMedia()
     const auto visible = viewport()->rect().adjusted(gutterWidth, rulerHeight, 0, 0);
     const auto left = timeAt(gutterWidth - 1);
     const auto right = timeAt(viewport()->width() + 1);
-    // One bounded background decoder per timeline. Only schedule tiles which
-    // are still visible after the user has settled on a scroll/zoom position.
-    int count = 0;
+    // Resolve the visible cuts together. An audio pass over the head of
+    // a recording must not block all the picture cells further right.
+    struct Query {
+        QString key, path;
+        qint64 in, out;
+        MediaPreview tile;
+        bool image, audio;
+    };
+    QList<Query> batch;
+    std::optional<Query> firstDecode;
+    QSet<QString> seen;
     for (const auto& row : rows) {
+        if (seen.size() >= 128) break;
         const auto top = rulerHeight + row.top - verticalScrollBar()->value();
         if (top + row.height <= rulerHeight || top >= viewport()->height())
             continue;
@@ -1087,71 +1130,102 @@ void TimelineView::requestMedia()
             const auto rect = bounds(row, block);
             if (rect.width() < minWaveWidth || !rect.intersects(visible))
                 continue;
-            const bool poster = block.track >= 0 && rect.width() >= minPosterWidth;
-            if (!block.showAudio && !poster)
+            const bool strip = showFilmstrips && block.track >= 0 && rect.width() >= minStripWidth;
+            const bool poster = !strip && block.track >= 0 && rect.width() >= minPosterWidth;
+            if (!block.showAudio && !poster && !strip)
                 continue;
-            if (++count > 128)
-                return;
-            auto tile = previews.value(block.mediaKey);
+            if (seen.size() >= 128) break;
+            const bool duplicate = seen.contains(block.mediaKey);
+            seen.insert(block.mediaKey);
+            const auto tile = previews.value(block.mediaKey);
             const bool image = poster && !tile.triedPoster;
             const bool audio = block.showAudio && !tile.triedAudio;
-            if (!image && !audio)
-                continue;
-            mediaJob = new QFutureWatcher<MediaPreview>(this);
-            connect(mediaJob, &QFutureWatcher<MediaPreview>::finished, this,
-                [this, key = block.mediaKey, revision = mediaRevision] {
-                    auto result = mediaJob->result();
-                    mediaJob->deleteLater();
-                    mediaJob = nullptr;
-                    if (revision == mediaRevision) {
-                        previewOrder.removeOne(key);
-                        if (previewOrder.size() >= previewLimit)
-                            previews.remove(previewOrder.takeFirst());
-                        previewOrder.append(key);
-                        const auto resolved = result.resolvedPath;
-                        const auto original = result.originalPath;
-                        previews.insert(key, std::move(result));
-                        // Drop cached pixels when a source is replaced, without
-                        // doing metadata or filesystem reads on each repaint.
-                        const auto watched = mediaWatcher->files();
-                        if (watched.size() >= previewLimit) {
-                            QSet<QString> needed;
-                            for (const auto& preview : std::as_const(previews)) {
-                                needed.insert(preview.resolvedPath);
-                                needed.insert(preview.originalPath);
-                            }
-                            for (const auto& file : watched)
-                                if (!needed.contains(file))
-                                    mediaWatcher->removePath(file);
-                        }
-                        for (const auto& path : {resolved, original})
-                            if (!path.isEmpty() && !watched.contains(path))
-                                mediaWatcher->addPath(path);
-                    }
-                    invalidateTracks();
-                });
-            const auto config = cazyStorageConfig();
-            mediaJob->setFuture(QtConcurrent::run([tile, image, audio, config, path = block.source,
-                                                   in = block.in, out = block.out]() mutable {
-                const auto source = resolveCazyAsset(path, config);
-                tile.triedPoster |= image;
-                tile.triedAudio |= audio;
-                if (QFileInfo(source).isFile()) {
-                    static const QStringList stills{"jpg", "jpeg", "png", "bmp", "webp"};
-                    const bool still = stills.contains(QFileInfo(path).suffix().toLower());
-                    tile.resolvedPath = source;
-                    if (source != path && QFileInfo(path).isFile())
-                        tile.originalPath = path;
-                    if (image)
-                        tile.poster = readPoster(source, in, still);
-                    if (audio && !still)
-                        tile.peaks = readAudioWaveform(source, in, out);
-                }
-                return tile;
-            }));
-            return;
+            if (strip && !tile.located && !duplicate) {
+                batch.append(Query{block.mediaKey, block.source, block.in, block.out, tile, false, false});
+            } else if ((image || audio) && !firstDecode) {
+                firstDecode = Query{block.mediaKey, block.source, block.in, block.out, tile, image, audio};
+            }
         }
     }
+    if (batch.isEmpty()) {
+        if (!firstDecode) return;
+        batch.append(*firstDecode);
+    }
+    mediaJob = new QFutureWatcher<MediaBatch>(this);
+    connect(mediaJob, &QFutureWatcher<MediaBatch>::finished, this, [this, revision = mediaRevision] {
+        const auto result = mediaJob->result();
+        mediaJob->deleteLater();
+        mediaJob = nullptr;
+        if (revision == mediaRevision) {
+            QSet<QString> added;
+            for (const auto& [key, tile] : result) {
+                previewOrder.removeOne(key);
+                if (previewOrder.size() >= previewLimit)
+                    previews.remove(previewOrder.takeFirst());
+                previewOrder.append(key);
+                previews.insert(key, tile);
+                if (!tile.resolvedPath.isEmpty()) added.insert(tile.resolvedPath);
+                if (!tile.originalPath.isEmpty()) added.insert(tile.originalPath);
+            }
+            // Keep watches bounded. Eviction must not leave unwatched
+            // thumbnails that could reappear after a same-name replacement.
+            const auto watched = mediaWatcher->files();
+            if (watched.size() + added.size() > previewLimit) {
+                QSet<QString> needed;
+                for (const auto& preview : std::as_const(previews)) {
+                    needed.insert(preview.resolvedPath);
+                    needed.insert(preview.originalPath);
+                }
+                for (const auto& file : watched) {
+                    if (!needed.contains(file)) {
+                        mediaWatcher->removePath(file);
+                        filmstrip->forget(file);
+                    }
+                }
+            }
+            for (const auto& path : std::as_const(added))
+                if (!watched.contains(path)) mediaWatcher->addPath(path);
+        }
+        invalidateTracks();
+    });
+    const auto config = cazyStorageConfig();
+    mediaJob->setFuture(QtConcurrent::run([batch, config] {
+        MediaBatch result;
+        QHash<QString, MediaPreview> located;
+        for (const auto& q : batch) {
+            auto tile = q.tile;
+            // Repeated cuts share the path lookup and still image, but
+            // audio envelopes and video in-points belong to a specific trim.
+            if (!tile.located) {
+                if (const auto it = located.constFind(q.path); it != located.cend()) {
+                    tile = *it;
+                } else {
+                    const auto path = resolveCazyAsset(q.path, config);
+                    tile.located = true;
+                    if (QFileInfo(path).isFile()) {
+                        static const QStringList stills{"jpg", "jpeg", "png", "bmp", "webp"};
+                        tile.still = stills.contains(QFileInfo(q.path).suffix().toLower());
+                        tile.resolvedPath = path;
+                        if (path != q.path && QFileInfo(q.path).isFile()) tile.originalPath = q.path;
+                        if (tile.still) {
+                            tile.poster = timelinePoster(path, 0, true);
+                            tile.triedPoster = true;
+                            tile.triedAudio = true;
+                        }
+                    }
+                    located.insert(q.path, tile);
+                }
+            }
+            if (q.image && !tile.triedPoster && !tile.resolvedPath.isEmpty())
+                tile.poster = timelinePoster(tile.resolvedPath, q.in, false);
+            if (q.audio && !tile.still && !tile.resolvedPath.isEmpty())
+                tile.peaks = readAudioWaveform(tile.resolvedPath, q.in, q.out);
+            tile.triedPoster |= q.image;
+            tile.triedAudio |= q.audio;
+            result.append({q.key, std::move(tile)});
+        }
+        return result;
+    }));
 }
 
 void TimelineView::resizeEvent(QResizeEvent* event)
@@ -1279,7 +1353,7 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
             gesture = Gesture::ResizeTrack;
             resizeTrack = row->track;
             resizeOrigin = qRound(position.y());
-            resizeHeight = trackLaneSizes.value(resizeTrack, laneHeight);
+            resizeHeight = laneSize(resizeTrack);
             viewport()->setCursor(Qt::SizeVerCursor);
             event->accept();
             return;
@@ -1385,7 +1459,9 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (gesture == Gesture::ResizeTrack) {
-        trackLaneSizes.insert(resizeTrack, qBound(36, resizeHeight + position.y() - resizeOrigin, 154));
+        const bool expanded = showFilmstrips && resizeTrack >= 0;
+        auto& heights = expanded ? filmstripLaneSizes : trackLaneSizes;
+        heights.insert(resizeTrack, qBound(expanded ? 72 : 36, resizeHeight + position.y() - resizeOrigin, 154));
         rebuildRows();
         event->accept();
         return;

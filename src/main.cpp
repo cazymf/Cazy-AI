@@ -356,6 +356,7 @@ public:
 
     ~Studio() override
     {
+        qApp->removeEventFilter(this);
         paused.clear();
         if (proxyStop) *proxyStop = true;
         proxyTask.waitForFinished();
@@ -589,6 +590,15 @@ public:
         auto* type = findChild<QComboBox*>("mediaType");
         if (!left || !video || !below || !focus || !resources || !filter || !type)
             return fail("required controls");
+        auto* strip = findChild<QToolButton*>("toggleTimelineFilmstrips");
+        if (!strip || timeline->filmstripsVisible()) return fail("initial timeline display");
+        const auto originalProject = project;
+        const auto oldHistory = history.count();
+        strip->click();
+        if (!filmstrips->isChecked() || !timeline->filmstripsVisible()) return fail("filmstrip toggle");
+        filmstrips->trigger();
+        if (strip->isChecked() || timeline->filmstripsVisible() || project != originalProject
+            || history.count() != oldHistory) return fail("filmstrips changed the project");
         balanceEditor();
         QApplication::processEvents();
         if (resources->count() != 8 || video->height() < below->height()
@@ -4109,6 +4119,14 @@ private:
         trackMenu->addAction("Add audio track", this, [this] { changeTracks(false, 1); });
         trackMenu->addAction("Remove outermost empty video track", this, [this] { changeTracks(true, -1); });
         trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
+        trackMenu->addSeparator();
+        filmstrips = trackMenu->addAction(EditorStyle::icon(Symbol::Video), tr("Show timeline filmstrips"));
+        filmstrips->setObjectName("timelineFilmstrips");
+        filmstrips->setToolTip(tr("Show source frames along video clips. Thumbnails follow trims and speed changes."));
+        filmstrips->setCheckable(true);
+        auto* stripToggle = EditorStyle::tool(body, Symbol::Video, filmstrips->text());
+        stripToggle->setObjectName("toggleTimelineFilmstrips");
+        stripToggle->setDefaultAction(filmstrips);
         auto* tracks = new QPushButton("Tracks");
         tracks->setMenu(trackMenu);
         auto* title = new QPushButton("Add title…");
@@ -4173,10 +4191,16 @@ private:
             name(tracks,"Tracks"); name(title,"Title"); name(transition,"Transition"); name(velocity,"Speed");
             name(impact,"Impact"); name(copy,"Duplicate"); name(split,"Split"); name(fit,"Fit");
         });
+        row->addWidget(stripToggle);
         row->addWidget(zoom);
         row->addWidget(fit);
         layout->addLayout(row);
         timeline = new TimelineView;
+        connect(filmstrips, &QAction::toggled, timeline, &TimelineView::setFilmstrips);
+        filmstrips->setChecked(persistent && QSettings().value("timeline/filmstrips", false).toBool());
+        connect(filmstrips, &QAction::toggled, this, [this](bool enabled) {
+            if (persistent) QSettings().setValue("timeline/filmstrips", enabled);
+        });
         layout->addWidget(timeline, 1);
         dock("TIMELINE", Qt::BottomDockWidgetArea, body);
         connect(title, &QPushButton::clicked, this, &Studio::addTitle);
@@ -4624,6 +4648,8 @@ private:
             forget("updates/experimental");
         }
         if (groups.contains(Group::Layout)) {
+            filmstrips->setChecked(false);
+            forget("timeline/filmstrips");
             resetWorkspaceLayout();
             if (persistent) store.setValue("window/state", saveState(2));
         }
@@ -4897,6 +4923,8 @@ private:
         qualityAction->setProperty("quickRank",5);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
+        player->addAction(filmstrips);
+        registerShortcut("timeline.filmstrips", filmstrips, {"Ctrl+Alt+F"});
         player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
         usePreviewProxies = player->addAction("Use preview proxies");
         usePreviewProxies->setCheckable(true);
@@ -11192,6 +11220,7 @@ private:
     QTimer previewResize;
     ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;
+    QAction* filmstrips = nullptr;
     PreviewMonitor* monitor = nullptr;
     ClipInspector* inspector = nullptr;
     QLabel* previewTitle = nullptr;

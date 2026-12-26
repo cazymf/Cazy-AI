@@ -30,7 +30,9 @@ struct PausedSourceFrame {
 // are in microseconds relative to the source, independent of the audio clock.
 class FrameReader final {
 public:
+    enum class Usage { Interactive, Background };
     FrameReader();
+    explicit FrameReader(Usage usage);
     ~FrameReader();
     FrameReader(const FrameReader&) = delete;
     FrameReader& operator=(const FrameReader&) = delete;
@@ -44,6 +46,9 @@ public:
     // Select the last picture strictly before the frame's upper sampling
     // edge. This preserves the compositor's half-open sample intervals.
     Picture before(const QString& source, qint64 edgeUs, const QSize& bounds, const Abort& abort = {});
+    // A zoomed-out source thumbnail may use a nearby sync picture within
+    // its own cell. This separate operation cannot seed the effect cache.
+    Picture filmstrip(const QString& source, qint64 atUs, qint64 lookbackUs, const Abort& abort);
     bool canStepTo(const QString& source, qint64 edgeUs) const;
     std::shared_ptr<const PausedSourceFrame> original(const QString& source, qint64 edgeUs) const;
     // Advance through a temporal effect's short history without scaling
@@ -53,7 +58,8 @@ public:
     QImage poster(const QString& source, const QSize& bounds);
 private:
     bool read(const QString& source, qint64 edgeUs, const Abort& abort, const QSize& bounds,
-              Picture* picture, qint64 priorityEdgeUs = 0);
+              Picture* picture, qint64 priorityEdgeUs = 0, qint64 lookbackUs = 0);
     struct Decoder;
+    Usage usage = Usage::Interactive;
     std::unique_ptr<Decoder> decoder;
 };

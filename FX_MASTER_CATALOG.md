@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Timeline source pictures
+
+Filmstrips are optional navigation aids. They use source coordinates after the trim and speed map. The compositor and exported output never consume cached thumbnail pixels. The timeline-filmstrip test covers source replacement, constant and variable speed, offscreen scrolling, detached sound, short cuts and a portrait still.
+
 ## Title reveal continuity
 
 Trims and splits preserve type-on progress on the original frame grid. Title generator can restart it per fragment. Tested split and uncut MP4s, repeated cuts, and reopening. No external assets or changes to the font renderer.

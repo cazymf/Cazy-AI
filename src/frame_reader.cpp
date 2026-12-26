@@ -136,7 +136,7 @@ struct FrameReader::Decoder {
         return static_cast<Decoder*>(data)->cancelled() ? 1 : 0;
     }
 
-    bool open(const PreviewFileStamp& file, bool poster)
+    bool open(const PreviewFileStamp& file, bool poster, bool background = false)
     {
         stamp = file;
         if (!api.ready || file.bytes <= 0 || cancelled()) return false;
@@ -189,7 +189,7 @@ struct FrameReader::Decoder {
         if (!context || api.avcodec_parameters_to_context(context, info) < 0) return false;
         context->pkt_timebase = video->time_base;
         context->max_pixels = 8192LL * 8192;
-        context->thread_count = poster ? 2 : 8;
+        context->thread_count = (poster || background) ? 2 : 8;
         // ISO media stores one coded picture per sample. Only these known
         // progressive AVC tracks are eligible for a shorter seek preroll.
         canDiscard = !poster && info->codec_id == AV_CODEC_ID_H264
@@ -318,6 +318,19 @@ struct FrameReader::Decoder {
         return earlier >= 0 && index(priority) > earlier;
     }
 
+    bool thumbnail(qint64 edge, qint64 lookback)
+    {
+        // Avoid decoding seconds of preroll for a tile spanning many
+        // seconds. Verify the actual presentation time after reordering.
+        if (!seek(seekTarget(edge)) || !receive(edge)) return false;
+        if (nextPts < edge && nextPts >= edge - 1 - lookback) {
+            api.av_frame_move_ref(current, pending);
+            pts = nextPts;
+            return true;
+        }
+        return advance(edge);
+    }
+
     bool advance(qint64 edge)
     {
         edge = qMax<qint64>(1, edge);
@@ -379,6 +392,7 @@ struct FrameReader::Decoder {};
 #endif
 
 FrameReader::FrameReader() = default;
+FrameReader::FrameReader(Usage mode) : usage(mode) {}
 FrameReader::~FrameReader() = default;
 
 bool FrameReader::canStepTo(const QString& source, qint64 edgeUs) const
@@ -401,6 +415,15 @@ FrameReader::Picture FrameReader::before(const QString& source, qint64 edgeUs, c
     return {};
 }
 
+FrameReader::Picture FrameReader::filmstrip(const QString& source, qint64 atUs, qint64 lookbackUs, const Abort& abort)
+{
+    Picture picture;
+    const auto tolerance = qBound(0LL, lookbackUs, 2500000LL);
+    if (usage == Usage::Background && atUs >= 0
+        && read(source, atUs + 1, abort, {128, 72}, &picture, 0, tolerance)) return picture;
+    return {};
+}
+
 std::shared_ptr<const PausedSourceFrame> FrameReader::readOriginal(const QString& source, qint64 edgeUs,
                                                                    const Abort& abort, qint64 priorityEdgeUs)
 {
@@ -408,7 +431,7 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::readOriginal(const QString
 }
 
 bool FrameReader::read(const QString& source, qint64 edgeUs, const Abort& abort, const QSize& bounds,
-                       Picture* picture, qint64 priorityEdgeUs)
+                       Picture* picture, qint64 priorityEdgeUs, qint64 lookbackUs)
 {
 #ifdef CAZY_NATIVE_FRAME_READER
     const auto stamp = PreviewFileStamp::read(QFileInfo(source));
@@ -417,19 +440,20 @@ bool FrameReader::read(const QString& source, qint64 edgeUs, const Abort& abort,
     if (reopen) decoder = std::make_unique<Decoder>();
     decoder->stop = abort;
     decoder->deadline = QDeadlineTimer(2800);
-    const bool ready = !reopen || decoder->open(stamp, false);
+    const bool ready = !reopen || decoder->open(stamp, false, usage == Usage::Background);
     if (ready && decoder->crossesKeyframe(edgeUs, priorityEdgeUs)) {
         decoder->stop = {};
         return false;
     }
-    const bool ok = ready && decoder->advance(edgeUs);
+    const bool ok = ready && (lookbackUs > 0
+        ? decoder->thumbnail(edgeUs, lookbackUs) : decoder->advance(edgeUs));
     if (ok && picture) *picture = decoder->convert(bounds);
     decoder->stop = {};
     if (!ok || (picture && picture->image.isNull()) || !stamp.unchanged()) {
         decoder.reset();
         return false;
     }
-    decoder->sampledEdge = edgeUs;
+    decoder->sampledEdge = lookbackUs ? -1 : edgeUs;
     return true;
 #else
     Q_UNUSED(source)
@@ -437,6 +461,7 @@ bool FrameReader::read(const QString& source, qint64 edgeUs, const Abort& abort,
     Q_UNUSED(bounds)
     Q_UNUSED(abort)
     Q_UNUSED(picture)
+    Q_UNUSED(lookbackUs)
     Q_UNUSED(priorityEdgeUs)
     return false;
 #endif

@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Timeline source filmstrips
+
+The [Final Cut Pro guide to clip appearance](https://support.apple.com/en-asia/guide/final-cut-pro/verb8e5d346/mac) and [Premiere track display guide](https://helpx.adobe.com/in/premiere/desktop/edit-projects/change-clip-sequence/edit-track-appearance.html) informed the separate picture and audio display choices. CAI uses original Qt Widgets code with its existing [Qt Concurrent worker](https://doc.qt.io/qt-6/qtconcurrentrun.html) and the already pinned Windows FFmpeg reader, plus the existing local CLI on portable builds. No proprietary code, templates, new runtimes or media are distributed. The renderer and playback reader do not request approximate thumbnails.
+
 ## Editing audit
 
 The title fix uses the existing Qt text boundaries and FFmpeg render path. No new dependency or license. See the editor audit for decoded-frame checks. For timeline behavior we reviewed [Adobe sync lock](https://helpx.adobe.com/nz/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html), [Apple range selection](https://support.apple.com/en-ca/guide/final-cut-pro/ver28cca92/mac) and [Resolve 20 editing guidance](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf). These are design references. No product code or artwork was imported.
