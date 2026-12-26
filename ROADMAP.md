@@ -2,7 +2,7 @@
 
 ## Highlights and action editing
 
-The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. Complete reusable finishing settings for grade, mix and delivery. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. The [finishing preset](docs/FINISHING_PRESETS.md) workflow saves and reapplies the grade, mix and Quality Lab delivery recipe. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
 
 ## Quality Lab delivery checks
 

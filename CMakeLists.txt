@@ -27,9 +27,11 @@ set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_r
   src/radial_fx.cpp src/radial_fx.h src/radial_fx.qrc src/radial_fx.cl
   src/video_scopes.cpp src/video_scopes.h src/impact_dialog.cpp src/impact_dialog.h
   src/render_loop.cpp src/render_loop.h src/transition_dialog.cpp src/transition_dialog.h)
-set(CAZY_QUALITY_SOURCES src/quality_lab.cpp src/quality_lab.h
+set(CAZY_QUALITY_SOURCES src/quality_lab.cpp src/quality_lab.h src/quality_finishing.cpp
+  src/finishing_dialog.cpp src/finishing_dialog.h
   src/quality_test_range.cpp src/quality_test_range.h src/quality_test_render.cpp)
-set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp tools/quality-lab/quality_lab.qrc)
+set(CAZY_STUDIO_SOURCES src/studio_fx.cpp src/studio_template.cpp src/finishing_preset.cpp
+  src/finishing_preset.h tools/quality-lab/quality_lab.qrc)
 set(CAZY_PICKER_SOURCES src/media_picker.cpp src/media_picker.h src/media_thumbnail.cpp src/media_thumbnail.h
   src/seek_cache.cpp src/seek_cache.h
   src/frame_reader.cpp src/frame_reader.h src/preview_stamp.h src/paused_timeline.cpp src/paused_timeline.h)
@@ -80,6 +82,8 @@ add_test(NAME canvas-selection COMMAND CazyAI --canvas-selection-test)
 add_test(NAME large-imports COMMAND CazyAI --large-imports-test)
 add_test(NAME startup COMMAND CazyAI --smoke-test)
 add_test(NAME quality-settings COMMAND CazyAI --quality-settings-test)
+add_test(NAME finishing-presets COMMAND CazyAI --finishing-test)
+set_tests_properties(finishing-presets PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 77 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME quality-test-render COMMAND CazyAI --quality-test-render)
 set_tests_properties(quality-test-render PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME studio-defaults COMMAND CazyAI --studio-defaults-test)

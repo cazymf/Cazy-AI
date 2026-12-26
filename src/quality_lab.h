@@ -35,6 +35,14 @@ public:
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
     bool resetToDefaults();
+    bool hasTimelineProvider() const { return bool(timelineProvider); }
+    struct Delivery {
+        QJsonObject current, previous;
+        bool operator==(const Delivery&) const = default;
+    };
+    Delivery deliveryState() const;
+    Delivery deliveryFor(const QJsonObject& projectRecipe) const;
+    void changeDelivery(const Delivery& expected, const Delivery& target);
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
     bool verifyEditorTimelineRender(const QString& output);
@@ -55,6 +63,7 @@ private:
     void readResults();
     void handleResult(const QJsonObject& response);
     QJsonObject settings() const;
+    QJsonObject sessionSettings() const;
     void setSettings(const QJsonObject& values);
     void reconcileMotion(bool preferFluid);
     void refreshRecipe();
@@ -69,6 +78,8 @@ private:
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
     QJsonObject defaultRecipe;
+    Delivery activeDelivery, pendingBefore, pendingAfter;
+    bool waitingForDelivery = false;
     QString source;
     QString lastOutput;
     bool hasRecipe = false;

@@ -1,5 +1,9 @@
 # Precision editing
 
+## Match shots and reuse export settings
+
+Use [Finishing presets](FINISHING_PRESETS.md) to copy the active video's look across a selection, keep track faders and effects together, or save Quality Lab delivery settings with a project. Each section can be applied independently.
+
 ## Mark plays, beats and contact frames
 
 Press **M** while the timeline plays to flag the current frame. Press **I** at the beginning of a passage, **O** at the first frame after it and **Ctrl+M** to keep that exact range. Repeat as needed. A flag at an existing range start keeps its label. Click a flag, or use Ctrl+Left and Ctrl+Right to move between markers. Dragging with snapping includes range edges, music beats and gameplay events. Right-click the time ruler for the marker commands.

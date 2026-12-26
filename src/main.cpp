@@ -46,6 +46,8 @@
 #include "model_inventory.h"
 #include "preview_monitor.h"
 #include "quality_lab.h"
+#include "finishing_dialog.h"
+#include <QPointer>
 #include "motion_studio.h"
 #include "montage_dialog.h"
 #include "mmd_dialog.h"
@@ -2390,6 +2392,7 @@ public:
     bool verifyHighlights(const QDir& scratch);
     bool verifyRippleShortcuts();
     bool verifyQualityTest(const QDir& scratch);
+    bool verifyFinishing(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -3546,6 +3549,7 @@ private:
         auto* templateMenu = new QMenu(templatesButton);
         connect(templateMenu, &QMenu::aboutToShow, this, [this, templateMenu] {
             templateMenu->clear();
+            templateMenu->addAction("Finishing presets…", this, &Studio::finishingPresets);
             templateMenu->addAction("TikTok · Auto Fill + Studio HQ", this, &Studio::applyQuickTikTokTemplate);
             templateMenu->addAction("Save current setup as named template…", this, &Studio::saveNamedStudioTemplate);
             templateMenu->addAction("Delete named editing template…", this, [this] {
@@ -3852,7 +3856,8 @@ private:
             resources->addTab(page, title);
         };
         addCommands("Audio FX", {{"Track mix and audio effects…", [this] { adjustMix(); }}});
-        addCommands("Templates", {{"TikTok Auto Fill + Studio HQ", [this] { applyQuickTikTokTemplate(); }},
+        addCommands("Templates", {{"Finishing presets…", [this] { finishingPresets(); }},
+                                  {"TikTok Auto Fill + Studio HQ", [this] { applyQuickTikTokTemplate(); }},
                                   {"Save named template…", [this] { saveNamedStudioTemplate(); }},
                                   {"Apply template file…", [this] { applyEditingTemplate(false); }},
                                   {"Save template file…", [this] { saveEditingTemplate(); }},
@@ -4867,6 +4872,9 @@ private:
         registerShortcut("project.open", file->addAction("Open project…", this, &Studio::openProject), {"Ctrl+O"});
         file->addAction("Import Cazy Studio project…", this, &Studio::openStudioProject);
         auto* templates = file->addMenu("Editing templates");
+        auto* finishing = templates->addAction("Finishing presets…", this, &Studio::finishingPresets);
+        finishing->setObjectName("finishingPresets");
+        finishing->setProperty("searchTerms", "look grade color master audio mix quality lab delivery");
         templates->addAction("Save current setup…", this, &Studio::saveEditingTemplate);
         templates->addAction("Apply template…", this, [this] { applyEditingTemplate(false); });
         templates->addAction("Apply from Studio template library…", this, [this] { applyEditingTemplate(true); });
@@ -9082,6 +9090,8 @@ private:
         dialog.exec();
     }
 
+#include "finishing_workflow.inc"
+
     void applyTemplateSettings(const QJsonObject& settings, const QDir& base, const QString& label)
     {
         auto next = project;
@@ -9554,9 +9564,9 @@ private:
         return lab;
     }
 
-    void openQualityLab()
+    void configureQualityLab()
     {
-        if (!finishInspectorEdit()) return;
+        const bool initial = !qualityLab || !qualityLab->hasTimelineProvider();
         if (!qualityLab) qualityLab = createQualityLab();
         qualityLab->setTestSource([this] {
             if (!finishInspectorEdit()) return QualityTest::Source{};
@@ -9629,6 +9639,14 @@ private:
             return QJsonObject{{"width", project.canvas.width}, {"height", project.canvas.height},
                 {"durationMs", last - first}};
         }, [this] { return project.canvas.fps; });
+        if (initial && !project.finishingRecipe.isEmpty())
+            qualityLab->changeDelivery(qualityLab->deliveryState(), qualityLab->deliveryFor(project.finishingRecipe));
+    }
+
+    void openQualityLab()
+    {
+        if (!finishInspectorEdit()) return;
+        configureQualityLab();
         qualityLab->show();
         qualityLab->raise();
         qualityLab->activateWindow();
@@ -9993,9 +10011,9 @@ private:
     }
 
     void commit(const QString& title, EditProject next, int newSelection, const QSet<int>& group = {},
-                std::optional<qint64> newHead = {})
+                std::optional<qint64> newHead = {}, std::function<void(bool)> updateDelivery = {})
     {
-        if (next == project)
+        if (next == project && !updateDelivery)
             return;
         if (!applyingInspector && inspector->hasDraft()) {
             // An unrelated operation may have been prepared from the old
@@ -10009,17 +10027,19 @@ private:
         }
         const int oldSelection = selected;
         const auto oldHead = newHead ? std::optional<qint64>(playhead) : std::nullopt;
-        history.push(new Change(title, [this, before = project, oldSelection, beforeGroup = multiSelection, oldHead] {
+        history.push(new Change(title, [this, before = project, oldSelection, beforeGroup = multiSelection, oldHead, updateDelivery] {
             project = before;
             selected = oldSelection;
             multiSelection = beforeGroup;
             if (oldHead) playhead = *oldHead;
+            if (updateDelivery) updateDelivery(false);
             refresh();
-        }, [this, after = std::move(next), newSelection, group, newHead] {
+        }, [this, after = std::move(next), newSelection, group, newHead, updateDelivery] {
             project = after;
             selected = newSelection;
             multiSelection = group;
             if (newHead) playhead = *newHead;
+            if (updateDelivery) updateDelivery(true);
             refresh();
         }));
     }
@@ -11180,6 +11200,8 @@ private:
         savedDirectorMessages = directorMessages;
         director->showHistory(directorMessages);
         project = std::move(next);
+        if (qualityLab && qualityLab->hasTimelineProvider())
+            qualityLab->changeDelivery(qualityLab->deliveryState(), qualityLab->deliveryFor(project.finishingRecipe));
         projectPath = path;
         projectFileGuard = {};
         if (!path.isEmpty()) {
@@ -11401,6 +11423,7 @@ private:
 #include "../tests/highlights.inc"
 #include "../tests/ripple_shortcuts.inc"
 #include "../tests/quality_test_render.inc"
+#include "../tests/finishing_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -11456,14 +11479,15 @@ int main(int argc, char** argv)
         extern int verifyStudioDefaults();
         return verifyStudioDefaults();
     }
-    if (app.arguments().value(1) == "--quality-test-render") {
+    if (app.arguments().value(1) == "--quality-test-render" || app.arguments().value(1) == "--finishing-test") {
+        const bool finishing = app.arguments().value(1) == "--finishing-test";
         QTemporaryDir temp;
         if (!temp.isValid()) return 1;
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, temp.path());
-        app.setApplicationName("CazyQualityTest");
-        const auto requested = qEnvironmentVariable("CAZY_TEST_QUALITY_OUTPUT");
+        app.setApplicationName(finishing ? "CazyFinishingTest" : "CazyQualityTest");
+        const auto requested = qEnvironmentVariable(finishing ? "CAZY_TEST_FINISHING_OUTPUT" : "CAZY_TEST_QUALITY_OUTPUT");
         const auto root = requested.isEmpty() ? temp.path() : requested;
         if (!requested.isEmpty() && (!QDir::isAbsolutePath(root) || QFileInfo::exists(root)
             || !QDir().mkpath(root))) return 2;
@@ -11475,7 +11499,7 @@ int main(int argc, char** argv)
         store.setValue("preview/quickSeek", false);
         if (!VideoExport::isAvailable() || studioPython().isEmpty()) return 77;
         Studio studio(false);
-        return studio.verifyQualityTest(QDir(root)) ? 0 : 1;
+        return (finishing ? studio.verifyFinishing(QDir(root)) : studio.verifyQualityTest(QDir(root))) ? 0 : 1;
     }
     if (app.arguments().value(1) == "--quality-settings-test") {
         QTemporaryDir isolated;

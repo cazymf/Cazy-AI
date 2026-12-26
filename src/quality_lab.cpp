@@ -1,4 +1,5 @@
 #include "quality_lab.h"
+#include "finishing_preset.h"
 #include "editor_number_field.h"
 #include "editor_style.h"
 #include "editor_viewport.h"
@@ -224,13 +225,14 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         fields.insert(key, field);
         if (form) form->addRow(caption, field);
     };
-    const auto combo = [&](QFormLayout* form, const QString& caption, const QString& key, const QStringList& list) {
+    const auto combo = [&](QFormLayout* form, const QString& caption, const QString& key) {
         auto* box = new QComboBox(controls);
-        box->addItems(list);
+        box->addItems(Finishing::choices(key));
         addField(form, caption, key, box);
         return box;
     };
-    const auto integer = [&](QFormLayout* form, const QString& caption, const QString& key, int min, int max) {
+    const auto integer = [&](QFormLayout* form, const QString& caption, const QString& key) {
+        const auto [min, max] = Finishing::limits(key);
         auto* spin = new EditorNumberField<QSpinBox>(controls);
         spin->setRange(min, max);
         if (!min) spin->setSpecialValueText("Off");
@@ -256,7 +258,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     scope->hide();
     header->addWidget(scope);
     header->addSpacing(10);
-    auto* preset = combo(nullptr, "Quality preset", "preset", {"Clean", "Smooth", "Ultra", "TikTok Master"});
+    auto* preset = combo(nullptr, "Quality preset", "preset");
     preset->setCurrentText("TikTok Master");
     auto* presetLabel = labLabel("Base preset", "muted", controls);
     presetLabel->setBuddy(preset);
@@ -309,12 +311,11 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     preserveCanvas->setToolTip("Clear this to change the resolution or crop again after the timeline is rendered.");
     preserveCanvas->hide();
     output->addRow(preserveCanvas);
-    combo(output, "Resolution", "resolution", {"Source", "1080p Landscape", "1440p Landscape", "4K Landscape",
-        "1080p TikTok 9:16", "1440p Vertical 9:16", "4K Vertical 9:16"});
-    combo(output, "Frame fitting", "fit", {"Fill / crop", "Fit / black bars"});
-    combo(output, "Frame rate", "fps", {"Source", "30", "60", "120", "240"});
-    combo(output, "Encoder", "encoder", {"Auto / NVIDIA NVENC", "CPU x264", "HEVC / NVIDIA NVENC", "AV1 / NVIDIA NVENC"});
-    combo(output, "Encoding quality", "quality", {"High", "Maximum", "Balanced"});
+    combo(output, "Resolution", "resolution");
+    combo(output, "Frame fitting", "fit");
+    combo(output, "Frame rate", "fps");
+    combo(output, "Encoder", "encoder");
+    combo(output, "Encoding quality", "quality");
     sourceTrim = new QWidget(controls);
     auto* trim = new QHBoxLayout(sourceTrim);
     trim->setContentsMargins(0, 0, 0, 0);
@@ -348,33 +349,35 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     });
 
     auto* motion = settingsPage(tabs, "&Motion", Icon::Clock);
-    combo(motion, "Frame generation", "frame_method", {"Native / Duplicate", "Optical Flow", "RIFE AI"});
-    combo(motion, "Temporal effect", "motion_blur_mode", {"Temporal mix", "Adaptive temporal smoothing",
-        "Cazy Fluid Motion", "Cazy Fluid Motion / Optical Flow", "Cazy Fluid Motion / RIFE GPU"});
-    integer(motion, "Motion blur", "motion_blur", 0, 3);
-    combo(motion, "Shutter angle (°)", "fluid_shutter", {"90", "180", "270", "360"});
-    combo(motion, "GPU motion quality", "fluid_gpu_quality", {"Fast", "Balanced", "Maximum"});
-    combo(motion, "Scene-cut protection", "fluid_scene_guard", {"On", "Off"});
+    combo(motion, "Frame generation", "frame_method");
+    combo(motion, "Temporal effect", "motion_blur_mode");
+    integer(motion, "Motion blur", "motion_blur");
+    combo(motion, "Shutter angle (°)", "fluid_shutter");
+    combo(motion, "GPU motion quality", "fluid_gpu_quality");
+    combo(motion, "Scene-cut protection", "fluid_scene_guard");
     auto* motionTip = labLabel("Fluid Motion uses its own sampling. Selecting it sets frame generation to "
         "Native / Duplicate and upscaling to Lanczos.", "muted", controls);
     motionTip->setWordWrap(true);
     motion->addRow(motionTip);
 
     auto* picture = settingsPage(tabs, "&Picture", Icon::Color);
-    combo(picture, "Upscaling", "upscale", {"Lanczos", "Real-ESRGAN Anime", "Real-ESRGAN General"});
-    combo(picture, "AI sampling", "ai_speed", {"Fast (30 FPS)", "Balanced (60 FPS)", "Every output frame"})
+    combo(picture, "Upscaling", "upscale");
+    combo(picture, "AI sampling", "ai_speed")
         ->setToolTip("Caps Real-ESRGAN sampling. Interpolation uses the source rate instead.");
-    integer(picture, "Denoise", "denoise", 0, 3);
-    integer(picture, "Sharpening", "sharpen", 0, 100);
-    integer(picture, "Contrast", "contrast", 80, 130)->setSuffix("%");
-    integer(picture, "Saturation", "saturation", 80, 150)->setSuffix("%");
+    integer(picture, "Denoise", "denoise");
+    integer(picture, "Sharpening", "sharpen");
+    integer(picture, "Contrast", "contrast")->setSuffix("%");
+    integer(picture, "Saturation", "saturation")->setSuffix("%");
     useEditorEffects = new QCheckBox("Apply the current project's Studio Visual FX", controls);
     useEditorEffects->setObjectName("qualityEditorEffects");
     useEditorEffects->hide();
     picture->addRow(useEditorEffects);
 
     auto* advanced = settingsPage(tabs, "&Advanced", Icon::Settings);
-    combo(advanced, "Restoration model", "restoration_model", {"Off", "RealBasicVSR", "EGVSR"});
+    // Custom restoration stays machine-local and outside finishing presets.
+    auto* restoration = new QComboBox(controls);
+    restoration->addItems({"Off", "RealBasicVSR", "EGVSR"});
+    addField(advanced, "Restoration model", "restoration_model", restoration);
     const auto pathField = [&](const QString& caption, const QString& key, bool directory) {
         auto* row = new QWidget(controls);
         auto* rowLayout = new QHBoxLayout(row);
@@ -784,9 +787,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     recipeAutosave.setInterval(350);
     connect(&recipeAutosave, &QTimer::timeout, this, [this] {
         if (!persist || !hasRecipe || isBusy()) return;
-        auto recipe = settings();
-        recipe.remove("start");
-        recipe.remove("duration");
+        const auto recipe = sessionSettings();
         QSettings store;
         store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
     });
@@ -848,6 +849,7 @@ void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QS
     std::function<QJsonObject()> expectedMaster, std::function<int()> frameRate)
 {
     if (isBusy()) return;
+    const bool initial = !timelineProvider;
     timelineProvider = std::move(provider);
     describeTimeline = std::move(describe);
     expectedTimelineMaster = std::move(expectedMaster);
@@ -857,10 +859,15 @@ void QualityLab::setTimelineProvider(TimelineProvider provider, std::function<QS
     scope->show();
     preserveCanvas->show();
     sourceTrim->hide();
-    preserveCanvas->setChecked(true);
-    setSettings({{"resolution", "Source"}, {"start", 0}, {"duration", 0}});
-    for (const auto* key : {"start", "duration", "resolution", "fit"})
-        if (auto* field = fields.value(key)) field->setEnabled(false);
+    if (initial) {
+        const bool savePending = recipeAutosave.isActive();
+        preserveCanvas->setChecked(true);
+        setSettings({{"resolution", "Source"}, {"start", 0}, {"duration", 0}});
+        for (const auto* key : {"start", "duration", "resolution", "fit"})
+            if (auto* field = fields.value(key)) field->setEnabled(false);
+        // A settings snapshot may prepare the Lab without showing it.
+        if (!savePending) recipeAutosave.stop();
+    }
     if (auto* button = findChild<QPushButton*>("qualityLabSource")) button->hide();
     useEditorEffects->hide();
     useTimelineTrim->hide();
@@ -1491,9 +1498,7 @@ void QualityLab::handleResult(const QJsonObject& response)
         timelineResult = response.value("output").toString();
         if (testing()) return; // Confirm worker exit and target before announcing a saved test.
         if (persist) {
-            auto recipe = settings();
-            recipe.remove("start");
-            recipe.remove("duration");
+            const auto recipe = sessionSettings();
             lastOutput = response.value("output").toString();
             openOutput->setText("Open last export");
             QSettings store;
