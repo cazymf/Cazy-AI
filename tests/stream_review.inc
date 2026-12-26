@@ -174,6 +174,32 @@ bool Studio::verifyStreamReview(const QDir& root)
 #endif
     LIVE_CHECK(verifyReviewColor(root));
     LIVE_CHECK(verifyReviewWindows(bed));
+    {
+        // Keep exactly one second per video block. The final cached
+        // picture is valid for a still, not enough to resume sound and
+        // animation without the first frames of the adjacent block.
+        ReviewTransport edge;
+        edge.setMuted(true);
+        edge.setPictureBudget(320LL * 180 * 3 / 2 * 30 * 3);
+        ExportSettings options{320, 180, 30, 17, false};
+        options.canvas = {320, 180, 30};
+        EditClip shot;
+        shot.path = path;
+        shot.sourceDurationMs = shot.endMs = 2000;
+        auto next = shot;
+        next.timelineStartMs = 2000;
+        const QList<EditClip> clips{shot, next, sound};
+        bool failed = false;
+        connect(&edge, &ReviewTransport::unavailable, &edge, [&](const QString&) { failed = true; });
+        LIVE_CHECK(edge.cue(clips, options, {}, 0, 4000, true));
+        LIVE_CHECK(wait([&]{ return !edge.busy(); }) && edge.bufferedRange().second == 1000);
+        LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false) && edge.stats.hits == 0);
+        LIVE_CHECK(wait([&]{ return failed || edge.heldPosition() >= 1100; }));
+        LIVE_CHECK(!failed && edge.stats.underruns == 0);
+        edge.pause();
+        LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false) && edge.stats.hits == 1);
+        edge.clear();
+    }
 
     // Force non-integral millisecond seeks through five rolling windows.
     // Every other source picture is blue. A one-sample error in demux

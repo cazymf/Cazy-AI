@@ -309,13 +309,21 @@ void ReviewTransport::complete(Lane& lane, bool ok, const QString& reason)
 
 bool ReviewTransport::enough(qint64 frame) const
 {
-    const auto* film = video.at(frame);
-    const auto* mix = audio.at(frame);
-    if (!film || !mix) return false;
-    const auto ready = film->buffer->data.size() / frameBytes();
-    const auto lead = qMax(3, fps / 6);
-    return ready >= qMin(film->count, frame - film->first + lead)
-        && mix->buffer->data.size() / stereoBytes >= samples(qMin(mix->count, frame - mix->first + lead));
+    // A warm block can end a single picture after the requested seek.
+    // Count a continuous lead across both queues. Only the timeline end
+    // can shorten it. Even the smallest budget holds one second per block.
+    const auto through = qMin(until, frame + qMin(fps, qMax(3, fps / 6)));
+    for (const auto* lane : {&video, &audio}) {
+        for (auto cursor = frame; cursor < through;) {
+            const auto* block = lane->at(cursor);
+            if (!block) return false;
+            cursor = qMin(through, block->end());
+            const auto count = cursor - block->first;
+            const auto bytes = lane->audio ? samples(count) * stereoBytes : count * frameBytes();
+            if (block->buffer->data.size() < bytes) return false;
+        }
+    }
+    return through > frame;
 }
 
 QImage ReviewTransport::decode(qint64 frame) const

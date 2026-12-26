@@ -1,5 +1,11 @@
 # Development log
 
+## Resume near a buffered edge
+
+ReviewTransport now checks a continuous lead across both queues before starting playback. Only the end of the requested range can shorten the lead. A private seek to the last picture of a warmed block previously played one frame and fell back to a full movie. The new regression in stream-review fails on the prior implementation. Seven affected tests passed. A separate 32.9 second, 60 fps run with a 1440p120 source delivered 1,974 of 1,974 pictures at 720p, a 249 ms first frame and a 25 ms maximum gap. This test used a muted physical audio sink.
+
+Next verify early presentation on uncached seek and Play, including cancellation before the clock starts.
+
 ## Parked filtered edits and title scratch work
 
 PausedTimeline now recovers a previously verified spatial source after its original planes have been evicted. StaticZoom and VideoExport keep fit, Sharpen or Vignette and the transform in export order. Unsupported combinations use the previous route. Temporary preview titles use faster lossless compression.
