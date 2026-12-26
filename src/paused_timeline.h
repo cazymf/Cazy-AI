@@ -5,6 +5,7 @@
 #include "seek_cache.h"
 #include <QCache>
 #include <QFutureWatcher>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <atomic>
 #include <memory>
@@ -27,6 +28,7 @@ public:
     void setSeekCacheEnabled(bool enabled);
     QString seekCacheSummary() const { return seeks.summary(); }
     quint64 acceleratedSeeks() const { return accelerated; }
+    quint64 reusedOriginals() const { return reused; }
     bool sharpening() const { return originalDelay.isActive(); }
 
 signals:
@@ -40,7 +42,9 @@ private:
         QImage image;
         bool refine = true;
         bool proxy = false;
+        bool needsHistory = false;
         QList<PreviewFileStamp> slow;
+        PausedFrames originals;
     };
     struct Cached {
         QImage image;
@@ -63,11 +67,12 @@ private:
     QTimer finalDelay;
     QTimer closeReaders;
     bool finalRequested = false;
+    QElapsedTimer lastRequest;
     QCache<qint64, Cached> recent{128 * 1024 * 1024};
     QList<EditClip> cachedClips;
     ProjectCanvas cachedCanvas;
     PreviewSettings cachedSettings;
     QJsonArray cachedFx;
     QJsonObject cachedMotion;
-    quint64 hits = 0, accelerated = 0;
+    quint64 hits = 0, accelerated = 0, reused = 0;
 };

@@ -4,7 +4,7 @@
 
 [0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1) shipped thumbnails in the import chooser, paused frame seeking, continuous playhead dragging, preview-size changes during playback, live inspector feedback and scoped resets. The Windows installer and both update channels passed verification. See the [guide](docs/VISUAL_EDITING.md) and [measurements](DEVELOPMENT_LOG.md).
 
-Next measure the first jump on long recordings before the seek cache is ready. Report time to the first useful frame separately from the full-resolution effects pass. Include sources without an accelerated decoder, rotated or variable-rate phone video and repeated changes to a clip with temporal effects.
+The development build now reuses source samples for supported paused effects and checks reordered AVC preroll. The [cold seek benchmark](docs/PAUSED_SEEK.md) measures first pictures and final effects separately, including a 55-second recording, variable-rate and rotated material, repeated shutter edits, overlapping tracks and Maximum. Next validate a multi-minute recording and the full edit below, with special attention to retiming and transitions that still take the independent file path.
 
 ## Precision editing release
 

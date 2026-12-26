@@ -1,6 +1,7 @@
 #include "frame_reader.h"
 #include "preview_stamp.h"
 
+#include <QByteArrayView>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -75,6 +76,7 @@ struct MediaApi {
     IMPORT_FUNCTION(format, avformat_find_stream_info);
     IMPORT_FUNCTION(format, avformat_close_input);
     IMPORT_FUNCTION(format, av_seek_frame);
+    IMPORT_FUNCTION(format, av_index_search_timestamp);
     IMPORT_FUNCTION(format, av_read_frame);
     IMPORT_FUNCTION(scale, sws_getCachedContext);
     IMPORT_FUNCTION(scale, sws_setColorspaceDetails);
@@ -105,7 +107,9 @@ struct FrameReader::Decoder {
     AVFrame* current = nullptr;
     SwsContext* converter = nullptr;
     qint64 origin = 0, duration = 0;
-    qint64 pts = -1, nextPts = -1;
+    qint64 pts = -1, nextPts = -1, sampledEdge = -1;
+    qint64 discardedThrough = -1;
+    bool canDiscard = false;
     int rotation = 0;
     bool drained = false;
     bool interrupted = false;
@@ -186,6 +190,11 @@ struct FrameReader::Decoder {
         context->pkt_timebase = video->time_base;
         context->max_pixels = 8192LL * 8192;
         context->thread_count = poster ? 2 : 8;
+        // ISO media stores one coded picture per sample. Only these known
+        // progressive AVC tracks are eligible for a shorter seek preroll.
+        canDiscard = !poster && info->codec_id == AV_CODEC_ID_H264
+            && info->field_order == AV_FIELD_PROGRESSIVE && info->video_delay > 0
+            && format->iformat && QByteArrayView(format->iformat->name).startsWith("mov,");
         if (api.avcodec_open2(context, implementation, nullptr) < 0) return false;
         origin = format->start_time != AV_NOPTS_VALUE ? format->start_time :
             video->start_time == AV_NOPTS_VALUE ? 0 : api.av_rescale_q(video->start_time, video->time_base, micros);
@@ -204,12 +213,12 @@ struct FrameReader::Decoder {
         api.avcodec_flush_buffers(context);
         api.av_frame_unref(pending);
         api.av_frame_unref(current);
-        nextPts = pts = -1;
+        nextPts = pts = discardedThrough = -1;
         drained = false;
         return true;
     }
 
-    bool receive()
+    bool receive(qint64 edge)
     {
         while (!cancelled()) {
             const auto result = api.avcodec_receive_frame(context, pending);
@@ -230,7 +239,17 @@ struct FrameReader::Decoder {
                 }
                 if (status < 0) return false;
                 const bool wanted = packet->stream_index == video->index;
+                if (wanted && canDiscard && packet->pts != AV_NOPTS_VALUE && packet->duration > 0) {
+                    const auto time = api.av_rescale_q(packet->pts, video->time_base, micros) - origin;
+                    // Never drop references. The decoder takes a per-packet
+                    // copy of skip_frame. Use PTS, not B-frame decode order.
+                    if (time >= 0 && edge - time > 65000) {
+                        context->skip_frame = AVDISCARD_NONREF;
+                        discardedThrough = qMax(discardedThrough, time);
+                    }
+                }
                 const int sent = wanted ? api.avcodec_send_packet(context, packet) : 0;
+                context->skip_frame = AVDISCARD_DEFAULT;
                 api.av_packet_unref(packet);
                 if (sent < 0) return false;
                 if (wanted) break;
@@ -280,24 +299,42 @@ struct FrameReader::Decoder {
         return {image, pts, sdr};
     }
 
-    Picture sample(qint64 edge, const QSize& bounds)
+    qint64 seekTarget(qint64 edge) const
+    {
+        const auto tick = qMax<qint64>(1, api.av_rescale_q(1, video->time_base, micros));
+        return qMax<qint64>(0, edge - tick);
+    }
+
+    // A playhead on the first frame of a GOP can be cheap even when its
+    // shutter needs the entire preceding GOP. Display that frame first.
+    bool crossesKeyframe(qint64 first, qint64 priority) const
+    {
+        if (!priority || (pts >= 0 && pts < first && priority - pts <= 500000)) return false;
+        const auto index = [&](qint64 edge) {
+            const auto where = api.av_rescale_q(origin + seekTarget(edge), micros, video->time_base);
+            return api.av_index_search_timestamp(video, where, AVSEEK_FLAG_BACKWARD);
+        };
+        const int earlier = index(first);
+        return earlier >= 0 && index(priority) > earlier;
+    }
+
+    bool advance(qint64 edge)
     {
         edge = qMax<qint64>(1, edge);
         if (current->width && pts < edge && pending->width && nextPts >= edge)
-            return convert(bounds);
+            return true;
         if ((current->width && (pts >= edge || drained || edge - pts > 500000)) ||
             (!current->width && edge > 100000)) {
             // Seek before the upper half-frame boundary even when it lands
             // exactly on a keyframe. The frame at that boundary is excluded.
-            if (!seek(qMax<qint64>(0, edge - qMax<qint64>(1, api.av_rescale_q(1, video->time_base, micros)))))
-                return {};
+            if (!seek(seekTarget(edge))) return false;
         }
         // Keep a one-frame lookahead so adjacent frame steps reuse the same
         // decoder and VFR holds are decided by timestamps, not an average FPS.
         bool retried = false;
         while (!cancelled()) {
-            if (!pending->width && !receive()) {
-                if (!drained) return {};
+            if (!pending->width && !receive(edge)) {
+                if (!drained) return false;
                 break;
             }
             if (nextPts >= edge) {
@@ -308,7 +345,7 @@ struct FrameReader::Decoder {
                 const auto streamStart = video->start_time == AV_NOPTS_VALUE ? AV_NOPTS_VALUE :
                     api.av_rescale_q(video->start_time, video->time_base, micros) - origin;
                 if (nextPts != streamStart) {
-                    if (retried || !seek(qMax<qint64>(0, edge - 500000))) return {};
+                    if (retried || !seek(qMax<qint64>(0, edge - 500000))) return false;
                     retried = true;
                     continue;
                 }
@@ -320,8 +357,21 @@ struct FrameReader::Decoder {
             pts = nextPts;
             if (pts >= edge) break;
         }
-        if (cancelled() || !current->width) return {};
-        return convert(bounds);
+        if (cancelled() || !current->width) return false;
+        if (canDiscard && discardedThrough >= 0 && discardedThrough > pts) {
+            // An unevenly spaced source can hold even a non-reference
+            // picture across the requested boundary. Retry unabridged and
+            // keep full decoding for the remainder of this stream.
+            canDiscard = false;
+            if (!seek(qMax<qint64>(0, edge - 500000))) return false;
+            return advance(edge);
+        }
+        return true;
+    }
+
+    Picture sample(qint64 edge, const QSize& bounds)
+    {
+        return advance(edge) ? convert(bounds) : Picture{};
     }
 };
 #else
@@ -346,29 +396,103 @@ bool FrameReader::canStepTo(const QString& source, qint64 edgeUs) const
 
 FrameReader::Picture FrameReader::before(const QString& source, qint64 edgeUs, const QSize& bounds, const Abort& abort)
 {
+    Picture picture;
+    if (!bounds.isEmpty() && read(source, edgeUs, abort, bounds, &picture)) return picture;
+    return {};
+}
+
+std::shared_ptr<const PausedSourceFrame> FrameReader::readOriginal(const QString& source, qint64 edgeUs,
+                                                                   const Abort& abort, qint64 priorityEdgeUs)
+{
+    return read(source, edgeUs, abort, {}, nullptr, priorityEdgeUs) ? original(source, edgeUs) : nullptr;
+}
+
+bool FrameReader::read(const QString& source, qint64 edgeUs, const Abort& abort, const QSize& bounds,
+                       Picture* picture, qint64 priorityEdgeUs)
+{
 #ifdef CAZY_NATIVE_FRAME_READER
     const auto stamp = PreviewFileStamp::read(QFileInfo(source));
-    if (stamp.bytes <= 0 || bounds.isEmpty()) return {};
+    if (stamp.bytes <= 0) return false;
     const bool reopen = !decoder || decoder->stamp != stamp || decoder->interrupted;
     if (reopen) decoder = std::make_unique<Decoder>();
     decoder->stop = abort;
     decoder->deadline = QDeadlineTimer(2800);
-    if (reopen && !decoder->open(stamp, false)) {
-        decoder.reset();
-        return {};
+    const bool ready = !reopen || decoder->open(stamp, false);
+    if (ready && decoder->crossesKeyframe(edgeUs, priorityEdgeUs)) {
+        decoder->stop = {};
+        return false;
     }
-    auto picture = decoder->sample(edgeUs, bounds);
+    const bool ok = ready && decoder->advance(edgeUs);
+    if (ok && picture) *picture = decoder->convert(bounds);
     decoder->stop = {};
-    if (picture.image.isNull() || !stamp.unchanged()) {
+    if (!ok || (picture && picture->image.isNull()) || !stamp.unchanged()) {
         decoder.reset();
-        return {};
+        return false;
     }
-    return picture;
+    decoder->sampledEdge = edgeUs;
+    return true;
 #else
     Q_UNUSED(source)
     Q_UNUSED(edgeUs)
     Q_UNUSED(bounds)
     Q_UNUSED(abort)
+    Q_UNUSED(picture)
+    Q_UNUSED(priorityEdgeUs)
+    return false;
+#endif
+}
+
+std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& source, qint64 edgeUs) const
+{
+#ifdef CAZY_NATIVE_FRAME_READER
+    if (!decoder || decoder->sampledEdge != edgeUs || decoder->stamp.path != QFileInfo(source).absoluteFilePath()
+        || decoder->interrupted || decoder->origin || decoder->rotation
+        || !decoder->current || decoder->pts < 0 || decoder->pts >= edgeUs) return {};
+    const auto& frame = *decoder->current;
+    const auto& info = *decoder->video->codecpar;
+    // Leave non-square pixels, display matrices, interlace, offsets, HDR and
+    // uncommon layouts to the existing source reader in the final renderer.
+    const auto square = [](AVRational ratio) { return ratio.num == 0 || (ratio.num > 0 && ratio.num == ratio.den); };
+    if ((info.codec_id != AV_CODEC_ID_H264 && info.codec_id != AV_CODEC_ID_HEVC)
+        || frame.format != AV_PIX_FMT_YUV420P || info.format != frame.format
+        || frame.width < 2 || frame.height < 2 || frame.width % 2 || frame.height % 2
+        || frame.width != info.width || frame.height != info.height
+        || qint64(frame.width) * frame.height > 4096LL * 2160
+        || frame.flags & (AV_FRAME_FLAG_INTERLACED | AV_FRAME_FLAG_CORRUPT | AV_FRAME_FLAG_DISCARD)
+        || frame.decode_error_flags || frame.crop_left || frame.crop_right || frame.crop_top || frame.crop_bottom
+        || frame.pts == AV_NOPTS_VALUE || frame.pts != frame.best_effort_timestamp
+        || decoder->video->start_time != 0 || !square(frame.sample_aspect_ratio)
+        || !square(decoder->video->sample_aspect_ratio) || !square(info.sample_aspect_ratio)
+        || decoder->api.av_packet_side_data_get(info.coded_side_data, info.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX)
+        || (frame.color_primaries != AVCOL_PRI_UNSPECIFIED && frame.color_primaries != AVCOL_PRI_BT709)
+        || (frame.color_trc != AVCOL_TRC_UNSPECIFIED && frame.color_trc != AVCOL_TRC_BT709)
+        || (frame.colorspace != AVCOL_SPC_UNSPECIFIED && frame.colorspace != AVCOL_SPC_BT709)
+        || (frame.color_range != AVCOL_RANGE_UNSPECIFIED && frame.color_range != AVCOL_RANGE_MPEG)) return {};
+    auto result = std::make_shared<PausedSourceFrame>();
+    result->source = decoder->stamp;
+    result->edgeUs = edgeUs;
+    result->stream = decoder->video->index;
+    result->size = QSize(frame.width, frame.height);
+    result->matrix = frame.colorspace;
+    result->primaries = frame.color_primaries;
+    result->transfer = frame.color_trc;
+    result->range = frame.color_range;
+    result->chroma = frame.chroma_location;
+    result->planes.resizeForOverwrite(frame.width * frame.height * 3 / 2);
+    char* dest = result->planes.data();
+    for (int plane = 0; plane < 3; ++plane) {
+        const int width = plane == 0 ? frame.width : frame.width / 2;
+        const int height = plane == 0 ? frame.height : frame.height / 2;
+        if (!frame.data[plane] || frame.linesize[plane] < width) return {};
+        for (int row = 0; row < height; ++row) {
+            std::memcpy(dest, frame.data[plane] + qsizetype(row) * frame.linesize[plane], width);
+            dest += width;
+        }
+    }
+    return result;
+#else
+    Q_UNUSED(source)
+    Q_UNUSED(edgeUs)
     return {};
 #endif
 }

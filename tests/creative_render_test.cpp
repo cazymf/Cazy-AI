@@ -657,6 +657,10 @@ int main(int argc, char** argv)
         extern int mediaPickerTest();
         return mediaPickerTest();
     }
+    if (app.arguments().value(1) == "--measure-seeks") {
+        extern int measureSeeks(const QStringList& args);
+        return measureSeeks(app.arguments().mid(2));
+    }
     if (app.arguments().value(1) == "--interactive-frames") {
         extern int verifyInteractiveFrames();
         return verifyInteractiveFrames();

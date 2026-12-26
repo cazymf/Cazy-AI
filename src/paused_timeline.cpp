@@ -38,6 +38,22 @@ QImage still(const QString& path, const QSize& size)
     return reader.read();
 }
 
+bool needsFinal(const EditClip& clip, CanvasMode mode)
+{
+    return clip.motionInterpolation || clip.velocityShutter || clip.motionBlurFrames > 1
+        || clip.effect != ClipEffect::None || clip.brightness != 0 || clip.contrast != 1
+        || clip.saturation != 1 || clip.look != ClipLook::Normal || clip.mask != MaskShape::None
+        || clip.blend != BlendMode::Normal || !clip.transitionStyle.isEmpty()
+        || clip.isTitle() || !clip.velocity.isEmpty() || clip.speed != 1
+        // A full-frame draft is downsampled before composition. Cropping
+        // after that downsample can throw away detail visible in the export.
+        || clip.cropLeft > 0 || clip.cropRight > 0 || clip.cropTop > 0 || clip.cropBottom > 0
+        || mode != CanvasMode::Fit || clip.sampleOffsetMs != 0
+        || std::any_of(clip.creativeEffects.cbegin(), clip.creativeEffects.cend(), [](const auto& fx) {
+            return fx.enabled && fx.id != "style.mirror" && fx.id != "style.flip";
+        });
+}
+
 void drawLayer(QPainter& painter, const EditClip& clip, QImage image, const QSize& size, double local,
                CanvasMode mode, bool& refine)
 {
@@ -51,7 +67,6 @@ void drawLayer(QPainter& painter, const EditClip& clip, QImage image, const QSiz
         if (!fx.enabled) continue;
         if (fx.id == "style.mirror") mirror = !mirror;
         else if (fx.id == "style.flip") flip = !flip;
-        else refine = true;
     }
     if (clip.look == ClipLook::Monochrome && !clip.isTitle() && !image.hasAlphaChannel())
         image = image.convertToFormat(QImage::Format_Grayscale8);
@@ -100,15 +115,6 @@ void drawLayer(QPainter& painter, const EditClip& clip, QImage image, const QSiz
     }
     painter.drawImage(target, image, from);
     painter.restore();
-    refine |= clip.motionInterpolation || clip.velocityShutter || clip.motionBlurFrames > 1
-        || clip.effect != ClipEffect::None || clip.brightness != 0 || clip.contrast != 1
-        || clip.saturation != 1 || clip.look != ClipLook::Normal || clip.mask != MaskShape::None
-        || clip.blend != BlendMode::Normal || !clip.transitionStyle.isEmpty()
-        || clip.isTitle() || !clip.velocity.isEmpty() || clip.speed != 1
-        // A full-frame draft is downsampled before composition. Cropping
-        // after that downsample can throw away detail visible in the export.
-        || clip.cropLeft > 0 || clip.cropRight > 0 || clip.cropTop > 0 || clip.cropBottom > 0
-        || mode != CanvasMode::Fit || clip.sampleOffsetMs != 0;
 }
 }
 
@@ -119,10 +125,13 @@ struct PausedTimeline::Request {
     int fps = 0;
     QSize size;
     bool maximum = false;
+    bool rapid = false;
+    bool collectingHistory = false;
     PreviewSources sources;
     std::atomic_bool cancelled{false};
     CazyStorageConfig storage;
     SeekCache::Ready indexed;
+    PausedFrames originals;
 };
 
 // Confined to one worker at a time. Retain source pixels separately from
@@ -141,8 +150,25 @@ struct PausedTimeline::RawFrames {
     FrameReader accelerator;
     QList<Entry> saved;
     qsizetype bytes = 0;
+    // Keep just the last bounded set for inspector edits at a parked
+    // playhead. It leaves memory with the reader on idle or a cache clear.
+    PausedFrames parked;
+    std::shared_ptr<const PausedSourceFrame> original(const QString& path, qint64 edge) const
+    {
+        for (const auto& sample : parked)
+            if (sample->edgeUs == edge && sample->source.path == path && sample->source.intact()) return sample;
+        return reader.original(path, edge);
+    }
+    static bool appendOriginal(PausedFrames& batch, std::shared_ptr<const PausedSourceFrame> sample)
+    {
+        if (!sample || batch.size() >= PausedSourceFrame::maxSamples
+            || sample->planes.size() * (batch.size() + 1) > PausedSourceFrame::maxBytes
+            || (!batch.isEmpty() && !batch.first()->compatible(*sample))) return false;
+        batch.append(std::move(sample));
+        return true;
+    }
     Sample load(const QString& source, qint64 edge, const QSize& bounds, const Abort& abort,
-                const SeekCache::Ready& indexed, Result& result)
+                const Request& request, const QList<qint64>& history, Result& result)
     {
         const auto file = PreviewFileStamp::read(QFileInfo(source));
         if (file.bytes <= 0 || abort()) return {};
@@ -152,6 +178,12 @@ struct PausedTimeline::RawFrames {
             const auto& item = saved.at(i);
             if (item.stamp == file && item.edge == edge && item.bounds == bounds) {
                 saved.move(i, 0);
+                for (const auto before : history) {
+                    if (abort()) return {};
+                    auto sample = original(source, before);
+                    if (!sample && request.collectingHistory) sample = reader.readOriginal(source, before, abort);
+                    if (!appendOriginal(result.originals, std::move(sample))) break;
+                }
                 return saved.first().sample;
             }
         }
@@ -159,8 +191,8 @@ struct PausedTimeline::RawFrames {
         if (photo)
             sample = {still(source, bounds), true};
         else {
-            const auto fast = indexed.constFind(file.path);
-            if (fast != indexed.cend() && !reader.canStepTo(file.path, edge)
+            const auto fast = request.indexed.constFind(file.path);
+            if (fast != request.indexed.cend() && !reader.canStepTo(file.path, edge)
                 && fast->source == file && fast->preview.intact()) {
                 // Interrupting a demuxer mid-packet closes it. At high pointer
                 // rates a loop of reopen / abort can starve the viewer. Let a
@@ -177,6 +209,15 @@ struct PausedTimeline::RawFrames {
             }
             QElapsedTimer cost;
             cost.start();
+            // A four-sample shutter fits in 24 MiB through 1440p. Step
+            // forward inside the same GOP. Never rewind a hot decoder
+            // just to speculate on a later FX render during a frame jog.
+            if (!history.isEmpty() && !reader.canStepTo(file.path, edge)) {
+                for (const auto before : history) {
+                    if (abort()) return {};
+                    if (!appendOriginal(result.originals, reader.readOriginal(source, before, abort, edge))) break;
+                }
+            }
             const auto frame = reader.before(source, edge, bounds, abort);
             sample = {frame.image, frame.sdr};
             if (frame.sdr && cost.elapsed() >= 35) result.slow.append(file);
@@ -205,32 +246,72 @@ struct PausedTimeline::RawFrames {
         std::stable_sort(layers.begin(), layers.end(), [](auto* a, auto* b) { return a->track < b->track; });
         // An empty timeline span or audio track is black, not the prior
         // decoder's hold frame. The full renderer still handles global FX.
-        bool refine = activeStudioFx(edit.studioFx) || activeStudioMotion(edit.studioMotion)
-            || (item.maximum && !layers.isEmpty());
+        const bool studio = activeStudioFx(edit.studioFx) || activeStudioMotion(edit.studioMotion);
+        bool refine = studio || (item.maximum && !layers.isEmpty())
+            || std::any_of(layers.cbegin(), layers.cend(), [&](const EditClip* clip) {
+                return needsFinal(*clip, edit.canvas.mode);
+            });
         QImage image(item.size, QImage::Format_RGB32);
         if (image.isNull()) return {};
         image.fill(Qt::black);
         QPainter painter(&image);
+        const bool capture = refine && !studio
+            && std::none_of(layers.cbegin(), layers.cend(), [](const EditClip* clip) {
+                return !clip->transitionStyle.isEmpty();
+            });
         for (const auto* layer : layers) {
             if (abort()) return {};
             const auto& clip = *layer;
             const auto local = (item.frame - index(clip.timelineStartMs)) * 1000. / item.fps + phaseMs(clip, item.fps);
             QImage part;
+            QString source;
+            qint64 edge = 0;
+            bool missingHistory = false;
+            const auto previousCount = result.originals.size();
             if (clip.isTitle()) {
                 part = titleRasterPreview(clip, item.size.width(), item.size.height(), local);
             } else {
                 // The export fps filter rounds PTS. Use the source clock up
                 // to (but excluding) the next half-frame, including ramps.
                 const auto bound = qMin(double(clip.endMs), clip.sourceForLocalTime(local + 500. / item.fps));
-                const auto path = resolveCazyAsset(clip.path, item.storage);
-                const auto frame = load(path, qMax(1LL, qRound64(bound * 1000.)), item.size, abort, item.indexed, result);
+                // Match the absolute, separator-normalized path used by
+                // both PreviewFileStamp and the final render plan.
+                const auto path = QFileInfo(resolveCazyAsset(clip.path, item.storage)).absoluteFilePath();
+                const auto boundary = qMax(1LL, qRound64(bound * 1000.));
+                const bool reusable = capture && !result.proxy && clip.speed == 1. && clip.velocity.isEmpty()
+                    && !clip.sampleOffsetMs && !clip.motionInterpolation && !clip.velocityShutter
+                    && previousCount + clip.motionBlurFrames <= PausedSourceFrame::maxSamples;
+                QList<qint64> history;
+                if (reusable && clip.motionBlurFrames > 1) {
+                    const auto at = item.frame - index(clip.timelineStartMs);
+                    for (auto previous = qMax(0LL, at - clip.motionBlurFrames + 1); previous < at; ++previous) {
+                        const auto time = (previous + .5) * 1000. / item.fps;
+                        history << qRound64(1000. * qMin(double(clip.endMs), clip.sourceForLocalTime(time)));
+                    }
+                }
+                const auto frame = load(path, boundary, item.size, abort, item, history, result);
+                if (frame.displayReady && reusable) {
+                    missingHistory = result.originals.size() != previousCount + history.size();
+                    if (missingHistory) result.originals.resize(previousCount);
+                    edge = boundary;
+                    source = path;
+                }
                 part = frame.image;
                 refine |= !frame.displayReady;
             }
             if (part.isNull() || abort()) return {};
             drawLayer(painter, clip, part, item.size, local, edit.canvas.mode, refine);
+            if (!edge || abort() || !appendOriginal(result.originals, original(source, edge))) {
+                result.originals.resize(previousCount);
+            } else if (missingHistory && !item.collectingHistory
+                       && result.originals.last()->planes.size() * (previousCount + clip.motionBlurFrames)
+                           <= PausedSourceFrame::maxBytes) {
+                result.needsHistory = true;
+            }
         }
         painter.end();
+        if (!refine || result.proxy) result.originals.clear();
+        if (!result.proxy) parked = result.originals;
         result.image = std::move(image);
         result.refine = refine;
         return result;
@@ -264,9 +345,20 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
                     done->indexed.clear();
                     originalDelay.start(65);
                     emit picture(result.image, done->position, true);
-                } else if (result.refine) {
-                    scheduleFinal(75);
+                } else if (result.needsHistory) {
+                    // A shutter crossing a keyframe or added at a parked
+                    // position gets one cancellable history pass. Its
+                    // current picture is already safe to display.
+                    done->collectingHistory = true;
+                    done->indexed.clear();
                     emit picture(result.image, done->position, true);
+                    if (done == wanted) dispatch();
+                } else if (result.refine) {
+                    done->originals = result.originals;
+                    // Give a queued drag sample one event turn to
+                    // supersede this draft before starting an FX worker.
+                    scheduleFinal(!done->originals.isEmpty() && !done->rapid ? 8 : 75);
+                    if (!done->collectingHistory) emit picture(result.image, done->position, true);
                 } else complete(result.image);
             }
         }
@@ -276,9 +368,16 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
     connect(&renderer, &VideoExport::finished, this, [this](bool ok, const QString& message) {
         const auto done = std::exchange(rendering, {});
         if (done && done == wanted) {
-            if (!ok || renderer.pausedFrame().isNull()) failed(message);
-            else if (!done->sources.unchanged()) failed(tr("Media changed during the seek. Try again."));
-            else complete(renderer.pausedFrame());
+            if (!done->sources.unchanged()) failed(tr("Media changed during the seek. Try again."));
+            else if ((!ok || renderer.pausedFrame().isNull()) && renderer.usedPausedOriginal()) {
+                // An unsupported stdin path gets exactly one file retry.
+                done->originals.clear();
+                scheduleFinal(0);
+            } else if (!ok || renderer.pausedFrame().isNull()) failed(message);
+            else {
+                if (renderer.usedPausedOriginal()) ++reused;
+                complete(renderer.pausedFrame());
+            }
         }
         if (finalRequested && !finalDelay.isActive())
             QTimer::singleShot(0, this, &PausedTimeline::startFinal);
@@ -303,6 +402,7 @@ void PausedTimeline::cancel()
 void PausedTimeline::clear()
 {
     cancel();
+    lastRequest.invalidate();
     seeks.clear();
     recent.clear();
     cachedClips.clear();
@@ -321,6 +421,8 @@ void PausedTimeline::setSeekCacheEnabled(bool enabled)
 void PausedTimeline::request(const EditProject& timeline, qint64 position, const PreviewSettings& options)
 {
     cancel();
+    const bool rapid = lastRequest.isValid() && lastRequest.elapsed() < 100;
+    lastRequest.start();
     const auto fps = options.maxFps > 0 ? qMin(timeline.canvas.fps, options.maxFps) : timeline.canvas.fps;
     if (position < 0 || fps <= 0 || timeline.clips.isEmpty()) return;
     const auto index = [fps](qint64 ms) { return qRound64(ms * (fps / 1000.)); };
@@ -350,6 +452,7 @@ void PausedTimeline::request(const EditProject& timeline, qint64 position, const
     wanted->fps = fps;
     wanted->size = previewDimensions(timeline.canvas, options.longEdge);
     wanted->maximum = options.maximum;
+    wanted->rapid = rapid;
     wanted->indexed = seeks.snapshot();
     wanted->storage = cazyStorageConfig();
     wanted->sources = PreviewSources::capture(timeline.clips, timeline.studioFx, position, position + 1, fps);
@@ -385,7 +488,7 @@ void PausedTimeline::startFinal()
     settings.height = wanted->size.height();
     settings.fps = wanted->fps;
     settings.preview = !wanted->maximum;
-    renderer.startPausedFrame(wanted->timeline.clips, settings);
+    renderer.startPausedFrame(wanted->timeline.clips, settings, wanted->originals);
 }
 
 void PausedTimeline::complete(const QImage& image)

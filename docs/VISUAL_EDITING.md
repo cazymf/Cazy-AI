@@ -16,6 +16,8 @@ Click a timeline point to see that frame. For continuous scrubbing, drag the sli
 
 When you jump, CAI asks for the current picture first. Older requests cannot replace a later selection. Paused editing uses a separate frame path, so finding a shot does not require encoding a playback segment with audio. Supported straight cuts can settle directly. **Draft · refining FX** means some detail, effects, titles, timing or transitions are still being evaluated. Allow that pass to finish for critical checks. **Maximum** requests the full effects pass. Playback of demanding compositions can still need buffering.
 
+On supported Windows recordings, CAI can reuse the original frames it just decoded for effects, layered clips and short motion blur. It can also reuse those frames as you change inspector values while paused. This works with the NVIDIA cache off. Phone rotation, retiming, optical flow, long shutters, transitions and complex colour conversions may take longer. The full effects pass always works at the selected viewer resolution. Choose **Maximum** to inspect the picture at canvas size.
+
 The optional **Accelerate jumps in demanding clips (NVIDIA)** setting builds a temporary index and short-keyframe copy for eligible slow H.264 and HEVC recordings. It needs a compatible decoder and encoder, enough cache space and a matching frame clock. **Seek preview** identifies the temporary picture. A settled frame comes from original media. A first visit may still take longer while this cache builds. Switching the option off clears it. Its budget is 1.5 GiB per open editor project. Sources and exports are unchanged.
 
 ## See and reset changes

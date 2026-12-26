@@ -1,4 +1,7 @@
 #include "paused_timeline.h"
+#include "frame_reader.h"
+
+#include <QCoreApplication>
 
 #include <QDebug>
 #include <QEventLoop>
@@ -26,14 +29,14 @@ bool ffmpeg(const QStringList& args, QByteArray* output = nullptr)
 // Exercise the real asynchronous path, including any delayed replacement
 // of a low-resolution picture. A good draft cannot mask a bad final frame.
 QImage settled(PausedTimeline& timeline, const EditClip& clip, int frame, CanvasMode mode = CanvasMode::Fit,
-               QString* failure = nullptr)
+               QString* failure = nullptr, int rate = fps)
 {
     EditProject project;
-    project.canvas = {width, height, fps, mode};
+    project.canvas = {width, height, rate, mode};
     project.clips = {clip};
     PreviewSettings options;
     options.maxFps = options.longEdge = 0;
-    const auto target = qRound64(frame * 1000. / fps);
+    const auto target = qRound64(frame * 1000. / rate);
     QImage result;
     QEventLoop wait;
     bool finished = false;
@@ -174,6 +177,170 @@ bool verifyReorderedFrames(const QTemporaryDir& dir)
     return check(161) && check(32) && check(164);
 }
 
+// Compare the full paused graph with and without a native source handoff.
+// A reference render must always read the file independently.
+QImage fileRender(const EditClip& clip, int frame, PausedFrames samples = {}, bool* sent = nullptr,
+                  CanvasMode mode = CanvasMode::Fit, int rate = fps)
+{
+    ExportSettings options{width, height, rate};
+    options.canvas = {width, height, rate, mode};
+    options.preview = true;
+    options.rangeStartMs = qRound64(frame * 1000. / rate);
+    VideoExport render;
+    QEventLoop wait;
+    bool ok = false;
+    QObject::connect(&render, &VideoExport::finished, &wait, [&](bool success, const QString& detail) {
+        if (!success) qWarning() << detail;
+        ok = success;
+        wait.quit();
+    });
+    QTimer::singleShot(10000, &wait, &QEventLoop::quit);
+    render.startPausedFrame({clip}, options, std::move(samples));
+    if (render.isRunning()) wait.exec();
+    if (sent) *sent = render.usedPausedOriginal();
+    return ok ? render.pausedFrame() : QImage{};
+}
+
+bool supersedeDuringRefine(const EditClip& clip)
+{
+    PausedTimeline view;
+    EditProject project;
+    project.canvas = {width, height, fps};
+    project.clips = {clip};
+    PreviewSettings options;
+    options.maxFps = options.longEdge = 0;
+    QEventLoop wait;
+    const auto target = qRound64(73. * 1000 / fps);
+    bool superseded = false;
+    QImage received;
+    QObject::connect(&view, &PausedTimeline::picture, &wait, [&](const QImage& frame, qint64 at, bool draft) {
+        if (!superseded) {
+            if (draft) {
+                // Move again after the draft, before the final picture.
+                QTimer::singleShot(2, &wait, [&] {
+                    superseded = true;
+                    view.request(project, target, options);
+                });
+            }
+            return;
+        }
+        if (at != target || !draft) {
+            if (at == target) received = frame;
+            wait.quit();
+        }
+    });
+    QObject::connect(&view, &PausedTimeline::unavailable, &wait, &QEventLoop::quit);
+    QTimer::singleShot(10000, &wait, &QEventLoop::quit);
+    view.request(project, 125, options);
+    wait.exec();
+    return !received.isNull() && received == fileRender(clip, 73);
+}
+
+bool cancelSourceWrite(const EditClip& clip, const PausedFrames& samples)
+{
+    ExportSettings options{width, height, fps};
+    options.canvas = {width, height, fps};
+    options.preview = true;
+    options.rangeStartMs = 500;
+    VideoExport job;
+    QEventLoop wait;
+    QTimer observe;
+    bool cancelled = false, rejected = false;
+    QObject::connect(&observe, &QTimer::timeout, &wait, [&] {
+        if (job.usedPausedOriginal() && job.isRunning()) {
+            observe.stop();
+            cancelled = true;
+            job.cancel();
+        }
+    });
+    QObject::connect(&job, &VideoExport::finished, &wait, [&](bool success, const QString& reason) {
+        rejected = !success && reason.contains("cancel", Qt::CaseInsensitive);
+        wait.quit();
+    });
+    QTimer::singleShot(10000, &wait, &QEventLoop::quit);
+    observe.start(1);
+    job.startPausedFrame({clip}, options, samples);
+    if (job.isRunning()) wait.exec();
+    return cancelled && rejected && !job.isRunning() && job.pausedFrame().isNull();
+}
+
+bool verifyOriginals(const QTemporaryDir& dir)
+{
+    // Stream 0 is intentionally audio. A rawvideo pipe renumbers the
+    // selected stream to 0 and must not inherit the MP4 stream index.
+    EditClip clip;
+    clip.path = QDir::toNativeSeparators(dir.filePath("graded source.mp4"));
+    clip.sourceDurationMs = clip.endMs = 2000;
+    clip.cropRight = .25;
+    clip.effect = ClipEffect::Sharpen;
+    if (!ffmpeg({"-f", "lavfi", "-i", "anullsrc=cl=stereo:r=48000:d=2", "-f", "lavfi", "-i",
+                 "testsrc2=size=640x360:rate=120:duration=2", "-map", "0:a", "-map", "1:v",
+                 "-c:a", "aac", "-c:v", "libopenh264", "-b:v", "5M", "-colorspace", "bt709",
+                 "-color_trc", "bt709", "-color_primaries", "bt709", "-color_range", "tv", clip.path}))
+        return false;
+    bool native = false;
+#ifdef CAZY_NATIVE_FRAME_READER
+    native = QFileInfo::exists(QCoreApplication::applicationDirPath() + "/tools/ffmpeg/avcodec-62.dll");
+#endif
+    PausedFrames stale;
+    QImage reference;
+    {
+        PausedTimeline timeline;
+        const auto check = [&](int index, bool expectReuse, CanvasMode mode = CanvasMode::Fit, int rate = fps) {
+            const auto before = timeline.reusedOriginals();
+            const auto actual = settled(timeline, clip, index, mode, nullptr, rate);
+            const auto expected = fileRender(clip, index, {}, nullptr, mode, rate);
+            const auto reused = timeline.reusedOriginals() != before;
+            if (actual.isNull() || actual != expected || reused != (native && expectReuse)) {
+                qWarning() << "Paused source mismatch" << index << clip.motionBlurFrames
+                           << clip.speed << "native" << native << "reused" << reused
+                           << "identical" << (actual == expected);
+                return false;
+            }
+            return true;
+        };
+        if (!check(97, true) || !check(97, true, CanvasMode::Fit, 120)
+            || !check(11, true, CanvasMode::Blurred)) return false;
+        if (!check(61, true)) return false;
+        // Adding a shutter to a parked picture needs the previous three
+        // source samples, even when the display-sized current frame is hot.
+        clip.motionBlurFrames = 4;
+        if (native && !supersedeDuringRefine(clip)) return false;
+        if (!check(61, true) || !check(62, true)) return false;
+        clip.brightness = .12;
+        if (!check(62, true)) return false;
+        clip.motionBlurFrames = 3;
+        if (!check(62, true) || !check(1, true)) return false;
+        clip.motionBlurFrames = 1;
+        clip.speed = .5;
+        if (!check(74, false)) return false;
+        if (!native) return true;
+        clip.speed = 1.;
+        FrameReader reader;
+        const auto edge = qRound64(30.5e6 / fps);
+        if (reader.before(clip.path, edge, {width, height}).image.isNull()) return false;
+        stale.append(reader.original(clip.path, edge));
+        if (!stale.first() || stale.first()->stream != 1 || !cancelSourceWrite(clip, stale)) return false;
+        bool sent = false;
+        reference = fileRender(clip, 30, stale, &sent);
+        if (reference.isNull() || !sent || reference != fileRender(clip, 30)) return false;
+        // A different edge and a missing shutter history must both force
+        // the normal file graph, even with a genuine native frame.
+        if (fileRender(clip, 31, stale, &sent) != fileRender(clip, 31) || sent) return false;
+        clip.motionBlurFrames = 4;
+        if (fileRender(clip, 30, stale, &sent) != fileRender(clip, 30) || sent) return false;
+        clip.motionBlurFrames = 1;
+    }
+    // A different file can occupy the same path between sample and refine.
+    if (!QFile::rename(clip.path, dir.filePath("prior generation.mp4"))
+        || !ffmpeg({"-f", "lavfi", "-i", "anullsrc=cl=stereo:r=48000:d=2", "-f", "lavfi", "-i",
+                    "color=blue:size=640x360:rate=120:duration=2", "-map", "0:a", "-map", "1:v",
+                    "-c:a", "aac", "-c:v", "libopenh264", "-b:v", "2M", clip.path})) return false;
+    bool sent = false;
+    const auto changed = fileRender(clip, 30, stale, &sent);
+    return !sent && !changed.isNull() && changed != reference && changed == fileRender(clip, 30);
+}
+
 bool verifyCacheRelease(const QTemporaryDir& dir)
 {
     if (!ffmpeg({"-f", "lavfi", "-i", "color=s=320x180", "-frames:v", "1", "-vf",
@@ -218,5 +385,6 @@ int verifyInteractiveFrames()
     if (!verifyDisplayMetadata(dir)) failures |= 4;
     if (!verifyReorderedFrames(dir)) failures |= 8;
     if (!verifyCacheRelease(dir)) failures |= 16;
+    if (!verifyOriginals(dir)) failures |= 32;
     return failures;
 }

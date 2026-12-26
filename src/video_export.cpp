@@ -1,4 +1,5 @@
 #include "video_export.h"
+#include "frame_reader.h"
 #include "edit_commands.h"
 #include "storage_paths.h"
 #include "impact_fx.h"
@@ -868,6 +869,11 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
     connect(&process, &QProcess::readyReadStandardOutput, this, &VideoExport::readOutput);
     connect(&process, &QProcess::readyReadStandardError, this, &VideoExport::readErrors);
     connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::WriteError && step == Step::PausedFrame && originalSent) {
+            // A broken input pipe must not leave the consumer waiting.
+            process.kill();
+            return;
+        }
         if (error != QProcess::FailedToStart)
             return;
         if (step == Step::CheckRubberBand || step == Step::VelocityStretch)
@@ -921,7 +927,8 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, con
     begin(input, target, options, Output::Movie);
 }
 
-void VideoExport::startPausedFrame(const QList<EditClip>& input, const ExportSettings& options)
+void VideoExport::startPausedFrame(const QList<EditClip>& input, const ExportSettings& options,
+                                   PausedFrames originals)
 {
     auto view = options;
     // One sample at the caller's clock, even at 240 fps. Avoid initializing
@@ -929,7 +936,7 @@ void VideoExport::startPausedFrame(const QList<EditClip>& input, const ExportSet
     view.rangeDurationMs = 1;
     view.preferHardware = false;
     view.studioEncodeProfile.clear();
-    begin(input, {}, view, Output::PausedFrame);
+    begin(input, {}, view, Output::PausedFrame, std::move(originals));
 }
 
 void VideoExport::startEffectInput(const EditClip& source, int beforeLayer, qint64 localMs, const ProjectCanvas& canvas)
@@ -966,11 +973,13 @@ void VideoExport::startEffectInput(const EditClip& source, int beforeLayer, qint
     begin({clip}, {}, view, Output::EffectInput);
 }
 
-void VideoExport::begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode)
+void VideoExport::begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode,
+                        PausedFrames originals)
 {
     if (isRunning())
         return;
     outputMode = mode;
+    originalSent = false;
     inputImage = {};
     pausedImage = {};
     pausedBytes = 0;
@@ -1121,6 +1130,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
     encoderIndex = settings.preferHardware ? 0 : 1;
     gpuEnabled = settings.preferHardware;
     cancelled = false;
+    pausedOriginals = std::move(originals);
     process.setWorkingDirectory(temporary->path());
     planRenderWindows();
     boundGpuWindows();
@@ -1575,6 +1585,88 @@ QStringList VideoExport::gpuResultInputs() const
     return inputs;
 }
 
+// A native draft already decoded the group of pictures. Only consume its
+// original planes when the final graph samples the very same interval.
+qsizetype VideoExport::originalOffset(const Layer& layer) const
+{
+    const auto& clip = layer.clip;
+    const auto streams = streamCache.value(clip.path);
+    if (clip.isTitle() || clip.track < 0 || streams.video < 0 || streams.still
+        || !streams.displayFilter.isEmpty() || streams.alpha || !layer.motionPath.isEmpty()
+        || layer.frames != 1 || clip.motionInterpolation || clip.velocityShutter
+        || !clip.velocity.isEmpty() || clip.speed != 1. || clip.sampleOffsetMs) return -1;
+    const auto& format = pausedOriginals.first();
+    if (format->size != QSize(streams.width, streams.height)) return -1;
+
+    const auto source = pausedSources.value(clip.path);
+    if (source.bytes <= 0 || source.path != clip.path) return -1;
+    for (qsizetype offset = 0; offset + layer.prerollFrames < pausedOriginals.size(); ++offset) {
+        bool matches = true;
+        for (qsizetype k = 0; k <= layer.prerollFrames; ++k) {
+            const auto& sample = pausedOriginals.at(offset + k);
+            const auto frame = layer.sourceFrame - layer.prerollFrames + k;
+            const auto local = localAtFrame(clip, frame, settings.fps) + 500. / settings.fps;
+            const auto edge = qMin(double(clip.endMs), clip.sourceForLocalTime(local));
+            if (sample->stream != streams.video || sample->source != source
+                || sample->edgeUs != qRound64(edge * 1000.)) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return offset;
+    }
+    return -1;
+}
+
+QHash<qsizetype, QString> VideoExport::prepareOriginals(const QList<Layer>& renderLayers, QStringList& args,
+                                                       QStringList& graph) const
+{
+    if (pausedOriginals.isEmpty() || pausedOriginals.size() > PausedSourceFrame::maxSamples
+        || !pausedOriginals.first() || !studioFxGraph.isEmpty() || activeStudioMotion(settings.studioMotion))
+        return {};
+    const auto& first = *pausedOriginals.first();
+    const auto pixels = qint64(first.size.width()) * first.size.height();
+    if (first.size.isEmpty() || pixels > 4096LL * 2160 || first.size.width() % 2 || first.size.height() % 2) return {};
+    const auto bytes = pixels * 3 / 2;
+    if (bytes * pausedOriginals.size() > PausedSourceFrame::maxBytes) return {};
+    for (const auto& sample : pausedOriginals)
+        if (!sample || !first.compatible(*sample) || sample->planes.size() != bytes) return {};
+
+    QMap<qsizetype, qsizetype> offsets;
+    for (qsizetype i = 0; i < renderLayers.size(); ++i) {
+        const auto& layer = renderLayers.at(i);
+        if (!layer.clip.transitionStyle.isEmpty()) return {};
+        if (const auto offset = originalOffset(layer); offset >= 0)
+            offsets.insert(i, offset);
+    }
+    if (offsets.isEmpty()) return {};
+
+    // A single bounded stdin stream avoids temp files and additional
+    // decoders. Other layers still go through their normal file inputs.
+    args += {"-protocol_whitelist", "pipe", "-threads", "2", "-f", "rawvideo",
+             "-pixel_format", "yuv420p", "-video_size",
+             QString("%1x%2").arg(first.size.width()).arg(first.size.height()),
+             "-framerate", QString::number(settings.fps), "-colorspace", QString::number(first.matrix),
+             "-color_primaries", QString::number(first.primaries), "-color_trc", QString::number(first.transfer),
+             "-color_range", QString::number(first.range), "-chroma_sample_location", QString::number(first.chroma),
+             "-i", "pipe:0"};
+    if (offsets.size() > 1) {
+        QString split = QStringLiteral("[0:v]split=%1").arg(offsets.size());
+        for (auto i = offsets.cbegin(); i != offsets.cend(); ++i) split += label("raw", i.key());
+        graph << split;
+    }
+    QHash<qsizetype, QString> inputs;
+    for (auto i = offsets.cbegin(); i != offsets.cend(); ++i) {
+        const auto index = i.key();
+        const auto input = offsets.size() == 1 ? QStringLiteral("[0:v]") : label("raw", index);
+        const auto end = i.value() + 1 + renderLayers.at(index).prerollFrames;
+        inputs.insert(index, label("decoded", index));
+        graph << input + QStringLiteral("trim=start_frame=%1:end_frame=%2,setpts=PTS-STARTPTS")
+            .arg(i.value()).arg(end) + inputs.value(index);
+    }
+    return inputs;
+}
+
 void VideoExport::render(qsizetype firstVideoLayer)
 {
     const bool paused = outputMode == Output::PausedFrame;
@@ -1638,6 +1730,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
     qsizetype audioCount = 1;
     qsizetype inputIndex = resumeGpu ? (paused ? 1 : 2) : 0;
 
+    const auto originals = paused && !resumeGpu ? prepareOriginals(renderLayers, args, graph)
+                                                : QHash<qsizetype, QString>{};
+    if (!originals.isEmpty()) ++inputIndex;
     for (qsizetype i = firstVideoLayer; i < renderLayers.size(); ++i) {
         const auto& layer = renderLayers[i];
         const auto& clip = layer.clip;
@@ -1685,11 +1780,14 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 }
             }
         }
-        args += {"-protocol_whitelist", "file", "-threads", "2"};
+        const bool fromReader = originals.contains(i);
+        if (!fromReader) args += {"-protocol_whitelist", "file", "-threads", "2"};
         double sourceLength = 0.0;
         double startMs = clip.startMs;
         double seekRemainder = 0;
-        if (titleSequence) {
+        if (fromReader) {
+            sourceLength = 1.;
+        } else if (titleSequence) {
             args += {"-f", "image2", "-start_number", "0", "-framerate", fps};
         } else if (streams.still) {
             args += {"-loop", "1", "-framerate", fps, "-t",
@@ -1726,7 +1824,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             }
             args += {"-ss", number(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
-        args += {"-i", path};
+        if (!fromReader) args += {"-i", path};
 
         const auto inputStream = [inputIndex](int index) {
             return QStringLiteral("[%1:%2]").arg(inputIndex).arg(index);
@@ -1771,7 +1869,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             filters << QStringLiteral("trim=start_frame=%1:end_frame=%2").arg(blurTransform ? 0 : layer.prerollFrames)
                            .arg(layer.frames + layer.prerollFrames);
             filters << QStringLiteral("setpts=PTS-STARTPTS");
-            QString inputVideo = inputStream(streams.video);
+            QString inputVideo = fromReader ? originals.value(i) : inputStream(streams.video);
             QStringList motionFilters;
             if (hasMotion) {
                 const auto first = layer.sourceFrame - layer.prerollFrames - layer.motionStartFrame;
@@ -1794,8 +1892,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 if (hasMotion) {
                     graph << (inputVideo + filters.join(',') + bgSource);
                 } else {
-                    inputVideo = label("canvasForeground", i);
-                    graph << (inputStream(streams.video) + filters.join(',') + ",split=2" + bgSource + inputVideo);
+                    const auto foreground = label("canvasForeground", i);
+                    graph << (inputVideo + filters.join(',') + ",split=2" + bgSource + foreground);
+                    inputVideo = foreground;
                     filters.clear();
                 }
                 const double shrink = qMin(1.0, 360.0 / qMin(settings.width, settings.height));
@@ -2115,7 +2214,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 ++audioCount;
             }
         }
-        inputIndex += 1 + int(hasMotion) + int(hasVelocityAudio) + int(hasStereoAudio);
+        inputIndex += int(!fromReader) + int(hasMotion) + int(hasVelocityAudio) + int(hasStereoAudio);
     }
 
     if (!glShader.isEmpty())
@@ -2193,7 +2292,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
         launch(Step::StudioFxIntermediate, ffmpeg, args);
         return;
     }
-    encodeWindow(std::move(args));
+    encodeWindow(std::move(args), !originals.isEmpty());
 }
 
 QStringList VideoExport::colorRefreshOptions(RenderWindow window) const
@@ -2267,7 +2366,7 @@ QStringList VideoExport::deliveryEncoderSettings() const
     return args;
 }
 
-void VideoExport::encodeWindow(QStringList args)
+void VideoExport::encodeWindow(QStringList args, bool useOriginals)
 {
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
     if (outputMode == Output::PausedFrame) {
@@ -2283,6 +2382,18 @@ void VideoExport::encodeWindow(QStringList args)
         if (progress >= 0) args.remove(progress, 2);
         args += {"-an", "-threads:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"};
         launch(Step::PausedFrame, studioFxGraph.isEmpty() ? ffmpeg : studioFxFFmpeg, args);
+        if (useOriginals && step == Step::PausedFrame) {
+            // QProcess drains this asynchronously. Never block the viewer
+            // waiting for stdin or for the filtered picture on stdout.
+            originalSent = true;
+            for (const auto& sample : std::as_const(pausedOriginals)) {
+                if (process.write(sample->planes) != sample->planes.size()) {
+                    process.kill();
+                    return;
+                }
+            }
+            process.closeWriteChannel();
+        }
         return;
     }
     // Studio HQ segmented renders retain lossless video/PCM until the final encode.
@@ -2738,6 +2849,7 @@ void VideoExport::finish(bool success, const QString& detail)
     windows.clear();
     streamCache.clear();
     pausedSources.clear();
+    pausedOriginals.clear();
     if (!success)
         pausedImage = {};
     emit finished(success, message);

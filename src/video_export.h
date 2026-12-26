@@ -16,6 +16,9 @@
 #include <QTemporaryDir>
 #include <memory>
 
+struct PausedSourceFrame;
+using PausedFrames = QList<std::shared_ptr<const PausedSourceFrame>>;
+
 struct ExportSettings {
     int width = 1920;
     int height = 1080;
@@ -53,7 +56,9 @@ public:
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
     // Render one final, silent timeline picture at rangeStartMs. The image is
     // available after finished(true, ...), without opening a movie decoder.
-    void startPausedFrame(const QList<EditClip>& input, const ExportSettings& options);
+    void startPausedFrame(const QList<EditClip>& input, const ExportSettings& options,
+                          PausedFrames originals = {});
+    bool usedPausedOriginal() const { return originalSent; }
     QImage pausedFrame() const { return isRunning() ? QImage{} : pausedImage; }
     // Private preview pipeline for radial origin placement. A single still
     // is returned in memory via effectInput() after a successful finished().
@@ -104,7 +109,8 @@ private:
     };
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
-    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode);
+    void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode,
+               PausedFrames originals = {});
     qint64 frameAt(qint64 milliseconds) const;
     void planRenderWindows();
     void boundGpuWindows();
@@ -113,10 +119,13 @@ private:
     void prepareVelocityAudio();
     void prepareStudioMotion();
     void render(qsizetype firstVideoLayer = 0);
+    qsizetype originalOffset(const Layer& layer) const;
+    QHash<qsizetype, QString> prepareOriginals(const QList<Layer>& renderLayers, QStringList& args,
+                                              QStringList& graph) const;
     QStringList gpuResultInputs() const;
     QStringList colorRefreshOptions(RenderWindow window) const;
     QStringList deliveryEncoderSettings() const;
-    void encodeWindow(QStringList arguments);
+    void encodeWindow(QStringList arguments, bool useOriginals = false);
     void assemble();
     void publishOutput();
     void launch(Step nextStep, const QString& program, const QStringList& arguments);
@@ -138,6 +147,8 @@ private:
     QHash<QString, Streams> streamCache;
     QCache<QString, Probe> pausedProbes{128};
     QHash<QString, PreviewFileStamp> pausedSources;
+    PausedFrames pausedOriginals;
+    bool originalSent = false;
     ExportSettings settings;
     Output outputMode = Output::Movie;
     QImage inputImage;
