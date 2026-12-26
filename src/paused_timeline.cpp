@@ -550,9 +550,21 @@ void PausedTimeline::request(const EditProject& timeline, qint64 position, const
     for (const auto& clip : timeline.clips)
         end = qMax(end, qMax(index(clip.timelineEndMs()), index(clip.timelineStartMs) + 1));
     const auto frame = qMin(end - 1, index(position));
+    const auto size = previewDimensions(timeline.canvas, options.longEdge);
     if (!currentEdit.matches(timeline)) {
         if (previousEdit.matches(timeline)) {
             std::swap(currentEdit, previousEdit);
+        } else if (currentEdit.id && currentEdit.canvas == timeline.canvas
+                   && currentEdit.fx == timeline.studioFx && currentEdit.motion == timeline.studioMotion
+                   // Comparing coalesced split spans can copy both lists.
+                   // Avoid trading a worker task for a long UI pause.
+                   && qMax(currentEdit.clips.size(), timeline.clips.size()) <= 1024
+                   && recent.contains({currentEdit.id, frame, size, fps, options.maximum})
+                   && VideoExport::samePreviewPictures(currentEdit.clips, timeline.clips)) {
+            // The playhead is on a settled picture. Faders and audio-only
+            // edits need a new mix, not a fresh still. Check joined split
+            // clocks before stripping audio and validate source stamps below.
+            currentEdit.clips = timeline.clips;
         } else {
             if (previousEdit.id) {
                 for (const auto& key : recent.keys())
@@ -564,7 +576,6 @@ void PausedTimeline::request(const EditProject& timeline, qint64 position, const
     }
     // Display choices that yield the same picture may share it, but the
     // same frame number at another FPS can refer to another source sample.
-    const auto size = previewDimensions(timeline.canvas, options.longEdge);
     const FrameKey key{currentEdit.id, frame, size, fps, options.maximum};
     if (const auto* entry = recent.object(key); entry && entry->sources.unchanged()) {
         ++hits;

@@ -5,6 +5,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,8 +30,24 @@ int renderedFps(const ProjectCanvas& canvas, const PreviewSettings& settings)
 
 PreviewFileStamp PreviewFileStamp::read(const QFileInfo& file)
 {
-    return {file.absoluteFilePath(), file.isFile() && file.isReadable() ? file.size() : -1,
+    PreviewFileStamp stamp{file.absoluteFilePath(), file.isFile() && file.isReadable() ? file.size() : -1,
         file.lastModified(), file.birthTime()};
+#ifdef Q_OS_WIN
+    // QFileInfo on Windows can leave the native NTFS change stamp empty.
+    // Read attributes only and never prevent editing, renaming or deleting.
+    if (stamp.bytes >= 0 && !stamp.path.startsWith("//")) {
+        const auto native = QDir::toNativeSeparators(stamp.path);
+        const auto handle = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            FILE_BASIC_INFO details{};
+            if (GetFileInformationByHandleEx(handle, FileBasicInfo, &details, sizeof(details)))
+                stamp.changed = details.ChangeTime.QuadPart;
+            CloseHandle(handle);
+        }
+    }
+#endif
+    return stamp;
 }
 
 bool PreviewFileStamp::unchanged() const

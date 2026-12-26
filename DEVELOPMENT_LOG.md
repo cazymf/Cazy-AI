@@ -1,5 +1,11 @@
 # Development log
 
+## Progressive playback and interactive editing
+
+ReviewTransport and VideoExport now supply bounded Smooth picture and sound queues. Main and TimelineView expose a shared buffered range, immediate cached scrubs, an independent paused still, stale file guards and a full-movie fallback. The color fixture checks 601 and 709 at both ranges, moving scales and mixed cuts. Title, effect stack and paused edits now use background work, correctly numbered title windows and absolute keyframe focus. The [reproduction guide and results](docs/PLAYBACK_REVIEW.md) cover effects, audio edits and rolling sections.
+
+Windows Release passed 24 targeted editor, display, delivery and transport checks. A cold 8.743 s edit played all 262 frames after 973 ms. A separate warmed review started in 15 ms. Next work includes multi-window compositions, grouped edit focus, direction tools and release verification.
+
 ## Preserve new project edits across rollback
 
 Guard timeline markers, finishing presets saved in a project and retained title reveal timing with schema 5. Projects without these features still write schema 4, including after removing all new fields. The previous version must refuse projects it would silently simplify on save. The new loader still reads existing files. The migration check exercised both directions with disposable projects and the previous reader. See [update safety](docs/UPDATE_SAFETY.md).

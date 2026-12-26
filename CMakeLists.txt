@@ -58,6 +58,7 @@ qt_add_executable(CazyAI WIN32
   src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/studio_import.h
   src/motion_tracking.cpp src/motion_tracking.h
   src/preview_monitor.cpp src/preview_monitor.h
+  src/review_transport.cpp src/review_transport.h
   src/sequence_preview.cpp src/sequence_preview.h
   src/storage_paths.cpp src/storage_assets.cpp src/storage_usage.cpp
   src/model_inventory.cpp src/model_inventory.h src/ollama_request.h
@@ -89,7 +90,8 @@ add_test(NAME quality-test-render COMMAND CazyAI --quality-test-render)
 set_tests_properties(quality-test-render PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME studio-defaults COMMAND CazyAI --studio-defaults-test)
 add_test(NAME playback-review COMMAND CazyAI --playback-review-test)
-set_tests_properties(playback-review PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 110
+add_test(NAME stream-review COMMAND CazyAI --stream-review-test)
+set_tests_properties(playback-review stream-review PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 110
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME responsive-editing COMMAND CazyAI --responsive-editing-test)
 set_tests_properties(responsive-editing PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -167,6 +169,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   ${CAZY_EDIT_SOURCES} tests/preview_safety_test.cpp src/live_timeline.cpp src/live_timeline.h
   src/edit_commands.cpp src/edit_project.cpp src/composition_engine.cpp src/studio_import.cpp src/storage_paths.cpp src/storage_assets.cpp src/video_export.cpp src/video_export.h
   src/local_edit_planner.cpp src/local_edit_planner.h src/preview_monitor.cpp src/preview_monitor.h
+  src/review_transport.cpp src/review_transport.h
   src/sequence_preview.cpp src/sequence_preview.h ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES})
 target_include_directories(CazyCreativeTest PRIVATE src)
 add_dependencies(CazyCreativeTest CazyAI)

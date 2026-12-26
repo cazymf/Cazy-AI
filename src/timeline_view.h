@@ -44,6 +44,7 @@ public:
         preRenderedRanges = ranges;
         invalidateTracks();
     }
+    void setBufferedRange(QPair<qint64,qint64> range);
     void setBeatMarkers(QList<qint64> beats);
     void setGameplayMarkers(QList<qint64> markers);
     void setTimelineMarkers(const QList<TimelineMarker>& markers);
@@ -198,6 +199,7 @@ private:
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
     QList<QPair<qint64, qint64>> preRenderedRanges;
+    QPair<qint64,qint64> bufferedRange;
     double requestedScale = 0.055;
     double maxOffset = 0;
     int selected = -1;

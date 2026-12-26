@@ -26,6 +26,9 @@
 #include <QPainterPath>
 #include <QTransform>
 #include <QGlyphRun>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
+#include <atomic>
 #include <QTextBoundaryFinder>
 #include <QTextLayout>
 #include <QMap>
@@ -612,10 +615,18 @@ QImage rasterTitle(const EditClip& clip, const ExportSettings& settings, double 
     return frame;
 }
 
-bool renderTitle(const EditClip& clip, const ExportSettings& settings, const QString& path, double localMs = 0)
-{
-    return rasterTitle(clip, settings, localMs).save(path, "PNG");
-}
+struct TitleFrames {
+    EditClip clip;
+    QString stem;
+    qint64 first, count;
+    bool sequence;
+
+    QString input() const { return stem + (sequence ? "-%04d.png" : ".png"); }
+    QString file(qint64 n) const
+    {
+        return sequence ? stem + QString("-%1.png").arg(n, 4, 10, QChar('0')) : input();
+    }
+};
 
 QStringList colorFilters(const EditClip& clip)
 {
@@ -950,6 +961,14 @@ QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSiz
         .arg(canvas.width()).arg(canvas.height()).arg(overlay).arg(limited709 ? ":colorspace=bt709:range=tv" : "");
 }
 
+// Keep the job's scratch directory alive until a cancelled drawing worker
+// has left the current raster. No worker dereferences the owning QObject.
+struct VideoExport::Scratch final : QTemporaryDir {
+    using QTemporaryDir::QTemporaryDir;
+    std::atomic_bool stopDrawing = false;
+    qsizetype paintedWindow = -1;
+};
+
 VideoExport::VideoExport(QObject* parent) : QObject(parent)
 {
 #ifdef Q_OS_WIN
@@ -968,6 +987,7 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
         if (reason.isEmpty()) return;
         ramFailure = reason;
         cancelled = true;
+        if (temporary) temporary->stopDrawing = true;
         ramWatch.stop();
         // Close our job to stop its children before they consume more RAM.
         ramJob.close();
@@ -993,6 +1013,7 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
 
 VideoExport::~VideoExport()
 {
+    if (temporary) temporary->stopDrawing = true;
     process.disconnect(this);
     ramWatch.stop();
     ramJob.close();
@@ -1041,6 +1062,82 @@ bool VideoExport::samePreviewPictures(const QList<EditClip>& a, const QList<Edit
         return spans;
     };
     return pictures(a) == pictures(b);
+}
+
+bool VideoExport::samePreviewSound(const QList<EditClip>& a, const QList<EditClip>& b)
+{
+    if (a == b) return true;
+    const auto mix = [](const QList<EditClip>& clips) {
+        QList<EditClip> spans;
+        for (auto clip : clips) {
+            // Mirror startReview before joining split audio handles.
+            clip.velocityShutter = 0;
+            clip.rifeInterpolation = false;
+            clip.creativeEffects.removeIf([](const CreativeEffect& fx) { return !fx.enabled; });
+            if (spans.isEmpty() || !joinUnchangedSplit(spans.last(), clip))
+                spans.append(std::move(clip));
+        }
+        // Only the timing and audible properties survive. Keep the order
+        // and silent neighbours because a split may borrow an audio handle.
+        for (auto& s : spans) {
+            EditClip t;
+            t.path = s.path;
+            t.startMs = s.startMs;
+            t.endMs = s.endMs;
+            t.sourceDurationMs = s.sourceDurationMs;
+            t.timelineStartMs = s.timelineStartMs;
+            t.sampleOffsetMs = s.sampleOffsetMs;
+            t.speed = s.speed;
+            t.velocity = s.velocity;
+            // FFmpeg decodes the same history before trimming both streams.
+            // On a non-zero window, a different preroll can affect a
+            // resampler or the beginning of a pitch-preserved span.
+            if (s.builtInAudioEnabled()) {
+                t.motionBlurFrames = s.motionBlurFrames;
+                t.motionInterpolation = s.motionInterpolation;
+            }
+            t.track = s.track;
+            t.audioLink = s.audioLink;
+            t.audioUnlinked = s.audioUnlinked;
+            t.pan = s.pan;
+            t.volume = s.volume;
+            t.audioInFade = s.audioInFade;
+            t.audioOutFade = s.audioOutFade;
+            t.audioFadeInMs = s.audioFadeInMs;
+            t.audioFadeOutMs = s.audioFadeOutMs;
+            t.audioGainKeys = s.audioGainKeys;
+            s = std::move(t);
+        }
+        return spans;
+    };
+    return mix(a) == mix(b);
+}
+
+void VideoExport::startReview(const QList<EditClip>& clips, ExportSettings options, ReviewTrack track,
+                              const std::shared_ptr<ReviewBuffer>& buffer)
+{
+    if (isRunning()) return;
+    const bool video = track == ReviewTrack::Picture;
+    if (!buffer || !options.absoluteRange || options.rangeDurationMs <= 0
+        || options.rangeDurationMs > (video ? 12000 : 60000)
+        || options.width > 1280 || options.height > 1280 || options.fps > 60) {
+        emit finished(false, tr("This range needs a rendered preview."));
+        return;
+    }
+    options.preview = options.timelinePlayback = options.blendPreviewMotion = true;
+    options.preferHardware = false;
+    options.studioFx = {};
+    options.studioMotion = {};
+    options.studioEncodeProfile.clear();
+    auto draft = clips;
+    for (auto& clip : draft) {
+        clip.velocityShutter = 0;
+        clip.rifeInterpolation = false;
+    }
+    review = buffer;
+    *review = {};
+    begin(draft, {}, options, video ? Output::ReviewPicture : Output::ReviewSound);
+    if (!isRunning()) review.reset();
 }
 
 bool VideoExport::isAvailable()
@@ -1132,6 +1229,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
 {
     if (isRunning())
         return;
+    if (mode != Output::ReviewSound && mode != Output::ReviewPicture) review.reset();
     remixSource = {};
     if (!cachedVideo.isEmpty()) {
         remixSource = PreviewFileStamp::read(QFileInfo(cachedVideo));
@@ -1273,7 +1371,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
         const auto last = qMax(first + 1, frameAt(clip.timelineEndMs()));
         const auto visibleStart = qMax(first, windowStart);
         const auto visibleEnd = qMin(last, windowEnd);
-        if (visibleEnd <= visibleStart || (mode == Output::PausedFrame && clip.track < 0))
+        if (visibleEnd <= visibleStart || (pictureOnly() && clip.track < 0))
             continue;
         // Camera passes bypass the color stack and a cropped range may
         // start after the overlap. Validate every participating clip here.
@@ -1310,7 +1408,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
 
     const auto scratch = cazyTempDirectory();
     const auto base = scratch.isEmpty() ? (mode == Output::Movie ? output.dir() : QDir::temp()) : QDir(scratch);
-    temporary = std::make_unique<QTemporaryDir>((remixing() ? output.dir() : base).filePath(".CazyAI-export-XXXXXX"));
+    temporary = std::make_shared<Scratch>((remixing() ? output.dir() : base).filePath(".CazyAI-export-XXXXXX"));
     delivery.reset();
     if (!temporary->isValid()) {
         finish(false, tr("Could not create a temporary folder in the export location."));
@@ -1327,6 +1425,10 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
     process.setWorkingDirectory(temporary->path());
     planRenderWindows();
     boundGpuWindows();
+    if (review && windows.size() != 1) {
+        finish(false, tr("This layer stack needs a segmented preview."));
+        return;
+    }
     if (remixing()) {
         // Never recreate a picture or splice independent audio clocks here.
         // Reject incomplete and mismatched files before preparing ramp audio.
@@ -1376,6 +1478,10 @@ void VideoExport::cancel()
     if (!isRunning())
         return;
     cancelled = true;
+    if (step == Step::DrawTitles) {
+        temporary->stopDrawing = true;
+        return;
+    }
     if (step == Step::PrepareStudioMotion && process.state() == QProcess::Running) {
         const auto pid = process.processId();
         QFile marker(temporary->filePath("studio-motion.cancel"));
@@ -1447,13 +1553,13 @@ void VideoExport::probeNext()
 {
     while (probeIndex < layers.size()) {
         const auto& clip = layers[probeIndex].clip;
-        if (remixing() && (!clip.builtInAudioEnabled() || settings.masterVolume <= 0
+        if (audioOnly() && (!clip.builtInAudioEnabled() || settings.masterVolume <= 0
                 || clip.volume <= 0 || settings.trackVolumes.value(clip.track, 1) <= 0)) {
             ++probeIndex;
             continue;
         }
         if (!clip.isTitle() && !streamCache.contains(clip.path)) {
-            if (outputMode == Output::PausedFrame) {
+            if (outputMode == Output::PausedFrame || review) {
                 const auto stamp = PreviewFileStamp::read(QFileInfo(clip.path));
                 pausedSources.insert(clip.path, stamp);
                 if (auto* found = pausedProbes.object(clip.path); found && found->source == stamp) {
@@ -1471,7 +1577,7 @@ void VideoExport::probeNext()
         }
         ++probeIndex;
     }
-    if (remixing()) {
+    if (audioOnly()) {
         prepareVelocityAudio();
         return;
     }
@@ -1500,17 +1606,75 @@ bool VideoExport::convertsHdr() const
     });
 }
 
+// Only review transports can reuse dry, pitch-corrected sound. The
+// millisecond bounds include any split handle and stretcher padding.
+// Gain, pan, FX, local sample trim and master limiting are always rebuilt.
+VideoExport::StretchKey VideoExport::stretchKey(const Layer& layer) const
+{
+    const auto& clip = layer.clip;
+    const auto span = stretchSpan(clip, layer.sourceFrame, layer.frames, layer.prerollFrames,
+                                  settings.fps, layer.audioHandleMs);
+    return {pausedSources.value(clip.path), PreviewFileStamp::read(QFileInfo(ffmpeg)),
+        PreviewFileStamp::read(QFileInfo(rubberBand)), clip.startMs, span.firstMs, span.lastMs,
+        streamCache.value(clip.path).audio, clip.speed, clip.velocity};
+}
+
+void VideoExport::clearReviewCache()
+{
+    stretched.clear();
+    memoBytes = 0;
+}
+
+bool VideoExport::restoreStretch(Layer& layer)
+{
+    if (stretched.isEmpty()) return false;
+    const auto key = stretchKey(layer);
+    if (!key.source.intact() || !key.decoder.intact() || !key.stretcher.intact()) return false;
+    for (qsizetype i = 0; i < stretched.size(); ++i) {
+        const auto& entry = stretched.at(i);
+        if (entry.key != key) continue;
+        const auto name = QString("velocity-audio-%1.wav").arg(velocityIndex);
+        QFile output(temporary->filePath(name));
+        if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+        if (output.write(entry.wave) != entry.wave.size() || !output.flush()) {
+            output.remove();
+            return false;
+        }
+        layer.stereoSourceStartMs = key.first;
+        layer.velocityAudio = name;
+        stretched.move(i, 0);
+        ++reusedAudio;
+        return true;
+    }
+    return false;
+}
+
+void VideoExport::rememberStretch(const Layer& layer)
+{
+    constexpr qsizetype budget = 48 * 1024 * 1024;
+    QFile file(temporary->filePath(layer.velocityAudio));
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= 44 || file.size() > budget / 3) return;
+    auto key = stretchKey(layer);
+    if (!key.source.intact() || !key.decoder.intact() || !key.stretcher.intact()) return;
+    auto wave = file.readAll();
+    if (wave.size() != file.size() || (!wave.startsWith("RIFF") && !wave.startsWith("RF64"))) return;
+    while (!stretched.isEmpty() && (stretched.size() >= 24 || memoBytes + wave.size() > budget))
+        memoBytes -= stretched.takeLast().wave.size();
+    memoBytes += wave.size();
+    stretched.prepend({std::move(key), std::move(wave)});
+}
+
 void VideoExport::prepareVelocityAudio()
 {
     while (velocityIndex < layers.size()) {
         auto& layer = layers[velocityIndex];
         const auto& clip = layer.clip;
         const auto streams = streamCache.value(clip.path);
-        if (!remixing() && (clip.motionInterpolation || clip.velocityShutter) && (streams.video < 0 || streams.still)) {
+        if (!audioOnly() && (clip.motionInterpolation || clip.velocityShutter) && (streams.video < 0 || streams.still)) {
             finish(false, tr("Motion interpolation and vector shutter require moving video."));
             return;
         }
-        if (outputMode == Output::PausedFrame) {
+        if (pictureOnly()) {
             // Even a one-frame ramp could otherwise decode and stretch
             // the entire source clip's audio before rendering its picture.
             ++velocityIndex;
@@ -1551,6 +1715,11 @@ void VideoExport::prepareVelocityAudio()
         }
         const auto span = stretchSpan(clip, layer.sourceFrame, layer.frames, layer.prerollFrames,
                                       settings.fps, layer.audioHandleMs);
+        if (outputMode == Output::ReviewSound && stretch && layer.stereoAudio.isEmpty()
+            && restoreStretch(layer)) {
+            ++velocityIndex;
+            continue;
+        }
         // Repeated seeks in a coarse container timebase can shift a mono
         // waveform by several samples across a segment boundary. Decode the
         // visible source span once if this clip actually crosses a boundary.
@@ -1610,7 +1779,7 @@ void VideoExport::prepareVelocityAudio()
         }
         ++velocityIndex;
     }
-    if (remixing()) {
+    if (audioOnly()) {
         render();
         return;
     }
@@ -1807,7 +1976,7 @@ QStringList VideoExport::gpuResultInputs() const
     QStringList inputs{"-f", "rawvideo", "-pixel_format", "rgba", "-video_size",
         QString("%1x%2").arg(settings.width).arg(settings.height), "-framerate", QString::number(settings.fps),
         "-i", "gl-result.rgba"};
-    if (outputMode != Output::PausedFrame)
+    if (!pictureOnly())
         inputs += {"-i", "gl-audio.wav"};
     return inputs;
 }
@@ -1948,15 +2117,15 @@ void VideoExport::render(qsizetype firstVideoLayer)
         args += gpuResultInputs();
         graph << QStringLiteral("[0:v:0]format=yuv420p,setsar=1,settb=1/%1,setpts=N%2").arg(fps, base);
     } else {
-        if (!remixing())
+        if (!audioOnly())
             graph << QStringLiteral("color=c=black:%1,format=yuv420p%2%3").arg(canvas, upload, base);
-        if (!paused)
+        if (!pictureOnly())
             graph << QStringLiteral("anullsrc=r=48000:cl=stereo,atrim=end_sample=%1[a0]").arg(samples);
     }
     QString audioSources("[a0]");
     QMap<int, QStringList> effectedAudio;
     qsizetype audioCount = 1;
-    qsizetype inputIndex = resumeGpu ? (paused ? 1 : 2) : 0;
+    qsizetype inputIndex = resumeGpu ? (pictureOnly() ? 1 : 2) : 0;
 
     const auto originals = paused && !resumeGpu ? prepareOriginals(renderLayers, args, graph)
                                                 : QHash<qsizetype, QString>{};
@@ -1966,7 +2135,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
     // Keep exports, single frames, massive inputs and audio on their
     // existing scheduling path.
     int decoderThreads = 2;
-    if (settings.timelinePlayback && outputMode == Output::Movie && !remixing()) {
+    if (settings.timelinePlayback && (outputMode == Output::Movie || review) && !audioOnly()) {
         const auto count = std::count_if(renderLayers.cbegin(), renderLayers.cend(),
             [](const Layer& layer) { return layer.clip.track >= 0 && !layer.clip.isTitle(); });
         const int budget = qBound(2, QThread::idealThreadCount() - 4, 28);
@@ -1976,11 +2145,65 @@ void VideoExport::render(qsizetype firstVideoLayer)
         return layer.firstFrame - layer.sourceFrame - transitionOffsetFrames(layer.clip, settings.fps);
     };
     const auto visualLayer = [&](const Layer& layer) {
-        if (remixing()) return false;
+        if (audioOnly()) return false;
         const auto& clip = layer.clip;
         return clip.track >= 0 && (clip.isTitle() || streamCache.value(clip.path).video >= 0)
             && (clip.transitionStyle.isEmpty() || entranceFrame(layer) < layer.firstFrame + layer.frames);
     };
+    // Use exactly the same trimmed source clock, including transition
+    // preroll and the original reveal position after a split. One worker
+    // draws a single raster at a time, ahead of all shader passes. A retry
+    // with a different encoder can use this window's completed PNGs.
+    const auto titleFrames = [&](qsizetype i) {
+        const auto& layer = renderLayers.at(i);
+        const auto& clip = layer.clip;
+        const auto first = layer.sourceFrame - layer.prerollFrames;
+        const auto end = qCeil(clip.revealDurationMs() * settings.fps / 1000.0)
+            - clip.revealAdvanceFrames(settings.fps);
+        const auto count = end > first ? qMin<qint64>(end-first+1, layer.frames + layer.prerollFrames) : 1;
+        // Isolate windows so image2 cannot run on into a longer reveal
+        // from a previous window occupying the same layer number.
+        return TitleFrames{clip, QString("title-%1-%2").arg(renderIndex).arg(i), first, count, end > first};
+    };
+    if (!audioOnly() && temporary->paintedWindow != renderIndex) {
+        QList<TitleFrames> jobs;
+        for (qsizetype i = firstVideoLayer; i < renderLayers.size(); ++i) {
+            const auto& layer = renderLayers.at(i);
+            if (layer.clip.isTitle() && visualLayer(layer)) jobs.append(titleFrames(i));
+        }
+        if (!jobs.isEmpty()) {
+            step = Step::DrawTitles;
+            ramWatch.start();
+            auto* watcher = new QFutureWatcher<bool>(this);
+            connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, firstVideoLayer] {
+                const bool ok = watcher->result();
+                watcher->deleteLater();
+                if (cancelled) {
+                    finish(false, ramFailure.isEmpty() ? tr("Export cancelled.") : ramFailure);
+                    return;
+                }
+                if (!ok) {
+                    finish(false, tr("Could not draw a title in the render folder."));
+                    return;
+                }
+                temporary->paintedWindow = renderIndex;
+                render(firstVideoLayer);
+            });
+            watcher->setFuture(QtConcurrent::run([jobs, scratch = temporary, format = settings] {
+                for (const auto& job : jobs) {
+                    for (qint64 i = 0; i < job.count; ++i) {
+                        if (scratch->stopDrawing) return false;
+                        const auto time = (job.first + i) * 1000.0 / format.fps;
+                        const auto image = rasterTitle(job.clip, format, time);
+                        if (scratch->stopDrawing || image.isNull()
+                            || !image.save(scratch->filePath(job.file(i)), "PNG")) return false;
+                    }
+                }
+                return true;
+            }));
+            return;
+        }
+    }
     // A transition needs two independent composites. Save a reference to
     // the canvas just before the outgoing shot is painted. Otherwise Fit
     // margins, masks and transparent pixels on the incoming side retain
@@ -2029,7 +2252,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             glNextLayer = i;
         const bool hasVideo = visual && glNextLayer == 0;
         const auto trackVolume = qBound(0.0, settings.trackVolumes.value(clip.track, 1.0), 2.0);
-        const bool hasAudio = !paused && !resumeGpu && settings.masterVolume > 0 && streams.audio >= 0 && clip.builtInAudioEnabled()
+        const bool hasAudio = !pictureOnly() && !resumeGpu && settings.masterVolume > 0 && streams.audio >= 0 && clip.builtInAudioEnabled()
             && clip.volume > 0.0 && trackVolume > 0.0;
         if (!hasVideo && !hasAudio)
             continue;
@@ -2037,33 +2260,14 @@ void VideoExport::render(qsizetype firstVideoLayer)
         auto path = clip.path;
         bool titleSequence = false;
         if (clip.isTitle()) {
-            const auto start = layer.sourceFrame - layer.prerollFrames;
-            const auto end = qCeil(clip.revealDurationMs() * settings.fps / 1000.0)
-                - clip.revealAdvanceFrames(settings.fps);
-            titleSequence = end > start;
-            if (titleSequence) {
-                const auto prefix = QString("title-%1-").arg(i);
-                const auto frames = qMin<qint64>(end - start + 1, layer.frames + layer.prerollFrames);
-                for (qint64 frame = 0; frame < frames; ++frame) {
-                    const auto name = prefix + QString("%1.png").arg(frame, 4, 10, QChar('0'));
-                    if (!renderTitle(clip, settings, temporary->filePath(name), (start + frame) * 1000.0 / settings.fps)) {
-                        finish(false, tr("Could not draw an animated title frame."));
-                        return;
-                    }
-                }
-                path = prefix + "%04d.png";
-            } else {
-                path = QStringLiteral("title-%1.png").arg(i);
-                if (!renderTitle(clip, settings, temporary->filePath(path), start * 1000.0 / settings.fps)) {
-                    finish(false, tr("Could not draw a title in the render folder."));
-                    return;
-                }
-            }
+            const auto title = titleFrames(i);
+            titleSequence = title.sequence;
+            path = title.input();
         }
         const bool fromReader = originals.contains(i);
         // Pre-stretched/normalized audio is already a complete local input.
         // Keep the same trim calculations without opening the original twice.
-        const bool originalInput = !fromReader && !(remixing()
+        const bool originalInput = !fromReader && !(audioOnly()
             && (!layer.velocityAudio.isEmpty() || !layer.stereoAudio.isEmpty()));
         if (originalInput) {
             const bool fastDecode = hasVideo && !streams.still && streams.constantFps >= 48
@@ -2104,7 +2308,10 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 // an integral number of ticks and shift the full remainder.
                 const bool coarseAudio = streams.coarseAudio && hasAudio && layer.stereoAudio.isEmpty()
                     && layer.velocityAudio.isEmpty();
-                const auto seekStep = coarseAudio ? 1000. : paused ? double(streams.videoSeekGridMs) : 1.;
+                // Each progressive window is a new seek. Give every one
+                // the same tick phase as a paused sample or uninterrupted read.
+                const bool tickAnchor = paused || outputMode == Output::ReviewPicture;
+                const auto seekStep = coarseAudio ? 1000. : tickAnchor ? double(streams.videoSeekGridMs) : 1.;
                 // Extending to source zero can snap the requested first
                 // sample slightly before zero. Hold the first image and
                 // pad audio there without moving later samples.
@@ -2153,7 +2360,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
             if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
                 filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps * (subframes ? 2 : 1),
                     motionProcessingSize(streams.width, streams.height, settings), pausedHalfSecond, extraHistory,
-                    settings.timelinePlayback && settings.preview && settings.blendPreviewMotion && outputMode == Output::Movie);
+                    settings.timelinePlayback && settings.preview && settings.blendPreviewMotion
+                        && (outputMode == Output::Movie || outputMode == Output::ReviewPicture));
             } else if (!streams.still) {
                 filters = nativeVideoFilters(clip, sourceLength, settings.fps);
             } else {
@@ -2210,6 +2418,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
                     background += ",gblur=sigma=" + number(sigma);
                 background += QString(",lutyuv=y='clip((val-16)*%1+16,16,235)',scale=%2:%3:flags=bilinear")
                     .arg(luma).arg(settings.width).arg(settings.height);
+                if (outputMode == Output::ReviewPicture)
+                    background += QStringLiteral(":out_color_matrix=bt601:out_range=tv");
                 if (blurTransform)
                     background += QString(",trim=start_frame=%1").arg(layer.prerollFrames);
                 background += QString(",settb=1/%1,setpts=PTS-STARTPTS+%2,format=yuva420p").arg(fps).arg(layer.firstFrame);
@@ -2320,6 +2530,16 @@ void VideoExport::render(qsizetype firstVideoLayer)
             // keyframes can change dimensions on every subsequent frame.
             if (coveredRadial) filters << radialCoverageConversion(i);
             if (!zoomed.isValid()) filters += transformFilters(clip, settings, filterStart);
+            // Software QVideoFrame readback assumes limited BT.601. Convert
+            // each stream before overlay discards its matrix and range. A
+            // single block can contain several different source encodings.
+            if (outputMode == Output::ReviewPicture) {
+                // An extra scaler after a variable-size transform can freeze
+                // its dimensions at frame zero. Reuse that scaler instead.
+                if (filters.isEmpty() || !filters.constLast().startsWith("scale="))
+                    filters << QStringLiteral("scale=iw:ih");
+                filters.last() += QStringLiteral(":out_color_matrix=bt601:out_range=tv");
+            }
             filters << QStringLiteral("format=yuva420p");
             // Exact crops already include the transform's translation.
             QString position = crop.isValid() ? QStringLiteral("x=0:y=0")
@@ -2536,9 +2756,9 @@ void VideoExport::render(qsizetype firstVideoLayer)
 
     if (remixing())
         args += {"-protocol_whitelist", "file", "-i", remixSource.path};
-    else if (!glShader.isEmpty())
+    else if (!audioOnly() && !glShader.isEmpty())
         graph << (glBefore + "format=rgba[glfrom]") << (base + "format=rgba[glto]");
-    else {
+    else if (!audioOnly()) {
         auto output = gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null");
         // The MP4 muxer needs primaries and transfer on its input frames.
         // Encoder flags alone can leave colr absent even with a correct VUI.
@@ -2562,7 +2782,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
         audioSources += mixed;
         ++audioCount;
     }
-    if (!resumeGpu && !paused)
+    if (!resumeGpu && !pictureOnly())
         graph << (audioSources + QStringLiteral("amix=inputs=%1:duration=first:normalize=0,volume=%2,"
                                                "alimiter=limit=0.98:level=0:latency=1,atrim=end_sample=%3[a]")
                                       .arg(audioCount).arg(number(settings.masterVolume)).arg(samples));
@@ -2593,6 +2813,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
     }
 
     args += {"-filter_complex_script", "compose.ffgraph"};
+    if (outputMode == Output::ReviewSound) {
+        args += {"-map", "[a]", "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-f", "s16le"};
+        streamReview(std::move(args));
+        return;
+    }
     if (remixing()) {
         // The probe guaranteed an exact video length. Limit only the audio
         // in the graph so the final AAC packet cannot be cut off by -frames:v.
@@ -2612,17 +2837,17 @@ void VideoExport::render(qsizetype firstVideoLayer)
     if (!glShader.isEmpty()) {
         args += {"-map", "[glfrom]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-before.rgba",
             "-map", "[glto]", "-threads", "1", "-c:v", "rawvideo", "-f", "rawvideo", "gl-after.rgba"};
-        if (!resumeGpu && !paused)
+        if (!resumeGpu && !pictureOnly())
             args += {"-map", "[a]", "-c:a", "pcm_s16le", "gl-audio.wav"};
         launch(Step::GpuCapture, ffmpeg, args);
         return;
     }
     args += {"-map", "[v]"};
-    if (!paused)
+    if (!pictureOnly())
         args += {"-map", resumeGpu ? "1:a:0" : "[a]"};
     if (!studioFxGraph.isEmpty()) {
         args += {"-frames:v", QString::number(renderFrames), "-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p"};
-        if (!paused)
+        if (!pictureOnly())
             args += {"-c:a", "pcm_s16le"};
         args << "studio-fx-source.mkv";
         launch(Step::StudioFxIntermediate, ffmpeg, args);
@@ -2741,9 +2966,30 @@ QStringList VideoExport::deliveryEncoderSettings() const
     return args;
 }
 
+void VideoExport::streamReview(QStringList args)
+{
+    const bool video = outputMode == Output::ReviewPicture;
+    expectedBytes = video ? totalFrames * settings.width * settings.height * 3 / 2
+                          : samplesFor(totalFrames, settings.fps) * 4;
+    if (!review || expectedBytes <= 0 || expectedBytes > (video ? 512LL : 12LL) * 1024 * 1024) {
+        finish(false, tr("Draft exceeds the review memory budget."));
+        return;
+    }
+    review->data.reserve(expectedBytes);
+    const auto progress = args.indexOf("-progress");
+    if (progress >= 0) args.remove(progress, 2);
+    args << "pipe:1";
+    launch(Step::Review, ffmpeg, args);
+}
+
 void VideoExport::encodeWindow(QStringList args, bool useOriginals)
 {
     args += {"-map_metadata", "-1", "-frames:v", QString::number(windows[renderIndex].frames)};
+    if (outputMode == Output::ReviewPicture) {
+        args += {"-an", "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo"};
+        streamReview(std::move(args));
+        return;
+    }
     if (outputMode == Output::PausedFrame) {
         // All composition paths converge here, including the last GPU
         // transition and the Studio compatibility pass. Stream exactly
@@ -2852,6 +3098,30 @@ void VideoExport::launch(Step nextStep, const QString& program, const QStringLis
 
 void VideoExport::readOutput()
 {
+    if (step == Step::Review) {
+        // QProcess owns a second buffer until read. Move directly into the
+        // reserved lane instead of allocating/copying a full extra burst
+        // on the UI thread when several decoded frames arrive at once.
+        if (cancelled || !review || expectedBytes < 0) {
+            process.readAllStandardOutput();
+            return;
+        }
+        auto& data = review->data;
+        while (const auto ready = process.bytesAvailable()) {
+            const auto before = data.size();
+            if (ready > expectedBytes - before) {
+                expectedBytes = -1;
+                process.kill();
+                return;
+            }
+            data.resizeForOverwrite(before + ready);
+            const auto count = process.read(data.data() + before, ready);
+            if (count == ready) break;
+            data.resize(before + qMax(0LL, count));
+            if (count <= 0) break;
+        }
+        return;
+    }
     if (step == Step::PausedFrame) {
         const auto chunk = process.readAllStandardOutput();
         if (pausedBytes < 0 || chunk.size() > pausedImage.sizeInBytes() - pausedBytes) {
@@ -2989,6 +3259,20 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         return;
     }
 
+    if (step == Step::Review) {
+        if (!review || expectedBytes <= 0 || review->data.size() != expectedBytes) {
+            finish(false, tr("The renderer returned an incomplete preview stream."));
+            return;
+        }
+        for (const auto& stamp : std::as_const(pausedSources)) {
+            if (!stamp.intact()) {
+                finish(false, tr("Media changed during playback."));
+                return;
+            }
+        }
+        finish(true, {});
+        return;
+    }
     if (step == Step::PausedFrame) {
         if (pausedBytes != pausedImage.sizeInBytes()) {
             finish(false, tr("The renderer returned an incomplete timeline picture."));
@@ -3108,7 +3392,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             finish(false, tr("No audio or video stream found in %1.").arg(QFileInfo(path).fileName()));
             return;
         }
-        if (outputMode == Output::PausedFrame) {
+        if (outputMode == Output::PausedFrame || review) {
             const auto stamp = pausedSources.value(path);
             if (!stamp.intact()) {
                 finish(false, tr("Media changed while reading its stream information."));
@@ -3145,6 +3429,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
     }
     if (step == Step::VelocityStretch) {
         auto& layer = layers[velocityIndex];
+        if (outputMode == Output::ReviewSound) rememberStretch(layer);
         if (!layer.stereoAudio.isEmpty()) {
             QFile::remove(temporary->filePath(layer.stereoAudio));
             layer.stereoAudio.clear();
@@ -3177,7 +3462,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
         QStringList args{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-progress", "pipe:1",
             "-i", "studio-fx-source.mkv", "-filter_complex", "[0:v:0]" + studioFxGraph + "[v]",
             "-map", "[v]"};
-        if (outputMode != Output::PausedFrame)
+        if (!pictureOnly())
             args += {"-map", "0:a:0"};
         encodeWindow(std::move(args));
         return;
@@ -3197,7 +3482,7 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
             args += {"-map", "0:v:0"};
         else
             args += {"-filter_complex", "[0:v:0]" + studioFxGraph + "[v]", "-map", "[v]"};
-        if (outputMode != Output::PausedFrame)
+        if (!pictureOnly())
             args += {"-map", "1:a:0"};
         encodeWindow(std::move(args));
         return;
@@ -3244,7 +3529,7 @@ void VideoExport::publishOutput()
             return;
         }
     }
-    const auto staged = (delivery ? delivery : temporary)->filePath("output.mp4");
+    const auto staged = (delivery ? delivery.get() : temporary.get())->filePath("output.mp4");
     // Publish the completed file with one same-filesystem rename.
     std::filesystem::rename(staged.toStdU16String(), destination.toStdU16String(), error);
     if (error) {
@@ -3262,6 +3547,7 @@ void VideoExport::finish(bool success, const QString& detail)
     ramJob.close();
     step = Step::Idle;
     remixSource = {};
+    review.reset();
     temporary.reset();
     delivery.reset();
     layers.clear();

@@ -63,7 +63,7 @@ private:
     QDoubleSpinBox *centerX, *centerY;
     QCheckBox* enabled;
     QPushButton *watch, *compare;
-    qint64 previewStart = -1;
+    qint64 previewStart = -1, previewCursor = -1;
     QList<CreativeEffect> previewStack;
     RenderLoop* preview;
     ClipEffectCurve* curve;

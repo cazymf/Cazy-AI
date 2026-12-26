@@ -162,6 +162,17 @@ void RenderLoop::request(QList<EditClip> clips, const ProjectCanvas& canvas, qin
     debounce.start(220);
 }
 
+void RenderLoop::focusWhilePaused(qint64 timelineMs)
+{
+    if (autoPlay || input.isEmpty()) return;
+    // Match VideoExport's absolute rounding at the loop's actual FPS.
+    // If a replacement loop is pending, decode will apply this position.
+    const EditFrameGrid grid{settings.fps};
+    const auto offset = grid.index(timelineMs) - grid.index(settings.rangeStartMs);
+    resumeFrame = int(qBound(qint64(0), offset, qint64(frameLimit - 1)));
+    if (frames > 0) position->setValue(qMin(resumeFrame, frames - 1));
+}
+
 void RenderLoop::prepare()
 {
     if (renderer.isRunning() || decoder.state() != QProcess::NotRunning) { debounce.start(80); return; }
