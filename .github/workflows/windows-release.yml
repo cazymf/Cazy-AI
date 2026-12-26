@@ -34,6 +34,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'Studio Python syntax verification failed' }
           python -B tests/test_quality_lab_guards.py
           if ($LASTEXITCODE) { throw 'Quality Lab regression tests failed' }
+          python -B tests/combat_solver_test.py
+          if ($LASTEXITCODE) { throw 'Paired combat solver checks failed' }
+          python -B tests/combat_director_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio outline checks failed' }
+          python -B tests/combat_foley_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio sound timing checks failed' }
           python -B tests/test_rife_retime.py
           if ($LASTEXITCODE) { throw 'RIFE retiming contract tests failed' }
           ./tests/test_release_download.ps1
@@ -94,7 +100,7 @@ jobs:
           } finally { $env:PATH = $oldPath }
       - name: Bundle Qt and preview-library notices
         shell: pwsh
-        run: ./scripts/stage-ffmpeg.ps1 -StagePath stage -QtRootPath $env:QT_ROOT_DIR -SkipExportTools
+        run: ./scripts/stage-ffmpeg.ps1 -StagePath stage -QtRootPath $env:QT_ROOT_DIR -SkipExportTools -LicenseSourcePath ./licenses
       - name: Build Windows setup
         shell: pwsh
         run: |
@@ -179,6 +185,13 @@ jobs:
           $env:PATH = "$tools;$env:PATH"
           python -B tests/test_quality_lab_guards.py
           if ($LASTEXITCODE) { throw 'Quality Lab checks with the installed media tools failed' }
+          $env:CAI_FFMPEG = Join-Path $tools 'ffmpeg.exe'
+          $env:CAI_FFPROBE = Join-Path $tools 'ffprobe.exe'
+          if (!(Test-Path -LiteralPath $env:CAI_FFPROBE -PathType Leaf)) { throw 'Missing installed FFprobe' }
+          python -B tests/combat_rhythm_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio reference timing checks failed' }
+          python -B tests/combat_job_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio media and camera checks failed' }
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE) { throw 'Test failed' }
           & build/CazyCreativeTest.exe --transition-library
@@ -237,6 +250,19 @@ jobs:
           - Reset a control, a whole clip or groups of app preferences. **Reset Motion** restores 100% scale. **Revert** restores the applied edit.
 
           [Editing guide](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/VISUAL_EDITING.md) · [Release notes](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CHANGELOG.md)
+          "@
+            $updateNotes = "$edition`n`n$updateNotes"
+          }
+          if ($tag -eq 'v0.9.0') {
+            $edition = @"
+          ## Smooth playback and Fight Studio
+
+          - Choose **Smooth** above the viewer to review ramps, layered effects and sound. Existing preferences carry over. Use **Maximum** when paused and **Shift+B** for detailed range checks. Smooth can reduce picture size, approximate interpolation and skip selected finishing effects. Export settings are independent.
+          - Try waveform gain, markers, linked trims, finishing presets and a short Quality Lab test before a full render.
+          - Open **Studios > Fight Studio** for paired action, adjustable contacts, impact holds, camera cuts, trails, Foley and an editable Blender scene. Rendering needs a compatible local Blender installation.
+          - Keep a copy for older editors. Projects with markers, embedded finishing presets or retained title timing require the new project reader.
+
+          [Playback](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/PLAYBACK_REVIEW.md) / [Fight Studio](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/FIGHT_STUDIO.md) / [Changes and limits](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CHANGELOG.md)
           "@
             $updateNotes = "$edition`n`n$updateNotes"
           }

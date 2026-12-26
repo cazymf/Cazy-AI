@@ -11,6 +11,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <algorithm>
+#include <tuple>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -86,8 +87,9 @@ private:
     qint64 length = 1;
 };
 
-ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs, QWidget* parent)
-    : QDialog(parent), draft(project), target(index), original(project.clips.at(index)), edited(original),
+ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs, QWidget* parent,
+                           const QSet<int>& selection)
+    : QDialog(parent), draft(project), target(index), inspecting(index), original(project.clips.at(index)), edited(original),
       initial(localMs >= 0 && localMs < original.durationMs() ? localMs : original.durationMs() / 2),
       at(initial)
 {
@@ -110,7 +112,8 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     placement = new QComboBox(this);
     placement->setObjectName("impactPlacement");
     placement->setAccessibleName("Place impact");
-    placement->addItems({"Single hit", "Music beats", "Bass hits", "Transients"});
+    for (int i = 0; i <= int(RhythmSource::Highlights); ++i) placement->addItem(rhythmLabel(RhythmSource(i)));
+    placement->setToolTip("Use beats from audio or markers already on the timeline. A hit uses a Contact marker.");
     header->insertWidget(1, placement);
     description = new QLabel(this);
     description->setWordWrap(true);
@@ -179,27 +182,44 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     rhythm = new QWidget;
     auto* pattern = new QVBoxLayout(rhythm);
     pattern->setContentsMargins(0, 0, 0, 0);
-    auto* sourceRow = new QHBoxLayout;
+    visuals.insert(index);
+    for (int id : selection) {
+        if (id < 0 || id >= project.clips.size()) continue;
+        const auto& c = project.clips.at(id);
+        if (c.track >= 0 && !c.isTitle()) visuals.insert(id);
+    }
+    auto* scope = new QWidget;
+    auto* groupRow = new QHBoxLayout(scope);
+    groupRow->setContentsMargins(0,0,0,0);
+    across = new QCheckBox(tr("All selected clips (%1)").arg(visuals.size()));
+    across->setObjectName("impactAcrossClips");
+    across->setToolTip(tr("Keep one rhythm through cuts. A cue on stacked clips affects each selected picture. "
+                          "Gaps, titles and audio clips do not count."));
+    inspect = new QComboBox;
+    inspect->setObjectName("impactInspectClip");
+    inspect->setAccessibleName(tr("Preview affected clip"));
+    inspect->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    inspect->setMinimumContentsLength(7);
+    groupRow->addWidget(across);
+    groupRow->addWidget(inspect, 1);
+    scope->setVisible(visuals.size() > 1);
+    pattern->addWidget(scope);
+    auto* soundtrack = new QWidget;
+    auto* sourceRow = new QHBoxLayout(soundtrack);
+    sourceRow->setContentsMargins(0,0,0,0);
     sources = new QComboBox;
     sources->setObjectName("impactSource");
     sources->setAccessibleName("Rhythm source");
     sources->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     sources->setMinimumContentsLength(9);
-    for (int i : impactSources(draft, target)) {
-        const auto& c = draft.clips.at(i);
-        const auto name = QString("%1%2  ·  %3 s  ·  %4").arg(c.track < 0 ? "A" : "V")
-            .arg(c.track < 0 ? -c.track : c.track + 1).arg(c.timelineStartMs / 1000., 0, 'f', 2)
-            .arg(QFileInfo(c.path).fileName());
-        sources->addItem(name, i);
-        sources->setItemData(sources->count()-1, name, Qt::ToolTipRole);
-    }
+    listSources();
     analyze = new QPushButton("Analyze");
     analyze->setObjectName("impactAnalyze");
     analyze->setAutoDefault(false);
     sourceRow->addWidget(new QLabel("Soundtrack"));
     sourceRow->addWidget(sources, 1);
     sourceRow->addWidget(analyze);
-    pattern->addLayout(sourceRow);
+    pattern->addWidget(soundtrack);
     const auto number = [](const char* name, const QString& label, int low, int high, int value) {
         auto* n = new EditorNumberField<QSpinBox>;
         n->setObjectName(name);
@@ -276,13 +296,25 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         updateControls();
     });
     connect(before, &QPushButton::toggled, this, &ImpactDialog::updateControls);
-    connect(placement, &QComboBox::currentIndexChanged, this, [this](int mode) {
+    connect(placement, &QComboBox::currentIndexChanged, this, [this, soundtrack](int mode) {
         analysisError.clear();
         rhythm->setVisible(mode > 0);
-        // Exposure pulses are opt-in when repeating on an audio track.
+        soundtrack->setVisible(!markerClock(RhythmSource(mode)));
+        // Exposure pulses are opt-in when repeating on either clock.
         if (mode) { const QSignalBlocker block(flash); flash->setChecked(false); }
         else at = initial;
+        if (across->isChecked()) listSources();
         updateControls();
+    });
+    connect(across, &QCheckBox::toggled, this, [this] {
+        analysisError.clear();
+        listSources();
+        updateControls();
+    });
+    connect(inspect, &QComboBox::currentIndexChanged, this, [this](int n) {
+        if (n < 0) return;
+        const auto i = inspect->itemData(n).toInt();
+        if (changes.contains(i)) inspectClip(i, 0);
     });
     connect(sources, &QComboBox::currentIndexChanged, this, [this] {
         analysisError.clear();
@@ -310,7 +342,6 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
             analysisError = result.error;
             if (analysisError.isEmpty()) {
                 draft.clips[source].music = result.music;
-                if (source == target) original.music = result.music;
             }
         }
         updateControls();
@@ -340,6 +371,11 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         step->setValue(1);
         phase->setRange(1, 1);
         gap->setValue(150);
+        if (across->isChecked()) {
+            const QSignalBlocker lockAcross(across);
+            across->setChecked(false);
+            listSources();
+        }
         // Never enable repeating flashes when resetting a rhythm pattern.
         flash->setChecked(placement->currentIndex() == 0);
         before->setChecked(false);
@@ -353,13 +389,15 @@ ImpactDialog::~ImpactDialog()
     if (measuring >= 0) analysis.cancel();
 }
 
-void ImpactDialog::selectRhythm(const QString& style, RhythmSource clock, int every, bool light)
+void ImpactDialog::selectRhythm(const QString& style, RhythmSource clock, int every, bool light, bool group)
 {
+    if (group && visuals.size() > 1) across->setChecked(true);
     styles->setCurrentIndex(qMax(0, styles->findData(style)));
     placement->setCurrentIndex(int(clock));
     step->setValue(every);
     flash->setChecked(light);
-    if (sources->currentIndex() >= 0 && draft.clips.at(sources->currentData().toInt()).music == ClipMusic{})
+    if (!markerClock(clock) && sources->currentIndex() >= 0
+        && draft.clips.at(sources->currentData().toInt()).music == ClipMusic{})
         analyzeSource();
 }
 
@@ -371,7 +409,7 @@ void ImpactDialog::analyzeSource()
         message->setText("Canceling audio analysis…");
         return;
     }
-    if (sources->currentIndex() < 0) return;
+    if (markerClock(RhythmSource(placement->currentIndex())) || sources->currentIndex() < 0) return;
     measuring = sources->currentData().toInt();
     analysisError.clear();
     updateControls();
@@ -380,10 +418,33 @@ void ImpactDialog::analyzeSource()
     }));
 }
 
+bool ImpactDialog::grouped() const
+{
+    return placement->currentIndex() > 0 && visuals.size() > 1 && across->isChecked();
+}
+
+void ImpactDialog::listSources()
+{
+    const QSignalBlocker lock(sources);
+    const auto previous = sources->currentData();
+    sources->clear();
+    for (int i : impactSources(draft, grouped() ? visuals : QSet<int>{target})) {
+        const auto& c = draft.clips.at(i);
+        const auto name = QString("%1%2  ·  %3 s  ·  %4").arg(c.track < 0 ? "A" : "V")
+            .arg(c.track < 0 ? -c.track : c.track + 1).arg(c.timelineStartMs / 1000., 0, 'f', 2)
+            .arg(QFileInfo(c.path).fileName());
+        sources->addItem(name, i);
+        sources->setItemData(sources->count()-1, name, Qt::ToolTipRole);
+    }
+    if (previous.isValid() && sources->findData(previous) >= 0)
+        sources->setCurrentIndex(sources->findData(previous));
+}
+
 EditProject ImpactDialog::resultProject() const
 {
     auto result = draft;
-    result.clips[target] = edited;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it)
+        result.clips[it.key()] = it.value();
     return result;
 }
 
@@ -391,12 +452,21 @@ qint64 ImpactDialog::localPeak() const { return at; }
 
 void ImpactDialog::updateControls()
 {
+    const auto previous = inspecting;
+    inspecting = target;
+    original = draft.clips.at(target);
     edited = original;
     schedule = {};
+    changes.clear();
+    batch = {};
+    const QSignalBlocker block(inspect);
+    inspect->clear();
+    inspect->setVisible(grouped());
     const bool busy = measuring >= 0;
     const bool synced = placement->currentIndex() > 0;
     const int index = sources->currentIndex() < 0 ? -1 : sources->currentData().toInt();
     placement->setEnabled(!busy);
+    across->setEnabled(!busy);
     sources->setEnabled(!busy && index >= 0);
     analyze->setEnabled(index >= 0);
     analyze->setText(busy ? "Stop analysis" :
@@ -404,20 +474,29 @@ void ImpactDialog::updateControls()
     apply->setEnabled(false);
     apply->setText(synced ? "Add accents" : "Add impact");
     before->setText(before->isChecked() ? "Show effect" : "Show original");
+    const RhythmTiming timing{RhythmSource(placement->currentIndex()), step->value(), phase->value()-1, gap->value()};
     QString error;
     if (busy) error = "Analyzing the selected audio locally…";
-    else if (!synced) schedule.localPeaks = {initial};
-    else if (index < 0) error = "Add a soundtrack that overlaps the video to sync impacts.";
-    else if (!analysisError.isEmpty()) error = analysisError;
-    else {
-        const RhythmTiming timing{RhythmSource(placement->currentIndex()), step->value(), phase->value()-1, gap->value()};
-        impactSchedule(original, draft.clips.at(index), draft.canvas.fps, timing, schedule, error);
+    else if (!synced) batch.peaks.insert(target, QList<qint64>{initial});
+    else if (!markerClock(timing.clock) && index < 0)
+        error = "Add a soundtrack that overlaps the selection to sync impacts.";
+    else if (!markerClock(timing.clock) && !analysisError.isEmpty()) error = analysisError;
+    else impactSchedule(draft, grouped() ? visuals : QSet<int>{target}, index, timing, batch, error);
+    if (error.isEmpty()) {
+        for (auto it = batch.peaks.cbegin(); it != batch.peaks.cend(); ++it) {
+            auto c = draft.clips.at(it.key());
+            if (!applyImpactSeries(c, styles->currentData().toString(), it.value(),
+                                   length->value(), strength->value(), flash->isChecked(), error,
+                                   QPointF(originX->value()/100., originY->value()/100.))) {
+                if (grouped()) error = QString("V%1 at %2 s. %3 Nothing applied.")
+                    .arg(c.track+1).arg(c.timelineStartMs/1000., 0, 'f', 3).arg(error);
+                changes.clear();
+                break;
+            }
+            changes.insert(it.key(), std::move(c));
+        }
     }
-    if (error.isEmpty())
-        applyImpactSeries(edited, styles->currentData().toString(), schedule.localPeaks,
-                          length->value(), strength->value(), flash->isChecked(), error,
-                          QPointF(originX->value()/100.,originY->value()/100.));
-    pickCenter->setEnabled(error.isEmpty() && !schedule.localPeaks.isEmpty());
+    pickCenter->setEnabled(!changes.isEmpty());
     if (!error.isEmpty()) {
         strip->updatePeaks({}, original.durationMs(), 0);
         counter->clear();
@@ -427,7 +506,35 @@ void ImpactDialog::updateControls()
         return;
     }
     message->setToolTip({});
-    strip->updatePeaks(schedule.localPeaks, original.durationMs(), at);
+    int focus = target;
+    if (grouped()) {
+        auto ids = changes.keys();
+        std::sort(ids.begin(), ids.end(), [&](int a, int b) {
+            const auto& x = draft.clips.at(a);
+            const auto& y = draft.clips.at(b);
+            return std::tie(x.timelineStartMs, x.track, a) < std::tie(y.timelineStartMs, y.track, b);
+        });
+        for (int i : std::as_const(ids)) {
+            const auto& c = draft.clips.at(i);
+            const auto label = QString("V%1  %2 s  %3").arg(c.track+1)
+                .arg(c.timelineStartMs / 1000., 0, 'f', 3).arg(QFileInfo(c.path).fileName());
+            inspect->addItem(label, i);
+            inspect->setItemData(inspect->count()-1, label, Qt::ToolTipRole);
+        }
+        focus = changes.contains(previous) ? previous : ids.first();
+        inspect->setCurrentIndex(inspect->findData(focus));
+        apply->setText(ids.size() == 1 ? tr("Apply to 1 clip") : tr("Apply to %1 clips").arg(ids.size()));
+    }
+    inspectClip(focus, previous == focus ? at : focus == target ? initial : 0);
+}
+
+void ImpactDialog::inspectClip(int index, qint64 nearMs)
+{
+    inspecting = index;
+    original = draft.clips.at(index);
+    edited = changes.value(index);
+    schedule = {batch.peaks.value(index), batch.markers, batch.merged};
+    strip->updatePeaks(schedule.localPeaks, original.durationMs(), nearMs);
     at = schedule.localPeaks.at(strip->value());
     apply->setEnabled(!before->isChecked());
     showTiming();
@@ -442,7 +549,11 @@ void ImpactDialog::showTiming()
         .arg((at + original.timelineStartMs) / 1000., 0, 'f', 3)
         .arg(edited.creativeEffects.size() - original.creativeEffects.size());
     if (synced) {
-        line += QString(" %1 of %2 markers used.").arg(schedule.localPeaks.size()).arg(schedule.markers);
+        if (grouped())
+            line += QString(" %1 of %2 cues across %3 of %4 clips.")
+                .arg(batch.used).arg(batch.markers).arg(changes.size()).arg(visuals.size());
+        else
+            line += QString(" %1 of %2 markers used.").arg(schedule.localPeaks.size()).arg(schedule.markers);
         if (schedule.merged) line += QString(" %1 skipped for spacing.").arg(schedule.merged);
     }
     message->setText(line);

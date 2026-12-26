@@ -1,6 +1,7 @@
 #pragma once
 
 #include "edit_clip.h"
+#include "timeline_marker.h"
 
 #include <QAbstractScrollArea>
 #include <QImage>
@@ -13,6 +14,7 @@
 #include <optional>
 
 class QPainter;
+class TimelineFilmstrip;
 class QFileSystemWatcher;
 template <typename T> class QFutureWatcher;
 
@@ -35,13 +37,17 @@ public:
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
+    void setFilmstrips(bool enabled);
+    bool filmstripsVisible() const { return showFilmstrips; }
     void setEditRange(qint64 start, qint64 end);
     void setPreRenderedRanges(const QList<QPair<qint64, qint64>>& ranges) {
         preRenderedRanges = ranges;
         invalidateTracks();
     }
+    void setBufferedRange(QPair<qint64,qint64> range);
     void setBeatMarkers(QList<qint64> beats);
     void setGameplayMarkers(QList<qint64> markers);
+    void setTimelineMarkers(const QList<TimelineMarker>& markers);
 
 signals:
     void clipSelected(int index);
@@ -59,6 +65,8 @@ signals:
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
+    void placeMarkerRequested(qint64 time);
+    void manageMarkersRequested(qint64 time);
     void trackSelected(int track);
     void trackDeletionRequested(int track);
     void trackGainRequested(int track, double gain);
@@ -68,8 +76,10 @@ signals:
     void clipSpeedRequested(int clipIndex, double speed);
 
 protected:
+    bool viewportEvent(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void scrollContentsBy(int dx, int dy) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -122,6 +132,8 @@ private:
         QList<float> peaks;
         QString resolvedPath;
         QString originalPath;
+        bool located = false;
+        bool still = false;
         bool triedPoster = false;
         bool triedAudio = false;
     };
@@ -137,7 +149,10 @@ private:
 
     enum class Gesture { None, Seek, Range, RangeMove, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume, BoxSelect, FadeIn, FadeOut };
 
+    int laneSize(int track) const;
     void rebuildRows();
+    void drawFilmstrip(QPainter& painter, const Block& block, const QRectF& rect,
+                       const QRectF& visible, const MediaPreview& media, bool wave) const;
     void updateScrollRanges();
     double fitScale() const;
     double scale() const;
@@ -177,15 +192,27 @@ private:
     qint64 playheadMs = 0;
     QList<qint64> beatMarkers;
     QList<qint64> gameplayMarkers;
+    QList<TimelineMarker> timelineMarkers;
+    QList<qint64> markerEdges;
+    qsizetype markerAt(const QPointF& point) const;
+    void paintMarkers(QPainter& painter, qint64 from, qint64 until, int height) const;
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
     QList<QPair<qint64, qint64>> preRenderedRanges;
+    QPair<qint64,qint64> bufferedRange;
     double requestedScale = 0.055;
     double maxOffset = 0;
     int selected = -1;
     QSet<int> selection;
     int frameRate = 30;
+    struct Nudge {
+        int clip = -1;
+        qint64 origin = 0, last = 0, steps = 0;
+    } nudge;
     QHash<int, int> trackLaneSizes;
+    QHash<int, int> filmstripLaneSizes;
+    TimelineFilmstrip* filmstrip = nullptr;
+    bool showFilmstrips = false;
     QHash<int, double> trackGains;
     int volumeTrack = -1;
     int volumeX = 0;
@@ -215,7 +242,8 @@ private:
     QPixmap trackLayer;
     bool tracksDirty = true;
     QTimer mediaDelay;
-    QFutureWatcher<MediaPreview>* mediaJob = nullptr;
+    using MediaBatch = QList<QPair<QString, MediaPreview>>;
+    QFutureWatcher<MediaBatch>* mediaJob = nullptr;
     QHash<QString, MediaPreview> previews;
     QStringList previewOrder;
     QFileSystemWatcher* mediaWatcher = nullptr;

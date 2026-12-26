@@ -46,6 +46,57 @@ void mouse(QWidget* graph, QEvent::Type type, const QPointF& point)
     QApplication::sendEvent(graph, &event);
 }
 
+int verifyPausedKeyFocus(const QString& source)
+{
+    // The loop caps a 60 fps project at 30. Round the two absolute
+    // positions separately, including a clipped key's stored offset.
+    for (const bool longer : {false, true}) {
+        EditClip fx;
+        fx.path = source;
+        fx.endMs = fx.sourceDurationMs = longer ? 2000 : 1200;
+        fx.timelineStartMs = 113;
+        fx.creativeEffects = {{"blur.gaussian", 1, {{230, .5}, {longer ? 1916 : 1013, 18}}, 100}};
+        EffectStackDialog editor(fx, 130, nullptr, {640, 360, 60});
+        editor.setAttribute(Qt::WA_DontShowOnScreen);
+        editor.show();
+        QApplication::processEvents();
+        auto* keys = editor.findChild<QComboBox*>("fxKeys");
+        auto* cursor = editor.findChild<QSlider*>("stackPosition");
+        auto* play = button(editor, "stackPlay");
+        auto* monitor = editor.findChild<QLabel*>("stackMonitor");
+        auto* preview = button(editor, "fxPreview");
+        auto* compare = button(editor, "fxBefore");
+        CHECK_FX(keys && cursor && play && monitor && preview && compare && keys->count() == 2);
+        const auto ready = [cursor] {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!cursor->isEnabled() && elapsed.elapsed() < 12000) {
+                QEventLoop turn;
+                QTimer::singleShot(10, &turn, &QEventLoop::quit);
+                turn.exec();
+            }
+            return cursor->isEnabled();
+        };
+        preview->click();
+        CHECK_FX(ready());
+        play->click();
+        cursor->setValue(3);
+        const auto first = monitor->pixmap().toImage();
+        keys->setCurrentIndex(1);
+        // Within the existing window, reuse decoded frames immediately.
+        CHECK_FX(longer || cursor->isEnabled());
+        CHECK_FX(ready() && cursor->value() == (longer ? 37 : 28));
+        CHECK_FX(first != monitor->pixmap().toImage());
+        cursor->setValue(14);
+        compare->click();
+        CHECK_FX(ready() && cursor->value() == 14);
+        keys->setCurrentIndex(0);
+        CHECK_FX(ready() && cursor->value() == 4 && editor.effects() == fx.creativeEffects);
+        editor.reject();
+    }
+    return 0;
+}
+
 int verifyEffectInput()
 {
     QTemporaryDir temp;
@@ -56,6 +107,7 @@ int verifyEffectInput()
     EditClip clip;
     clip.path = temp.filePath("original.png");
     CHECK_FX(temp.isValid() && frame.save(clip.path));
+    CHECK_FX(verifyPausedKeyFocus(clip.path) == 0);
     clip.endMs = clip.sourceDurationMs = 1000;
     clip.timelineStartMs = 187;
     clip.cropLeft = .125;

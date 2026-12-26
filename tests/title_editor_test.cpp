@@ -17,6 +17,10 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QFileInfo>
+#include <QThreadPool>
+#include <QSemaphore>
+#include <QtConcurrentRun>
 #include <QTimer>
 #include <cstdio>
 
@@ -60,6 +64,110 @@ QImage actualFrame(EditClip clip, ProjectCanvas canvas, qint64 localMs)
     return QImage::fromData(decode.readAllStandardOutput(), "png");
 }
 
+int titleCancellation()
+{
+    // Hold the only analysis slot. Cancellation must free the exporter
+    // before a queued raster can even start. An old callback must never
+    // finish the next job or publish an unwanted movie.
+    QTemporaryDir dir;
+    TITLE_CHECK(dir.isValid());
+    QSemaphore entered, release;
+    auto* pool = QThreadPool::globalInstance();
+    const int limit = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    auto occupied = QtConcurrent::run([&] {
+        entered.release();
+        release.tryAcquire(1, 15000);
+    });
+    const bool waiting = entered.tryAcquire(1, 3000);
+    EditClip clip;
+    clip.title = "A queued title";
+    clip.endMs = 1000;
+    clip.titleStyle.revealMs = 800;
+    const auto path = dir.filePath("discard.mp4");
+    VideoExport job;
+    ExportSettings settings{320, 180, 30, 17, false};
+    settings.canvas = {320, 180, 30};
+    settings.preview = true;
+    QEventLoop loop;
+    int cancelled = 0, ready = 0, other = 0;
+    QObject::connect(&job, &VideoExport::finished, &loop, [&](bool ok, const QString& text) {
+        if (ok) ++ready;
+        else if (text.contains("cancel", Qt::CaseInsensitive)) ++cancelled;
+        else ++other;
+        loop.quit();
+    });
+    job.start({clip}, path, settings);
+    job.cancel();
+    job.cancel();
+    QApplication::processEvents();
+    const bool acknowledged = cancelled == 1 && !job.isRunning();
+    if (acknowledged) {
+        clip.titleStyle.backgroundAlpha = 255;
+        clip.titleStyle.background = "#102d9e";
+        job.startPausedFrame({clip}, settings);
+    }
+    release.release();
+    occupied.waitForFinished();
+    pool->setMaxThreadCount(limit);
+    TITLE_CHECK(waiting && acknowledged);
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    if (job.isRunning()) loop.exec();
+    TITLE_CHECK(ready == 1 && cancelled == 1 && !other && !QFileInfo::exists(path));
+    TITLE_CHECK(!job.pausedFrame().isNull() && job.pausedFrame().pixelColor(9, 9).blue() > 120);
+    return 0;
+}
+
+int titleWindowIsolation()
+{
+    // 25 inputs cross the window budget. The second window reuses slot
+    // zero with a much shorter reveal. A shared PNG stem lets image2
+    // read leftover red frames, then hold the wrong card to the end.
+    QTemporaryDir temp;
+    TITLE_CHECK(temp.isValid());
+    const auto path = temp.filePath("cards.mp4");
+    QList<EditClip> cards;
+    qint64 time = 0;
+    for (int i = 0; i < 25; ++i) {
+        EditClip c;
+        c.title = QString("TITLE CARD %1").arg(i);
+        c.titleStyle.background = !i ? "#cb1e23" : i == 24 ? "#124eaa" : "#19331c";
+        c.titleStyle.backgroundAlpha = 255;
+        c.titleStyle.revealMs = !i ? 900 : i == 24 ? 100 : 0;
+        c.timelineStartMs = time;
+        c.endMs = !i ? 1000 : i == 24 ? 1200 : 200;
+        time += c.endMs;
+        cards.append(c);
+    }
+    VideoExport job;
+    QEventLoop loop;
+    bool success = false;
+    QObject::connect(&job, &VideoExport::finished, &loop, [&](bool ok, const QString& detail) {
+        if (!ok) std::fprintf(stderr, "Title window export: %s\n", qPrintable(detail));
+        success = ok;
+        loop.quit();
+    });
+    ExportSettings settings{320, 180, 30, 17, false};
+    settings.canvas = {320, 180, 30};
+    settings.preview = true;
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    job.start(cards, path, settings);
+    if (job.isRunning()) loop.exec();
+    TITLE_CHECK(success);
+    QProcess decode;
+    decode.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-i", path, "-an",
+        "-vf", "crop=8:8:12:12,scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
+    TITLE_CHECK(decode.waitForFinished(10000) && decode.exitCode() == 0);
+    const auto sample = decode.readAllStandardOutput();
+    TITLE_CHECK(sample.size() == 204 * 3);
+    for (int frame = 0; frame < 204; ++frame) {
+        const auto rgb = reinterpret_cast<const uchar*>(sample.constData() + frame * 3);
+        const int channel = frame < 30 ? 0 : frame < 168 ? 1 : 2;
+        TITLE_CHECK(rgb[channel] > rgb[(channel + 1) % 3] && rgb[channel] > rgb[(channel + 2) % 3]);
+    }
+    return 0;
+}
+
 QRectF ink(const QImage& source)
 {
     auto image = source.convertToFormat(QImage::Format_RGB32);
@@ -89,6 +197,76 @@ QImage preview(TitleEditorDialog& dialog, const ProjectCanvas& canvas)
 
 int verifyTitleEditor()
 {
+    // Cutting a title must not rescale the reveal on its left half, or
+    // restart it on the right. Compare decoded pixels, including the seam.
+    if (VideoExport::isAvailable()) {
+        TITLE_CHECK(titleCancellation() == 0);
+        TITLE_CHECK(titleWindowIsolation() == 0);
+        EditProject one;
+        one.canvas = {480, 270, 60};
+        EditClip word;
+        word.title = "ABCD EFGH IJKL";
+        word.titleSize = 98;
+        word.titleStyle.backgroundAlpha = 255;
+        word.titleStyle.revealMs = 1200;
+        word.timelineStartMs = 13;
+        word.endMs = 2050;
+        one.clips = {word};
+        auto cut = one;
+        TITLE_CHECK(splitClip(cut, 0, 532));
+        QTemporaryDir root;
+        QString why;
+        TITLE_CHECK(root.isValid() && cut.save(root.filePath("cut.cazyai"), why));
+        EditProject again;
+        TITLE_CHECK(EditProject::load(root.filePath("cut.cazyai"), again, why) && again == cut);
+        double error = 0;
+        for (int sample : {272, 532, 854, 1347}) {
+            const auto& half = again.clips.at(sample < 532 ? 0 : 1);
+            const auto original = actualFrame(word, one.canvas, sample - word.timelineStartMs);
+            const auto after = actualFrame(half, one.canvas, sample - half.timelineStartMs);
+            TITLE_CHECK(!original.isNull() && !after.isNull());
+            const auto expected = ink(original), observed = ink(after);
+            const auto diff = qAbs(expected.width() - observed.width());
+            const auto log = qEnvironmentVariable("CAZY_TITLE_COMPARE");
+            if (!log.isEmpty()) {
+                original.save(log + QString("-%1-full.png").arg(sample));
+                after.save(log + QString("-%1-cut.png").arg(sample));
+            }
+            if (diff > .01)
+                std::fprintf(stderr, "Reveal at %d ms: width %.3f vs %.3f after split\n", sample,
+                    expected.width(), observed.width());
+            error = qMax(error, diff);
+        }
+        TITLE_CHECK(error < .01);
+        // Repeated cuts, including a non-aligned in-point, must retain
+        // the same glyphs at the same output frame after reopening.
+        TITLE_CHECK(splitClip(again, 1, 973) && splitClip(again, 2, 1491));
+        for (const int fps : {24, 30, 60, 120}) {
+            auto f = [fps](qint64 ms) { return qRound64(ms * (fps / 1000.)); };
+            for (const auto& piece : std::as_const(again.clips))
+                for (auto i = f(piece.timelineStartMs); i < f(piece.timelineEndMs()); i += 3) {
+                    auto sample = [i, f, fps](const EditClip& c) {
+                        return titleRasterPreview(c, 320, 180,
+                            (i - f(c.timelineStartMs)) * 1000. / fps, fps);
+                    };
+                    TITLE_CHECK(sample(piece) == sample(word));
+                }
+        }
+        auto invalid = again;
+        invalid.clips[0].revealAdvanceMs = -1;
+        TITLE_CHECK(!invalid.save(root.filePath("cut.cazyai"), why));
+        EditProject intact;
+        TITLE_CHECK(EditProject::load(root.filePath("cut.cazyai"), intact, why) && intact == cut);
+        TitleEditorDialog dialog(again, 1, 532);
+        openEditor(dialog);
+        auto* restart = dialog.findChild<QPushButton*>("titleRestartReveal");
+        TITLE_CHECK(restart && restart->isEnabled());
+        restart->click();
+        dialog.accept();
+        auto expected = again;
+        expected.clips[1].restartReveal();
+        TITLE_CHECK(dialog.editedProject() == expected);
+    }
     EditClip first;
     first.title = "Title A";
     first.titleStyle.family = "QA missing font 80954";

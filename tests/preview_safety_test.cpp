@@ -9,6 +9,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsVideoItem>
 #include <QLabel>
+#include <QPainter>
 #include <QStackedLayout>
 #include <QTemporaryDir>
 #include <QThread>
@@ -190,6 +191,92 @@ bool liveSourceCanRecover(const QString& directory, const QString& movie)
     const int before = frames;
     live.cue(project, 150, 900, true);
     return waitFor([&] { return frames > before; }) && failures == 1 && color().blue() > 200;
+}
+
+bool liveZoom(const QString& directory)
+{
+    // A 1440p picture at 200% on a 720p canvas is an exact pixel crop.
+    // At 360p it still has enough resolution for one-pixel stripes.
+    // Lavfi color and drawbox generate SD matrix values. Convert the HD test
+    // clip and tag its bitstream, so both Qt decoding paths see the same RGB.
+    // In particular, unlabelled 601 lime can decode as (0,215,0) in 709.
+    const auto path = QDir(directory).filePath("live-zoom.mp4");
+    QProcess generator;
+    generator.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-n",
+        "-f", "lavfi", "-i", "color=c=blue:s=2560x1440:r=24:d=2",
+        "-f", "lavfi", "-i", "nullsrc=s=2560x128:r=24:d=2,geq=lum='if(bitand(X,2),230,20)':cb=128:cr=128",
+        "-filter_complex", "[0:v][1:v]overlay=0:656:shortest=1,"
+            "drawbox=x=1140:y=585:w=44:h=30:c=white:t=fill,"
+            "drawbox=x=1140:y=585:w=44:h=30:c=lime:t=fill:enable='gte(t,1)',"
+            "scale=in_color_matrix=bt601:out_color_matrix=bt709,setsar=1",
+        "-an", "-c:v", "libopenh264", "-b:v", "9M", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", path});
+    if (!generator.waitForFinished(20000) || generator.exitCode() != 0) {
+        qWarning() << generator.readAllStandardError();
+        return false;
+    }
+    EditClip clip;
+    clip.path = path;
+    clip.sourceDurationMs = clip.endMs = 2000;
+    clip.volume = 0;
+    clip.transform.scale = 2.;
+    EditProject project;
+    project.canvas = {1920, 1080, 60};
+    project.clips = {clip};
+    if (!LiveTimeline::supports(project)) return false;
+    LiveTimeline live(nullptr);
+    int frames = 0;
+    qint64 pts = -1;
+    QObject::connect(&live, &LiveTimeline::sampleReady, &live, [&](int, qint64 at, qint64) {
+        ++frames;
+        pts = at;
+    });
+    const auto check = [&](int width, const QString& stage, bool green = false, QPoint offset = {}) {
+        const int height = width * 9 / 16;
+        const int stripe = width / 640;
+        QImage image(width, height, QImage::Format_RGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        live.scene()->render(&painter, QRectF(image.rect()), live.sceneRect());
+        painter.end();
+        int response = 0;
+        for (int x = 0; x < width; ++x)
+            response += (((x - offset.x()) & stripe) ? 1 : -1) * qGray(image.pixel(x, height / 2 + offset.y()));
+        const auto contrast = response * 2. / width;
+        const auto marker = image.pixelColor(QPoint(260 * stripe, 120 * stripe) + offset);
+        const auto background = image.pixelColor(QPoint(225 * stripe, 120 * stripe) + offset);
+        const auto out = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
+        if (!out.isEmpty()) image.save(QDir(out).filePath("live-zoom-" + stage + ".png"));
+        qInfo() << "Live zoom" << stage << width << "contrast" << contrast << "marker" << marker;
+        return contrast > 165 && (green ? marker.red() < 45 : marker.red() > 220) && marker.green() > 220
+            && background.red() < 45 && background.blue() > 180;
+    };
+    live.setPlaybackLimit(1280);
+    live.cue(project, 0, project.durationMs(), true);
+    if (!waitFor([&] { return frames >= 2 && live.running(); })) return false;
+    const bool high = check(1280, "720");
+    const int before = frames;
+    live.setPlaybackLimit(640);
+    if (!waitFor([&] { return frames > before && live.running(); })) return false;
+    const bool low = check(640, "360");
+    live.pause();
+    const bool held = check(640, "paused");
+    live.setPlaybackLimit(1280);
+    const bool restored = check(1280, "return");
+    live.cue(project, 1250, project.durationMs(), true);
+    if (!waitFor([&] { return pts >= 1'200'000 && live.running(); })) return false;
+    const bool resumed = check(1280, "resumed", true);
+    project.clips[0].transform.x = .125;
+    project.clips[0].transform.y = .1;
+    const auto prior = frames;
+    live.cue(project, 0, project.durationMs(), true);
+    if (!waitFor([&] { return frames > prior + 1 && pts >= 0 && pts < 1'000'000 && live.running(); })) return false;
+    const bool panned = check(1280, "panned", false, {160, 72});
+    live.pause();
+    live.setPlaybackLimit(640);
+    const bool pannedLow = check(640, "panned-low", false, {80, 36});
+    return high && low && held && restored && resumed && panned && pannedLow;
 }
 
 bool preciseStillCache(const QString& directory)
@@ -374,6 +461,7 @@ int verifyPreviewSafety()
     if (!failedSourceDoesNotKeepOldImage(movie)) { qWarning() << "Preview did not clear failed source"; ++failures; }
     if (!decoderNotificationsExpire(movie)) { qWarning() << "Released decoder still delivered frames"; ++failures; }
     if (!liveSourceCanRecover(directory.path(), movie)) { qWarning() << "Live preview did not reopen restored media"; ++failures; }
+    if (!liveZoom(directory.path())) { qWarning() << "Live zoom lost source detail or framing"; ++failures; }
     if (!preciseStillCache(directory.path())) { qWarning() << "Preview reused the wrong still"; ++failures; }
     if (!latestSeekWins(directory.path(), movie)) { qWarning() << "Preview used a stale request or damaged cache"; ++failures; }
     if (!renderInputsAreIsolated(directory.path(), movie)) { qWarning() << "Preview reused changed media or effects"; ++failures; }

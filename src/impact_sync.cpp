@@ -9,8 +9,27 @@
 
 QList<int> impactSources(const EditProject& project, int video)
 {
-    if (video < 0 || video >= project.clips.size()) return {};
-    const auto& target = project.clips.at(video);
+    return impactSources(project, QSet<int>{video});
+}
+
+QList<int> impactSources(const EditProject& project, const QSet<int>& selection)
+{
+    // Merge the visible intervals so one long bed is ranked by the time
+    // it actually covers, independent of the number of stacked layers.
+    using Span = std::pair<qint64, qint64>;
+    QList<Span> intervals, spans;
+    for (int i : selection) {
+        if (i < 0 || i >= project.clips.size()) continue;
+        const auto& shot = project.clips.at(i);
+        if (shot.track >= 0 && !shot.isTitle())
+            intervals.append(Span{shot.timelineStartMs, shot.timelineEndMs()});
+    }
+    if (intervals.isEmpty()) return {};
+    std::sort(intervals.begin(), intervals.end());
+    for (const auto& interval : std::as_const(intervals)) {
+        if (spans.isEmpty() || spans.last().second < interval.first) spans.append(interval);
+        else spans.last().second = qMax(spans.last().second, interval.second);
+    }
     static const auto images = QImageReader::supportedImageFormats();
     struct Candidate {
         int index;
@@ -19,9 +38,14 @@ QList<int> impactSources(const EditProject& project, int video)
     QList<Candidate> sources;
     for (int i = 0; i < project.clips.size(); ++i) {
         const auto& audio = project.clips.at(i);
-        const auto overlap = qMin(audio.timelineEndMs(), target.timelineEndMs())
-            - qMax(audio.timelineStartMs, target.timelineStartMs);
-        if (overlap <= 0 || audio.path.isEmpty()) continue;
+        if (audio.path.isEmpty()) continue;
+        const auto start = audio.timelineStartMs, end = audio.timelineEndMs();
+        auto it = std::upper_bound(spans.cbegin(), spans.cend(), start,
+                                   [](qint64 time, const Span& span) { return time < span.second; });
+        qint64 overlap = 0;
+        for (; it != spans.cend() && it->first < end; ++it)
+            overlap += qMin(end, it->second) - qMax(start, it->first);
+        if (overlap <= 0) continue;
         const bool measured = !audio.music.beats.isEmpty() || !audio.music.transients.isEmpty()
             || !audio.music.bassHits.isEmpty();
         if (!measured && (!audio.builtInAudioEnabled()
@@ -38,51 +62,187 @@ QList<int> impactSources(const EditProject& project, int video)
     return indices;
 }
 
-bool impactSchedule(const EditClip& video, const EditClip& audio, int fps,
-                    const RhythmTiming& timing, ImpactSchedule& result, QString& error)
+QString rhythmLabel(RhythmSource source)
+{
+    switch (source) {
+    case RhythmSource::Beat: return "Music beats";
+    case RhythmSource::Bass: return "Bass hits";
+    case RhythmSource::Transient: return "Transients";
+    case RhythmSource::Contacts: return "Hits and blocks";
+    case RhythmSource::Hits: return "Hits only";
+    case RhythmSource::Blocks: return "Blocks only";
+    case RhythmSource::Counters: return "Counter markers";
+    case RhythmSource::Highlights: return "Highlights";
+    default: return "Single hit";
+    }
+}
+
+namespace {
+struct Target {
+    int index;
+    const EditClip* clip;
+};
+
+// Resolve each cue once, even over a dissolve or stack. Keep the order
+// global across cuts, then project the result onto each trim's own lattice.
+bool pattern(QList<Target> shots, const QList<double>& times, int fps,
+             const RhythmTiming& timing, ImpactBatch& result, QString& error)
 {
     result = {};
     error.clear();
-    if (fps < 1 || fps > 240 || video.track < 0 || video.path.isEmpty() || audio.path.isEmpty()
+    if (fps < 1 || fps > 240 || shots.isEmpty()
         || timing.minimumGapMs < 0 || timing.minimumGapMs > 5000 || timing.every < 1
         || timing.every > 16 || timing.skip < 0 || timing.skip >= timing.every) {
-        error = "Select a video, an overlapping audio source and a valid rhythm.";
+        error = "Select a video and a valid rhythm.";
         return false;
     }
-    const auto* markers = timing.clock == RhythmSource::Beat ? &audio.music.beats
-        : timing.clock == RhythmSource::Bass ? &audio.music.bassHits
-        : timing.clock == RhythmSource::Transient ? &audio.music.transients : nullptr;
-    if (!markers || markers->isEmpty()) {
-        error = audio.music == ClipMusic{} ? "Analyze the soundtrack to find beats, bass hits and transients."
-            : "No markers of this type were detected. Try a different rhythm or track.";
-        return false;
-    }
-    // Anchor on the project's frame lattice, including the fractional
-    // residue of a front trim. The actual peak stays at that project frame.
-    const double rate = fps / 1000.;
-    const auto first = qRound64(video.timelineStartMs * rate);
-    const auto last = qMax(first, qRound64(video.timelineEndMs() * rate) - 1);
-    const auto origin = qRound64((video.timelineStartMs - video.sampleOffsetMs) * rate);
-    for (const auto marker : *markers) {
-        if (marker < audio.startMs || marker >= audio.endMs) continue;
-        const auto global = audio.timelineStartMs + audio.localTimeForSource(marker);
-        if (global < video.timelineStartMs || global >= video.timelineEndMs()) continue;
-        if (result.markers++ % timing.every != timing.skip) continue;
-        const auto frame = qBound(first, qRound64(global * rate), last);
-        const auto peak = qBound<qint64>(0, qRound64((frame - origin) * (1000. / fps))
-            - video.sampleOffsetMs, qMax<qint64>(0, video.durationMs() - 1));
-        if (!result.localPeaks.isEmpty() && peak - result.localPeaks.last() < qMax(20, timing.minimumGapMs)) {
-            ++result.merged;
-            continue;
+    for (const auto& shot : shots) {
+        if (shot.clip->track < 0 || shot.clip->isTitle() || shot.clip->path.isEmpty()
+            || shot.clip->durationMs() <= 0) {
+            error = "The selection contains a missing or invalid visual clip.";
+            return false;
         }
-        result.localPeaks.append(peak);
     }
-    if (result.localPeaks.isEmpty()) {
+    std::sort(shots.begin(), shots.end(), [](const Target& a, const Target& b) {
+        return std::tie(a.clip->timelineStartMs, a.index) < std::tie(b.clip->timelineStartMs, b.index);
+    });
+    const double rate = fps / 1000.;
+    const auto gap = qMax(20, timing.minimumGapMs);
+    struct Window {
+        int index;
+        qint64 end, first, last, origin, residue, length;
+    };
+    QList<Window> active;
+    qsizetype next = 0;
+    qint64 lastTime = -gap;
+    for (const auto global : times) {
+        active.removeIf([global](const auto& w) { return w.end <= global; });
+        while (next < shots.size() && shots.at(next).clip->timelineStartMs <= global) {
+            const auto& shot = shots.at(next++);
+            const auto& video = *shot.clip;
+            const auto end = video.timelineEndMs();
+            if (global >= end) continue;
+            const auto first = qRound64(video.timelineStartMs * rate);
+            const auto origin = qRound64((video.timelineStartMs - video.sampleOffsetMs) * rate);
+            active.append(Window{shot.index, end, first, qMax(first, qRound64(end * rate)-1),
+                                 origin, video.sampleOffsetMs, video.durationMs()});
+        }
+        if (active.isEmpty() || result.markers++ % timing.every != timing.skip) continue;
+        const auto frame = qRound64(global * rate);
+        const auto instant = qRound64(frame * (1000. / fps));
+        const auto local = [fps, frame](const Window& w) {
+            const auto sample = qBound(w.first, frame, w.last);
+            return qBound<qint64>(0, qRound64((sample - w.origin) * (1000. / fps)) - w.residue, w.length - 1);
+        };
+        // At fractional trim boundaries, clamping can bring two keys too
+        // close on just one track. Keep or skip the whole event together.
+        const bool crowded = (shots.size() > 1 && instant - lastTime < gap)
+            || std::any_of(active.cbegin(), active.cend(), [&](const Window& w) {
+                const auto it = result.peaks.constFind(w.index);
+                return it != result.peaks.cend() && local(w) - it.value().last() < gap;
+            });
+        if (crowded) { ++result.merged; continue; }
+        for (const auto& w : std::as_const(active))
+            result.peaks[w.index].append(local(w));
+        lastTime = instant;
+        ++result.used;
+    }
+    if (!result.used) {
         error = result.markers ? "Move the first accent earlier in the pattern."
                                : "No markers of this type overlap the selected video.";
         return false;
     }
     return true;
+}
+
+bool cues(const QList<TimelineMarker>& markers, const EditClip* audio,
+          RhythmSource clock, QList<double>& times, QString& error)
+{
+    if (markerClock(clock)) {
+        if (!TimelineMarker::valid(markers, EditProject::maxTimelineMs)) {
+            error = "Choose a valid timeline marker pattern.";
+            return false;
+        }
+        for (const auto& marker : markers) {
+            const bool hit = marker.kind == TimelineMarker::Contact;
+            const bool block = marker.kind == TimelineMarker::Block;
+            if ((clock == RhythmSource::Contacts && (hit || block)) || (clock == RhythmSource::Hits && hit)
+                || (clock == RhythmSource::Blocks && block)
+                || (clock == RhythmSource::Counters && marker.kind == TimelineMarker::Counter)
+                || (clock == RhythmSource::Highlights && marker.kind == TimelineMarker::Highlight))
+                times.append(double(marker.at)); // range start only, never the out point
+        }
+        if (!times.isEmpty()) return true;
+        error = clock == RhythmSource::Contacts
+            ? "Add Contact or Block markers, or send a marked render from Fight Studio."
+            : "Add matching markers to the timeline first. A hit uses a Contact marker.";
+        return false;
+    }
+    if (!audio || audio->path.isEmpty() || clock < RhythmSource::Beat || clock > RhythmSource::Transient) {
+        error = "Select a soundtrack or choose timeline markers.";
+        return false;
+    }
+    const auto& events = clock == RhythmSource::Beat ? audio->music.beats
+        : clock == RhythmSource::Bass ? audio->music.bassHits : audio->music.transients;
+    if (events.isEmpty()) {
+        error = audio->music == ClipMusic{} ? "Analyze the soundtrack to find beats, bass hits and transients."
+            : "No markers of this type were detected. Try a different rhythm or track.";
+        return false;
+    }
+    for (const auto marker : events)
+        if (marker >= audio->startMs && marker < audio->endMs)
+            times.append(audio->timelineStartMs + audio->localTimeForSource(marker));
+    return true;
+}
+
+bool oneClip(const EditClip& video, const QList<TimelineMarker>& markers, const EditClip* audio, int fps,
+             const RhythmTiming& timing, ImpactSchedule& result, QString& error)
+{
+    result = {};
+    error.clear();
+    QList<double> times;
+    ImpactBatch batch;
+    if (markerClock(timing.clock) != (audio == nullptr)
+        || !cues(markers, audio, timing.clock, times, error)
+        || !pattern({{0, &video}}, times, fps, timing, batch, error)) {
+        if (error.isEmpty()) error = "Choose a valid timing source.";
+        return false;
+    }
+    result = {batch.peaks.value(0), batch.markers, batch.merged};
+    return true;
+}
+}
+
+bool markerImpactSchedule(const EditClip& video, const QList<TimelineMarker>& markers, int fps,
+                          const RhythmTiming& timing, ImpactSchedule& result, QString& error)
+{
+    return oneClip(video, markers, nullptr, fps, timing, result, error);
+}
+
+bool impactSchedule(const EditClip& video, const EditClip& audio, int fps,
+                    const RhythmTiming& timing, ImpactSchedule& result, QString& error)
+{
+    return oneClip(video, {}, &audio, fps, timing, result, error);
+}
+
+bool impactSchedule(const EditProject& project, const QSet<int>& selection, int source,
+                    const RhythmTiming& timing, ImpactBatch& result, QString& error)
+{
+    result = {};
+    error.clear();
+    const auto* audio = source >= 0 && source < project.clips.size() ? &project.clips.at(source) : nullptr;
+    QList<double> times;
+    if (!cues(project.markers, audio, timing.clock, times, error)) return false;
+    QList<Target> shots;
+    for (int i : selection) {
+        if (i < 0 || i >= project.clips.size()) {
+            error = "The selection changed. Reopen the impact designer.";
+            return false;
+        }
+        const auto& c = project.clips.at(i);
+        if (c.track >= 0 && !c.isTitle()) shots.append(Target{i, &c});
+    }
+    return pattern(std::move(shots), times, project.canvas.fps, timing, result, error);
 }
 
 bool applyImpactSeries(EditClip& clip, const QString& style, const QList<qint64>& peaks,
@@ -110,7 +270,7 @@ bool applyImpactSeries(EditClip& clip, const QString& style, const QList<qint64>
     const auto capacity = (available / recipe.creativeEffects.size()) * perLayer;
     if (peaks.size() > capacity) {
         error = QString("%1 hits need more layers than this clip has free (%2 hits fit). "
-                        "Increase spacing or choose fewer beats.").arg(peaks.size()).arg(capacity);
+                        "Increase spacing or choose fewer markers.").arg(peaks.size()).arg(capacity);
         return false;
     }
     auto layers = clip.creativeEffects;

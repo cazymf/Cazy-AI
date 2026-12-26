@@ -1,10 +1,76 @@
 # Third-party catalog
 
+## Detailed Edge Glow drafts
+
+The existing FFmpeg filter runs edge detection on the selected planes. See the [edgedetect source](https://ffmpeg.org/doxygen/trunk/vf__edgedetect_8c_source.html). A complex shot with this effect and separate audio could drain a 540p60 draft. Smooth assigns more work to this shot when choosing a draft size. It keeps the actual effect. The fixed-quality and output settings are unchanged. Verified with the existing FFmpeg 8.1 Windows build. No new code or runtime dependency was imported.
+
+## Processor compatibility
+
+An optional Windows-only preference uses the existing platform APIs [GetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask) and [SetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-setprocessaffinitymask). No additional driver, service, hardware-specific defaults or redistribution. A test limits its own process and verifies the mask inherited by a child. Multiple processor groups remain under OS control.
+
+## Lantern port
+
+The night scene uses original painted geometry, vertex colors, material nodes, lights and animation keys. The [EEVEE transparency ordering guidance](https://docs.blender.org/manual/en/4.5/render/eevee/material_settings.html) informed the placement of the additive halo groups. Saved and reopened in Blender 5.3 on Windows, with matching 720p frame 59. No new asset packs, shaders from third parties or plugins.
+
+## Adaptive review sections
+
+[GStreamer QoS](https://gstreamer.freedesktop.org/documentation/additional/design/qos.html) describes using timing feedback to lower the cost of later frames. CAI measures headroom on its own Qt queues. We also tried [NVIDIA FFmpeg hardware paths](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/) on Windows with an RTX 4080. Across three runs on a 1440p120 H.264 recording, four seconds of 720p60 raw frames completed in a median 1.075 seconds via CPU and 1.453 to 1.507 seconds across four GPU paths. The short CPU route remains in place. GPU paths for existing effects, seeks and delivery are separate. No GStreamer or NVIDIA components were added.
+
+## Paired direction and effects
+
+Local prompting uses the already supported [Ollama structured response interface](https://docs.ollama.com/capabilities/structured-outputs). Only the direction text, duration and schema go to a local endpoint. Video stays in the local FFmpeg timing analysis. No model or source media is distributed. Guided mode and editing work without Ollama. Live inference checked one installed 12B model. Model quality, license and memory use depend on the user's local installation.
+
+Original impact drawing and sound use the existing Blender, Qt and Python runtimes. No new engine or music libraries. Verified under Windows with Blender 5.3 and FFmpeg. See [Fight Studio](docs/FIGHT_STUDIO.md) for verification and limits.
+
+## Animation events and editing cues
+
+[Unreal Engine animation notifies](https://dev.epicgames.com/documentation/unreal-engine/animation-notifies-in-unreal-engine) document placing sound and particle events on an animation timeline. CAI maps its own typed project markers to its existing effect envelopes. Windows tests used the existing Qt and FFmpeg stack. No engine code, effects assets, services or licenses were added.
+
+## Progressive review
+
+Kept the existing Qt 6.8 and FFmpeg tools. [Qt audio buffering](https://doc.qt.io/qt-6.8/qaudiosink.html) and [device enumeration](https://doc.qt.io/qt-6.8/qmediadevices.html) informed the push queue and overlapping discovery. Windows file checks use the [filesystem change time](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info) when available, in addition to portable stamps. No new packages or bundled code. The [Windows results](docs/PLAYBACK_REVIEW.md) include timebase, audio, stale source and color checks.
+
+## Short timeline review
+
+Use the pinned, existing FFmpeg and Qt Multimedia runtimes. [FFmpeg stream copy](https://ffmpeg.org/ffmpeg.html#Streamcopy) preserves H.264 packets for verified mix-only changes. [minterpolate](https://ffmpeg.org/ffmpeg-filters.html#minterpolate) supports the cheaper blend used in Smooth. A [Qt media player](https://doc.qt.io/qt-6/qmediaplayer.html) load remains separate from a cache hit. Measured cold, warm, replay and invalidation cases on Windows are in [playback review](docs/PLAYBACK_REVIEW.md). No additional code, weights, or licensing changes.
+
+## Local direction
+
+[Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs), [model metadata](https://docs.ollama.com/api/show) and the [all-minilm model card](https://ollama.com/library/all-minilm) informed model eligibility. Remote entries and known embedding models are unsuitable for local editing prompts. Keep the installed loopback service and existing local model preference. Do not bundle models or download a model on behalf of a document. Tags can omit capability metadata, so the filter is conservative and calls can still fail on an unusual model.
+
+## Paired action scenes
+
+[InterControl](https://github.com/zhenzhiwang/intercontrol), [ReMoS](https://vcai.mpi-inf.mpg.de/projects/remos/) and [InterGen](https://tr3e.github.io/intergen-page/static/pdf/intergen.pdf) informed the comparison of explicit joint contacts with learned paired motion. Research release dependencies, external body data and model rights were unsuitable for a zero-download first shot with exact retiming. No code, data, parameters or weights from those projects were copied or installed. The in-tree solver and original cast use standard Python, with an optional local Blender process. No external assets ship in the example.
+
+The implementation uses [Blender camera markers](https://docs.blender.org/manual/en/5.0/animation/markers.html), [EEVEE shading](https://docs.blender.org/manual/en/5.0/render/shader_nodes/color/shader_to_rgb.html) and [lighting controls](https://docs.blender.org/manual/en/5.0/render/eevee/light_settings.html). Blender is separately installed. The optional MMD loader checks the existing pinned MMD Tools 4.5.14 package and content before use. Same licenses and local-only boundaries as the MMD Studio entry below. Windows Blender 5.3 passed paired character, camera and material checks. The version floor 4.5 has no local runtime result.
+
+## Timeline source filmstrips
+
+The [Final Cut Pro guide to clip appearance](https://support.apple.com/en-asia/guide/final-cut-pro/verb8e5d346/mac) and [Premiere track display guide](https://helpx.adobe.com/in/premiere/desktop/edit-projects/change-clip-sequence/edit-track-appearance.html) informed the separate picture and audio display choices. CAI uses original Qt Widgets code with its existing [Qt Concurrent worker](https://doc.qt.io/qt-6/qtconcurrentrun.html) and the already pinned Windows FFmpeg reader, plus the existing local CLI on portable builds. No proprietary code, templates, new runtimes or media are distributed. The renderer and playback reader do not request approximate thumbnails.
+
+## BT.709 delivery
+
+The [FFmpeg H.264 bitstream filter](https://ffmpeg.org/ffmpeg-bitstream-filters.html#h264_005fmetadata) writes the VUI after sample conversion. [Microsoft's extended colour information](https://learn.microsoft.com/en-us/windows/win32/medfound/extended-color-information) informed the separate range, matrix, primaries and transfer checks. The existing pinned LGPL tools supply both filters. No runtime, licence or codec changes. [Windows comparisons](docs/COLOR_DELIVERY_CHECKS.md#native-delivery-and-playback-cache) cover independent patch charts, native YUV, RGB32, MP4 and elementary H.264.
+
+## Editing audit
+
+The title fix uses the existing Qt text boundaries and FFmpeg render path. No new dependency or license. See the editor audit for decoded-frame checks. For timeline behavior we reviewed [Adobe sync lock](https://helpx.adobe.com/nz/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html), [Apple range selection](https://support.apple.com/en-ca/guide/final-cut-pro/ver28cca92/mac) and [Resolve 20 editing guidance](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf). These are design references. No product code or artwork was imported.
+
+## Quality Lab test render
+
+The [Final Cut Pro range export guide](https://support.apple.com/guide/final-cut-pro/ver0192a47b8/mac) informed scope selection. CAI uses an original weighted interval planner, the existing timeline renderer and Quality Lab worker. Each attempt gets an exclusive directory via [Qt 6.8 QTemporaryDir](https://doc.qt.io/qt-6.8/qtemporarydir.html). The test runs locally and adds no third-party code, media or runtime. See [verification](docs/QUALITY_TEST_RENDER.md#verification).
+
 ## Visual editing
 
+- Picker controls follow [Qt object lifetime rules](https://doc.qt.io/qt-6.8/objecttrees.html) so both views outlive their shared event filter. The offscreen Windows test opens and cancels the actual dialog at three display scales.
 - The Windows file picker extends the existing [Qt 6.8 QFileDialog](https://doc.qt.io/qt-6.8/qfiledialog.html) views. A native [Windows shell thumbnail](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitemimagefactory-getimage) can depend on installed thumbnail providers. The editor uses its existing media tools to decode representative video frames, with icons as the last fallback. Tested real file selection, scrolling, failure, sort, navigation and thumbnail sizing.
 - The optional Windows reader uses [FFmpeg demuxing](https://ffmpeg.org/doxygen/8.0/group__lavf__decoding.html) and the [send/receive decoder API](https://ffmpeg.org/doxygen/8.0/group__lavc__encdec.html) instead of launching a new decoder for every frame. Headers and runtime are pinned together in `cmake/FrameReader.cmake` and the installer. The shared libraries are replaceable. See [notices and corresponding sources](THIRD_PARTY.md#ffmpeg) and the [FFmpeg license guidance](https://ffmpeg.org/legal.html).
+- For paused effects, CAI reuses the existing binaries and original decoded frames through FFmpeg [rawvideo](https://ffmpeg.org/ffmpeg-formats.html#rawvideo) and the [pipe protocol](https://ffmpeg.org/ffmpeg-protocols.html#pipe). Qt [closes the write channel](https://doc.qt.io/qt-6/qprocess.html#closeWriteChannel) asynchronously. The decoder can discard early non-reference AVC pictures under the documented [per-packet options](https://ffmpeg.org/doxygen/8.0/group__lavc__decoding.html) and [discard policy](https://ffmpeg.org/ffmpeg-codecs.html#Codec-Options). The optional benchmark needs an independently supplied FFmpeg build with libx264 for reordered test footage. No encoder, library, media or third-party code is added to the app. See [the comparisons](docs/PAUSED_SEEK.md).
+- The [paused optical-flow sampler](docs/PAUSED_SEEK.md#single-picture-optical-flow) uses the existing pinned FFmpeg tools and no new dependency. The [filter options](https://ffmpeg.org/ffmpeg-filters.html#minterpolate) and [implementation of scene checks, phase and the output loop](https://ffmpeg.org/doxygen/8.0/vf__minterpolate_8c_source.html) informed a CAI filter graph change. The sparse-input guard uses the current 1024 phase steps. Repeat the paired pixel benchmark on any runtime update. No third-party source or media was added.
 - The optional NVIDIA seek cache uses the existing FFmpeg CUDA scale filter and NVENC. It verifies the entire packet timestamp list before use. Unsupported input, inadequate disk space and accelerator failures retain the original-source path. No new codec pack or GPU runtime is installed.
+
+- The [paused spatial path](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) uses the bundled LGPL [libavfilter graph](https://ffmpeg.org/doxygen/8.0/group__lavfi.html) and its [buffer source](https://ffmpeg.org/doxygen/8.0/group__lavfi__buffersrc.html) to render one verified original in memory. The Windows reader loads only the private FFmpeg directory with [LoadLibraryExW](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw) and checks the SDK versions and resolved module paths. Missing and incompatible filter tests preserve the separate process renderer, including [graded zoom keyframes and untagged SDR](docs/PAUSED_SEEK.md#paused-colour-on-animated-clips). This reuses the pinned 8.1.3 installer payload and does not alter the Qt multimedia runtime.
+- Static Fit zoom uses the existing [FFmpeg scale](https://ffmpeg.org/ffmpeg-filters.html#scale-1) and [crop](https://ffmpeg.org/ffmpeg-filters.html#crop) filters. Windows validation used the pinned 8.1.3 tools and Qt 6.8.3. [QVideoFrame painting](https://doc.qt.io/qt-6.8/qvideoframe.html#paint) clips live samples to the viewer and [QCache](https://doc.qt.io/qt-6/qcache.html) keeps one shared cost limit for recent pictures. No new runtime, copied code or redistribution change.
 
 ## Precision editing
 
@@ -29,6 +95,11 @@ The six original signature shaders live under src/signature, separate from the e
 The clip interpolator calls the separately installed [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) command line and uses the existing local RIFE v4.6 model files. It uses the existing Vector Motion environment for OpenCV and NumPy. The audio mapper invokes the standalone [Rubber Band](https://github.com/breakfastquay/rubberband) CLI, tested at 4.0.0. No model, external runtime or library binary has been added to the installer. RIFE wrapper code is MIT. Model licensing is separate. Rubber Band is GPL v2 or later or available under a separate commercial license. These remain external executables. Profile-specific compression, glow, transform and blur processing use the pinned Windows FFmpeg installation. New scope rendering uses Qt. Vendor documentation provided workflow comparisons only. See [implementation and measurements](docs/PRECISION_EDITING.md).
 
 Reuses the shipped Qt 6.8.3 libraries, the pinned FFmpeg executable below and the current [GL Transitions](https://github.com/gl-transitions/gl-transitions) bundle with its existing per-file notices. No external effect packs, models or vendor UI assets were copied. The graph, retiming and stack editor are CAI implementations. See the [comparison and test notes](docs/PRECISION_EDITING.md). On Windows with RTX 4080 the shader sweep compiled and drew all 450 entries. This checks availability on one driver. Animated tiles use cached frames from the renderer.
+
+## Clip gain and source peaks
+
+- The audio editor uses the existing Windows FFmpeg distribution. [aeval](https://ffmpeg.org/ffmpeg-filters.html#aeval) exposes a sample counter and channel input. CAI uses a balanced expression for changing gain after the trim and time stretch. Flat intervals use [volume](https://ffmpeg.org/ffmpeg-filters.html#volume) directly. On 24 seconds of generated stereo pulses, the dense 32-key filter command took a median 335 ms over three runs compared with 48 ms for block evaluation. Block evaluation missed all three short dips on the original delivery test. The filter timing includes process startup and excludes video processing.
+- [asetnsamples](https://ffmpeg.org/ffmpeg-filters.html#asetnsamples) and [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) measure channel peaks before waveform reduction. The application reads peak metadata and no longer needs a separate channel-count probe. Measured median command time was 66 ms versus 98 ms previously on the same 24-second synthetic file. Opposite-phase and high-frequency pulses survived, including the trimmed view. These tests used the installed FFmpeg n8.1.3 build. The dependency, [license notices](THIRD_PARTY.md#ffmpeg) and distribution are unchanged.
 
 ## MMD Studio runtime
 
@@ -140,3 +211,11 @@ OpenCV and SciPy run in the existing Motion Studio environment. Optional OCR use
 ## Reference pose review
 
 RTMW 2D and HumanArt YOLOX use local ONNX weights through rtmlib 0.0.16. The optional review pack is placed beside the existing Motion Studio runtime. Weights and their redistributability remain under review. No weights ship in the CAI installer. MMD Tools Append 4.5.14 loaded in Blender 5.3 during a local compatibility check.
+
+## Native delivery cadence
+
+The existing FFmpeg [trim](https://ffmpeg.org/ffmpeg-filters.html#trim), [fps](https://ffmpeg.org/ffmpeg-filters.html#fps-1) and [settb](https://ffmpeg.org/ffmpeg-filters.html#settb_002c-asettb) documentation informed frame-count trimming on complete edited masters. A second decoder runs only during the optional [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence). No new binaries or media are shipped.
+
+## Reusable finishing settings
+
+The [Final Cut Pro video preset workflow](https://support.apple.com/en-sg/guide/final-cut-pro/ver462c2078f/mac), [audio preset workflow](https://support.apple.com/en-mide/guide/final-cut-pro/ver0c10d9e81/mac) and [Premiere effect preset workflow](https://helpx.adobe.com/sg/premiere/desktop/add-video-effects/apply-video-effects/create-effect-presets.html) informed selective capture and application. CAI's implementation uses its own project history and existing [Qt 6.8 settings](https://doc.qt.io/qt-6.8/qsettings.html), with a data-only transfer format. It intentionally leaves all animation timing untouched. No third-party preset, renderer, code, license or asset is added.

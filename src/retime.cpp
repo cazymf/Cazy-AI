@@ -343,6 +343,69 @@ bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>&
     return true;
 }
 
+double sourceRateAt(const QList<VelocityKey>& keys, double fallback, qint64 sourceMs)
+{
+    if (keys.isEmpty()) return fallback;
+    if (sourceMs <= keys.first().sourceMs) return keys.first().rate;
+    for (qsizetype i = 1; i < keys.size(); ++i) {
+        const auto& a = keys.at(i - 1);
+        const auto& b = keys.at(i);
+        if (sourceMs <= b.sourceMs)
+            return std::lerp(a.rate, b.rate, double(sourceMs - a.sourceMs) / (b.sourceMs - a.sourceMs));
+    }
+    return keys.last().rate;
+}
+
+bool insertSpeedSection(const EditClip& original, const SpeedSection& section,
+                        QList<VelocityKey>& result, QString& error)
+{
+    error.clear();
+    if (original.startMs < 0 || original.endMs > EditProject::maxMediaMs
+        || !std::isfinite(original.speed) || original.speed < .1 || original.speed > 4.
+        || section.inMs < original.startMs || section.outMs > original.endMs || section.inMs >= section.outMs
+        || section.easeMs < 1 || section.easeMs > EditProject::maxMediaMs
+        || !std::isfinite(section.rate) || section.rate < .1 || section.rate > 4.
+        || !validVelocityKeys(original.velocity)) {
+        error = "Choose an end after the start, inside the trim, and a speed from 10% to 400%.";
+        return false;
+    }
+    const auto first = qMax(original.startMs, section.inMs - section.easeMs);
+    const auto last = qMin(original.endMs, section.outMs + section.easeMs);
+    QList<VelocityKey> next;
+    for (const auto& key : original.velocity)
+        if (key.sourceMs < first) next.append(key);
+    const auto value = [&](qint64 t) { return sourceRateAt(original.velocity, original.speed, t); };
+    const auto ease = [&](qint64 a, double left, qint64 b, double right) {
+        if (a == b) return;
+        // Sample smoothstep on source time using the existing linear keys. Keep
+        // exact endpoints and unique sample times even on 1–2 ms shoulders.
+        const int intervals = int(qMin<qint64>(3, b - a));
+        for (int i = 1; i < intervals; ++i) {
+            const auto time = a + qRound64((b - a) * i / double(intervals));
+            const double t = double(time - a) / (b - a);
+            next.append({time, std::lerp(left, right, t * t * (3. - 2. * t))});
+        }
+    };
+    if (first < section.inMs) {
+        next.append({first, value(first)});
+        ease(first, value(first), section.inMs, section.rate);
+    }
+    next.append({section.inMs, section.rate});
+    next.append({section.outMs, section.rate});
+    if (section.outMs < last) {
+        ease(section.outMs, section.rate, last, value(last));
+        next.append({last, value(last)});
+    }
+    for (const auto& key : original.velocity)
+        if (key.sourceMs > last) next.append(key);
+    if (!validVelocityKeys(next)) {
+        error = "This section would exceed 24 speed points. Remove a point or widen the edited window.";
+        return false;
+    }
+    result = std::move(next);
+    return true;
+}
+
 bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
                 qint64 start, FollowMode following, QString& error)
 {

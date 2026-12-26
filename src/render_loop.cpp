@@ -7,6 +7,7 @@
 #include <QSlider>
 #include <QVBoxLayout>
 #include <cmath>
+#include <limits>
 
 namespace {
 QString previewDirectory()
@@ -131,10 +132,12 @@ void RenderLoop::reset(const QString& explanation)
     picture->setText(explanation);
 }
 
-void RenderLoop::request(QList<EditClip> clips, const ProjectCanvas& canvas, qint64 start, qint64 length)
+void RenderLoop::request(QList<EditClip> clips, const ProjectCanvas& canvas, qint64 start, qint64 length,
+                         Timing timing)
 {
     reset("Preparing preview…");
-    if (clips.isEmpty() || start < 0 || length <= 0 || length > 11000) {
+    if (clips.isEmpty() || start < 0 || length <= 0 || length > 11000
+        || start > std::numeric_limits<qint64>::max() - length) {
         fail("Choose a valid preview range up to 11 seconds.");
         return;
     }
@@ -150,9 +153,24 @@ void RenderLoop::request(QList<EditClip> clips, const ProjectCanvas& canvas, qin
     settings = {size(canvas.width), size(canvas.height), fps, 16, false};
     settings.canvas = canvas;
     settings.preview = true;
-    settings.rangeStartMs = start;
-    settings.rangeDurationMs = length;
+    if (timing == Timing::TimelineRange)
+        settings.setTimelineRange(start, start + length);
+    else {
+        settings.rangeStartMs = start;
+        settings.rangeDurationMs = length;
+    }
     debounce.start(220);
+}
+
+void RenderLoop::focusWhilePaused(qint64 timelineMs)
+{
+    if (autoPlay || input.isEmpty()) return;
+    // Match VideoExport's absolute rounding at the loop's actual FPS.
+    // If a replacement loop is pending, decode will apply this position.
+    const EditFrameGrid grid{settings.fps};
+    const auto offset = grid.index(timelineMs) - grid.index(settings.rangeStartMs);
+    resumeFrame = int(qBound(qint64(0), offset, qint64(frameLimit - 1)));
+    if (frames > 0) position->setValue(qMin(resumeFrame, frames - 1));
 }
 
 void RenderLoop::prepare()

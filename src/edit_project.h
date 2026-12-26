@@ -2,12 +2,15 @@
 
 #include "edit_clip.h"
 #include "director_history.h"
+#include "timeline_marker.h"
 
 #include <QList>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
+
+struct ProjectFileGuard;
 
 struct EditProject {
     static constexpr int maxTracks = 16;
@@ -28,16 +31,22 @@ struct EditProject {
     QJsonObject composition;
     QJsonObject templateStyle;
     QJsonObject templateRender;
+    // Only validated Quality Lab delivery fields, never source or output state.
+    QJsonObject finishingRecipe;
     // Muted audio tracks retain their fader level across undo, saves and recovery.
     QHash<int, double> mutedTrackGains;
+    QList<TimelineMarker> markers;
 
     qint64 firstEventMs() const;
     qint64 durationMs() const;
     void setTrackGain(int track, double gain);
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }
     bool operator==(const EditProject&) const = default;
-    bool save(const QString& path, QString& error) const;
-    static bool load(const QString& path, EditProject& project, QString& error);
+    // Reuse exact save validation for edits that can multiply clip counts.
+    static qsizetype compactClipSize(const EditClip& clip);
+    bool encodeForSave(QByteArray& bytes, QString& error) const;
+    bool save(const QString& path, QString& error, ProjectFileGuard* guard = nullptr) const;
+    static bool load(const QString& path, EditProject& project, QString& error, QByteArray* fileData = nullptr);
 };
 
 QList<qint64> timelineBeats(const EditProject& project);

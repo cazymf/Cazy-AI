@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -16,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools" / "quality-lab"), str(ROOT / "third_party" / "cazy-studio-quality")]
 
 import quality_worker as worker
+import quality_compat as compat
+import studio_tools_launcher as launcher
 from quality_compat import normalize_motion, require_sdr_input, temporal_command, verify_frames
 
 
@@ -134,6 +138,235 @@ class EndpointTests(unittest.TestCase):
                 self.assertEqual(samples[0], 32)
                 self.assertEqual(samples[-1], luma[retained - 1])
                 self.assertLessEqual(max(samples), luma[retained - 1])
+
+
+class RangeTests(unittest.TestCase):
+    def setUp(self):
+        self.info = worker.engine.MediaInfo(.5, 128, 96, 24, True, "video")
+        self.opts = worker.quality.QualitySettings(resolution="Source", fps=60)
+
+    def test_only_complete_native_timeline_masters_keep_the_input_clock(self):
+        self.opts.frame_method = "Native / Duplicate"
+        self.opts.motion_blur_mode = "Temporal mix"
+        self.opts.upscale = "Lanczos"
+        self.opts.restoration_model = "Off"
+        whole = compat.StreamRange(video_end=.5, pictures=12)
+
+        def count(bounds=whole, **options):
+            return compat.export_plan(worker.quality, self.info, self.opts, bounds=bounds,
+                                      timeline_master=True, **options).whole_master_frames
+
+        self.assertEqual(count(), 12)
+        self.assertEqual(count(sample=True), 0)
+        self.assertEqual(compat.export_plan(worker.quality, self.info, self.opts,
+                                            bounds=whole).whole_master_frames, 0)
+        for bounds in (None, compat.StreamRange(video_end=.5, pictures=8),
+                       compat.StreamRange(video_start=.1, video_end=.5, pictures=12),
+                       compat.StreamRange(video_end=.5)):
+            self.assertEqual(count(bounds), 0)
+        with patch.multiple(self.opts, fps=0, motion_blur_mode="Cazy Fluid Motion"):
+            self.assertEqual(count(), 0)
+        for name, value in (("start", .1), ("duration", .25),
+                            ("frame_method", "Optical Flow"), ("frame_method", "RIFE AI")):
+            with self.subTest(field=name, value=value), patch.object(self.opts, name, value):
+                self.assertEqual(count(), 0)
+        self.info.fps = 24000 / 1001
+        self.info.duration = .5005
+        self.assertEqual(count(compat.StreamRange(video_end=.5005, pictures=12)), 0)
+
+    def test_native_duplicate_indices_on_rational_clocks_and_sparse_inputs(self):
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            self.skipTest("FFmpeg not on PATH")
+        # Integral native masters use a frame bound. Direct inputs,
+        # including non-integer rates and VFR gaps, keep their trim path.
+        for src, den, fps, sparse in ((24, 1, 60, False), (24, 1, 30, False),
+                                      (30, 1, 60, False), (60, 1, 24, False),
+                                      (120, 1, 60, False), (24000, 1001, 60, False),
+                                      (30000, 1001, 60, False), (60000, 1001, 60, False),
+                                      (60, 1, 60, True)):
+            with self.subTest(src=src, den=den, target=fps, sparse=sparse):
+                count = (src + den - 1) // den
+                values = list(range(32, 32 + count))
+                raw = b"".join(bytes([v])*1024 + b"\x80"*512 for v in values)
+                drop = "select='not(between(n,7,12))'," if sparse else ""
+                graph = f"{drop}fps={fps},scale=32:32"
+                cmd = [ff, "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                       "-s", "32x32", "-framerate", f"{src}/{den}", "-t", "1", "-i", "-",
+                       "-vf", graph, "-fps_mode", "cfr", "-r", str(fps), "-f", "rawvideo", "-"]
+                whole = count if den == 1 and not sparse else 0
+                bounded = temporal_command(cmd, 1., fps, whole_master_frames=whole)
+                self.assertIn("trim=end_frame=" if whole else "settb=AVTB", bounded[bounded.index("-vf")+1])
+                result = subprocess.run(bounded, input=raw, capture_output=True, check=True, timeout=15)
+                keep = [i for i in range(count) if not sparse or not 7 <= i <= 12]
+                expected = [values[max(i for i in keep if 2 * i * den * fps < (2*n+1) * src)]
+                            for n in range(fps)]
+                self.assertEqual(list(result.stdout[::1536]), expected)
+
+    def test_tail_uses_track_end_and_origin_never_average_fps(self):
+        video = dict(codec_type="video", start_time="5.0", time_base="1/12288",
+                     duration_ts=4096, nb_frames="4")  # VFR, 4 samples over 1/3 second
+        audio = dict(codec_type="audio", start_time="4.978", duration=".521333")
+        bounds = compat.stream_range({"format": {"start_time": "4.978"}, "streams": [video, audio]}, video)
+        self.info.duration = .521333
+        plan = compat.export_plan(worker.quality, self.info, self.opts, bounds=bounds)
+        self.assertAlmostEqual(bounds.video_end, .022 + 1/3)
+        self.assertEqual((plan.frames, plan.held_frames), (31, 10))
+        self.assertIn("Holding", plan.notes[0])
+        self.opts.start = .40
+        with self.assertRaisesRegex(ValueError, "no video sample"):
+            compat.export_plan(worker.quality, self.info, self.opts, bounds=bounds)
+        self.opts.start = 0.
+        for missing in (compat.StreamRange(video_end=.2), compat.StreamRange(audio_end=.521333), None):
+            self.assertEqual(compat.export_plan(worker.quality, self.info, self.opts, bounds=missing).held_frames, 0)
+
+    def test_one_frame_and_inactive_interpolation(self):
+        self.opts.frame_method = "RIFE AI"
+        self.info.fps = 60
+        self.info.duration = 1/60
+        plan = compat.export_plan(worker.quality, self.info, self.opts)
+        self.assertEqual(plan.frames, 1)
+        self.assertIn("idle", plan.notes[0])
+        self.opts.fps = 120
+        with self.assertRaisesRegex(ValueError, "two source frames"):
+            compat.export_plan(worker.quality, self.info, self.opts)
+        self.opts.frame_method = "Native / Duplicate"
+        self.assertEqual(compat.export_plan(worker.quality, self.info, self.opts).frames, 2)
+        self.opts.start = float("nan")
+        with self.assertRaisesRegex(ValueError, "trim range"):
+            compat.export_plan(worker.quality, self.info, self.opts)
+
+    def test_only_unambiguous_covering_packet_gets_preroll(self):
+        held = {"pts_time": "5.125", "duration_time": ".291667"}
+        bounds = compat.StreamRange(origin=5.)
+        with patch.object(compat.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({"packets": [held]})
+            self.assertEqual(compat.covering_picture("ffprobe", "clip.mp4", bounds, .19)[0], .125)
+            self.assertIn("5.190000%+#2048", run.call_args.args[0])
+            for invalid in ([held, held], [], [dict(held, flags="D")], [dict(held, duration_time="N/A")],
+                            [dict(held, pts_time="5.416667")]):
+                run.return_value.stdout = json.dumps({"packets": invalid})
+                self.assertIsNone(compat.covering_picture("ffprobe", "clip.mp4", bounds, .19))
+            run.side_effect = subprocess.TimeoutExpired("ffprobe", 10)
+            self.assertIsNone(compat.covering_picture("ffprobe", "clip.mp4", bounds, .19))
+
+    def test_temporal_exposure_checked_during_inspection(self):
+        self.opts.motion_blur_mode = "Cazy Fluid Motion / RIFE GPU"
+        with self.assertRaisesRegex(ValueError, "lower output FPS"):
+            compat.export_plan(worker.quality, self.info, self.opts)
+        self.info.fps = 12
+        self.opts.fps = 0
+        self.opts.motion_blur_mode = "Cazy Fluid Motion / Optical Flow"
+        self.opts.fluid_shutter = 360
+        with self.assertRaisesRegex(ValueError, "16 samples"):
+            compat.export_plan(worker.quality, self.info, self.opts)
+
+    def test_rife_v4_count_matches_half_up_policy_without_changing_legacy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            model = root / "rife-v4.6"
+            model.mkdir()
+            (model / "flownet.param").touch()
+            (model / "flownet.bin").touch()
+            shim = SimpleNamespace(_run=lambda *_: None,
+                                   _rife_interpolation_command=worker.quality._rife_interpolation_command)
+            compat.protect_temporal_exports(shim)
+            args = (root / "rife.exe", root / "in", root / "out", 5, 24)
+            command, count, _ = shim._rife_interpolation_command(*args, 60)
+            self.assertEqual((command[command.index("-n")+1], count), ("13", 13))
+            model.rename(root / "rife-v2.3")
+            command, count, _ = shim._rife_interpolation_command(*args, 48)
+            self.assertNotIn("-n", command)
+            self.assertEqual(count, 10)
+
+    def test_portable_recipe_reports_missing_filters_before_slow_passes(self):
+        self.opts.encoder = "CPU x264"
+        self.opts.saturation, self.opts.denoise = 110, 1
+        with patch.object(compat.subprocess, "run") as listing:
+            listing.return_value.stdout = " V..... libopenh264 Software\n"
+            issue = compat.portable_recipe_issue("ffmpeg", self.opts)
+            for expected in ("eq", "hqdn3d", "CPU x264", "Media tools"):
+                self.assertIn(expected, issue)
+            self.assertNotIn("CPU x264", compat.portable_recipe_issue("ffmpeg", self.opts, still=True))
+            listing.return_value.stdout = " T.. eq V->V\n ... hqdn3d V->V\n V..... libx264 Software\n"
+            self.assertFalse(compat.portable_recipe_issue("ffmpeg", self.opts))
+
+    def test_still_requires_a_new_pair(self):
+        with (tempfile.TemporaryDirectory() as folder, patch.object(worker.engine, "probe", return_value=self.info),
+              patch.object(worker.engine, "get_ffmpeg", return_value="ffmpeg"), patch.object(compat.subprocess, "run")):
+            for name in ("original.png", "enhanced.png"):
+                (Path(folder) / name).write_bytes(b"old preview")
+            with self.assertRaisesRegex(ValueError, "no complete video sample"):
+                compat.compare_stills(worker.quality, "input.mp4", 0, self.opts, folder, compat.StreamRange())
+            self.assertEqual((Path(folder) / "original.png").read_bytes(), b"old preview")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and FFprobe required")
+class RealSelectionTests(unittest.TestCase):
+    """Exercise actual packet timing, filter output, MP4 tables and decoded samples."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ff = shutil.which("ffmpeg")
+        self.fp = shutil.which("ffprobe")
+        self.opts = worker.quality.QualitySettings(resolution="Source", fps=60)
+
+    def ffmpeg(self, *args, data=None):
+        return subprocess.run([self.ff, "-loglevel", "error", "-filter_threads", "1", *args], input=data,
+                              check=True, capture_output=True, timeout=20,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+
+    def source(self, name, pictures, rate=24, filters=()):
+        path = self.root / name
+        raw = b"".join(bytes([32 + 6*i]) * 4096 + b"\x80" * 2048 for i in range(pictures))
+        self.ffmpeg("-f", "rawvideo", "-s", "64x64", "-pix_fmt", "yuv420p", "-framerate", str(rate),
+                    "-i", "-", *filters, "-c:v", "mpeg4", "-q:v", "1", "-threads", "1", str(path), data=raw)
+        return path
+
+    def render(self, source, start, duration, grade=""):
+        self.opts.start, self.opts.duration = start, duration
+        info = worker.engine.probe(str(source))
+        bounds = compat.require_sdr_input(self.fp, source)
+        plan = compat.export_plan(worker.quality, info, self.opts, False, bounds, source)
+        output = self.root / "out.mp4"
+        # The vendored engine serializes -ss and both -t values with five decimal places.
+        encode = [self.ff, "-v", "error", "-y", "-ss", f"{start:.5f}", "-t", f"{plan.duration:.5f}", "-i", str(source),
+                  "-vf", grade+"fps=60,scale=64:64", "-map", "0:v:0", "-map", "0:a:0?", "-r", "60",
+                  "-fps_mode", "cfr", "-c:v", "mpeg4", "-q:v", "1", "-threads", "1", "-c:a", "aac",
+                  "-t", f"{plan.duration:.5f}", str(output)]
+        cmd = compat.temporal_command(encode, plan.duration, plan.fps, plan.held_frames, plan.preroll)
+        self.ffmpeg(*cmd[1:])
+        compat.verify_frames(self.fp, output, plan.frames)
+        decoded = self.ffmpeg("-i", str(output), "-map", "0:v:0", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
+        return list(decoded[::6144])
+
+    def test_trim_within_and_across_a_vfr_hold(self):
+        source = self.source("held.mp4", 30, filters=("-vf", "select='not(between(n,4,9))'", "-fps_mode", "vfr"))
+        # Picture 3 covers [125,416.667) ms. A precise demuxer seek to
+        # 190 ms used to replace it with picture 10 outside the trim.
+        self.assertEqual(self.render(source, .19, .12), [50] * 7)
+        crossing = self.render(source, .19, .5)
+        self.assertEqual((len(crossing), crossing[:14], crossing[14]), (30, [50] * 14, 92))
+        self.assertEqual(self.render(source, 1.240, .01), [206])
+
+    def test_real_single_frame_and_verified_audio_tail(self):
+        still = self.source("single.mp4", 1, rate=60)
+        self.assertEqual(self.render(still, 0, 0), [32])
+        source = self.source("tail.mp4", 8, filters=("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=0.5"))
+        for grade in ("", "lutyuv=y=val,"):
+            frames = self.render(source, 0, 0, grade)
+            self.assertEqual((len(frames), frames[-11:]), (30, [74] * 11))
+        with self.assertRaisesRegex(ValueError, "no video sample"):
+            self.render(source, .4, .08)
+
+    def test_exact_half_frame_cuts_and_bounded_preroll(self):
+        source = self.source("rate.mp4", 30)
+        for n, expected in ((5, 13), (11, 28), (17, 43), (23, 58)):
+            self.assertEqual(len(self.render(source, 0, n/24)), expected)
+        # Next picture appears six milliseconds later and must not replace
+        # the first picture just because that is less than half a tick.
+        self.assertEqual(self.render(source, .035, .2)[0], 32)
 
 
 class TimelinePresetTests(unittest.TestCase):
@@ -348,6 +581,71 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b"old edit")
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 
+    def test_delivery_late_lock_and_secondary_recovery(self):
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"old edit")
+        finished = self.root / "private.mp4"
+        recovery = self.root / "other exports"
+        original = os.replace
+
+        def lock_destination(source, target):
+            if Path(target) == self.target:
+                raise PermissionError("locked")
+            return original(source, target)
+
+        with patch.object(os, "replace", side_effect=lock_destination):
+            for i in (1, 2):
+                finished.write_bytes(b"new edit")
+                with self.assertRaisesRegex(RuntimeError, "saved separately"):
+                    compat.deliver_completed(finished, self.target, self.cancel, recovery)
+                copies = list(self.target.parent.glob("Quality-Recovered-*.mp4"))
+                self.assertEqual(len(copies), i)
+                self.assertTrue(all(path.read_bytes() == b"new edit" for path in copies))
+                self.assertEqual(self.target.read_bytes(), b"old edit")
+        finished.write_bytes(b"other")
+        with self.assertRaisesRegex(RuntimeError, "saved separately"):
+            compat.deliver_completed(finished, self.source / "lost-folder.mp4", self.cancel, recovery)
+        self.assertEqual(next(recovery.iterdir()).read_bytes(), b"other")
+        self.assertEqual(self.source.read_bytes(), b"source")
+
+    def test_no_recovery_on_empty_or_cancelled_export(self):
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"old edit")
+        empty = self.root / "empty.mp4"
+        empty.touch()
+        with self.assertRaisesRegex(ValueError, "empty"):
+            compat.deliver_completed(empty, self.target, self.cancel)
+        with patch.object(self.cancel, "is_set", side_effect=(False, True)):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                worker.publish(self.source, self.target, self.cancel)
+        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+        self.assertEqual(self.target.read_bytes(), b"old edit")
+        self.assertNotIn("Complete", compat.pending_stage("Complete"))
+        self.assertNotIn("completed", compat.pending_stage("Quality export completed: stage.mp4"))
+
+    def test_competing_writer_is_preserved_even_if_file_did_not_exist(self):
+        self.target.parent.mkdir(parents=True)
+        for update in (b"another export", b"another export version two"):
+            previous = compat.destination_snapshot(self.target)
+            self.target.write_bytes(update)
+            private = self.root / "private.mp4"
+            private.write_bytes(b"finished")
+            with self.assertRaises(compat.RecoveredExport) as saved:
+                compat.deliver_completed(private, self.target, self.cancel, expected=previous)
+            self.assertEqual(saved.exception.path.read_bytes(), b"finished")
+            self.assertEqual(self.target.read_bytes(), update)
+
+    def test_timeline_sample_is_a_snapshot_and_keeps_every_source_guarded(self):
+        clips = [worker.engine.Clip(str(self.source), "video", start=.5, end=8., speed=2.),
+                 worker.engine.Clip(str(self.target), "video")]
+        project = worker.engine.Project(clips=clips, music_path=str(self.root / "sound.mp4"))
+        snapshot, sources = compat.snapshot_project(project, True)
+        self.assertEqual((len(snapshot.clips), snapshot.clips[0].end, snapshot.duration), (1, 6.5, 3.))
+        self.assertEqual((len(project.clips), project.clips[0].end), (2, 8.))
+        for source in (self.target, project.music_path):
+            with self.assertRaisesRegex(ValueError, "different"):
+                compat.prepare_destination(None, source, other_sources=sources)
+
     def test_timeline_source_and_unwritable_output(self):
         with self.assertRaisesRegex(ValueError, "different"):
             worker.prepare_destination(None, self.source, other_sources=[self.source])
@@ -372,6 +670,7 @@ class DeliveryTests(unittest.TestCase):
               patch.object(worker.engine, "probe", return_value=info),
               patch.object(worker.quality, "_legacy_ffmpeg_cache_path"),
               patch.object(worker, "require_sdr_input") as verify_source,
+              patch.object(worker, "portable_recipe_issue", return_value=""),
               patch.object(worker.quality, "render_quality", render)):
             worker.main()
             if mode in ("inspect", "compare", "render"):
@@ -412,6 +711,43 @@ class DeliveryTests(unittest.TestCase):
     def test_failed_preflight_never_calls_renderer(self):
         with self.assertRaisesRegex(ValueError, "export folder"):
             self.run_job("render", self.source / "output.mp4", self.fail, encoder="CPU x264")
+
+
+class StudioRuntimeTests(unittest.TestCase):
+    def test_prefer_current_runtime_and_validate_managed_fallback(self):
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(launcher.importlib.util, "find_spec") as spec,
+              patch.object(launcher.subprocess, "run") as check):
+            self.assertIsNone(launcher.analysis_interpreter(folder))
+            check.assert_not_called()
+            spec.side_effect = lambda name: None if name == "cv2" else True
+            self.assertIsNone(launcher.analysis_interpreter(folder))
+            env = Path(folder) / "Dependencies/QualityLab/RealBasicVSRPython"
+            runtime = env / "Scripts/python.exe"
+            runtime.parent.mkdir(parents=True)
+            runtime.touch()
+            (env / "pyvenv.cfg").touch()
+            check.return_value.returncode = 1
+            self.assertIsNone(launcher.analysis_interpreter(folder))
+            check.return_value.returncode = 0
+            self.assertEqual(launcher.analysis_interpreter(folder), runtime)
+            self.assertIn("-I", check.call_args.args[0])
+            self.assertIn("cv2", check.call_args.args[0][-1])
+
+    def test_studio_tools_uses_verified_local_media_without_download(self):
+        with (tempfile.TemporaryDirectory() as folder, patch.object(worker.engine, "get_ffmpeg"),
+              patch.object(worker.engine, "get_ffprobe"), patch.object(worker.quality, "_ensure_legacy_ffmpeg"),
+              patch.object(worker.quality, "_legacy_ffmpeg_cache_path"),
+              patch.object(worker.install_ai_addons, "verified_media_tool", return_value=False) as verify):
+            args = SimpleNamespace(primary=folder, state=folder, ffmpeg="base", ffprobe="probe")
+            launcher.configure_local_media(args, Path(folder))
+            self.assertEqual(worker.engine.get_ffmpeg(), "base")
+            with self.assertRaisesRegex(RuntimeError, "Media tools"):
+                worker.quality._ensure_legacy_ffmpeg()
+            verify.return_value = True
+            launcher.configure_local_media(args, Path(folder))
+            self.assertEqual(Path(worker.engine.get_ffmpeg()).parent, Path(folder) / "Dependencies/QualityLab")
+            self.assertEqual(worker.quality._ensure_legacy_ffmpeg(), worker.engine.get_ffmpeg())
 
 
 if __name__ == "__main__":

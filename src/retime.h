@@ -12,6 +12,17 @@ QList<int> expandedClipSelection(const EditProject& project, QSet<int> members, 
 bool duplicateTimelineGroup(EditProject& project, QList<int> indices, QSet<int>& inserted, QString& error);
 bool retimeClip(EditProject& project, int index, double rate, const QList<VelocityKey>& keys,
                 qint64 start, FollowMode following, QString& error);
+double sourceRateAt(const QList<VelocityKey>& keys, double fallback, qint64 sourceMs);
+
+struct SpeedSection {
+    qint64 inMs = 0, outMs = 0; // Source timestamps including the trim.
+    qint64 easeMs = 0; // Additional source time on each side.
+    double rate = .2;
+};
+// Replace only the section and its shoulders. Embed the current rates at both
+// boundaries so the original curve outside the edited window remains intact.
+bool insertSpeedSection(const EditClip& original, const SpeedSection& section,
+                        QList<VelocityKey>& result, QString& error);
 bool applyInspectorTiming(EditProject& project, int index, const EditClip& settings, QString& error);
 struct TransitionEdit {
     QString style; // Empty removes the overlap and restores a straight cut.

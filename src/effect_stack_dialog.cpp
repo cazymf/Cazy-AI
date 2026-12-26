@@ -539,7 +539,7 @@ EffectStackDialog::EffectStackDialog(const EditClip& clip, qint64 localPlayheadM
         compare->setEnabled(on);
         if (on) updatePreview();
         else {
-            previewStart = -1;
+            previewStart = previewCursor = -1;
             previewStack.clear();
             preview->reset({});
         }
@@ -808,7 +808,12 @@ void EffectStackDialog::updatePreview()
     const auto length = qMin<qint64>(duration, 1400);
     const auto start = qBound<qint64>(0, focus - length/2, duration - length);
     const auto layers = compare->isChecked() ? QList<CreativeEffect>{} : state.stack;
-    if (start == previewStart && layers == previewStack) return;
+    const bool follow = state.key >= 0 && focus != previewCursor;
+    previewCursor = state.key >= 0 ? focus : -1;
+    if (start == previewStart && layers == previewStack) {
+        if (follow) preview->focusWhilePaused(source.timelineStartMs + focus);
+        return;
+    }
     previewStart = start;
     previewStack = layers;
     auto clip = source;
@@ -817,6 +822,7 @@ void EffectStackDialog::updatePreview()
     clip.transitionMs = clip.transitionOffsetMs = 0;
     clip.creativeEffects = layers;
     preview->request({clip}, canvas, clip.timelineStartMs + start, length);
+    if (follow) preview->focusWhilePaused(clip.timelineStartMs + focus);
 }
 
 void EffectStackDialog::relocate(double x, double y)

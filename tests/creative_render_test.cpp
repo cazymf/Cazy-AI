@@ -57,6 +57,10 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
     return success;
 }
 
+#include "preview_remix_test.inc"
+#include "preview_reentry_test.inc"
+#include "preview_swap_test.inc"
+
 bool verifyAudioGainEnvelope(const QString& directory)
 {
     const auto fixture = QDir(directory).filePath("gain-source.wav");
@@ -507,6 +511,8 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
 }
 }
 
+#include "ramp_transport_test.inc"
+
 int main(int argc, char** argv)
 {
     const ProjectCanvas initial{1920, 1080, 30, CanvasMode::Blurred, 37, 62};
@@ -519,9 +525,25 @@ int main(int argc, char** argv)
         || automaticPreviewLongEdge(initial, {3840, 2160}) != 1920)
         return 1;
     QApplication app(argc, argv);
+    if (app.arguments().value(1) == "--frame-precision-regression") {
+        extern int verifyFramePrecision();
+        return verifyFramePrecision();
+    }
+    if (app.arguments().value(1) == "--ripple-trim-regression") {
+        extern int verifyRippleTrim();
+        return verifyRippleTrim();
+    }
+    if (app.arguments().value(1) == "--timeline-filmstrip-regression") {
+        extern int verifyTimelineFilmstrip();
+        return verifyTimelineFilmstrip();
+    }
     if (app.arguments().value(1) == "--timeline-focus-regression") {
         extern int verifyTimelineFocus();
         return verifyTimelineFocus();
+    }
+    if (app.arguments().value(1) == "--project-schema-regression") {
+        extern int verifyProjectSchema();
+        return verifyProjectSchema();
     }
     if (app.arguments().value(1) == "--quality-preset-regression") {
         extern int verifyQualityPresets();
@@ -602,9 +624,21 @@ int main(int argc, char** argv)
         extern int verifyVelocitySeek();
         return verifyVelocitySeek();
     }
+    if (app.arguments().value(1) == "--ramp-transport-regression")
+        return verifyRampTransport();
+    if (app.arguments().value(1) == "--preview-source-swap-regression")
+        return verifyPreviewSourceSwap();
+    if (app.arguments().value(1) == "--preview-reentry-regression")
+        return verifyPreviewReentry();
+    if (app.arguments().value(1) == "--preview-remix-regression")
+        return verifyPreviewRemix();
     if (app.arguments().value(1) == "--velocity-audio-regression") {
         extern int verifyVelocityAudio();
         return verifyVelocityAudio();
+    }
+    if (app.arguments().value(1) == "--audio-automation-regression") {
+        extern int verifyAudioAutomation();
+        return verifyAudioAutomation();
     }
     if (app.arguments().value(1) == "--light-pass-regression") {
         extern int verifyLightPass();
@@ -656,6 +690,10 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--import-thumbnails") {
         extern int mediaPickerTest();
         return mediaPickerTest();
+    }
+    if (app.arguments().value(1) == "--measure-seeks") {
+        extern int measureSeeks(const QStringList& args);
+        return measureSeeks(app.arguments().mid(2));
     }
     if (app.arguments().value(1) == "--interactive-frames") {
         extern int verifyInteractiveFrames();
@@ -1319,8 +1357,11 @@ int main(int argc, char** argv)
     if (attachedLevel <= 1 || qAbs(attachedLevel - detachedLevel) > 1 || relinkGameplayAudio(reopenedGame, 1) != 0
         || reopenedGame != originalGame)
         return 60;
-    if (!splitClip(detached, 0, 500) || !splitClip(detached, 2, 650)
-        || relinkGameplayAudio(detached, 3) != 0 || detached.clips.size() != 2
+    if (!splitClip(detached, 0, 500) || !splitClip(detached, 2, 650)) return 61;
+    const auto independentCuts = detached;
+    if (!inspectGameplayAudio(detached, 3).needsReview()
+        || relinkGameplayAudio(detached, 3) != -1 || detached != independentCuts
+        || relinkGameplayAudio(detached, 3, AudioMergeMode::RestoreOriginal) != 0 || detached.clips.size() != 2
         || !detached.clips[0].builtInAudioEnabled() || !detached.clips[1].builtInAudioEnabled())
         return 61;
     EditProject correction;

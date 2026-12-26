@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quality_test_range.h"
 #include <QDialog>
 #include <QHash>
 #include <QJsonArray>
@@ -26,12 +27,22 @@ public:
     void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
         std::function<QJsonObject()> expectedMaster, std::function<int()> frameRate = {});
     int timelineScope() const;
+    void setTestSource(std::function<QualityTest::Source()> provider);
+    QualityTest::Range renderRange(QualityTest::Range selected) const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void setSourceGuard(std::function<bool(const QString&)> guard);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
     void loadTimelineMaster(const QString& path);
     bool busy() const { return isBusy(); }
     bool resetToDefaults();
+    bool hasTimelineProvider() const { return bool(timelineProvider); }
+    struct Delivery {
+        QJsonObject current, previous;
+        bool operator==(const Delivery&) const = default;
+    };
+    Delivery deliveryState() const;
+    Delivery deliveryFor(const QJsonObject& projectRecipe) const;
+    void changeDelivery(const Delivery& expected, const Delivery& target);
     void renderTimelineMaster(const QString& path, const QString& destination, const QJsonObject& recipe,
         std::function<void(bool, const QString&)> completion);
     bool verifyEditorTimelineRender(const QString& output);
@@ -43,12 +54,16 @@ private:
     void loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited);
     void chooseSource();
     void chooseDestination(bool sample);
+    void chooseTest();
+    void finishTest(bool success);
+    bool testing() const { return !testTarget.isEmpty(); }
     void start(const QString& mode, const QString& destination = {}, bool sample = false, bool usePreset = false);
     void launchWorker(const QString& python, const QString& mode, const QJsonObject& request);
     void applyTimelinePreset();
     void readResults();
     void handleResult(const QJsonObject& response);
     QJsonObject settings() const;
+    QJsonObject sessionSettings() const;
     void setSettings(const QJsonObject& values);
     void reconcileMotion(bool preferFluid);
     void refreshRecipe();
@@ -63,6 +78,8 @@ private:
     QByteArray buffer;
     QHash<QString, QWidget*> fields;
     QJsonObject defaultRecipe;
+    Delivery activeDelivery, pendingBefore, pendingAfter;
+    bool waitingForDelivery = false;
     QString source;
     QString lastOutput;
     bool hasRecipe = false;
@@ -110,6 +127,15 @@ private:
     QProgressBar* progress = nullptr;
     QPushButton* cancel = nullptr;
     QPushButton* openOutput = nullptr;
+    std::function<QualityTest::Source()> testSource;
+    QualityTest::Range testScope, testRange;
+    QualityTest::Placement testPlacement = QualityTest::Placement::Recommended;
+    int testSeconds = 4;
+    qint64 testManualMs = 0;
+    QString testTarget, lastTest;
+    QElapsedTimer testClock;
+    QPushButton* openTest = nullptr;
+    QPushButton* retryTest = nullptr;
     QCheckBox* useEditorEffects = nullptr;
     QWidget* controls = nullptr;
 };

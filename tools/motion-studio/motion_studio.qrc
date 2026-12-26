@@ -1,5 +1,18 @@
 <RCC>
   <qresource prefix="/motion-studio">
+    <file>combat_solver.py</file>
+    <file>combat_job.py</file>
+    <file>combat_foley.py</file>
+    <file>combat_director.py</file>
+    <file>combat_rhythm.py</file>
+    <file>combat_outline.json</file>
+    <file>combat_camera.py</file>
+    <file>combat_cast.py</file>
+    <file>combat_mmd.py</file>
+    <file>combat_scene.py</file>
+    <file>combat_stage.py</file>
+    <file>combat_lantern.py</file>
+    <file>combat_accents.py</file>
     <file>capture.py</file>
     <file>mmd_job.py</file>
     <file>mmd_review.py</file>

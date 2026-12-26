@@ -2,6 +2,7 @@
 #include "creative_tools.h"
 #include "editor_style.h"
 #include "impact_fx.h"
+#include "impact_sync.h"
 #include "reference_style.h"
 #include "ollama_request.h"
 
@@ -103,7 +104,7 @@ QString describeDirectorActions(const QJsonArray& actions)
             if (sync) {
                 const auto rhythm = options.value("rhythm").toInt(1);
                 const int interval = options.value("every").toInt(1);
-                const auto source = rhythm == 2 ? "bass hits" : rhythm == 3 ? "transients" : "beats";
+                const auto source = rhythm == 1 ? QString("beats") : rhythmLabel(RhythmSource(rhythm)).toLower();
                 line += QString(" on %1").arg(source);
                 if (interval > 1) line += QString(" (1 in %1)").arg(interval);
             }
@@ -630,10 +631,7 @@ void DirectorChat::discoverModels()
             for (const auto& entry : entries) {
                 const auto model = entry.toObject();
                 const auto name = model.value("name").toString();
-                const auto bytes = model.value("size").toInteger();
-                if (name.isEmpty() || name.contains("cloud", Qt::CaseInsensitive)
-                    || !model.value("remote_host").toString().isEmpty() || bytes <= 0 || bytes > 12LL * 1024 * 1024 * 1024)
-                    continue;
+                if (!cazyLocalWriter(model)) continue;
                 models->addItem(QString("%1 · %2").arg(name).arg(port), name);
                 const int index = models->count() - 1;
                 models->setItemData(index, port, Qt::UserRole + 1);

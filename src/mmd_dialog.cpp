@@ -98,6 +98,11 @@ MmdDialog::MmdDialog(QWidget* parent) : QDialog(parent)
     left->addLayout(header);
     header->addWidget(new QLabel("<h2>MMD Studio</h2>"));
     header->addStretch();
+    auto* fight = new QPushButton("Fight Studio…");
+    fight->setObjectName("mmdFight");
+    fight->setToolTip("Choreograph two fighters and check their contacts.");
+    header->addWidget(fight);
+    connect(fight,&QPushButton::clicked,this,&MmdDialog::fightRequested);
     left->addLayout(form);
     model = fileRow(form, "Character", "Extracted PMX or PMD", "MMD character (*.pmx *.pmd)", "model");
     source = new QComboBox;

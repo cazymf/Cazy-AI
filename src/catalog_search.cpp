@@ -101,7 +101,7 @@ bool isSpeedQuery(const QString& query)
     text.remove(focusLines); // Comic speed lines do not change clip timing.
     if (text.isEmpty()) return false;
     static const QRegularExpression timing(
-        R"((?:^| )(?:slow(?:er|mo|motion)?|slo ?mo|flow|optical(?:flow)?|speed(?:ramp|up)?|ramp(?:ing)?|velocity|retim(?:e|ing)|time ?remap(?:ping)?|interpolat(?:e|ion)|rife|frame generation)(?: |$))");
+        R"((?:^| )(?:slow(?:er|mo|motion|down)?|slo ?mo|flow|optical(?:flow)?|speed(?:ramp|up)?|ramp(?:ing)?|velocity|retim(?:e|ing)|time ?(?:remap(?:ping)?|warp|stretch)|interpolat(?:e|ion)|rife|frame ?(?:generation|gen|interpolation|synthesis)|motion estimation|key ?frames?)(?: |$))");
     return timing.match(text).hasMatch();
 }
 

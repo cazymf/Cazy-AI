@@ -246,10 +246,11 @@ const QList<EditTool>& editingTools()
             {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"durationMs", 120, 3000, style.durationMs}, {"strength", 1, 200, 100}, {"flash", 0, 0, true, true}}});
         commands.append({style.id + ".sync",
-            style.description + ". Repeat on markers from one analyzed audio clip. Use rhythm 1 for beats, 2 for bass, "
-            "3 for transients. Count every Nth marker after skipping the first K, where K is less than N.",
+            style.description + ". Rhythm from audio: 1 beats, 2 bass, 3 transients. From timeline markers only: "
+            "4 hits and blocks, 5 hits, 6 blocks, 7 counters, 8 highlights. A hit means Contact. "
+            "Count every Nth marker after skipping the first K, where K is less than N.",
             EditOperation::RhythmImpact,
-            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, 3, 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
+            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, int(RhythmSource::Highlights), 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
              {"gapMs", 20, 5000, 150}, {"durationMs", 120, 3000, style.durationMs},
              {"strength", 1, 200, 100}, {"flash", 0, 0, false, true}}});
         if (style.hasCenter) {
@@ -287,8 +288,8 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
         const auto in = qRound64(original.sourceForLocalTime(start - origin));
         const auto out = end == original.timelineEndMs() ? original.endMs
             : qRound64(original.sourceForLocalTime(end - origin));
-        if (out - in < 40) {
-            error = "A detected range is shorter than 40 source milliseconds.";
+        if (!original.visibleTrim(in, out, cursor, project.canvas.fps)) {
+            error = "A detected range contains no project frame.";
             return false;
         }
         auto fragment = original;
@@ -533,7 +534,10 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
         style.glowRadius = settings.value("glowRadius").toInt(style.glowRadius);
         style.outlineWidth = settings.value("outlineWidth").toInt(style.outlineWidth);
         style.letterSpacing = settings.value("letterSpacing").toInt(style.letterSpacing);
-        style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+        if (settings.contains("revealMs")) {
+            style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+            clip.restartReveal();
+        }
         clip.titleColor = settings.value("color").toString(clip.titleColor);
         clip.titleSize = settings.value("size").toInt(clip.titleSize);
         const auto animation = settings.value("animation").toString();
@@ -606,17 +610,26 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     switch (tool.operation) {
     case EditOperation::RhythmImpact: {
         const auto* style = findImpactStyle(tool.id.chopped(5));
-        const auto candidates = impactSources(project, target);
-        const int source = settings.value("sourceIndex").toInt(-1);
-        const int index = source < 0 ? candidates.value(0, -1) : source;
-        if (!style || !candidates.contains(index)) {
-            error = "Choose an overlapping soundtrack in the impact designer.";
-            return false;
-        }
+        if (!style) { error = "Unknown impact type."; return false; }
         const RhythmTiming timing{RhythmSource(settings.value("rhythm").toInt(1)), settings.value("every").toInt(1),
             settings.value("skip").toInt(0), settings.value("gapMs").toInt(150)};
         ImpactSchedule schedule;
-        if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        const int source = settings.value("sourceIndex").toInt(-1);
+        if (markerClock(timing.clock)) {
+            if (source >= 0) {
+                error = "Choose timeline markers or a soundtrack as the timing source.";
+                return false;
+            }
+            if (!markerImpactSchedule(clip, project.markers, project.canvas.fps, timing, schedule, error)) return false;
+        } else {
+            const auto candidates = impactSources(project, target);
+            const int index = source < 0 ? candidates.value(0, -1) : source;
+            if (!candidates.contains(index)) {
+                error = "Choose an overlapping soundtrack in the impact designer.";
+                return false;
+            }
+            if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        }
         return applyImpactSeries(clip, style->id, schedule.localPeaks, settings.value("durationMs").toInt(style->durationMs),
             settings.value("strength").toInt(100), settings.value("flash").toBool(false), error, impactCenter);
     }
@@ -646,9 +659,9 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto in = settings.value("inMs").toInteger();
         const auto out = settings.value("outMs").toInteger();
         const auto bound = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.endMs;
-        if (out - in < 40 || out > bound
+        if (!clip.visibleTrim(in, out, clip.timelineStartMs, project.canvas.fps) || out > bound
             || clip.timelineStartMs + qRound64(clip.sourceSpan(in, out)) > EditProject::maxTimelineMs) {
-            error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
+            error = "The trim exceeds the source bounds or contains no project frame.";
             return false;
         }
         for (const auto peer : linkedClipGroup(project, target)) {
@@ -669,8 +682,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto in = qRound64(clip.sourceForLocalTime(start - origin));
         const auto out = end == clip.timelineEndMs() ? clip.endMs
             : qRound64(clip.sourceForLocalTime(end - origin));
-        if (out - in < 40) {
-            error = "The range must cover at least 40 source milliseconds.";
+        if (!clip.visibleTrim(in, out, start, project.canvas.fps)) {
+            error = "The range must cover at least one project frame.";
             return false;
         }
         if (tool.operation == EditOperation::TrimRange) {
@@ -680,8 +693,9 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         const bool keepLeft = start > origin;
         const bool keepRight = end < clip.timelineEndMs();
-        if ((keepLeft && in - clip.startMs < 40) || (keepRight && clip.endMs - out < 40)) {
-            error = "A remaining fragment would be shorter than 40 source milliseconds.";
+        if ((keepLeft && !clip.visibleTrim(clip.startMs, in, origin, project.canvas.fps))
+            || (keepRight && !clip.visibleTrim(out, clip.endMs, end, project.canvas.fps))) {
+            error = "A remaining fragment would contain no project frame.";
             return false;
         }
         if (!keepLeft && !keepRight) {
@@ -724,7 +738,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         for (auto beat = beats.crbegin(); beat != beats.crend(); ++beat) {
             if (!splitLinked(project, target, selection, *beat)) {
-                error = "A detected beat would leave a fragment shorter than 40 source milliseconds.";
+                error = "A detected beat would leave a fragment without a project frame.";
                 return false;
             }
         }
@@ -814,7 +828,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             {"durationMs", settings.value("durationMs")}}, error);
     case EditOperation::Split:
         if (!splitLinked(project, target, selection, settings.value("timelineMs").toInteger())) {
-            error = "Split inside the clip with at least 40 source milliseconds on either side.";
+            error = "Split inside the clip with at least one project frame on either side.";
             return false;
         }
         break;

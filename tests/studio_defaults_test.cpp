@@ -1,4 +1,5 @@
 #include "director_chat.h"
+#include "ollama_request.h"
 #include "mmd_dialog.h"
 #include "montage_dialog.h"
 #include "motion_studio.h"
@@ -34,6 +35,25 @@ QPushButton* action(QWidget& panel, const QString& text)
 
 bool directorOptions()
 {
+    const auto tag=[](const char* name,int size,const char* family) {
+        return QJsonObject{{"name",name},{"size",size},{"details",QJsonObject{{"family",family}}}};
+    };
+    const auto encoder=tag("all-minilm:latest",40,"bert");
+    const auto ocr=tag("glm-ocr:q8_0",100,"glm4");
+    const auto writer=tag("local:small",500,"llama");
+    auto remote=tag("remote-test",80,"llama");
+    remote.insert("remote_host","example.invalid");
+    auto embedding=tag("other",60,"unknown");
+    embedding.insert("capabilities",QJsonArray{"embedding"});
+    QJsonArray entries{encoder,ocr,remote,embedding};
+    CHECK_STUDIO(cazyWriterChoice(entries).isEmpty());
+    CHECK_STUDIO(!cazyLocalWriter(encoder) && !cazyLocalWriter(remote) && !cazyLocalWriter(embedding));
+    entries.append(writer);
+    CHECK_STUDIO(cazyWriterChoice(entries)=="local:small");
+    CHECK_STUDIO(cazyWriterChoice(entries,"all-minilm:latest").isEmpty());
+    entries.append(tag("qwen2.5-coder:7b",800,"qwen2"));
+    CHECK_STUDIO(cazyWriterChoice(entries)=="qwen2.5-coder:7b");
+    CHECK_STUDIO(cazyWriterChoice(entries,"local:small")=="local:small");
     QSettings store;
     store.setValue("director/visionQuality", 3);
     store.setValue("director/automaticConfirmedRamps", true);

@@ -32,6 +32,27 @@
                         {"montage.py", "dna_vision.py", "dna_signals.py", "dna_project.py"});
     }
 
+    FightStudio* fightStudio = nullptr;
+
+    void showFightStudio()
+    {
+        if (!fightStudio) {
+            fightStudio=new FightStudio(this);
+            connect(fightStudio,&FightStudio::sendToTimeline,this,[this](const QString& path,qint64 length,int fps,QJsonArray beats) {
+                QString reason;
+                if (!placeStudioRender(path,length,fps,beats,reason)) {
+                    fightStudio->timelineError(reason);
+                    return;
+                }
+                fightStudio->placed();
+                if (isVisible()) { raise(); activateWindow(); }
+            });
+        }
+        fightStudio->show();
+        fightStudio->raise();
+        fightStudio->activateWindow();
+    }
+
     MmdDialog* mmd = nullptr;
     QString mmdJob;
 
@@ -39,6 +60,7 @@
     {
         if (!mmd) {
             mmd = new MmdDialog(this);
+            connect(mmd, &MmdDialog::fightRequested, this, &Studio::showFightStudio);
             connect(mmd, &MmdDialog::runRequested, this, [this](QJsonObject request) {
                 request["blender"] = MotionStudio::blenderPath();
                 request["runtime"] = MotionStudio::runtime();

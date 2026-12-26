@@ -68,7 +68,44 @@ bool chart(const QString& path, bool full, bool incompatible = false)
         "-color_primaries", primaries, "-color_trc", trc, path});
 }
 
-bool check(const QString& path, const QList<EditClip>& clips, const ExportSettings& settings, int startFrame, int frames)
+enum class Signal { Limited709, Full709, Automatic };
+
+int target(int patch, int plane, Signal signal)
+{
+    const int limited = expected[patch][plane];
+    if (signal != Signal::Full709) return limited;
+    return plane ? 128 + qRound((limited - 128) * 255. / 224.) : qRound((limited - 16) * 255. / 219.);
+}
+
+bool sdrChart(const QString& path, Signal signal)
+{
+    QFile source(path + ".yuv");
+    if (!source.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+    for (int frame = 0; frame < 12; ++frame) {
+        QByteArray data;
+        for (int plane = 0; plane < 3; ++plane) {
+            const auto scale = plane ? 2 : 1;
+            QByteArray row;
+            for (int p = 0; p < 9; ++p)
+                row += QByteArray(40 / scale, char(target(frame < 6 ? p : 8 - p, plane, signal)));
+            data += row.repeated(height / scale);
+        }
+        if (source.write(data) != frameBytes) return false;
+    }
+    source.close();
+    // A known matrix alone does not establish primaries or transfer.
+    const QString range = signal == Signal::Full709 ? "pc" : "tv";
+    auto tags = QString("setparams=range=%1:colorspace=bt709").arg(range);
+    if (signal != Signal::Automatic) tags += ":color_primaries=bt709:color_trc=bt709";
+    QStringList args{"-nostdin", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "360x192",
+                     "-framerate", "24", "-i", source.fileName(), "-vf", tags, "-c:v", "ffv1",
+                     "-colorspace", "bt709", "-color_range", range};
+    if (signal != Signal::Automatic) args += {"-color_primaries", "bt709", "-color_trc", "bt709"};
+    return tool(VideoExport::ffmpegExecutable(), args << path);
+}
+
+bool check(const QString& path, const QList<EditClip>& clips, const ExportSettings& settings, int startFrame,
+           int frames, Signal signal = Signal::Limited709)
 {
     VideoExport renderer;
     QEventLoop loop;
@@ -90,15 +127,43 @@ bool check(const QString& path, const QList<EditClip>& clips, const ExportSettin
         return false;
     }
 
+    // FFprobe can report H.264 VUI values even when the MP4 has no colr
+    // box. Check the literal nclx entry in these small generated files.
+    const bool full = signal == Signal::Full709;
+    const bool automatic = signal == Signal::Automatic;
+    const auto nclx = QByteArray::fromHex("00000013636f6c726e636c78000100010001");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto bytes = file.readAll();
+    if (automatic ? bytes.contains(nclx) : bytes.count(nclx + char(full ? 128 : 0)) != 1) {
+        qWarning() << "Incorrect MP4 colr box" << path;
+        return false;
+    }
+
     QByteArray raw, meta;
-    if (!tool(VideoExport::ffprobeExecutable(), {"-select_streams", "v:0", "-show_entries",
-        "stream=color_space,color_transfer,color_primaries,color_range", "-of", "default", path}, &meta)
-        || !meta.contains("color_space=bt709") || !meta.contains("color_range=tv")
-        || !meta.contains("color_transfer=bt709") || !meta.contains("color_primaries=bt709")
+    const auto signalMatches = [&](const QString& video) {
+        if (!tool(VideoExport::ffprobeExecutable(), {"-select_streams", "v:0", "-show_entries",
+                "stream=color_space,color_transfer,color_primaries,color_range:stream_tags=encoder", "-of", "default", video}, &meta))
+            return false;
+        const bool declared = meta.contains("color_transfer=bt709") && meta.contains("color_primaries=bt709");
+        if (automatic) return !declared;
+        return declared && meta.contains("color_space=bt709") && meta.contains(full ? "color_range=pc" : "color_range=tv");
+    };
+    if (!signalMatches(path)
+        || (settings.preferHardware && !meta.contains("h264_nvenc"))
         || !tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-i", path, "-an", "-fps_mode", "passthrough",
-            "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"}, &raw)
+            "-pix_fmt", full ? "yuvj420p" : "yuv420p", "-f", "rawvideo", "-"}, &raw)
         || raw.size() != frames * frameBytes) {
         qWarning() << meta << raw.size() << frames;
+        return false;
+    }
+    // Some players use the H.264 sequence header rather than the container.
+    // Check the actual encoded VUI, even when the MP4 has a complete colr box.
+    const auto annexB = path + ".h264";
+    if (!tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-i", path, "-map", "0:v:0", "-c:v", "copy",
+            "-bsf:v", "h264_mp4toannexb", "-f", "h264", annexB})
+        || !signalMatches(annexB)) {
+        qWarning() << "Incomplete H.264 SDR signal" << meta;
         return false;
     }
     for (int i = 0; i < frames; ++i) {
@@ -111,9 +176,10 @@ bool check(const QString& path, const QList<EditClip>& clips, const ExportSettin
                 const int code = static_cast<uchar>(raw.at(center));
                 // Round-off near black in a saturated 10-bit primary is
                 // magnified by the display transfer. Neutrals are much tighter.
-                if (std::abs(code - expected[patch][plane]) > (patch < 6 ? 3 : 15)) {
+                const int wanted = target(patch, plane, signal);
+                if (std::abs(code - wanted) > (patch < 6 ? 3 : 15)) {
                     qWarning() << path << "frame" << i << "patch" << patch << "plane" << plane
-                        << "got" << code << "expected" << expected[patch][plane];
+                        << "got" << code << "expected" << wanted;
                     return false;
                 }
             }
@@ -136,6 +202,51 @@ int verifyHdrDelivery()
     high.studioEncodeProfile = "High";
     if (!chart(clip.path, false) || !check(dir.filePath("pq.mp4"), {clip}, high, 0, 12)) return 2;
 
+    // A second encode of the verified SDR master catches metadata dropped by
+    // a plain overlay graph, where there is no tone mapper to restore it.
+    auto sdr = clip;
+    sdr.path = dir.filePath("pq.mp4");
+    if (!check(dir.filePath("sdr.mp4"), {sdr}, high, 0, 12)) return 8;
+    auto standard = high;
+    standard.studioEncodeProfile.clear();
+    auto full = sdr, partial = sdr;
+    full.path = dir.filePath("sdr-full.mkv");
+    partial.path = dir.filePath("matrix-only.mkv");
+    if (!sdrChart(full.path, Signal::Full709) || !sdrChart(partial.path, Signal::Automatic)
+        || !check(dir.filePath("native.mp4"), {sdr}, standard, 0, 12)
+        || !check(dir.filePath("native-full.mp4"), {full}, standard, 0, 12, Signal::Full709)
+        || !check(dir.filePath("partial.mp4"), {partial}, standard, 0, 12, Signal::Automatic)) return 11;
+    auto playback = standard;
+    playback.preview = true;
+    if (!check(dir.filePath("playback.mp4"), {sdr}, playback, 0, 12)
+        || !check(dir.filePath("playback-full.mp4"), {full}, playback, 0, 12, Signal::Full709)) return 17;
+    auto firstSdr = sdr, next = partial;
+    firstSdr.endMs = next.startMs = next.timelineStartMs = 250;
+    if (!check(dir.filePath("mixed.mp4"), {firstSdr, next}, standard, 0, 12, Signal::Automatic)) return 12;
+    // Scope is the exported pictures, even when the surrounding project
+    // mixes known and incomplete source declarations.
+    auto region = standard;
+    region.setTimelineRange(0, 250);
+    if (!check(dir.filePath("only-known.mp4"), {firstSdr, next}, region, 0, 6)) return 13;
+    region.setTimelineRange(250, 500);
+    if (!check(dir.filePath("only-partial.mp4"), {firstSdr, next}, region, 6, 6, Signal::Automatic)) return 14;
+    if (tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-f", "lavfi", "-i", "color=s=360x192:r=24",
+            "-frames:v", "1", "-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq",
+            "-bf", "3", "-b_ref_mode", "middle", "-f", "null", "-"})) {
+        auto nvenc = high;
+        nvenc.preferHardware = true;
+        if (!check(dir.filePath("sdr-nvenc.mp4"), {sdr}, nvenc, 0, 12)) return 9;
+        auto nativeGpu = standard;
+        nativeGpu.preferHardware = true;
+        if (!check(dir.filePath("native-nvenc.mp4"), {sdr}, nativeGpu, 0, 12)
+            || !check(dir.filePath("native-nvenc-full.mp4"), {full}, nativeGpu, 0, 12, Signal::Full709)) return 15;
+        nvenc.preview = true;
+        if (!check(dir.filePath("pq-nvenc-preview.mp4"), {clip}, nvenc, 0, 12)
+            || !check(dir.filePath("native-nvenc-preview.mp4"), {sdr}, nvenc, 0, 12)) return 10;
+    } else {
+        qInfo() << "Skipping hardware color delivery regression, NVENC HQ unavailable";
+    }
+
     auto preview = high;
     preview.preview = true;
     clip.path = dir.filePath("hlg-full.mkv");
@@ -145,8 +256,27 @@ int verifyHdrDelivery()
     if (!check(dir.filePath("range.mp4"), {clip}, range, 6, 6)) return 4;
     auto first = clip, last = clip;
     first.endMs = last.timelineStartMs = last.startMs = 250;
-    last.volume = .8; // Force distinct windows and the final assembly pass.
+    last.volume = .8; // Keep the two cuts distinct.
     if (!check(dir.filePath("segments.mp4"), {first, last}, high, 0, 12)) return 5;
+
+    // Exceed the 24-input budget with non-adjacent source visits. Exercise
+    // video copy from the MOV parts and final HQ encoding from the NUT parts.
+    const auto splitRender = [&](const EditClip& source, const ExportSettings& settings, QString file,
+                                 Signal signal) {
+        QList<EditClip> cuts;
+        const EditFrameGrid grid{settings.fps};
+        for (int i = 0; i < 26; ++i) {
+            auto fragment = source;
+            fragment.timelineStartMs = grid.time(i);
+            fragment.startMs = i < 6 ? 0 : 250;
+            fragment.endMs = fragment.startMs + grid.time(i + 1) - grid.time(i);
+            cuts.append(fragment);
+        }
+        return check(dir.filePath(file), cuts, settings, 0, int(cuts.size()), signal);
+    };
+    if (!splitRender(sdr, standard, "joined-tv.mp4", Signal::Limited709)
+        || !splitRender(full, standard, "joined-full.mp4", Signal::Full709)
+        || !splitRender(clip, high, "joined-hlg.mp4", Signal::Limited709)) return 16;
     clip.motionInterpolation = clip.rifeInterpolation = true;
     if (!check(dir.filePath("rife.mp4"), {clip}, high, 0, 0)) return 6;
     clip.motionInterpolation = clip.rifeInterpolation = false;

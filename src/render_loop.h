@@ -13,8 +13,11 @@ class RenderLoop final : public QWidget {
 public:
     explicit RenderLoop(const QString& prefix, QWidget* parent = nullptr);
     ~RenderLoop() override;
-    void request(QList<EditClip> clips, const ProjectCanvas& canvas, qint64 start, qint64 length);
+    enum class Timing { Duration, TimelineRange };
+    void request(QList<EditClip> clips, const ProjectCanvas& canvas, qint64 start, qint64 length,
+                 Timing timing = Timing::Duration);
     void reset(const QString& explanation);
+    void focusWhilePaused(qint64 timelineMs);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

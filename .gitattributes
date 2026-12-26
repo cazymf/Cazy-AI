@@ -1,1 +1,3 @@
 third_party/gl-transitions/shaders/*.glsl -text -whitespace
+# Release notices are verified byte for byte on all build platforms.
+licenses/*GPL-*.txt -text -whitespace

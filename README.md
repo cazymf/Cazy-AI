@@ -1,4 +1,4 @@
-# Cazy AI 0.8.1
+# Cazy AI 0.9.0
 
 Cazy AI is a native C++20 and Qt 6 video editor for Windows x64.
 
@@ -21,9 +21,13 @@ Use **Ctrl+mouse wheel** to zoom and **F** to fit. The project loader opens v0.1
 
 ## Preview and export
 
-Use the quality menu above the viewer to set the paused and playing picture together. When paused, changing **Motion → Scale** previews the edit immediately. **Reset Motion** returns Scale to 100%. Choose **Apply changes** to keep it. **Settings → Reset to defaults…** lets you reset all app preferences or individual groups while keeping your work.
+Choose **Smooth** above the viewer to check timing, speed ramps and sound. Use **Maximum** for the paused picture to check details. New installations start on Smooth. If you are upgrading, your previous selection stays in effect until you change it. Check the displayed resolution during playback. The frame rate cap is a ceiling, so a 30 fps project plays at up to 30 fps even with a 60 fps cap.
 
-Supported multitrack edits play directly from their source files. This includes separate music, trimmed and reordered clips, layering, animated transforms, opacity, mirror and flip. Titles, velocity curves, transitions and most effects require rendered previews. Frame-perfect playback and sample-accurate mixing remain open.
+Smooth uses adaptive resolution and less expensive effects. It uses blends for optical flow and RIFE, and omits Studio finishing and vector shutter. For inspection use **Full FX** or mark a range and press **Shift+B**. Heavy effects and unsupported edits can take time to prepare. See [playback review](docs/PLAYBACK_REVIEW.md).
+
+Adjust **Motion → Scale** while paused. Choose **Apply changes** to keep it or **Reset Motion** to restore 100%. Reset groups of preferences under **Settings → Reset to defaults...**. Try [finishing presets](docs/FINISHING_PRESETS.md) and [a short test render](docs/QUALITY_TEST_RENDER.md) before exporting a long project.
+
+Open **Studios → Fight Studio** to design a paired exchange, change a shot, check a contact or try a fixed camera. Build an editable Blender scene or render a movie and send it with its markers to the timeline. [Requirements, supported moves and limits](docs/FIGHT_STUDIO.md).
 
 **Export MP4** supports the whole timeline, a marked range or the selected clips’ time span. Automatic encoding uses NVIDIA hardware where supported and provides a software fallback. Quality Lab is available as a standalone workspace. AI Director is available with compatible local models and runtimes.
 

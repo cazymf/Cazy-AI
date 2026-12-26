@@ -1,8 +1,52 @@
 # Creative engine master catalog
 
+## Contact accents, camera and Foley
+
+In [Fight Studio](docs/FIGHT_STUDIO.md), a verified contact can drive a directional burst, transient sound and short pose hold. Misses use approach sound only. Heavy aerial landings and active side steps can move surface particles. Automatic shots account for passing distance. Manual framing remains editable. The pose canvas previews the contact treatments with simplified shapes. Diagnostic views stay clear of accents. The optional WAV is generated locally from motion events.
+
+The designs use [Riot's clarity principles](https://www.riotgames.com/en/artedu/visual-effects) and [animation event timing](https://dev.epicgames.com/documentation/unreal-engine/animation-notifies-in-unreal-engine) as references. No shaders, art or sound samples were copied. Regression fixtures check cuts, missed contacts, cadence and actual Blender visibility.
+
+## Marker timing
+
+In the **Impact designer**, choose Hits and blocks, Hits only, Blocks only, Counter markers or Highlights. All seven impact styles work with these clocks. Try “camera shake on every contact” or “anime impact on every other block without flash” with a selected video. Inspect the proposed times, skip pattern and minimum gap before applying. Contact markers represent hits and Block markers represent guards. Ordinary notes, including misses, do not fire. Each accepted pattern is a set of editable effect layers. Later marker changes do not retime those keys.
+
+Select multiple pictures, then enable **All selected clips** or ask the Director for "camera shake on every other hit across all selected clips". The pattern counts eligible times once across the selection. A stacked shot can receive the same cue on several selected layers. Gaps and audio clips receive no effect. Select each affected picture in the designer to inspect its timing before applying. The operation respects clip trims and effect limits and takes one Undo step.
+
+The rhythm regression checks velocity changes, a nonzero sample offset, 24/30/60 fps, range starts and exclusive ends, malformed patterns, undo and decoded peaks. No new renderer, shader or asset dependency.
+
+## Interactive effect review
+
+The progressive transport can play the reduced-cost compositor output with independent picture and sound reuse. Paused effect-key inspection moves to the matching sample even when the render loop changes window. A title reveal can defer soft edges while the designer is moving. Final title rasterization stays unchanged. Verified with mixed signal charts, a 25-card sequence, a trimmed effect and two retimed edits. See [playback review](docs/PLAYBACK_REVIEW.md).
+
+## Smooth playback
+
+Timeline-only review at up to a 1280-pixel long edge. Preserve speed keys, project sampling, clip effects, transforms, titles, cuts and the mix. Use frame blending for requested motion interpolation. Omit vector shutter and Studio finishing from the draft. Use a paused frame, pre-render or final render for finishing decisions. The [transport regressions](docs/PLAYBACK_REVIEW.md) check edit preservation and audio restoration.
+
+## Directed paired movement
+
+[Anime rendering and pose design](https://media.gdcvault.com/gdc2015/presentations/Motomura_Junya_GuiltyGearXrd.pdf) informed the emphasis on readable silhouettes. Fight Studio draws arcs from actual sampled hand, foot and blade trajectories. Impact glints are limited to qualifying contact marks. Dust uses the ground support, takeoff or landing frame. The terrace, neutral stage and two rigged actors are original geometry. Camera cuts, trajectories and scene accents are editable in Blender. The fixed side view disables accents and shares exactly the same poses. Blender 5.3, H.264 NVENC and a 180-frame 60 fps delivery were checked on Windows. Estimated joint reach and screen bounds cannot guarantee complete mesh visibility or prevent all intersections.
+
+## Timeline source pictures
+
+Filmstrips are optional navigation aids. They use source coordinates after the trim and speed map. The compositor and exported output never consume cached thumbnail pixels. The timeline-filmstrip test covers source replacement, constant and variable speed, offscreen scrolling, detached sound, short cuts and a portrait still.
+
+## Title reveal continuity
+
+Trims and splits preserve type-on progress on the original frame grid. Title generator can restart it per fragment. Tested split and uncut MP4s, repeated cuts, and reopening. No external assets or changes to the font renderer.
+
+## Short delivery tests
+
+[Quality Lab test render](docs/QUALITY_TEST_RENDER.md) runs the chosen recipe on a bounded edited master. The recommendation examines enabled effects, transitions, rate curves and layer activity. The timeline and worker still apply their existing operations in order. The test adds no new effect or preset identifier.
+
 ## Visual editing
 
 Seeking can display a temporary image while the production graph renders one frame. The paused renderer shares timing, source conversion, crop, compositing, titles and effects with the existing export code. A draft may omit expensive effects. The preview cache does not feed export. Regression coverage includes numbered source frames, video and still crops, display matrices, reordered variable-rate material with Monochrome and metadata errors. This release does not add an effect or change the effect IDs.
+
+The [paused effects check](docs/PAUSED_SEEK.md) covers a graded and sharpened video, a title, a second overlapping video, a four-frame shutter and a second inspector adjustment on the same frame. Matching inputs can share already decoded original planes. Mixed colour formats, missing history, retiming, Studio processing and transitions keep their file-based paths. Export still opens the original inputs independently.
+
+[Static zoom](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) preserves source detail through eligible Fit crops, pan and point colour controls by sampling the output geometry once. An opaque one-to-one crop with no grade, fully covered by limited-range BT.709 YUV420P, avoids an extra RGB conversion. Live playback can sample the visible pan directly into the viewer-sized buffer. The paused software filter graph can also process Sharpen at normal scale and [simple opaque pan or scale keys](docs/PAUSED_SEEK.md#paused-colour-on-animated-clips) after grading. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. No filter identifier or project format changed.
+
+[Single-picture optical flow](docs/PAUSED_SEEK.md#single-picture-optical-flow) keeps the full input history for motion and cut analysis while computing fewer intermediate output images on eligible pauses. Early frames, temporal shutters, RIFE and movies retain their standard synthesis cadence. Neither effect IDs nor saved recipes changed.
 
 ## Precision editing
 
@@ -149,6 +193,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Digital jitter | Not started |
 
 ## Color and cinematic
+
+[SDR delivery tests](docs/COLOR_DELIVERY_CHECKS.md#native-delivery-and-playback-cache) cover colour declarations and sample levels after grading, mirroring, monochrome and zoom.
 
 | Capability | Status |
 | --- | --- |
@@ -344,7 +390,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Automatic beat markers | Tested |
 | Beat-synchronized cuts and effects | In development |
 | Audio-reactive animation | Not started |
-| Volume automation | Not started |
+| Volume automation | Tested for clip-level gain curves, timed dips and boosts, linked crossfades and 48 kHz output |
 | Equalizer | Not started |
 | Compressor | Not started |
 | Reverb | Not started |
@@ -518,3 +564,7 @@ Native vector shapes, parent transforms, time keys, polygon masks, tint and opac
 ## Montage reconstruction
 
 Montage Replicator assembles existing timeline cuts, transitions, motion curves, velocity keys, grades, masks, and effects. Review exports are generated by the native exporter. The comparison score measures cut timing and average exposure.
+
+## Finishing presets
+
+The [finishing preset workflow](docs/FINISHING_PRESETS.md) reuses the clip's primary look and color, project track faders and audio effects, and the existing Quality Lab encoder and picture controls. It neither rebuilds nor replaces a clip's effect stack. The two-rate marked-range test checks all selected and control pictures, all 48 interior audio windows, persistence with a missing library entry and live-render history protection.

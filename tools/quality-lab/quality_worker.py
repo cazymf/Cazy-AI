@@ -13,7 +13,9 @@ import time
 import engine
 import install_ai_addons
 import quality_engine as quality
-from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports, require_sdr_input
+from quality_compat import (RecoveredExport, check_cancelled, compare_stills, deliver_completed, destination_snapshot,
+                            enable_portable_encoder, export_plan, normalize_motion, pending_stage, portable_recipe_issue,
+                            prepare_destination, publish, render_planned, require_sdr_input)
 
 
 def emit(event, **data):
@@ -25,30 +27,6 @@ def cancellation(event):
         if line.strip() == "cancel":
             event.set()
             return
-
-
-def publish(source, target, cancelled):
-    target = Path(target)
-    if cancelled.is_set():
-        raise RuntimeError("Quality Lab render cancelled.")
-    # An empty destination directory may disappear during a long render.
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(prefix=".cazy-quality-", suffix=".mp4",
-                                     dir=target.parent, delete=False) as stage:
-        staged = Path(stage.name)
-        try:
-            with Path(source).open("rb") as frames:
-                while block := frames.read(4 * 1024 * 1024):
-                    if cancelled.is_set():
-                        raise RuntimeError("Quality Lab render cancelled.")
-                    stage.write(block)
-            stage.close()
-            if cancelled.is_set():
-                raise RuntimeError("Quality Lab render cancelled.")
-            os.replace(staged, target)
-        finally:
-            stage.close()
-            staged.unlink(missing_ok=True)
 
 
 def timeline_presets(fps):
@@ -145,8 +123,7 @@ def main():
             raise ValueError("Edited timeline master does not match the project canvas.")
         if abs(info.duration - contract["durationMs"] / 1000) > max(.25, 3 / max(1, info.fps)):
             raise ValueError("Edited timeline master duration does not match the requested range.")
-    elif mode in ("inspect", "compare", "render"):
-        require_sdr_input(ffprobe, source)
+    bounds = require_sdr_input(ffprobe, source) if mode in ("inspect", "compare", "render") else None
     opts = quality.suggested_settings(info, request.get("preset", "TikTok Master"))
     merged = {**quality.encode_settings(opts), **values}
     if contract:
@@ -168,14 +145,23 @@ def main():
     opts.validate()
     visual_fx = request.get("visualFx") or None
     if mode == "probe":
-        emit("probe", info=quality.media_summary(info), settings=quality.encode_settings(opts))
+        emit("probe", info=quality.media_summary(info), fps=info.fps, settings=quality.encode_settings(opts))
         return
+    if mode in ("inspect", "render"):
+        plan = export_plan(quality, info, opts, request.get("sample", False), bounds, source,
+                           timeline_master=bool(contract))
+    issue = ""
+    if not available and mode in ("inspect", "render", "compare"):
+        issue = portable_recipe_issue(engine.get_ffmpeg(), opts, visual_fx, still=mode == "compare")
+        if issue and mode != "inspect":
+            raise ValueError(issue)
     if mode == "inspect":
         width, height, fps = quality.output_specs(info, opts)
         lines = [
             f"Source: {info.width} × {info.height} @ {info.fps:g} FPS",
             f"Source duration: {info.duration:.2f} seconds",
             f"Output: {width} × {height} @ {fps:g} FPS",
+            f"Selected range: {plan.duration:.6f} seconds → {plan.frames:,} video frames",
             f"Frame generation: {opts.frame_method}",
             f"Upscaling: {opts.upscale}",
             f"AI processing rate: {quality.ai_processing_fps(info, opts, fps):g} FPS",
@@ -188,19 +174,27 @@ def main():
         ]
         if fps > info.fps and opts.frame_method == "Native / Duplicate":
             lines.append("Output repeats frames; no additional motion detail is generated.")
+        lines.extend(plan.notes)
+        if issue:
+            lines.append(issue)
         if notice:
             lines.append(notice)
         lines.append("Requested settings only; actual GPU usage and quality require a render.")
         emit("inspect", text="\n".join(lines))
         return
     if mode == "compare":
-        original, enhanced = quality.compare_images(str(source), opts.start, opts, request["previewDirectory"],
-                                                    visual_fx_stack=visual_fx)
+        original, enhanced = compare_stills(quality, source, opts.start, opts, request["previewDirectory"], bounds, visual_fx)
         emit("compare", original=original, enhanced=enhanced)
         return
     if mode != "render":
         raise ValueError("Unknown Quality Lab operation.")
     target = prepare_destination(source, request["output"])
+    expected_target = destination_snapshot(target)
+    if request.get("newTestOnly") and expected_target is not None:
+        raise ValueError("This test file already exists. Retry to create a new copy.")
+    check_cancelled(cancelled)
+    for note in plan.notes:
+        emit("status", text=note)
     if opts.restoration_model == "RealBasicVSR":
         os.environ.setdefault("TORCH_HOME", str(studio_state / "torch"))
         os.environ.setdefault("MPLCONFIGDIR", str(studio_state / "matplotlib"))
@@ -228,21 +222,8 @@ def main():
         quality._creative_run = run_realbasicvsr_compatible
     # The bundled LGPL FFmpeg lacks libx264. Auto H.264 can use OpenH264
     # when GPU encoding is unavailable; explicit codec requests remain unchanged.
-    if opts.encoder == "Auto / NVIDIA NVENC":
-        executable = engine.get_ffmpeg()
-        listing = subprocess.run([executable, "-hide_banner", "-encoders"],
-                                 capture_output=True, text=True, timeout=15, check=True).stdout
-        if "libx264" not in listing and "libopenh264" in listing:
-            original_encode = quality._encode_options
-            def compatible_encode(options, software=False):
-                if software and options.encoder == "Auto / NVIDIA NVENC":
-                    width, height, fps = quality.output_specs(info, options)
-                    bitrate = max(256, round(18000 * width * height / (1920 * 1080) * fps / 30
-                                             * {"Maximum": 1.5, "High": 1, "Balanced": .7}[options.quality]))
-                    emit("status", text="CPU fallback: OpenH264 (bundled LGPL encoder).")
-                    return ["-c:v", "libopenh264", "-b:v", f"{bitrate}k"]
-                return original_encode(options, software)
-            quality._encode_options = compatible_encode
+    if opts.encoder == "Auto / NVIDIA NVENC" and not available:
+        enable_portable_encoder(quality, engine.get_ffmpeg(), status=lambda text: emit("status", text=text))
     with tempfile.TemporaryDirectory(prefix="cazy-lab-", dir=scratch) as working:
         intermediate = Path(working) / "quality.mp4"
         estimate = engine.ExportTimeEstimate(time.monotonic())
@@ -251,23 +232,31 @@ def main():
             now = time.monotonic()
             estimate.observe(now, percent)
             elapsed, remaining, _ = estimate.read(now)
-            emit("progress", percent=min(99, percent), text=stage, done=done, total=total,
+            emit("progress", percent=min(99, percent), text=pending_stage(stage), done=done, total=total,
                  elapsed=engine.export_clock(elapsed),
                  remaining=engine.export_clock(remaining) if remaining is not None else None)
 
-        protect_temporal_exports(quality)
-        quality.render_quality(str(source), str(intermediate), opts,
-            status=lambda text: emit("status", text=text), cancel=cancelled,
+        render_planned(quality, plan, str(source), str(intermediate), opts,
+            status=lambda text: emit("status", text=pending_stage(text)), cancel=cancelled,
             root=str(root), sample=request.get("sample", False),
             progress=progress, visual_fx_stack=visual_fx)
         emit("delivery", text="Delivering the export...")
-        publish(intermediate, target, cancelled)
+        deliver_completed(intermediate, target, cancelled, request.get("recoveryDirectory"), expected=expected_target)
     emit("complete", output=str(target), elapsed=engine.export_clock(time.monotonic() - estimate.started))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
+    except RecoveredExport as error:
+        emit("error", text=str(error), recovered=str(error.path))
+        sys.exit(1)
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr or error.stdout or ""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        emit("error", text="Quality Lab media processing failed. " + (detail.strip()[-1200:] or str(error)))
+        sys.exit(1)
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as error:
         emit("error", text=str(error))
         sys.exit(1)

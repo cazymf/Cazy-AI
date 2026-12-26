@@ -1,8 +1,70 @@
 # Cazy AI roadmap
 
+## 0.9 release checks
+
+- [x] Integrate adaptive review, the finishing tools and the two-character workspace in the same editor.
+- [x] Exercise the optional single-processor exclusion and verify child inheritance and reset in isolation.
+- [ ] Verify the combined Windows build, installer and updater on the stable channel.
+- [ ] Exercise additional codecs and longer sessions on other devices and look for interruptions around costly edits.
+- [ ] Expand rig coverage, contact diagnostics and secondary motion beyond the current paired actions.
+
+## Contact, timing and direction
+
+- [x] Propose locally, optionally use motion timing, review and undo an exchange.
+- [x] Preview hit accents, protect recovery, synthesize Foley and leave unverified contact as a review note.
+- [x] Check expressive channels, bounded rear accessories and rig refusal with PMX and PMD test data.
+- [ ] Extend the measured movement vocabulary and monitor costume clearance on imported characters.
+
+## Timeline cues
+
+- [x] Turn hand-placed or Fight Studio markers into editable impact layers on a selected image or video. Check timing, spacing and undo from the designer.
+- [x] Extend cue placement across a deliberate multi-clip selection while preserving independent trims and layer limits.
+
+## Timeline responsiveness
+
+- [x] Honor uninterrupted playback across retimed clips, prepare short reviews while paused and reuse unchanged video for mix edits.
+- [x] Provide a reduced-cost playback option with separate paused and export fidelity.
+- [x] Start Smooth from bounded picture and sound streams, reuse exact scrubs and measure startup and stalls. See [review checks](docs/PLAYBACK_REVIEW.md).
+- [x] Expand rolling playback to segmented compositions and stress grouped inspector changes in dense edits.
+- [x] Measure parked-frame adjustments after seeking among several filtered clips.
+- [x] Check warmed range boundaries, overlapped layers, variable picture sizes and off-range media.
+- [ ] Recheck the packaged rolling player and late-frame recovery with busy decoders.
+
+## Fight Studio
+
+Two-actor contact editing, pose previews, fixed and directed Blender output, local PMX/PMD selection and timeline marker handoff are integrated. Local outlines, timing cues and optional rig expression are in testing. Verify weapon spacing, fast evasive movement and short continuous scenes. Keep all imported assets optional.
+
+## Highlights and action editing
+
+The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. The [finishing preset](docs/FINISHING_PRESETS.md) workflow saves and reapplies the grade, mix and Quality Lab delivery recipe. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+
+## Quality Lab delivery checks
+
+The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Native / Duplicate now keeps exact half-frame ties for complete integer-rate timeline masters. The [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence) compares every picture and audio window to a full render. Extend the same comparison to model-backed paths when available.
+
+## Timeline source previews
+
+Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. The synthetic preview marker now has explicit color encoding. Check both decoding paths on Windows and repeat the full suite. Complete merged Quality Lab, audio and preview regression checks before a stable build.
+
+## Timeline command and file browser checks
+
+Q/W trim to the playhead is implemented for unambiguous selected tracks and linked sections. Nonlinear native ramp seeks retain fractional source timing after an earlier off-grid trim. Keep the one-frame, mixed-layer, linked sound and keyboard focus regressions in release testing.
+
+The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.
+
+## Editor reliability pass
+
+Start with the [editor audit](docs/EDITOR_AUDIT.md). Split-title timing is covered. Verify linked audio, timeline edits, seek accuracy, high-zoom playback, media browsing, speed controls, Quality Lab and the integrated export in one build. Preserve old project reads and run native graphics checks before delivery.
+
 ## Visual editing and defaults
 
-The 0.8.1 release candidate adds thumbnails in the import chooser, paused frame seeking, preview-size changes, live inspector feedback and scoped resets. See the [guide](docs/VISUAL_EDITING.md) and [measurement log](DEVELOPMENT_LOG.md). Next verify installation and the stable updater. Further performance work should measure cold starts, unsupported codecs and heavy effects separately from cached jumps.
+[0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1) shipped thumbnails in the import chooser, paused frame seeking, continuous playhead dragging, preview-size changes during playback, live inspector feedback and scoped resets. The Windows installer and both update channels passed verification. See the [guide](docs/VISUAL_EDITING.md) and [measurements](DEVELOPMENT_LOG.md).
+
+The development build now reuses source samples for supported paused effects and checks reordered AVC preroll. The [cold seek benchmark](docs/PAUSED_SEEK.md) measures first pictures and final effects separately, including a 55-second recording, variable-rate and rotated material, repeated shutter edits, overlapping tracks and Maximum. Next validate a multi-minute recording and the full edit below, with special attention to retiming and transitions that still take the independent file path.
+
+The Fit sampler now keeps available detail through static zoom, crop, pan and point colour changes. Limited live playback also samples a fully covered matching-aspect pan directly. Eligible paused edits can use the bundled software filters without launching a separate process. The viewer retains two recent edits under one image budget, including different resolutions of each. See the [zoom and playback checks](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls). The [indexed seeks](docs/PAUSED_SEEK.md#first-filter-and-indexed-scrubbing) now show one draft before a local grade, including cold filter startup. The [clipped speed curve regression](docs/PAUSED_SEEK.md#clipped-speed-curves) covers a failed first frame at a 211 ms trim. The [single-frame optical flow check](docs/PAUSED_SEEK.md#single-picture-optical-flow) now covers 19 edits. Sparse 0.10× holds now retain up to 250 ms of additional source history. The [animated zoom comparison](docs/PAUSED_SEEK.md#paused-colour-on-animated-clips) now covers 12 reopened edits and 1,500 decoded movie frames. Continue profiling longer edits with stacked layers and animated transparency.
+
+[Complete SDR signalling](docs/COLOR_DELIVERY_CHECKS.md#native-delivery-and-playback-cache) now covers consistently declared BT.709 footage in standard delivery and playback caches. Next verify the monitor's CPU readback against the reference patches. Keep the unknown and mixed colour policies unchanged.
 
 ## Precision editing release
 
@@ -20,6 +82,12 @@ The 0.8.1 release candidate adds thumbnails in the import chooser, paused frame 
 An editor slowed a burst to 0.20×, returned to 1× and found no Video FX results for “slow” or “flow”. Both tools live under Edit. **Speed / Smooth slow motion** has a clip-level optical flow checkbox. **Advanced velocity curve** accepts source-time and speed pairs with an optional motion-compensated interpolation checkbox. The curve applies to source time in seconds, even on trimmed clips. Normal Quality Lab frame generation operates on the rendered timeline and cannot replace clip-level interpolation when frames have already been duplicated.
 
 The current release links Video FX to speed commands, supports draggable source-time keys and per-clip RIFE, preserves linked audio and checks transforms near the end of a ramp. Read the [editing guide](docs/PRECISION_EDITING.md) for transition editing, impact recipes, scopes, title motion and multi-clip Paste attributes. Both the clean installer and the stable updater passed delivery checks.
+
+The development build adds [local slow sections and interpolation across a selection](docs/PRECISION_EDITING.md#slowing-just-part-of-a-shot), precise source stepping and a bounded ramp thumbnail cache. Next compare optical flow with clip-level RIFE on licensed footage containing cut boundaries, fine foreground detail and occlusions. Keep rendered timing checks separate from judgments about artifacts.
+
+## Clip audio automation
+
+The development build includes [a gain graph and timed volume changes](docs/PRECISION_EDITING.md#making-room-for-an-impact-or-a-line-of-dialogue). Validate large compressed multichannel recordings and long sessions separately from the stereo pulse tests. Track-wide automation and automatic dialogue detection remain separate work.
 
 ## MMD Studio 0.7.0
 

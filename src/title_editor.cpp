@@ -8,6 +8,8 @@
 #include "video_export.h"
 
 #include <QCheckBox>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QApplication>
 #include <QColorDialog>
 #include <QComboBox>
@@ -92,10 +94,33 @@ public:
         p.fillRect(12, 12, 12, 12, QColor("#303740"));
         p.end();
         checker = QBrush(tile);
+        settle.setSingleShot(true);
+        settle.setInterval(45);
+        connect(&settle, &QTimer::timeout, this, [this] { refine(); });
+        connect(&detail, &QFutureWatcher<QImage>::finished, this, [this] {
+            drawing = false;
+            if (requested == revision) {
+                const auto image = detail.result();
+                draft = false;
+                if (!image.isNull()) {
+                    raw = image;
+                    scaled = {};
+                    update();
+                }
+            } else if (!settle.isActive()) {
+                refine();
+            }
+        });
     }
     std::function<void(QPointF)> moved;
     std::function<void()> pressed;
     bool showGrid = true, showGuides = true;
+
+    void setPlaying(bool on)
+    {
+        playing = on;
+        if (!playing && draft) settle.start();
+    }
 
     void showClip(const EditClip& next, qint64 localMs)
     {
@@ -108,12 +133,16 @@ public:
         const auto time = (current - first) * 1000. / fps;
         // Moving and scaling a title does not require laying its glyphs out
         // again. Outside the active reveal, cache one static native raster.
-        const auto reveal = qMin(double(next.titleStyle.revealMs), next.durationMs() * .75);
-        const double sample = time < reveal ? time : next.titleStyle.revealMs;
+        const double sample = next.revealTimeMs(time, fps) < next.revealDurationMs() ? time : next.titleStyle.revealMs;
         if (next.title != clip.title || next.titleSize != clip.titleSize || next.titleColor != clip.titleColor
-            || next.titleStyle != clip.titleStyle || sample != rasterMs) {
+            || next.titleStyle != clip.titleStyle || next.revealBaseMs != clip.revealBaseMs
+            || next.revealAdvanceMs != clip.revealAdvanceMs || next.timelineStartMs != clip.timelineStartMs
+            || sample != rasterMs) {
             raw = {};
             scaled = {};
+            ++revision;
+            draft = false;
+            settle.stop();
             rasterMs = sample;
         }
         clip = next;
@@ -139,19 +168,51 @@ private:
     bool dragging = false;
     double rasterMs = -1;
 
-    void rasterize()
+    QTimer settle;
+    QFutureWatcher<QImage> detail;
+    quint64 revision = 0, requested = 0;
+    bool draft = false, drawing = false, playing = false;
+
+    static QImage draw(const EditClip& item, QSize frame, double sample, int fps)
     {
-        // Resolve word wrapping and tracking at project resolution through
-        // 1440p. Bound large composition previews to four megapixels.
+        // Keep project-resolution wrapping and tracking up through 1440p.
         const double down = qMin(1., std::sqrt(4194304. / (double(frame.width()) * frame.height())));
         const QSize size(qMax(2, qRound(frame.width() * down)), qMax(2, qRound(frame.height() * down)));
-        raw = titleRasterPreview(clip, size.width(), size.height(), rasterMs);
-        if (raw.isNull()) return;
-        const auto left = qRound(size.width() * clip.cropLeft), top = qRound(size.height() * clip.cropTop);
-        const auto w = qMax(2, qRound(size.width() * (1 - clip.cropLeft - clip.cropRight)));
-        const auto h = qMax(2, qRound(size.height() * (1 - clip.cropTop - clip.cropBottom)));
+        auto image = titleRasterPreview(item, size.width(), size.height(), sample, fps);
+        if (image.isNull()) return {};
+        const auto left = qRound(size.width() * item.cropLeft), top = qRound(size.height() * item.cropTop);
+        const auto w = qMax(2, qRound(size.width() * (1 - item.cropLeft - item.cropRight)));
+        const auto h = qMax(2, qRound(size.height() * (1 - item.cropTop - item.cropBottom)));
         if (w != size.width() || h != size.height())
-            raw = raw.copy(QRect(left, top, w, h).intersected(raw.rect()));
+            return image.copy(QRect(left, top, w, h).intersected(image.rect()));
+        return image;
+    }
+
+    void rasterize()
+    {
+        // Draw the current sample immediately at the same glyph positions.
+        // Only the expensive soft edges wait until the playhead settles.
+        auto item = clip;
+        auto& s = item.titleStyle;
+        if (s.glowRadius > 0 || (s.shadowAlpha > 0 && s.shadowFeather > 0)) {
+            s.glowRadius = s.shadowFeather = 0;
+            // Keep the styled glyph layout when only the glow was enabled.
+            if (s.gradientEnd.isEmpty()) s.gradientEnd = item.titleColor;
+            draft = true;
+            settle.start();
+        }
+        raw = draw(item, frame, rasterMs, fps);
+    }
+
+    void refine()
+    {
+        if (!draft || drawing) return;
+        // Avoid alternating soft/sharp edges inside one held low-FPS sample.
+        // Static titles can still resolve once and retain the full raster.
+        if (playing && clip.revealTimeMs(rasterMs, fps) < clip.revealDurationMs()) return;
+        requested = revision;
+        drawing = true;
+        detail.setFuture(QtConcurrent::run(&TitleStage::draw, clip, frame, rasterMs, fps));
     }
 
     void paintEvent(QPaintEvent*) override
@@ -407,7 +468,24 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     alignment->addItems({"Left", "Center", "Right"});
     alignment->setCurrentIndex(style.alignment);
     edit->addRow("Alignment", alignment);
-    integer(edit, "Reveal (ms)", style.revealMs, 0, 1200)->setObjectName("titleRevealMs");
+    auto* reveal = integer(edit, "Reveal (ms)", style.revealMs, 0, 1200);
+    reveal->setObjectName("titleRevealMs");
+    reveal->setToolTip("Change the duration to start a fresh reveal at this clip’s first frame.");
+    if (draft.revealBaseMs) {
+        auto* restart = new QPushButton("Restart reveal on this clip");
+        restart->setObjectName("titleRestartReveal");
+        edit->addRow("", restart);
+        connect(restart, &QPushButton::clicked, this, [this, restart] {
+            draft.restartReveal();
+            restart->setEnabled(false);
+            refresh();
+        });
+        connect(reveal, &QSpinBox::valueChanged, this, [this, restart] {
+            draft.restartReveal();
+            restart->setEnabled(false);
+            refresh();
+        });
+    }
     animation = new QComboBox;
     animation->setObjectName("titleAnimation");
     animation->addItem("Keep current");
@@ -512,6 +590,8 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
             draft.titleSize = clean.titleSize;
             draft.titleColor = clean.titleColor;
             draft.titleStyle = clean.titleStyle;
+            draft.restartReveal();
+            if (auto* restart = findChild<QPushButton*>("titleRestartReveal")) restart->setEnabled(false);
             if (draft.keyframes.isEmpty()) draft.transform = clean.transform;
             for (const auto& sync : reload) sync();
             font->setCurrentFont(QFont());
@@ -590,6 +670,7 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     clock.setTimerType(Qt::PreciseTimer);
     clock.setInterval(qRound(1000. / qBound(1, project.canvas.fps, 30)));
     connect(play, &QPushButton::toggled, this, [this](bool on) {
+        stage->setPlaying(on);
         play->setText(on ? "Pause" : "Play");
         if (!on) { clock.stop(); return; }
         playbackStart = cursorMs >= ruler->maximum() ? 0 : cursorMs;
