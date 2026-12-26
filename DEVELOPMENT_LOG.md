@@ -1,5 +1,11 @@
 # Development log
 
+## Editing audit · safer linked editing and group cuts
+
+An isolated run on 97839c5 reproduced six timeline failures. Restoring sound now checks the exact source and matching sections. The editor asks before discarding independent audio timing or changing track processing. Group moves keep track types and undo history stores the old playhead. Explicit split respects selection, keeps the active right-hand pieces and uses a single pass over the sequence. Ctrl+Alt+K splits all tracks under the playhead unless already assigned. See [editor audit](docs/EDITOR_AUDIT.md).
+
+Changed main, edit_commands, tests/timeline_integrity.inc, tests/creative_render_test and CMake. A 21-test focus suite passed including the real Creative renderer. A paired 1,000-event split check over seven runs reduced the median command time from 81.70 to 1.46 ms. The local QA worker recommended trim and reopening cases. Its text was generic and did not demonstrate a defect. We reproduced the issues separately in real editor commands on Windows. Next verify imported media lifecycle, full speed controls, the render engine and visual navigation.
+
 ## Editing audit · split title timing
 
 The native Windows starting revision ran all 63 checks across the offscreen and native graphics runs. The new title-editor check then caught a reveal reset and a faster left half. Stored the original reveal duration and grid offset across trims and multiple cuts. Added an explicit restart control in Title generator and tests for reopening, invalid data, four sampling rates and decoded MP4 comparisons. [Editor audit](docs/EDITOR_AUDIT.md) records the measurements. Changes span edit_clip, edit_commands, edit_project, creative_tools, catalog_grid, title_editor, paused_timeline, video_export and tests/title_editor_test. Next assess linked audio merges, large timeline editing, recovery and the mixed action benchmark. Development only.

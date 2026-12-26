@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
+#include <tuple>
 
 namespace {
 void trimFade(qint64 oldDuration, const ClipFade& oldAnchor, qint64& editedDuration,
@@ -134,6 +135,67 @@ bool splitClip(EditProject& project, int index, qint64 positionMs)
     return true;
 }
 
+int splitTimelineSelection(EditProject& project, const QList<int>& selection, qint64 position,
+                           int focus, int track, QSet<int>& newSelection)
+{
+    // Work only on events under the cursor. Detaching an entire implicitly
+    // shared project per event makes Select All quadratic on linked footage.
+    TimelineIndex links(project);
+    QHash<int,QPair<EditClip,EditClip>> pieces;
+    QSet<int> considered;
+    const auto tryGroup = [&](int index) {
+        if (index < 0 || index >= project.clips.size() || considered.contains(index)) return false;
+        const auto& event = project.clips.at(index);
+        if (position <= event.timelineStartMs || position >= event.timelineEndMs()) return false;
+        const auto group = links.group(index);
+        // A duplicate matching section in an older file is ambiguous. Do
+        // not cut only some members and strand their other halves.
+        if (group.size() > 2 || (group.size() == 2 && links.peers(group.last()).size() != 1))
+            return false;
+        const auto newLink = !event.audioLink.isEmpty() && !event.audioUnlinked
+            ? QUuid::createUuid().toString(QUuid::Id128) : QString();
+        EditProject pair;
+        QList<QPair<EditClip,EditClip>> split;
+        for (const int item : group) {
+            considered.insert(item);
+            const auto& c = project.clips.at(item);
+            if (event.speed != c.speed || event.velocity != c.velocity) return false;
+            pair.clips = {c};
+            if (!splitClip(pair, 0, position)) return false;
+            if (!newLink.isEmpty()) pair.clips[1].audioLink = newLink;
+            split.append(qMakePair(std::move(pair.clips[0]), std::move(pair.clips[1])));
+        }
+        for (int i = 0; i < group.size(); ++i) pieces.insert(group.at(i), std::move(split[i]));
+        return true;
+    };
+    if (selection.isEmpty()) {
+        for (int i = int(project.clips.size()) - 1; i >= 0; --i)
+            if (project.clips.at(i).track == track && tryGroup(i)) { focus = i; break; }
+    } else {
+        for (const auto index : selection) tryGroup(index);
+    }
+    if (pieces.isEmpty()) return -1;
+    QList<EditClip> output;
+    output.reserve(project.clips.size() + pieces.size());
+    int nextFocus = -1;
+    newSelection.clear();
+    for (int i = 0; i < project.clips.size(); ++i) {
+        auto split = pieces.find(i);
+        if (split == pieces.end()) {
+            output.append(project.clips.at(i));
+            continue;
+        }
+        output.append(std::move(split->first));
+        const auto right = int(output.size());
+        if (i == focus || nextFocus < 0) nextFocus = right;
+        newSelection.insert(right);
+        output.append(std::move(split->second));
+    }
+    project.clips = std::move(output);
+    if (newSelection.size() == 1) newSelection.clear();
+    return nextFocus;
+}
+
 bool duplicateClip(EditProject& project, int index)
 {
     QSet<int> copies;
@@ -194,55 +256,93 @@ int detachGameplayAudio(EditProject& project, int index)
     return int(project.clips.size() - 1);
 }
 
-int relinkGameplayAudio(EditProject& project, int index)
-{
-    if (index < 0 || index >= project.clips.size())
-        return -1;
-    const auto link = project.clips.at(index).audioLink;
-    if (link.isEmpty())
-        return -1;
-    const auto belongs = [&link](const EditClip& clip) { return clip.audioLink == link; };
-    if (std::none_of(project.clips.cbegin(), project.clips.cend(), [&](const EditClip& clip) {
-            return belongs(clip) && clip.track >= 0;
-        }))
-        return -1;
-    const auto savedClips = project.clips;
+namespace {
+using AudioSection = std::tuple<qint64, qint64, qint64>;
+struct MergePlan {
+    AudioMergeReview review;
+    QHash<int,int> matches;
+    QSet<int> remove;
+    QSet<int> restore;
     ClipMusic music;
-    for (const auto& clip : std::as_const(project.clips))
-        if (belongs(clip) && clip.track < 0 && clip.music != ClipMusic{}) {
-            music = clip.music;
-            break;
+};
+
+MergePlan mergePlan(const EditProject& project, int index)
+{
+    MergePlan plan;
+    if (index < 0 || index >= project.clips.size()) return plan;
+    const auto& anchor = project.clips.at(index);
+    if (anchor.audioLink.isEmpty() || anchor.path.isEmpty()) return plan;
+    QMap<AudioSection, QPair<QList<int>, QList<int>>> byTime;
+    for (int i = 0; i < project.clips.size(); ++i) {
+        const auto& clip = project.clips.at(i);
+        // IDs can survive split, copy and older files. Never consume
+        // material from another file, even on explicit restoration.
+        if (clip.audioLink != anchor.audioLink || clip.path != anchor.path) continue;
+        auto& sides = byTime[{clip.timelineStartMs, clip.startMs, clip.endMs}];
+        if (clip.track >= 0) {
+            plan.restore.insert(i);
+            sides.first.append(i);
+        } else {
+            plan.remove.insert(i);
+            sides.second.append(i);
+            if (plan.music == ClipMusic{}) plan.music = clip.music;
         }
+    }
+    auto& review = plan.review;
+    review.videoCount = int(plan.restore.size());
+    review.audioCount = int(plan.remove.size());
+    for (const auto& sides : std::as_const(byTime)) {
+        if (sides.first.size() != 1 || sides.second.size() != 1) continue;
+        const auto v = sides.first.first(), a = sides.second.first();
+        const auto& video = project.clips.at(v);
+        const auto& audio = project.clips.at(a);
+        if (video.speed != audio.speed || video.velocity != audio.velocity
+            || video.sampleOffsetMs != audio.sampleOffsetMs) continue;
+        plan.matches.insert(v, a);
+        if (project.trackVolumes.value(video.track, 1.) != project.trackVolumes.value(audio.track, 1.)
+            || project.trackAudioEffects.value(video.track) != project.trackAudioEffects.value(audio.track))
+            review.trackMix = true;
+    }
+    review.unmatched = int(review.videoCount + review.audioCount - 2 * plan.matches.size());
+    return plan;
+}
+}
+
+AudioMergeReview inspectGameplayAudio(const EditProject& project, int index)
+{
+    return mergePlan(project, index).review;
+}
+
+int relinkGameplayAudio(EditProject& project, int index, AudioMergeMode mode)
+{
+    const auto plan = mergePlan(project, index);
+    if (plan.restore.isEmpty() || (plan.review.needsReview() && mode == AudioMergeMode::KeepEdits)) return -1;
+    QList<EditClip> kept;
+    kept.reserve(project.clips.size() - plan.remove.size());
     int first = -1;
-    for (qsizetype i = 0; i < project.clips.size();) {
-        auto& clip = project.clips[i];
-        if (belongs(clip)) {
-            if (clip.track < 0) {
-                project.clips.removeAt(i);
-                continue;
+    for (int i = 0; i < project.clips.size(); ++i) {
+        if (plan.remove.contains(i)) continue;
+        auto clip = project.clips.at(i);
+        if (plan.restore.contains(i)) {
+            if (first < 0) first = int(kept.size());
+            if (const auto a = plan.matches.value(i, -1); a >= 0) {
+                const auto& audio = project.clips.at(a);
+                clip.audioGainKeys = audio.audioGainKeys;
+                clip.volume = audio.volume;
+                clip.pan = audio.pan;
+                clip.audioFadeInMs = audio.audioFadeInMs;
+                clip.audioFadeOutMs = audio.audioFadeOutMs;
+                clip.audioInFade = audio.audioInFade;
+                clip.audioOutFade = audio.audioOutFade;
+                if (audio.music != ClipMusic{}) clip.music = audio.music;
             }
-            if (first < 0)
-                first = int(i);
-            for (const auto& audio : savedClips)
-                if (audio.track < 0 && belongs(audio) && audio.path == clip.path
-                    && audio.startMs == clip.startMs && audio.endMs == clip.endMs
-                    && audio.timelineStartMs == clip.timelineStartMs) {
-                    clip.audioGainKeys = audio.audioGainKeys;
-                    clip.volume = audio.volume;
-                    clip.pan = audio.pan;
-                    clip.audioFadeInMs = audio.audioFadeInMs;
-                    clip.audioFadeOutMs = audio.audioFadeOutMs;
-                    clip.audioInFade = audio.audioInFade;
-                    clip.audioOutFade = audio.audioOutFade;
-                    break;
-                }
             clip.audioLink.clear();
             clip.audioUnlinked = false;
-            if (clip.music == ClipMusic{})
-                clip.music = music;
+            if (clip.music == ClipMusic{}) clip.music = plan.music;
         }
-        ++i;
+        kept.append(std::move(clip));
     }
+    project.clips = std::move(kept);
     return first;
 }
 

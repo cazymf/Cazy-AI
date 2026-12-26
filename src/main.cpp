@@ -2189,6 +2189,7 @@ public:
         return true;
     }
 
+    bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -4663,6 +4664,8 @@ private:
         registerShortcut("edit.undo", undo, {"Ctrl+Z"});
         registerShortcut("edit.redo", redo, {"Ctrl+Y", "Ctrl+Shift+Z"});
         registerShortcut("edit.split", edit->addAction("Split selected clips", this, &Studio::splitSelection), {"S", "Shift+S", "Ctrl+K"});
+        registerShortcut("edit.splitAll", edit->addAction("Split all tracks at playhead", this,
+            [this] { splitAtPlayhead(true); }), {"Ctrl+Alt+K"});
         registerShortcut("edit.duplicate", edit->addAction("Duplicate selected clips", this, &Studio::duplicateSelection), {"Ctrl+D"});
         registerShortcut("edit.delete", edit->addAction("Remove selected clips", this, &Studio::deleteSelection), {"Delete"});
         registerShortcut("edit.copy", edit->addAction("Copy selected clips", this, &Studio::copySelection), {"Ctrl+C"});
@@ -4923,6 +4926,16 @@ private:
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
+        // An existing remap always wins over a newly introduced default.
+        if (persistent && !QSettings().contains("shortcuts/edit.splitAll")) {
+            QSet<QKeySequence> occupied;
+            for (const auto& binding : std::as_const(shortcutBindings))
+                if (binding.id != "edit.splitAll")
+                    for (const auto& key : binding.keys) occupied.insert(key);
+            for (auto& binding : shortcutBindings)
+                if (binding.id == "edit.splitAll")
+                    binding.keys.removeIf([&](const auto& key) { return occupied.contains(key); });
+        }
         menuBar()->setCornerWidget(EditorStyle::brand(menuBar()), Qt::TopLeftCorner);
         auto* actions = new QWidget(menuBar());
         auto* row = new QHBoxLayout(actions);
@@ -6801,14 +6814,14 @@ private:
                 const auto destinationTime = clip.timelineStartMs + delta;
                 if (!project.containsTrack(destinationTrack) || destinationTime < 0
                     || destinationTime > EditProject::maxTimelineMs - clip.durationMs()
-                    || (clip.isTitle() && destinationTrack < 0)
-                    || (!clip.audioLink.isEmpty() && (destinationTrack < 0) != (clip.track < 0)))
+                    || (destinationTrack < 0) != (clip.track < 0)) {
+                    statusBar()->showMessage("Keep grouped video and audio on matching tracks and within the timeline.", 5000);
                     return;
+                }
                 clip.timelineStartMs = destinationTime;
                 clip.track = destinationTrack;
             }
-            playhead = position;
-            commit("Move selected clips", std::move(next), index, multiSelection);
+            commit("Move selected clips", std::move(next), index, multiSelection, position);
             return;
         }
         auto& clip = next.clips[index];
@@ -6827,8 +6840,7 @@ private:
             event.timelineStartMs = destination;
         }
         clip.track = track;
-        playhead = position;
-        commit("Move clip", std::move(next), index);
+        commit("Move clip", std::move(next), index, {}, position);
     }
 
     void changeClipSpeed(int index, double speed)
@@ -6890,8 +6902,7 @@ private:
             return;
         for (const auto item : linkedEvents(index))
             trimClip(next.clips[item], sourceIn, sourceOut, position);
-        playhead = position;
-        commit("Trim clip", std::move(next), index);
+        commit("Trim clip", std::move(next), index, {}, position);
     }
 
     void editTitleTypography()
@@ -7108,61 +7119,26 @@ private:
         commitRetiming("Change speed ramp", std::move(next), index);
     }
 
-    void splitSelection()
+    void splitSelection() { splitAtPlayhead(false); }
+    void splitAtPlayhead(bool allTracks)
     {
         if (!finishInspectorEdit()) return;
         auto next = project;
-        int focus = -1;
-        const auto splitEvents = [&](QList<int> indices) {
-            std::sort(indices.begin(), indices.end(), std::greater<int>());
-            QMap<QString, QString> splitLinks;
-            QSet<int> rejected;
-            // Validate each linked pair before changing either event. The original
-            // project supplies stable indices until the descending edits begin.
-            for (const int index : indices) {
-                const auto group = linkedEvents(index);
-                if (group.size() < 2)
-                    continue;
-                auto trial = project;
-                auto ordered = group;
-                std::sort(ordered.begin(), ordered.end(), std::greater<int>());
-                bool valid = true;
-                for (const int item : ordered)
-                    if (!splitClip(trial, item, playhead)) {
-                        valid = false;
-                        break;
-                    }
-                if (!valid)
-                    for (const int item : group)
-                        rejected.insert(item);
-            }
-            for (const int index : indices) {
-                if (rejected.contains(index) || !splitClip(next, index, playhead))
-                    continue;
-                focus = index + 1;
-                auto& right = next.clips[focus];
-                if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
-                    if (!splitLinks.contains(right.audioLink))
-                        splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
-                    right.audioLink = splitLinks.value(right.audioLink);
-                }
-            }
-        };
-        splitEvents(selectedClipIndices());
+        QList<int> candidates;
+        if (allTracks) {
+            for (int i = 0; i < project.clips.size(); ++i) candidates.append(i);
+        } else if (!multiSelection.isEmpty()) {
+            candidates = multiSelection.values();
+        } else if (hasSelection()) candidates = {selected};
+        QSet<int> right;
+        const auto focus = splitTimelineSelection(next, candidates, playhead, selected, targetTrack, right);
         if (focus < 0) {
-            for (int i = int(project.clips.size()) - 1; i >= 0; --i) {
-                if (project.clips.at(i).track != targetTrack)
-                    continue;
-                splitEvents(linkedEvents(i));
-                if (focus >= 0)
-                    break;
-            }
-        }
-        if (focus < 0) {
-            statusBar()->showMessage("Place the playhead inside a selected clip to split it.", 5000);
+            statusBar()->showMessage(allTracks || candidates.isEmpty()
+                ? "Place the playhead inside a clip with room on both sides."
+                : "Move inside a selected clip or use Split all tracks at playhead.", 5000);
             return;
         }
-        commit("Split clips", std::move(next), focus);
+        commit(allTracks ? "Split all tracks" : "Split clips", std::move(next), focus, right);
     }
 
     void duplicateSelection()
@@ -7360,8 +7336,28 @@ private:
     void relinkSelectedAudio()
     {
         if (!finishInspectorEdit()) return;
+        const auto review = inspectGameplayAudio(project, selected);
+        auto mode = AudioMergeMode::KeepEdits;
+        if (review.videoCount && review.needsReview()) {
+            const auto rev = revision;
+            const auto index = selected;
+            QMessageBox question(QMessageBox::Warning, "Restore original audio?",
+                QString("Merge sound into %1 video clip(s) and remove %2 detached audio clip(s)?")
+                    .arg(review.videoCount).arg(review.audioCount),
+                QMessageBox::Yes | QMessageBox::Cancel, this);
+            QStringList reasons;
+            if (review.unmatched)
+                reasons << "The audio and video sections no longer match. Independent cuts, timing and mix edits on unmatched sections will be lost.";
+            if (review.trackMix)
+                reasons << "The sound will use the video track’s volume and effects instead of the audio track’s mix.";
+            question.setInformativeText(reasons.join("\n"));
+            question.setDefaultButton(QMessageBox::Cancel);
+            question.button(QMessageBox::Yes)->setText("Restore and merge");
+            if (question.exec() != QMessageBox::Yes || revision != rev || selected != index || inspector->hasDraft()) return;
+            mode = AudioMergeMode::RestoreOriginal;
+        }
         auto next = project;
-        const auto result = relinkGameplayAudio(next, selected);
+        const auto result = relinkGameplayAudio(next, selected, mode);
         if (result < 0) {
             statusBar()->showMessage("Select a linked clip with its original video in the timeline.", 5000);
             return;
@@ -11124,6 +11120,7 @@ private:
 };
 
 #include "../tests/responsive_editing.inc"
+#include "../tests/timeline_integrity.inc"
 
 int main(int argc, char** argv)
 {
@@ -11347,6 +11344,7 @@ int main(int argc, char** argv)
         return studio.verifyTitleTiming() ? 0 : 22;
     }
     if (app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
+        || app.arguments().contains("--timeline-integrity-test")
         || app.arguments().contains("--inspector-draft-test")
         || app.arguments().contains("--preview-proxy-test")) {
         QTemporaryDir isolated;
@@ -11357,6 +11355,8 @@ int main(int argc, char** argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolated.path());
         QSettings().setValue("storage/primary", isolated.path());
         Studio studio(false);
+        if (app.arguments().contains("--timeline-integrity-test"))
+            return studio.verifyTimelineIntegrity(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--inspector-draft-test"))
             return studio.verifyInspectorDraft(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--preview-proxy-test"))

@@ -1323,8 +1323,11 @@ int main(int argc, char** argv)
     if (attachedLevel <= 1 || qAbs(attachedLevel - detachedLevel) > 1 || relinkGameplayAudio(reopenedGame, 1) != 0
         || reopenedGame != originalGame)
         return 60;
-    if (!splitClip(detached, 0, 500) || !splitClip(detached, 2, 650)
-        || relinkGameplayAudio(detached, 3) != 0 || detached.clips.size() != 2
+    if (!splitClip(detached, 0, 500) || !splitClip(detached, 2, 650)) return 61;
+    const auto independentCuts = detached;
+    if (!inspectGameplayAudio(detached, 3).needsReview()
+        || relinkGameplayAudio(detached, 3) != -1 || detached != independentCuts
+        || relinkGameplayAudio(detached, 3, AudioMergeMode::RestoreOriginal) != 0 || detached.clips.size() != 2
         || !detached.clips[0].builtInAudioEnabled() || !detached.clips[1].builtInAudioEnabled())
         return 61;
     EditProject correction;

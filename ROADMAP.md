@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Timeline command and file browser checks
+
+The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.
+
 ## Editor reliability pass
 
 Start with the [editor audit](docs/EDITOR_AUDIT.md). Split-title timing is covered. Verify linked audio, timeline edits, seek accuracy, high-zoom playback, media browsing, speed controls, Quality Lab and the integrated export in one build. Preserve old project reads and run native graphics checks before delivery.
