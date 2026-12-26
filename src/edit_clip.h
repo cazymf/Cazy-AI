@@ -203,6 +203,25 @@ struct EditClip {
     QString titleColor = "#ffffff";
     int titleSize = 72;
     TitleStyle titleStyle;
+    // A cut preserves the original reveal span (including the 75% cap for
+    // short titles) and the source text already visible at the new in-point.
+    qint64 revealBaseMs = 0;
+    qint64 revealAdvanceMs = 0;
+    void restartReveal() { revealBaseMs = revealAdvanceMs = 0; }
+    double revealDurationMs() const {
+        return qMin(double(titleStyle.revealMs), (revealBaseMs ? revealBaseMs : durationMs()) * .75);
+    }
+    qint64 revealAdvanceFrames(int fps) const {
+        if (!revealAdvanceMs || fps <= 0) return 0;
+        const auto toFrame = [fps](qint64 ms) { return qRound64(ms * (fps / 1000.)); };
+        return toFrame(timelineStartMs) - toFrame(timelineStartMs - revealAdvanceMs);
+    }
+    double revealTimeMs(double localMs, int fps) const {
+        if (!revealAdvanceMs || fps <= 0) return localMs + revealAdvanceMs;
+        // Add frame indices before converting to time. Adding two floating
+        // point timestamps can round across a grapheme boundary.
+        return (qRound64(localMs * (fps / 1000.)) + revealAdvanceFrames(fps)) * 1000. / fps;
+    }
     // A trim keeps the original gain ramp. Duration controls show its remaining visible portion.
     ClipFade videoInFade;
     ClipFade videoOutFade;
@@ -215,6 +234,9 @@ struct EditClip {
     double sourceSpan(double from, double to) const {
         return velocity.isEmpty() ? (to - from) / speed
             : velocityPosition(velocity, speed, to) - velocityPosition(velocity, speed, from);
+    }
+    bool visibleTrim(qint64 in, qint64 out, qint64 at, int fps) const {
+        return out > in && EditFrameGrid{fps}.containsFrame(at, at + qRound64(sourceSpan(in, out)));
     }
     double localTimeForSource(double sourceMs) const { return sourceSpan(startMs, sourceMs); }
     double sourceForLocalTime(double localMs) const {

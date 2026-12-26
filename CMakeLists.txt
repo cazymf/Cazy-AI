@@ -56,6 +56,7 @@ qt_add_executable(CazyAI WIN32
   src/model_inventory.cpp src/model_inventory.h src/ollama_request.h
   src/ollama_storage.cpp src/ollama_storage.h
   src/timeline_view.cpp src/timeline_view.h
+  src/timeline_filmstrip.cpp src/timeline_filmstrip.h
   src/video_export.cpp src/video_export.h
   src/updater.cpp src/updater.h
 )
@@ -104,6 +105,8 @@ set_tests_properties(project-safety PROPERTIES TIMEOUT 45)
 add_test(NAME inspector-draft COMMAND CazyAI --inspector-draft-test)
 set_tests_properties(inspector-draft PROPERTIES TIMEOUT 45)
 set_tests_properties(project-recovery PROPERTIES TIMEOUT 30)
+add_test(NAME timeline-integrity COMMAND CazyAI --timeline-integrity-test)
+set_tests_properties(timeline-integrity PROPERTIES TIMEOUT 40)
 add_test(NAME timeline-tools COMMAND CazyAI --timeline-tools-test)
 set_tests_properties(timeline-tools PROPERTIES TIMEOUT 40)
 set_tests_properties(timeline-range-and-export PROPERTIES TIMEOUT 30)
@@ -123,7 +126,8 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp tests/interactive_frames_test.cpp tests/cold_seek_test.cpp
-  tests/timeline_focus_test.cpp src/timeline_view.cpp src/timeline_view.h
+  tests/timeline_focus_test.cpp tests/timeline_filmstrip_test.cpp tests/frame_precision_test.cpp src/timeline_view.cpp src/timeline_view.h
+  src/timeline_filmstrip.cpp src/timeline_filmstrip.h
   tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
   tests/impact_test.cpp tests/attribute_paste_test.cpp tests/color_key_test.cpp
@@ -164,6 +168,10 @@ target_link_libraries(CazyInspectorTest PRIVATE Qt6::Widgets)
 add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
 add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
 add_test(NAME timeline-focus COMMAND CazyCreativeTest --timeline-focus-regression)
+add_test(NAME frame-precision COMMAND CazyCreativeTest --frame-precision-regression)
+set_tests_properties(frame-precision PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_test(NAME timeline-filmstrip COMMAND CazyCreativeTest --timeline-filmstrip-regression)
+set_tests_properties(timeline-filmstrip PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME quality-preset-lookup COMMAND CazyCreativeTest --quality-preset-regression)
 set_tests_properties(quality-preset-lookup PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 add_test(NAME retime-editing COMMAND CazyCreativeTest --retime-editing-regression)
@@ -207,7 +215,10 @@ add_test(NAME catalog-hover COMMAND CazyCreativeTest --catalog-hover-regression)
 set_tests_properties(gpu-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 set_tests_properties(catalog-hover PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
 set_tests_properties(retime-editing effect-stack PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
-set_tests_properties(preview-safety PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+add_test(NAME preview-safety-software COMMAND CazyCreativeTest --preview-safety-regression)
+set_tests_properties(preview-safety preview-safety-software PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+    ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+set_property(TEST preview-safety-software APPEND PROPERTY ENVIRONMENT "QT_FFMPEG_DECODING_HW_DEVICE_TYPES=,")
 add_test(NAME creative-render COMMAND CazyCreativeTest)
 add_test(NAME audio-gain COMMAND CazyCreativeTest --audio-gain-regression)
 add_test(NAME audio-automation COMMAND CazyCreativeTest --audio-automation-regression)

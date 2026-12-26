@@ -1,10 +1,20 @@
 # Creative engine master catalog
 
+## Timeline source pictures
+
+Filmstrips are optional navigation aids. They use source coordinates after the trim and speed map. The compositor and exported output never consume cached thumbnail pixels. The timeline-filmstrip test covers source replacement, constant and variable speed, offscreen scrolling, detached sound, short cuts and a portrait still.
+
+## Title reveal continuity
+
+Trims and splits preserve type-on progress on the original frame grid. Title generator can restart it per fragment. Tested split and uncut MP4s, repeated cuts, and reopening. No external assets or changes to the font renderer.
+
 ## Visual editing
 
 Seeking can display a temporary image while the production graph renders one frame. The paused renderer shares timing, source conversion, crop, compositing, titles and effects with the existing export code. A draft may omit expensive effects. The preview cache does not feed export. Regression coverage includes numbered source frames, video and still crops, display matrices, reordered variable-rate material with Monochrome and metadata errors. This release does not add an effect or change the effect IDs.
 
 The [paused effects check](docs/PAUSED_SEEK.md) covers a graded and sharpened video, a title, a second overlapping video, a four-frame shutter and a second inspector adjustment on the same frame. Matching inputs can share already decoded original planes. Mixed colour formats, missing history, retiming, Studio processing and transitions keep their file-based paths. Export still opens the original inputs independently.
+
+[Static zoom](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) preserves source detail through eligible Fit crops, pan and point colour controls by sampling the output geometry once. An opaque one-to-one crop with no grade, fully covered by limited-range BT.709 YUV420P, avoids an extra RGB conversion. Live playback can sample the visible pan directly into the viewer-sized buffer. The paused software filter graph can also process Sharpen at normal scale. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. No filter identifier or project format changed.
 
 ## Precision editing
 

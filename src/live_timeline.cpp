@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "live_timeline.h"
 #include "sequence_preview.h"
+#include "static_zoom.h"
 #include "studio_fx.h"
 #include "audio_peak.h"
 #include "edit_commands.h"
@@ -25,10 +26,12 @@ namespace {
 // coordinates. Reuse the result when scopes and the viewport share a frame.
 class LimitedVideoItem final : public QGraphicsVideoItem {
 public:
-    void setLimit(const QSize& resolution)
+    void setLimit(const QSize& resolution, const EditClip& clip)
     {
         if (limit == resolution) return;
         limit = resolution;
+        zoomed = limit.isEmpty() ? QSize{} : staticZoomSize(clip, limit, CanvasMode::Fit);
+        window = visibleZoomRect(clip, zoomed, limit);
         image = {};
         last = {};
         update();
@@ -45,22 +48,43 @@ public:
         if (!frame.isValid() || area.isEmpty()) return;
         const auto target = area.size().toSize().scaled(limit, Qt::KeepAspectRatio);
         if (target.isEmpty()) return;
-        if (last != frame || image.size() != target) {
+        // Paint only the visible portion of a static pan and zoom. The
+        // intermediate remains at the selected viewer size even at 400%.
+        // Leave other aspect ratios, display matrices and apertures to Qt.
+        QRectF display = area;
+        QRectF sampleArea{QPointF(), QSizeF(target)};
+        QVideoFrame::PaintOptions options;
+        if (window.isValid() && target == limit && scale() > 1. && frame.width() > target.width()
+            && qint64(frame.width()) * target.height() == qint64(frame.height()) * target.width()
+            && frame.rotation() == QtVideo::Rotation::None && !frame.mirrored()
+            && frame.surfaceFormat().rotation() == QtVideo::Rotation::None && !frame.surfaceFormat().isMirrored()
+            && frame.surfaceFormat().viewport() == QRect(QPoint(), frame.size())) {
+            sampleArea = QRectF(-window.topLeft(), zoomed);
+            options.aspectRatioMode = Qt::IgnoreAspectRatio;
+            display.setSize(area.size() / scale());
+            // The pan is baked into the sampled window. Compensate for
+            // the item's scene translation to avoid applying it twice.
+            display.moveCenter(area.center() - pos() / scale());
+        }
+        if (last != frame || image.size() != target || lastArea != sampleArea) {
             if (image.size() != target) image = QImage(target, QImage::Format_ARGB32_Premultiplied);
             if (image.isNull()) return;
             image.fill(Qt::transparent);
             QPainter sample(&image);
             sample.setRenderHint(QPainter::SmoothPixmapTransform);
-            frame.paint(&sample, QRectF(image.rect()), {});
+            frame.paint(&sample, sampleArea, options);
+            lastArea = sampleArea;
             last = frame;
         }
         painter->save();
         painter->setRenderHint(QPainter::SmoothPixmapTransform);
-        painter->drawImage(area, image);
+        painter->drawImage(display, image);
         painter->restore();
     }
 private:
-    QSize limit;
+    QSize limit, zoomed;
+    QRect window;
+    QRectF lastArea;
     QVideoFrame last;
     QImage image;
 };
@@ -173,7 +197,7 @@ void LiveTimeline::setPlaybackLimit(int longEdge)
     sampleLimit = longEdge;
     const auto size = longEdge > 0 ? previewDimensions(sequence.canvas, longEdge) : QSize{};
     for (auto& [index, decoder] : decoders)
-        if (decoder->video) decoder->video->setLimit(size);
+        if (decoder->video) decoder->video->setLimit(size, sequence.clips.at(index));
 }
 
 qint64 LiveTimeline::heldPosition(qint64 fallback) const
@@ -296,7 +320,7 @@ LiveTimeline::Decoder& LiveTimeline::prepare(int i, qint64 position)
     if (c.track >= 0) {
         d->video = std::make_unique<LimitedVideoItem>();
         if (sampleLimit > 0)
-            d->video->setLimit(previewDimensions(sequence.canvas, sampleLimit));
+            d->video->setLimit(previewDimensions(sequence.canvas, sampleLimit), c);
         scene()->addItem(d->video.get());
         d->video->setVisible(false);
         d->video->setSize(sceneRect().size());

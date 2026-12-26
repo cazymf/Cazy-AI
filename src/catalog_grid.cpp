@@ -86,6 +86,7 @@ void applyCatalogTypography(EditClip& clip, const QString& id)
     clip.titleColor = "#ffffff";
     clip.titleSize = 112;
     clip.titleStyle = {};
+    clip.restartReveal();
     if (id == "editorial") {
         clip.titleStyle.family = "Georgia";
         clip.titleStyle.letterSpacing = 6;

@@ -47,7 +47,7 @@ if(CAZY_FAST_SEEK AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM
   target_compile_definitions(CazyFrameApi INTERFACE CAZY_NATIVE_FRAME_READER=1)
   target_link_libraries(CazyAI PRIVATE CazyFrameApi)
   # Make the build-tree tests use the same private DLL layout as the installer.
-  foreach(dll avutil-60 swresample-6 avcodec-62 avformat-62 swscale-9)
+  foreach(dll avutil-60 swresample-6 avcodec-62 avformat-62 swscale-9 avfilter-11)
     add_custom_command(TARGET CazyAI POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:CazyAI>/tools/ffmpeg"
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "${sdk}/bin/${dll}.dll" "$<TARGET_FILE_DIR:CazyAI>/tools/ffmpeg/${dll}.dll"

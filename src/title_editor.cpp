@@ -108,10 +108,11 @@ public:
         const auto time = (current - first) * 1000. / fps;
         // Moving and scaling a title does not require laying its glyphs out
         // again. Outside the active reveal, cache one static native raster.
-        const auto reveal = qMin(double(next.titleStyle.revealMs), next.durationMs() * .75);
-        const double sample = time < reveal ? time : next.titleStyle.revealMs;
+        const double sample = next.revealTimeMs(time, fps) < next.revealDurationMs() ? time : next.titleStyle.revealMs;
         if (next.title != clip.title || next.titleSize != clip.titleSize || next.titleColor != clip.titleColor
-            || next.titleStyle != clip.titleStyle || sample != rasterMs) {
+            || next.titleStyle != clip.titleStyle || next.revealBaseMs != clip.revealBaseMs
+            || next.revealAdvanceMs != clip.revealAdvanceMs || next.timelineStartMs != clip.timelineStartMs
+            || sample != rasterMs) {
             raw = {};
             scaled = {};
             rasterMs = sample;
@@ -145,7 +146,7 @@ private:
         // 1440p. Bound large composition previews to four megapixels.
         const double down = qMin(1., std::sqrt(4194304. / (double(frame.width()) * frame.height())));
         const QSize size(qMax(2, qRound(frame.width() * down)), qMax(2, qRound(frame.height() * down)));
-        raw = titleRasterPreview(clip, size.width(), size.height(), rasterMs);
+        raw = titleRasterPreview(clip, size.width(), size.height(), rasterMs, fps);
         if (raw.isNull()) return;
         const auto left = qRound(size.width() * clip.cropLeft), top = qRound(size.height() * clip.cropTop);
         const auto w = qMax(2, qRound(size.width() * (1 - clip.cropLeft - clip.cropRight)));
@@ -407,7 +408,24 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
     alignment->addItems({"Left", "Center", "Right"});
     alignment->setCurrentIndex(style.alignment);
     edit->addRow("Alignment", alignment);
-    integer(edit, "Reveal (ms)", style.revealMs, 0, 1200)->setObjectName("titleRevealMs");
+    auto* reveal = integer(edit, "Reveal (ms)", style.revealMs, 0, 1200);
+    reveal->setObjectName("titleRevealMs");
+    reveal->setToolTip("Change the duration to start a fresh reveal at this clip’s first frame.");
+    if (draft.revealBaseMs) {
+        auto* restart = new QPushButton("Restart reveal on this clip");
+        restart->setObjectName("titleRestartReveal");
+        edit->addRow("", restart);
+        connect(restart, &QPushButton::clicked, this, [this, restart] {
+            draft.restartReveal();
+            restart->setEnabled(false);
+            refresh();
+        });
+        connect(reveal, &QSpinBox::valueChanged, this, [this, restart] {
+            draft.restartReveal();
+            restart->setEnabled(false);
+            refresh();
+        });
+    }
     animation = new QComboBox;
     animation->setObjectName("titleAnimation");
     animation->addItem("Keep current");
@@ -512,6 +530,8 @@ TitleEditorDialog::TitleEditorDialog(const EditProject& project, int index, qint
             draft.titleSize = clean.titleSize;
             draft.titleColor = clean.titleColor;
             draft.titleStyle = clean.titleStyle;
+            draft.restartReveal();
+            if (auto* restart = findChild<QPushButton*>("titleRestartReveal")) restart->setEnabled(false);
             if (draft.keyframes.isEmpty()) draft.transform = clean.transform;
             for (const auto& sync : reload) sync();
             font->setCurrentFont(QFont());

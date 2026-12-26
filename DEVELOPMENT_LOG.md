@@ -1,5 +1,65 @@
 # Development log
 
+## Windows playback checks on software decoding
+
+The 88d6571 Windows job reported preview-safety with no Qt diagnostic. Reproduced locally 11/11 times using software decoding. The synthetic HD marker used SD values without signaling its matrix. The white marker and fine stripes passed but green after resume was 215/255. Convert generated fixture values to BT.709 and tag the AVC bitstream. Keep all original contrast, hue and position checks. Native and software playback now both read green at 253/255 and pass the seven zoom stages. CMake runs a separate software test and captures Qt diagnostics on failure. This fixture change does not alter the color interpretation of existing user files. Next check the hosted Windows job and the integrated editor.
+
+## Frame-accurate edits and shorter cuts
+
+The timeline, edit commands, Director and exporter now use the same project frame grid. Repeated Alt nudges and numeric Ripple, Slide and Slip offsets follow the actual edit position. Edge drags respect speed and remaining source handles. Split validation checks both rendered halves and the retained linked group.
+
+The first Windows run reproduced 18 failures, then a separate dialog check reproduced drift in three commands. Both tests now pass. A 29-test focused pass preceded the final dialog fix. The updated timeline-integrity and frame-precision checks passed after it. See [editor audit](docs/EDITOR_AUDIT.md) for fixture details and [precision editing](docs/PRECISION_EDITING.md) for limits. The previous development build failed preview-safety on a hosted runner. Reproduce and resolve its software-decoder discrepancy, then retest integrated preview, audio, save and export work before release.
+
+## Timeline pictures and decoder isolation
+
+TimelineView and the new TimelineFilmstrip use a visible-cell queue and a two-thread background FrameReader. The first visible cell is returned separately, followed by batches of up to six. Up to 240 visible requests share a 384-picture cache of images bounded to 128 × 72. File replacement, changing the view and switching modes cancel obsolete work. The main window unregisters its global key handler before child teardown. See [visual editing](docs/VISUAL_EDITING.md).
+
+On a local 147.816 s, 1440p120 AVC capture at fit zoom, the initial exact-centered prototype took 4,836 ms for one tile and 9,827 ms for the row. The coarse-grid path measured 257–281 ms first and 712–779 ms for all 13. Each tile matched its expected interval in an independent FFmpeg comparison. Twelve short cuts measured 4,504 ms before grouping lookups and 343–394 ms after. A detached waveform initially went missing in the grouped path. The regression now inspects the sound lane after the pictures appear.
+
+Windows Release native and portable filmstrip and workspace checks passed. Six focused tests at each of 100, 125, 150 and 200 percent scaling passed on the native build. The optional real-footage test accepts CAZY_TEST_FILMSTRIP_SOURCE, CAZY_TEST_FILMSTRIP_MS and a local CAZY_TEST_SCREENSHOTS folder. Keep private media and screenshots outside the repository. Next verify the export, project recovery and timing paths in the combined editor before delivery.
+
+## Editing audit · safer linked editing and group cuts
+
+An isolated run on 97839c5 reproduced six timeline failures. Restoring sound now checks the exact source and matching sections. The editor asks before discarding independent audio timing or changing track processing. Group moves keep track types and undo history stores the old playhead. Explicit split respects selection, keeps the active right-hand pieces and uses a single pass over the sequence. Ctrl+Alt+K splits all tracks under the playhead unless already assigned. See [editor audit](docs/EDITOR_AUDIT.md).
+
+Changed main, edit_commands, tests/timeline_integrity.inc, tests/creative_render_test and CMake. A 21-test focus suite passed including the real Creative renderer. A paired 1,000-event split check over seven runs reduced the median command time from 81.70 to 1.46 ms. The local QA worker recommended trim and reopening cases. Its text was generic and did not demonstrate a defect. We reproduced the issues separately in real editor commands on Windows. Next verify imported media lifecycle, full speed controls, the render engine and visual navigation.
+
+## Editing audit · split title timing
+
+The native Windows starting revision ran all 63 checks across the offscreen and native graphics runs. The new title-editor check then caught a reveal reset and a faster left half. Stored the original reveal duration and grid offset across trims and multiple cuts. Added an explicit restart control in Title generator and tests for reopening, invalid data, four sampling rates and decoded MP4 comparisons. [Editor audit](docs/EDITOR_AUDIT.md) records the measurements. Changes span edit_clip, edit_commands, edit_project, creative_tools, catalog_grid, title_editor, paused_timeline, video_export and tests/title_editor_test. Next assess linked audio merges, large timeline editing, recovery and the mixed action benchmark. Development only.
+
+## First picture of a clipped speed curve · development build
+
+- Reproduced a failed FFmpeg trim at exactly 211 ms on a speed ramp. The inverse time map left a tiny negative offset, printed as `-2.84217094304e-17` and rejected by the duration parser. `src/video_export.cpp` now expands exponent-form trim and input seek durations to decimal seconds. The curve, frame rounding rules and ordinary decimal durations are unchanged.
+- The [origin regression](docs/PAUSED_SEEK.md#clipped-speed-curves) now checks a decoded source marker with interpolation both on and off. The same build also opened, sought and exported 17 generated projects across four output rates with the new `flow` measurement mode. The paired image comparison is a separate check.
+- Native and portable Windows Release passed paused-frame, retime-editing, velocity-seek, trim-phase and split-clock. The optional velocity-audio test skipped without a managed Rubber Band folder, then passed on both builds with an isolated local installation. No external downloads, settings or user projects changed.
+
+## Indexed scrubbing and first filter startup · development build
+
+- A newly copied Windows runtime showed a roughly 313 ms pause on the first 169% adjustment even with the source open. `src/paused_timeline.*` now sends a draft before creating the first local graph. A new cold copy gave a 5.9 ms draft and a 311.9 ms final. The first unfiltered open of that copy still took 1.05 s. Later comparisons can use already initialized filters directly.
+- A single indexed click now begins original refinement after 12 ms. Superseded indexed scrubs retain 65 ms of coalescing. The local grade no longer inserts an unnecessary second draft. [Benchmark and results](docs/PAUSED_SEEK.md#first-filter-and-indexed-scrubbing) cover 13 jumps and eight interrupts on actual 1440p120 gameplay, plus ID checks on 35 synthetic captures and all 840 exported frames. All original and delivered comparisons stayed local.
+- Added `tests/indexed_seek_benchmark.py` and extended `tests/cold_seek_test.cpp`, `tests/interactive_frames_test.cpp` and `tests/paused_edits_benchmark.py`. The 16-test group passed in both Windows Release configurations, native 60.97 s and portable 61.60 s. Paired zoom exports and optional-library failure checks also passed. Next profile first-use optical flow on a single paused picture without changing delivery clocks or predictor inputs.
+
+## Detailed pan and colour at a parked frame · development build
+
+- Extended `src/static_zoom.h` and `src/video_export.cpp` to preserve sample detail through eligible crops, position changes and grades. `src/live_timeline.cpp` samples fully covered pans at the chosen preview resolution. The offset test caught translation being applied twice in a development revision. The direct crop now includes the translation only once.
+- `src/paused_spatial.h`, `src/frame_reader.cpp`, `src/paused_timeline.*` and `cmake/FrameReader.cmake` share the existing filter builders with a one-frame software graph using the bundled SDK. The worker can deliver an exact parked edit first. Source validation, cancellation, limited graph threads and file rendering on failure are retained. A recording with no MP4 pixel-aspect box initially missed the local path. Accepting explicit square pixels in both the bitstream and decoded frame made all 26 sampled grade and scale changes eligible without changing any of the 39 comparison images.
+- [Measurements and commands](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) cover the previous build at `811167f`, 150 paired chart pictures, independent MP4 decoding, a reopened three-clip timeline, 13 jumps across a 147.8 s 1440p120 recording, live offscreen playback and the separate renderer with absent and incompatible filter libraries. Inspected saved-project cut boundaries, the shifted live marker and the stripe detail. Tests use `tests/cold_seek_test.cpp`, `tests/paused_edits_benchmark.py`, `tests/interactive_frames_test.cpp` and `tests/preview_safety_test.cpp`.
+- The 16-test Windows Release group passed on both the native build (61.07 s) and the portable build with the optional reader disabled (62.78 s). Raw cold seeks can still spend hundreds of milliseconds decoding a long GOP. Next compare the optional temporary seek index with unindexed first and settled captures on the same recording. Profile first-use interpolation separately. No installation, updater or project-format changes.
+
+## Import dialog teardown · development build
+
+- Traced an intermittent access violation to the file picker event filter. It asked the list for its viewport even after the list had been deleted. An instrumented copy of the previous implementation observed 32 late destruction events in four runs. The new close-order check failed on that copy, including a run without screenshots.
+- `src/media_picker.cpp` now limits the shared controller and its event filters, timers and context-menu callbacks to the active dialog. `tests/media_picker_test.cpp` confirms the controller is gone before either view is destroyed on both Open and Cancel. It still checks real thumbnail colours, context menus, selection and persistent view choices.
+- With the offscreen Qt platform, a local font folder and `CAZY_TEST_SCREENSHOTS` set to an existing writable directory, `ctest --test-dir $build -R '^import-thumbnails$' --repeat until-fail:80 --output-on-failure` passed 80 native runs. The portable build passed 25. Both passed four more runs at each of 100%, 150% and 200% scale. Inspected the selected video and image tiles. The combined 16-test group also passed with screenshot capture enabled in both builds, taking 42.24 s and 42.02 s respectively. No installer or updater change is included.
+
+## Fit zoom detail and paused comparisons · development build
+
+- Reproduced lost texture in the actual paused viewer, live sampler and MP4 renderer. `src/static_zoom.h` shares the even-size geometry. The reader, paused timeline, live timeline and export graph now retain the available detail on eligible static zooms. An initial version triggered unnecessary refinement on same-size footage and lost a return seek. Limiting that pass to larger display samples restored the existing responsive-editing test.
+- A/B comparisons now retain two recent edits under one existing cache budget. Tests cover 60/120 fps, Maximum at the same size, toggling interpolation, same-path replacement, explicit clear, opacity, fade, shifted framing, rotated metadata, non-square pixels and P3 rejection. The chart checks the actual stream tags because container and bitstream declarations can differ.
+- See [the paired benchmark](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits) and `tests/paused_edits_benchmark.py`. A 1440p24 source yielded 480 independently decoded frames per build. Both one-to-one paused views matched source pixels exactly. The independent crop audit passed 13 samples and rejected the previous build. Reviewed comparison strips and the white-to-green live playback sequence. A first optical-flow request and fractional zoom refinement can still be slow.
+- The previous checkpoint also passed all 15 focused portable tests in 34.05 s. At this checkpoint 16 focused tests including responsive editing passed in 41.05 s native and 41.59 s portable. Separate screenshot stress testing found intermittent crashes during the import-thumbnail exercise, twice in 28 runs of the native build with a reused capture directory. Next isolate that dialog failure before release. No installer or updater action is part of this checkpoint.
+
 ## Paused effects and long-GOP seeks · development build
 
 - Benchmarked the unmodified production source at `0019ce0` and the local editor branch using the same test-only harness. The long pause was a second independent source decode for the effects graph. `src/frame_reader.*` now skips eligible early non-reference AVC packets conservatively. `src/paused_timeline.*` and `src/video_export.*` pass bounded, unscaled source planes to a matching paused filter graph. Timeline serialization, delivery encoders, playback and the temporary NVIDIA cache remain unchanged.
@@ -7,6 +67,22 @@
 - Local DevCore reviewers `granite4.1:8b` (116 s) and `qwen3.5:9b` (107 s) suggested timing the first useful image, checking presentation order, rotating a non-keyframe and replacing a file at the same path. The verification uses visible source IDs and corner strips. A fixed latency threshold or a timestamp alone would miss stale pictures. The Athena export check accepted 13 graded samples and rejected an otherwise valid unedited control. Reviewed the first, middle and last comparison strips.
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
+
+## Transition backgrounds and timeline endpoints · development
+
+- Reproduced stale sidebars, a returning outgoing picture after a black dip, a cut sampled one frame late and a marked export leaking the next shot. `src/video_export.*` now separates the two transition inputs, retains later layers, validates camera effects and resolves marked endpoints on the frame grid. Studio and the two-shot preview opt into the same interval helper. Playback chunk duration and paused requests retain their separate semantics.
+- Decoded synthetic clips in the editor regression and an independent harness. Verified straight alpha, moving lower layers, split shots, effect order, nonchronological insertion and hidden native OpenGL rendering. See [transition checks and limits](docs/TRANSITION_CHECKS.md). Combined package and update verification remain on the release branch.
+
+## Project save and recovery conflicts · development
+
+- Verified external edits, autosave ownership, undo, modal dialog races and media relinking with isolated Studio processes. `src/project_files.h` compares the exact project bytes before publication. `src/main.cpp` preserves unsaved edits on conflicts, rechecks delayed opens and distinguishes offline originals from managed copies. `src/edit_project.*` rejects malformed settings while preserving omitted defaults.
+- Fourteen focused native tests passed. Offscreen checks covered Unicode Save As, locked files, equivalent recovery metadata, corrupt input and recovery after abrupt process exit. See [project checks, timings and limitations](docs/PROJECT_SAFETY.md). The release branch still requires integration and package testing.
+
+## Quality Lab timing and recovery · development
+
+- Reviewed the export workflow with Athena and reproduced the native and alternate Quality Lab paths on generated clips. The worker now respects measured VFR holds, one-picture cuts, half-tick rounding and audio tails. The alternate window uses a project snapshot, staged delivery and the available local analysis environment.
+- A cancellation preserved the previous file. Locking the target and blocking its folder during encoding yielded two independently decoded recovery copies. Twelve audio trims matched pulse markers within one 48 kHz sample. The 12-case native sweep and five small RIFE Vulkan checks passed. See [Quality Lab checks and limits](docs/QUALITY_LAB_RELIABILITY.md).
+- Local Release build and both Qt Quality Lab tests passed. The Python guard suite passed 38 cases. Integration, full-package regression and update verification remain with the release branch. The pinned Studio source was preserved.
 
 ## Visual editing and defaults · 0.8.1 delivered
 

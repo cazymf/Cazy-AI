@@ -34,6 +34,7 @@
 #include <QWheelEvent>
 #include <QtConcurrentRun>
 #include <cmath>
+#include <optional>
 
 namespace {
 using Symbol = EditorStyle::Symbol;
@@ -307,6 +308,7 @@ public:
                    Previews* source)
         : QObject(picker), dialog(picker), grid(list), table(tree), choice(new QComboBox(picker)), previews(source)
     {
+        setObjectName("mediaPickerControls");
         grid->setViewMode(QListView::IconMode);
         grid->setFlow(QListView::LeftToRight);
         grid->setWrapping(true);
@@ -405,7 +407,7 @@ private:
 
     bool eventFilter(QObject* object, QEvent* event) override
     {
-        if (object == grid->viewport() && event->type() == QEvent::Resize) fitColumns();
+        if (event->type() == QEvent::Resize && object == grid->viewport()) fitColumns();
         if (event->type() == QEvent::Wheel) {
             auto* wheel = static_cast<QWheelEvent*>(event);
             const auto delta = wheel->angleDelta().y();
@@ -432,7 +434,7 @@ private:
                     action->setObjectName(QString("mediaPickerView%1").arg(i));
                     action->setCheckable(true);
                     action->setChecked(i == choice->currentIndex());
-                    connect(action, &QAction::triggered, choice, [this, i] { choice->setCurrentIndex(i); });
+                    connect(action, &QAction::triggered, this, [this, i] { choice->setCurrentIndex(i); });
                     menu->insertAction(separator, action);
                 }
             }
@@ -466,6 +468,7 @@ QStringList pickMediaFiles(QWidget* parent, const QString& title, const QString&
     auto* files = grid ? qobject_cast<QFileSystemModel*>(grid->model()) : nullptr;
     const auto original = dialog.viewMode();
     const auto originalHeader = table ? table->header()->saveState() : QByteArray{};
+    std::optional<PickerControls> controls;
     if (files && table && toolbar) {
         table->header()->setSectionResizeMode(0, QHeaderView::Stretch);
         table->setColumnWidth(1, 92);
@@ -474,7 +477,7 @@ QStringList pickMediaFiles(QWidget* parent, const QString& title, const QString&
         auto* previews = new Previews(grid, table, files);
         grid->setItemDelegate(new MediaTiles(grid, files, previews));
         table->setItemDelegateForColumn(0, new DetailIcons(table, files, previews));
-        new PickerControls(&dialog, grid, table, toolbar, previews);
+        controls.emplace(&dialog, grid, table, toolbar, previews);
         if (auto* actions = dialog.findChild<QDialogButtonBox*>()) {
             if (auto* open = actions->button(QDialogButtonBox::Open)) {
                 open->setProperty("primary", true);
@@ -489,6 +492,10 @@ QStringList pickMediaFiles(QWidget* parent, const QString& title, const QString&
         dialog.resize(size);
     }
     const bool accepted = dialog.exec() == QDialog::Accepted;
+    // The filter observes both views and their viewports. Qt may destroy
+    // the grid before it sends the table's final events. Retire the filter,
+    // its queued scroll and menu callbacks while both views still exist.
+    controls.reset();
     const auto result = accepted ? dialog.selectedFiles() : QStringList{};
     if (auto* choice = dialog.findChild<QComboBox*>("mediaPickerView")) {
         QSettings().setValue(viewKey, choice->currentIndex());

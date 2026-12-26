@@ -23,12 +23,14 @@ public:
     void clear();
     quint64 cacheHits() const { return hits; }
     qsizetype cachedBytes() const { return recent.totalCost(); }
-    bool refining() const { return originalDelay.isActive() || finalDelay.isActive() || finalRequested; }
+    bool refining() const;
     bool hasRequest() const { return bool(wanted); }
     void setSeekCacheEnabled(bool enabled);
     QString seekCacheSummary() const { return seeks.summary(); }
+    bool hasSeekIndex(const QString& path) const { return seeks.snapshot().contains(path); }
     quint64 acceleratedSeeks() const { return accelerated; }
     quint64 reusedOriginals() const { return reused; }
+    quint64 spatialFrames() const { return spatial; }
     bool sharpening() const { return originalDelay.isActive(); }
 
 signals:
@@ -43,6 +45,8 @@ private:
         bool refine = true;
         bool proxy = false;
         bool needsHistory = false;
+        bool usedSpatial = false;
+        qsizetype spatialClip = -1;
         QList<PreviewFileStamp> slow;
         PausedFrames originals;
     };
@@ -67,12 +71,37 @@ private:
     QTimer finalDelay;
     QTimer closeReaders;
     bool finalRequested = false;
-    QElapsedTimer lastRequest;
-    QCache<qint64, Cached> recent{128 * 1024 * 1024};
-    QList<EditClip> cachedClips;
-    ProjectCanvas cachedCanvas;
-    PreviewSettings cachedSettings;
-    QJsonArray cachedFx;
-    QJsonObject cachedMotion;
-    quint64 hits = 0, accelerated = 0, reused = 0;
+    QElapsedTimer lastRequest, lastIndexedDraft;
+    // Keep just the current edit and the last alternative. Comparing
+    // the actual edit avoids stale pictures from a path- or hash-only key.
+    struct Edit {
+        quint64 id = 0;
+        ProjectCanvas canvas;
+        QList<EditClip> clips;
+        QJsonArray fx;
+        QJsonObject motion;
+
+        bool matches(const EditProject& project) const
+        {
+            return id && canvas == project.canvas && clips == project.clips
+                && fx == project.studioFx && motion == project.studioMotion;
+        }
+    };
+    struct FrameKey {
+        quint64 edit;
+        qint64 frame;
+        QSize size;
+        int fps;
+        bool maximum;
+
+        bool operator==(const FrameKey&) const = default;
+        friend size_t qHash(const FrameKey& key, size_t seed = 0) noexcept
+        {
+            return qHashMulti(seed, key.edit, key.frame, key.size.width(), key.size.height(), key.fps, key.maximum);
+        }
+    };
+    QCache<FrameKey, Cached> recent{128 * 1024 * 1024};
+    Edit currentEdit, previousEdit;
+    quint64 nextEdit = 0;
+    quint64 hits = 0, accelerated = 0, reused = 0, spatial = 0;
 };

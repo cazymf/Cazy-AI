@@ -21,6 +21,7 @@
 #include "creative_tools.h"
 #include "director_chat.h"
 #include "edit_commands.h"
+#include "project_files.h"
 #include "editor_viewport.h"
 #include "title_editor.h"
 #include "retime.h"
@@ -358,6 +359,7 @@ public:
 
     ~Studio() override
     {
+        qApp->removeEventFilter(this);
         paused.clear();
         if (proxyStop) *proxyStop = true;
         proxyTask.waitForFinished();
@@ -591,6 +593,15 @@ public:
         auto* type = findChild<QComboBox*>("mediaType");
         if (!left || !video || !below || !focus || !resources || !filter || !type)
             return fail("required controls");
+        auto* strip = findChild<QToolButton*>("toggleTimelineFilmstrips");
+        if (!strip || timeline->filmstripsVisible()) return fail("initial timeline display");
+        const auto originalProject = project;
+        const auto oldHistory = history.count();
+        strip->click();
+        if (!filmstrips->isChecked() || !timeline->filmstripsVisible()) return fail("filmstrip toggle");
+        filmstrips->trigger();
+        if (strip->isChecked() || timeline->filmstripsVisible() || project != originalProject
+            || history.count() != oldHistory) return fail("filmstrips changed the project");
         balanceEditor();
         QApplication::processEvents();
         if (resources->count() != 8 || video->height() < below->height()
@@ -2072,8 +2083,15 @@ public:
         writeRecovery();
         const auto replaced = recoveryPath;
         auto other = baseline;
-        other.clips[0].title = "An externally replaced file";
+        other.clips[0].title = "Foreign"; // Same length as Revised.
         if (!other.save(replaced, error)) return fail("external replacement");
+        QFile foreign(replaced);
+        if (!foreign.open(QIODevice::ReadWrite)
+            || !foreign.setFileTime(recoveryModified, QFileDevice::FileModificationTime))
+            return fail("external replacement date");
+        foreign.close();
+        if (QFileInfo(replaced).size() != recoveryBytes || QFileInfo(replaced).lastModified() != recoveryModified
+            || ownsRecovery()) return fail("same-size, same-time external replacement");
         writeRecovery();
         const auto snapshot = recoveryPath;
         if (snapshot == replaced || !EditProject::load(replaced, loaded, error) || loaded != other
@@ -2117,6 +2135,41 @@ public:
         legacy.close();
         if (EditProject::load(legacy.fileName(), preserved, error) || preserved != loaded)
             return fail("invalid legacy canvas");
+
+        // Missing defaults are legal. Wrong types must not be flattened into
+        // a plausible clean project or modify the caller's current project.
+        const auto guardedPath = scratch.filePath(QString::fromUtf8(u8"تحرير 画面.cazyai"));
+        ProjectFileGuard version;
+        if (!baseline.save(guardedPath, error, &version) || !version.matches(guardedPath)
+            || !edited.save(guardedPath, error, &version) || !version.matches(guardedPath)
+            || !other.save(guardedPath, error) || baseline.save(guardedPath, error, &version)
+            || !version.conflict || !EditProject::load(guardedPath, preserved, error) || preserved != other)
+            return fail("external edits survive save");
+        if (!activateProjectFile(edited, guardedPath, false, error) || project != other
+            || hasUnsavedChanges() || !projectFileGuard.matches(guardedPath))
+            return fail("stale selection after modal dialog");
+        QByteArray document;
+        if (!ProjectFileGuard::read(guardedPath, document, error)) return fail("read guarded fixture");
+        const auto source = QJsonDocument::fromJson(document).object();
+        for (const auto* key : {"masterVolume", "media", "speed", "volume", "keyframes", "transform", "titleSize"}) {
+            auto malformed = source;
+            auto clip = source.value("clips").toArray().first().toObject();
+            if (QLatin1StringView(key) == "masterVolume") malformed[key] = "invalid";
+            else if (QLatin1StringView(key) == "media") malformed[key] = QJsonArray{3};
+            else {
+                clip[key] = "invalid";
+                malformed["clips"] = QJsonArray{clip};
+            }
+            if (!ProjectFileGuard::publish(guardedPath, QJsonDocument(malformed).toJson(), error, nullptr)
+                || EditProject::load(guardedPath, preserved, error) || preserved != other)
+                return fail("malformed optional setting");
+        }
+        auto old = QJsonObject{{"format", "cazy-ai"}, {"schema", 2}, {"media", QJsonArray{}},
+            {"clips", QJsonArray{QJsonObject{{"path", "offline.mp4"}, {"inMs", 0}, {"outMs", 200}}}}};
+        if (!ProjectFileGuard::publish(guardedPath, QJsonDocument(old).toJson(), error, nullptr)
+            || !EditProject::load(guardedPath, preserved, error) || preserved.clips.size() != 1
+            || preserved.clips.first().speed != 1 || preserved.clips.first().volume != 1)
+            return fail("omitted legacy defaults");
 
         // One missing file can be used in separate retimed edits and as
         // detached audio. Check the source limits of every affected stream.
@@ -2329,6 +2382,7 @@ public:
         return true;
     }
 
+    bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -4149,6 +4203,14 @@ private:
         trackMenu->addAction("Add audio track", this, [this] { changeTracks(false, 1); });
         trackMenu->addAction("Remove outermost empty video track", this, [this] { changeTracks(true, -1); });
         trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
+        trackMenu->addSeparator();
+        filmstrips = trackMenu->addAction(EditorStyle::icon(Symbol::Video), tr("Show timeline filmstrips"));
+        filmstrips->setObjectName("timelineFilmstrips");
+        filmstrips->setToolTip(tr("Show source frames along video clips. Thumbnails follow trims and speed changes."));
+        filmstrips->setCheckable(true);
+        auto* stripToggle = EditorStyle::tool(body, Symbol::Video, filmstrips->text());
+        stripToggle->setObjectName("toggleTimelineFilmstrips");
+        stripToggle->setDefaultAction(filmstrips);
         auto* tracks = new QPushButton("Tracks");
         tracks->setMenu(trackMenu);
         auto* title = new QPushButton("Add title…");
@@ -4213,10 +4275,16 @@ private:
             name(tracks,"Tracks"); name(title,"Title"); name(transition,"Transition"); name(velocity,"Speed");
             name(impact,"Impact"); name(copy,"Duplicate"); name(split,"Split"); name(fit,"Fit");
         });
+        row->addWidget(stripToggle);
         row->addWidget(zoom);
         row->addWidget(fit);
         layout->addLayout(row);
         timeline = new TimelineView;
+        connect(filmstrips, &QAction::toggled, timeline, &TimelineView::setFilmstrips);
+        filmstrips->setChecked(persistent && QSettings().value("timeline/filmstrips", false).toBool());
+        connect(filmstrips, &QAction::toggled, this, [this](bool enabled) {
+            if (persistent) QSettings().setValue("timeline/filmstrips", enabled);
+        });
         layout->addWidget(timeline, 1);
         dock("TIMELINE", Qt::BottomDockWidgetArea, body);
         connect(title, &QPushButton::clicked, this, &Studio::addTitle);
@@ -4664,6 +4732,8 @@ private:
             forget("updates/experimental");
         }
         if (groups.contains(Group::Layout)) {
+            filmstrips->setChecked(false);
+            forget("timeline/filmstrips");
             resetWorkspaceLayout();
             if (persistent) store.setValue("window/state", saveState(2));
         }
@@ -4808,6 +4878,8 @@ private:
         registerShortcut("edit.undo", undo, {"Ctrl+Z"});
         registerShortcut("edit.redo", redo, {"Ctrl+Y", "Ctrl+Shift+Z"});
         registerShortcut("edit.split", edit->addAction("Split selected clips", this, &Studio::splitSelection), {"S", "Shift+S", "Ctrl+K"});
+        registerShortcut("edit.splitAll", edit->addAction("Split all tracks at playhead", this,
+            [this] { splitAtPlayhead(true); }), {"Ctrl+Alt+K"});
         registerShortcut("edit.duplicate", edit->addAction("Duplicate selected clips", this, &Studio::duplicateSelection), {"Ctrl+D"});
         registerShortcut("edit.delete", edit->addAction("Remove selected clips", this, &Studio::deleteSelection), {"Delete"});
         registerShortcut("edit.copy", edit->addAction("Copy selected clips", this, &Studio::copySelection), {"Ctrl+C"});
@@ -4936,6 +5008,8 @@ private:
         qualityAction->setProperty("quickRank",5);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
+        player->addAction(filmstrips);
+        registerShortcut("timeline.filmstrips", filmstrips, {"Ctrl+Alt+F"});
         player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
         usePreviewProxies = player->addAction("Use preview proxies");
         usePreviewProxies->setCheckable(true);
@@ -5071,6 +5145,16 @@ private:
         help->addAction("About Cazy AI", this, [this] {
             QMessageBox::information(this, "About", "Cazy AI v" CAZY_VERSION "\nNative C++ video editor");
         });
+        // An existing remap always wins over a newly introduced default.
+        if (persistent && !QSettings().contains("shortcuts/edit.splitAll")) {
+            QSet<QKeySequence> occupied;
+            for (const auto& binding : std::as_const(shortcutBindings))
+                if (binding.id != "edit.splitAll")
+                    for (const auto& key : binding.keys) occupied.insert(key);
+            for (auto& binding : shortcutBindings)
+                if (binding.id == "edit.splitAll")
+                    binding.keys.removeIf([&](const auto& key) { return occupied.contains(key); });
+        }
         menuBar()->setCornerWidget(EditorStyle::brand(menuBar()), Qt::TopLeftCorner);
         auto* actions = new QWidget(menuBar());
         auto* row = new QHBoxLayout(actions);
@@ -6324,8 +6408,7 @@ private:
         // Full project resolution/FPS and effects, but use the native encoder
         // fallback chain for preview cache files. HQ export can require an
         // encoder that is not available in the bundled LGPL media tools.
-        settings.rangeStartMs = start;
-        settings.rangeDurationMs = end - start;
+        settings.setTimelineRange(start, end);
         settings.masterVolume = project.masterVolume;
         settings.trackVolumes = project.trackVolumes;
         settings.trackAudioEffects = project.trackAudioEffects;
@@ -6949,14 +7032,14 @@ private:
                 const auto destinationTime = clip.timelineStartMs + delta;
                 if (!project.containsTrack(destinationTrack) || destinationTime < 0
                     || destinationTime > EditProject::maxTimelineMs - clip.durationMs()
-                    || (clip.isTitle() && destinationTrack < 0)
-                    || (!clip.audioLink.isEmpty() && (destinationTrack < 0) != (clip.track < 0)))
+                    || (destinationTrack < 0) != (clip.track < 0)) {
+                    statusBar()->showMessage("Keep grouped video and audio on matching tracks and within the timeline.", 5000);
                     return;
+                }
                 clip.timelineStartMs = destinationTime;
                 clip.track = destinationTrack;
             }
-            playhead = position;
-            commit("Move selected clips", std::move(next), index, multiSelection);
+            commit("Move selected clips", std::move(next), index, multiSelection, position);
             return;
         }
         auto& clip = next.clips[index];
@@ -6975,8 +7058,7 @@ private:
             event.timelineStartMs = destination;
         }
         clip.track = track;
-        playhead = position;
-        commit("Move clip", std::move(next), index);
+        commit("Move clip", std::move(next), index, {}, position);
     }
 
     void changeClipSpeed(int index, double speed)
@@ -7028,7 +7110,7 @@ private:
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
     {
         if (!finishInspectorEdit()) return;
-        if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut - sourceIn < 40
+        if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut <= sourceIn
             || sourceOut > EditProject::maxMediaMs || position < 0)
             return;
         auto next = project;
@@ -7036,10 +7118,16 @@ private:
         if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
             || position > EditProject::maxTimelineMs - qRound64(clip.sourceSpan(sourceIn, sourceOut)))
             return;
-        for (const auto item : linkedEvents(index))
-            trimClip(next.clips[item], sourceIn, sourceOut, position);
-        playhead = position;
-        commit("Trim clip", std::move(next), index);
+        for (const auto item : linkedEvents(index)) {
+            auto& member = next.clips[item];
+            if (!member.visibleTrim(sourceIn, sourceOut, position, project.canvas.fps)
+                || (member.sourceDurationMs && sourceOut > member.sourceDurationMs)) {
+                statusBar()->showMessage(tr("Leave at least one project frame within the linked sources."), 5000);
+                return;
+            }
+            trimClip(member, sourceIn, sourceOut, position);
+        }
+        commit("Trim clip", std::move(next), index, {}, position);
     }
 
     void editTitleTypography()
@@ -7295,61 +7383,26 @@ private:
         commitRetiming("Change speed ramp", std::move(next), index);
     }
 
-    void splitSelection()
+    void splitSelection() { splitAtPlayhead(false); }
+    void splitAtPlayhead(bool allTracks)
     {
         if (!finishInspectorEdit()) return;
         auto next = project;
-        int focus = -1;
-        const auto splitEvents = [&](QList<int> indices) {
-            std::sort(indices.begin(), indices.end(), std::greater<int>());
-            QMap<QString, QString> splitLinks;
-            QSet<int> rejected;
-            // Validate each linked pair before changing either event. The original
-            // project supplies stable indices until the descending edits begin.
-            for (const int index : indices) {
-                const auto group = linkedEvents(index);
-                if (group.size() < 2)
-                    continue;
-                auto trial = project;
-                auto ordered = group;
-                std::sort(ordered.begin(), ordered.end(), std::greater<int>());
-                bool valid = true;
-                for (const int item : ordered)
-                    if (!splitClip(trial, item, playhead)) {
-                        valid = false;
-                        break;
-                    }
-                if (!valid)
-                    for (const int item : group)
-                        rejected.insert(item);
-            }
-            for (const int index : indices) {
-                if (rejected.contains(index) || !splitClip(next, index, playhead))
-                    continue;
-                focus = index + 1;
-                auto& right = next.clips[focus];
-                if (!right.audioLink.isEmpty() && !right.audioUnlinked) {
-                    if (!splitLinks.contains(right.audioLink))
-                        splitLinks.insert(right.audioLink, QUuid::createUuid().toString(QUuid::Id128));
-                    right.audioLink = splitLinks.value(right.audioLink);
-                }
-            }
-        };
-        splitEvents(selectedClipIndices());
+        QList<int> candidates;
+        if (allTracks) {
+            for (int i = 0; i < project.clips.size(); ++i) candidates.append(i);
+        } else if (!multiSelection.isEmpty()) {
+            candidates = multiSelection.values();
+        } else if (hasSelection()) candidates = {selected};
+        QSet<int> right;
+        const auto focus = splitTimelineSelection(next, candidates, playhead, selected, targetTrack, right);
         if (focus < 0) {
-            for (int i = int(project.clips.size()) - 1; i >= 0; --i) {
-                if (project.clips.at(i).track != targetTrack)
-                    continue;
-                splitEvents(linkedEvents(i));
-                if (focus >= 0)
-                    break;
-            }
-        }
-        if (focus < 0) {
-            statusBar()->showMessage("Place the playhead inside a selected clip to split it.", 5000);
+            statusBar()->showMessage(allTracks || candidates.isEmpty()
+                ? "Place the playhead inside a clip with room on both sides."
+                : "Move inside a selected clip or use Split all tracks at playhead.", 5000);
             return;
         }
-        commit("Split clips", std::move(next), focus);
+        commit(allTracks ? "Split all tracks" : "Split clips", std::move(next), focus, right);
     }
 
     void duplicateSelection()
@@ -7547,8 +7600,28 @@ private:
     void relinkSelectedAudio()
     {
         if (!finishInspectorEdit()) return;
+        const auto review = inspectGameplayAudio(project, selected);
+        auto mode = AudioMergeMode::KeepEdits;
+        if (review.videoCount && review.needsReview()) {
+            const auto rev = revision;
+            const auto index = selected;
+            QMessageBox question(QMessageBox::Warning, "Restore original audio?",
+                QString("Merge sound into %1 video clip(s) and remove %2 detached audio clip(s)?")
+                    .arg(review.videoCount).arg(review.audioCount),
+                QMessageBox::Yes | QMessageBox::Cancel, this);
+            QStringList reasons;
+            if (review.unmatched)
+                reasons << "The audio and video sections no longer match. Independent cuts, timing and mix edits on unmatched sections will be lost.";
+            if (review.trackMix)
+                reasons << "The sound will use the video track’s volume and effects instead of the audio track’s mix.";
+            question.setInformativeText(reasons.join("\n"));
+            question.setDefaultButton(QMessageBox::Cancel);
+            question.button(QMessageBox::Yes)->setText("Restore and merge");
+            if (question.exec() != QMessageBox::Yes || revision != rev || selected != index || inspector->hasDraft()) return;
+            mode = AudioMergeMode::RestoreOriginal;
+        }
         auto next = project;
-        const auto result = relinkGameplayAudio(next, selected);
+        const auto result = relinkGameplayAudio(next, selected, mode);
         if (result < 0) {
             statusBar()->showMessage("Select a linked clip with its original video in the timeline.", 5000);
             return;
@@ -9495,8 +9568,7 @@ private:
             settings.quality = 12;
             const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
             if (last <= first) { done(false, "Choose a nonempty timeline export range."); return; }
-            settings.rangeStartMs = first;
-            settings.rangeDurationMs = last - first;
+            settings.setTimelineRange(first, last);
             const auto storage = cazyStorageConfig();
             for (const auto& clip : project.clips) {
                 if (clip.path.isEmpty() || clip.timelineEndMs() <= first || clip.timelineStartMs >= last)
@@ -9730,14 +9802,11 @@ private:
             : studioTemplateQuality(settings.studioEncodeProfile);
         settings.preferHardware = encoder->currentIndex() == 0;
         if (region->currentData() == "content") {
-            settings.rangeStartMs = contentStart;
-            settings.rangeDurationMs = project.durationMs() - contentStart;
+            settings.setTimelineRange(contentStart, project.durationMs());
         } else if (region->currentData() == "selection") {
-            settings.rangeStartMs = selectionStart;
-            settings.rangeDurationMs = selectionEnd - selectionStart;
+            settings.setTimelineRange(selectionStart, selectionEnd);
         } else if (region->currentData() == "marked") {
-            settings.rangeStartMs = start;
-            settings.rangeDurationMs = end - start;
+            settings.setTimelineRange(start, end);
         }
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;
@@ -10016,7 +10085,8 @@ private:
                 return;
             }
             rippleTracks.insert(clip.track);
-            minimum = qMax(minimum, 40 - clip.durationMs());
+            const EditFrameGrid grid{project.canvas.fps};
+            minimum = qMax(minimum, grid.moved(clip.timelineStartMs, 1) - clip.timelineEndMs());
             maximum = qMin(maximum, clip.sourceDurationMs - clip.endMs);
         }
         for (int i = 0; i < project.clips.size(); ++i) {
@@ -10036,9 +10106,10 @@ private:
                     reject();
                     return;
                 }
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = boundary;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
             statusBar()->showMessage("There is no room to ripple trim this clip.", 5000);
             return;
@@ -10048,7 +10119,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Ripple trim clip end",
             "Trim offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || original != project) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (int item : group) {
             auto& clip = next.clips[item];
@@ -10107,8 +10178,10 @@ private:
                     return;
                 }
             }
-            minimum = qMax(minimum, qMax(40 - a.durationMs(), -b.startMs));
-            maximum = qMin(maximum, qMin(a.sourceDurationMs - a.endMs, b.durationMs() - 40));
+            const EditFrameGrid grid{project.canvas.fps};
+            minimum = qMax(minimum, qMax(grid.moved(a.timelineStartMs, 1) - a.timelineEndMs(), -b.startMs));
+            maximum = qMin(maximum, qMin(a.sourceDurationMs - a.endMs,
+                grid.moved(b.timelineEndMs(), -1) - b.timelineStartMs));
             neighbors.append({left, right});
             adjusted.insert(left);
             adjusted.insert(right);
@@ -10119,9 +10192,10 @@ private:
                     reject();
                     return;
                 }
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = project.clips.at(index).timelineStartMs;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
             statusBar()->showMessage("The adjacent source clips have no room to slide.", 5000);
             return;
@@ -10131,7 +10205,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Slide clip", "Timeline offset (project frames)",
             0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || original != project) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (int i = 0; i < group.size(); ++i) {
             auto& left = next.clips[neighbors[i].first];
@@ -10167,9 +10241,10 @@ private:
             return;
         }
         const auto openedProject = project;
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = project.clips.at(index).startMs;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame == 0 && lastFrame == 0) {
             statusBar()->showMessage("There is less than one frame of unused source footage.", 5000);
             return;
@@ -10178,7 +10253,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Slip clip source",
             "Source offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || project != openedProject) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (const int item : linked) {
             auto& clip = next.clips[item];
@@ -10621,14 +10696,16 @@ private:
 
     static bool sameProjectFile(const QString& left, const QString& right)
     {
-        return !left.isEmpty() && !right.isEmpty() && QFileInfo(left) == QFileInfo(right);
+        return !left.isEmpty() && !right.isEmpty() && (left == right || QFileInfo(left) == QFileInfo(right));
     }
 
     bool ownsRecovery() const
     {
         if (recoveryPath.isEmpty() || recoveryBytes < 0) return false;
         const QFileInfo file(recoveryPath);
-        return file.isFile() && file.size() == recoveryBytes && file.lastModified() == recoveryModified;
+        return file.isFile() && !file.isSymLink() && file.size() == recoveryBytes
+            && file.lastModified() == recoveryModified && !recoveryFile.contents.isNull()
+            && recoveryFile.matches(recoveryPath);
     }
 
     void releaseRecovery(const QString& opening = {})
@@ -10639,6 +10716,7 @@ private:
             && !sameProjectFile(recoveryPath, opening) && !QFile::remove(recoveryPath))
             statusBar()->showMessage("Could not remove the previous recovery copy.", 5000);
         recoveryPath.clear();
+        recoveryFile = {};
         recoveryBytes = -1;
         recoveryIncludesDraft = false;
         lastRecovery = {};
@@ -10672,7 +10750,9 @@ private:
                 recoveryIncludesDraft = includesDraft;
                 return;
             }
-        } else if (!recoveryPath.isEmpty() && QFileInfo::exists(recoveryPath)) {
+        } else if (!recoveryPath.isEmpty()) {
+            // Missing, externally replaced and re-pointed files all get a
+            // fresh name. A failed write must never adopt someone else's copy.
             releaseRecovery();
         }
         const auto directory = recoveryPath.isEmpty() ? recoveryDirectory() : QFileInfo(recoveryPath).absolutePath();
@@ -10685,7 +10765,7 @@ private:
             recoveryPath = QDir(directory).filePath(name + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".cazyai");
         }
         QString error;
-        if (snapshot.save(recoveryPath, error)) {
+        if (snapshot.save(recoveryPath, error, &recoveryFile)) {
             const QFileInfo saved(recoveryPath);
             recoveryBytes = saved.size();
             recoveryModified = saved.lastModified();
@@ -10758,9 +10838,19 @@ private:
             if (!path.isEmpty()) missing.insert(path, {});
         for (const auto& clip : project.clips)
             if (!clip.path.isEmpty()) missing[clip.path].include(clip);
-        missing.removeIf([](auto it) { return QFileInfo(it.key()).isFile(); });
+        const auto storage = cazyStorageConfig();
+        int managedCopies = 0;
+        missing.removeIf([&](auto it) {
+            if (QFileInfo(it.key()).isFile()) return true;
+            if (!QFileInfo(resolveCazyAsset(it.key(), storage)).isFile()) return false;
+            ++managedCopies;
+            return true;
+        });
         if (missing.isEmpty()) {
-            statusBar()->showMessage("No missing media found.", 5000);
+            const QString message = managedCopies == 1 ? tr("All media available. One offline file uses a local copy.")
+                : managedCopies > 1 ? tr("All media available. %1 offline files use local copies.").arg(managedCopies)
+                : tr("No missing media found.");
+            statusBar()->showMessage(message, 5000);
             return;
         }
         const auto snapshot = project;
@@ -10768,9 +10858,10 @@ private:
         const auto paths = missing.keys();
         for (qsizetype i = 0; i < paths.size(); ++i) {
             const auto& oldPath = paths.at(i);
-            const auto prompt = QString("Locate %1 (%2 of %3)").arg(QFileInfo(oldPath).fileName())
-                .arg(i + 1).arg(paths.size());
             auto folder = QFileInfo(oldPath).absolutePath();
+            const auto prompt = tr("Locate %1 (%2 of %3) — %4").arg(
+                QFileInfo(oldPath).fileName(), QString::number(i + 1), QString::number(paths.size()),
+                QDir::toNativeSeparators(folder));
             for (;;) {
                 const auto replacement = QFileDialog::getOpenFileName(this, prompt, folder);
                 if (replacement.isEmpty()) {
@@ -10849,7 +10940,8 @@ private:
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
     }
 
-    QString chooseOutput(const QString& title, const QString& initial, const QString& filter, const QString& suffix)
+    QString chooseOutput(const QString& title, const QString& initial, const QString& filter, const QString& suffix,
+                         ProjectFileGuard* destination = nullptr)
     {
         QFileDialog dialog(this, title, initial, filter);
         dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -10859,10 +10951,21 @@ private:
         // after normalization, and never offer to overwrite source footage.
         dialog.setOption(QFileDialog::DontConfirmOverwrite);
         if (dialog.exec() != QDialog::Accepted) return {};
-        return confirmedOutput(dialog.selectedFiles().value(0), suffix, [this, &suffix](const QString& path) {
+        return confirmedOutput(dialog.selectedFiles().value(0), suffix, [this, &suffix, destination](const QString& path) {
             if (suffix == "mp4" && isProjectSource(path)) {
                 QMessageBox::warning(this, "Export", "Choose an output different from the original footage.");
                 return false;
+            }
+            if (destination) {
+                // Record exactly what the user is about to approve, so an
+                // edit during the overwrite question cannot be lost.
+                QString error;
+                if (!destination->observe(path, error)) {
+                    QMessageBox::warning(this, "Save project", error);
+                    return false;
+                }
+                if (sameProjectFile(path, projectPath) && destination->contents != projectFileGuard.contents)
+                    return true; // The conflict prompt below supersedes a replace question.
             }
             return confirmReplacement(path);
         });
@@ -10880,25 +10983,61 @@ private:
                 if (!inspector->readDraft(edit, true)) return reportInspectorError();
                 if (!buildInspectorEdit(check, edit, reason)) return reportInspectorError(reason);
             }
+            ProjectFileGuard destination;
             path = chooseOutput("Save project", path.isEmpty() ? cazyProjectsDirectory() : path,
-                "Cazy AI project (*.cazyai)", "cazyai");
+                "Cazy AI project (*.cazyai)", "cazyai", &destination);
+            return saveProjectTo(path, opening, &destination);
         }
         return saveProjectTo(path, opening);
     }
 
-    bool saveProjectTo(QString path, const QString& opening = {})
+    bool saveProjectTo(QString path, const QString& opening = {}, const ProjectFileGuard* confirmed = nullptr)
     {
-        if (!path.endsWith(".cazyai", Qt::CaseInsensitive))
-            path = confirmedOutput(path, "cazyai", [this](const QString& file) { return confirmReplacement(file); });
-        if (path.isEmpty() || !finishInspectorEdit()) return false;
+        if (path.isEmpty()) return false;
+        const bool needsSuffix = !path.endsWith(".cazyai", Qt::CaseInsensitive);
+        if (needsSuffix) path += ".cazyai";
+        ProjectFileGuard target;
         QString error;
-        auto saved = project;
-        saved.directorHistory = directorMessages;
-        if (!saved.save(path, error)) {
-            QMessageBox::warning(this, "Save project", error);
-            return false;
+        if (sameProjectFile(path, projectPath)) {
+            target = projectFileGuard;
+        } else if (confirmed) {
+            target = *confirmed;
+        } else if (QFileInfo::exists(path)) {
+            if (!target.observe(path, error)) {
+                QMessageBox::warning(this, "Save project", error);
+                return false;
+            }
+            if (needsSuffix && !confirmReplacement(path)) return false;
+        }
+        for (;;) {
+            // Nested dialogs can process a completed Director reply. Capture
+            // the current history on every attempt, including Save a copy.
+            if (!finishInspectorEdit()) return false;
+            auto saved = project;
+            saved.directorHistory = directorMessages;
+            if (saved.save(path, error, &target)) break;
+            if (!target.conflict) {
+                QMessageBox::warning(this, "Save project", error);
+                return false;
+            }
+            QMessageBox conflict(QMessageBox::Warning, "Project changed", error, QMessageBox::Cancel, this);
+            conflict.setInformativeText("Save your edits under a different name or cancel to keep editing.");
+            auto* copy = conflict.addButton("Save a copy…", QMessageBox::ActionRole);
+            conflict.setDefaultButton(QMessageBox::Cancel);
+            conflict.exec();
+            if (conflict.clickedButton() != copy) return false;
+            const QFileInfo original(path);
+            target = {};
+            path = chooseOutput("Save a copy", original.dir().filePath(original.completeBaseName() + " - Copy.cazyai"),
+                "Cazy AI project (*.cazyai)", "cazyai", &target);
+            if (path.isEmpty()) return false;
+            if (sameProjectFile(path, original.filePath()) || sameProjectFile(path, projectPath)) {
+                QMessageBox::warning(this, "Save a copy", "Choose a different file name. Your edits are still open.");
+                return false;
+            }
         }
         projectPath = path;
+        projectFileGuard = target;
         releaseRecovery(opening);
         recoveredProject = false;
         savedDirectorMessages = directorMessages;
@@ -10942,20 +11081,23 @@ private:
             return;
         EditProject opened;
         QString error;
-        if (EditProject::load(path, opened, error)) {
+        QByteArray fileData;
+        if (EditProject::load(path, opened, error, &fileData)) {
+            const bool asked = hasUnsavedChanges();
             if (!confirmDiscard(path)) return;
-            if (activateProjectFile(std::move(opened), path, recover, error)) return;
+            if (activateProjectFile(std::move(opened), path, recover, error, asked ? QByteArray{} : fileData)) return;
         }
         QMessageBox::warning(this, recover ? "Recover autosaved project" : "Open project", error);
     }
 
-    bool activateProjectFile(EditProject opened, const QString& path, bool recover, QString& error)
+    bool activateProjectFile(EditProject opened, const QString& path, bool recover, QString& error,
+                             QByteArray fileData = {})
     {
-        // Save / Save As in the confirmation dialog can replace the very
-        // file that was validated before the dialog opened.
-        if (sameProjectFile(path, projectPath) && !EditProject::load(path, opened, error))
+        // During a modal question, Save As, recovery or another writer
+        // can replace any target. Uninterrupted opens parse just once.
+        if (fileData.isNull() && !EditProject::load(path, opened, error, &fileData))
             return false;
-        open(std::move(opened), recover ? QString{} : path, path);
+        open(std::move(opened), recover ? QString{} : path, path, std::move(fileData));
         if (recover) {
             recoveredProject = true;
             updateTitle();
@@ -10966,7 +11108,7 @@ private:
         return true;
     }
 
-    void open(EditProject next, const QString& path, const QString& opening = {})
+    void open(EditProject next, const QString& path, const QString& opening = {}, QByteArray fileData = {})
     {
         // Pending probes from the previous project may still finish. Only
         // the watcher registered by the new project can publish its result.
@@ -11002,6 +11144,15 @@ private:
         director->showHistory(directorMessages);
         project = std::move(next);
         projectPath = path;
+        projectFileGuard = {};
+        if (!path.isEmpty()) {
+            if (fileData.isNull()) {
+                QString ignored;
+                projectFileGuard.observe(path, ignored);
+            } else {
+                projectFileGuard.contents = std::move(fileData);
+            }
+        }
         releaseRecovery(opening);
         recoveredProject = false;
         selected = -1;
@@ -11023,7 +11174,9 @@ private:
     EditProject project;
     qint64 timelineDuration = 0; // Rebuilt once per edit, including undo, redo and opening a project.
     QString projectPath;
+    ProjectFileGuard projectFileGuard;
     QString recoveryPath;
+    ProjectFileGuard recoveryFile;
     qint64 recoveryBytes = -1;
     QDateTime recoveryModified;
     EditProject lastRecovery;
@@ -11132,6 +11285,7 @@ private:
     QTimer previewResize;
     ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;
+    QAction* filmstrips = nullptr;
     PreviewMonitor* monitor = nullptr;
     ClipInspector* inspector = nullptr;
     QLabel* previewTitle = nullptr;
@@ -11205,6 +11359,7 @@ private:
 };
 
 #include "../tests/responsive_editing.inc"
+#include "../tests/timeline_integrity.inc"
 
 int main(int argc, char** argv)
 {
@@ -11428,6 +11583,7 @@ int main(int argc, char** argv)
         return studio.verifyTitleTiming() ? 0 : 22;
     }
     if (app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
+        || app.arguments().contains("--timeline-integrity-test")
         || app.arguments().contains("--inspector-draft-test")
         || app.arguments().contains("--preview-proxy-test")) {
         QTemporaryDir isolated;
@@ -11438,6 +11594,8 @@ int main(int argc, char** argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolated.path());
         QSettings().setValue("storage/primary", isolated.path());
         Studio studio(false);
+        if (app.arguments().contains("--timeline-integrity-test"))
+            return studio.verifyTimelineIntegrity(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--inspector-draft-test"))
             return studio.verifyInspectorDraft(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--preview-proxy-test"))

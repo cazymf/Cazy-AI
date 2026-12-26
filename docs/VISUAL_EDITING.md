@@ -1,5 +1,13 @@
 # Find a shot and adjust it while paused
 
+## See the contents of a clip as you edit
+
+Click the film icon beside the timeline zoom slider, choose **Tracks → Show timeline filmstrips**, or press **Ctrl+Alt+F**. The same command is in Playback and can be remapped. Use **Fit** for the overview and zoom in for closer spacing. Drag a video track divider to change the height. Compact view retains its own heights. The switch is saved on this computer, and resetting the layout turns it off.
+
+The pictures show the original source along the timeline. They follow trims and speed changes, including local ramps. They do not include grading, transitions, generated frames or text overlays. Click the time ruler for the composited frame. On a wide overview CAI can pick a nearby sync frame inside the tile to avoid decoding seconds of footage. At a closer zoom it samples at the tile's center. The portable decoder can pick the next available frame.
+
+Pictures fill in as you work. Hidden tracks and offscreen cells do not request new pictures. An unreadable cell stays blank. The audio waveform remains in its own lane or below the pictures.
+
 ## Choose clips by picture
 
 Open **Import media**. Large thumbnails appear for visible video and image files. Scroll to bring more into view. Use the size menu, right-click in the file view or hold **Ctrl** and turn the mouse wheel. There are four sizes up to **Extra large thumbnails**. **Details** keeps small pictures beside the names and adds file information. The chooser remembers the view and sorting.
@@ -20,9 +28,15 @@ On supported Windows recordings, CAI can reuse the original frames it just decod
 
 The optional **Accelerate jumps in demanding clips (NVIDIA)** setting builds a temporary index and short-keyframe copy for eligible slow H.264 and HEVC recordings. It needs a compatible decoder and encoder, enough cache space and a matching frame clock. **Seek preview** identifies the temporary picture. A settled frame comes from original media. A first visit may still take longer while this cache builds. Switching the option off clears it. Its budget is 1.5 GiB per open editor project. Sources and exports are unchanged.
 
+For comparisons at a parked playhead, let the image settle, change the viewer size or toggle an effect, then switch back. CAI can restore completed views of the current and previous edit while the source files and frame rate still match. A further edit, a source change or pressure on the cache can require a new render. The first optical-flow calculation can still take time.
+
 ## See and reset changes
 
 Pause on a clip and adjust **Motion → Scale**. The image and the zoom field follow valid changes. Use **Apply changes** or **Ctrl+Enter** to commit the edit. A preview alone leaves the saved project and undo history unchanged.
+
+For a detailed crop, set the canvas to **Fit** and adjust **Scale** and position. For example, 200% scale on a 2560 × 1440 recording in a 1280 × 720 viewer shows 1280 × 720 source pixels. Panning moves that window across the recording. On compatible square-pixel SDR clips, crop and colour changes also retain the available source detail. Rotation, masks, effects and animated scale can still require processing in canvas coordinates.
+
+On supported Windows builds, the paused viewer can apply crop, position, scale and colour directly to the current source frame. An eligible parked edit can appear at its final quality on the first update. Large images, stacked effects and retimed clips can still show a draft first. The final export always reads the original media.
 
 | What you want | Control |
 | --- | --- |

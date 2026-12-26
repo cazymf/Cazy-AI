@@ -287,8 +287,8 @@ bool keepTimelineRanges(EditProject& project, int& selection, int target, const 
         const auto in = qRound64(original.sourceForLocalTime(start - origin));
         const auto out = end == original.timelineEndMs() ? original.endMs
             : qRound64(original.sourceForLocalTime(end - origin));
-        if (out - in < 40) {
-            error = "A detected range is shorter than 40 source milliseconds.";
+        if (!original.visibleTrim(in, out, cursor, project.canvas.fps)) {
+            error = "A detected range contains no project frame.";
             return false;
         }
         auto fragment = original;
@@ -533,7 +533,10 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
         style.glowRadius = settings.value("glowRadius").toInt(style.glowRadius);
         style.outlineWidth = settings.value("outlineWidth").toInt(style.outlineWidth);
         style.letterSpacing = settings.value("letterSpacing").toInt(style.letterSpacing);
-        style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+        if (settings.contains("revealMs")) {
+            style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+            clip.restartReveal();
+        }
         clip.titleColor = settings.value("color").toString(clip.titleColor);
         clip.titleSize = settings.value("size").toInt(clip.titleSize);
         const auto animation = settings.value("animation").toString();
@@ -646,9 +649,9 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto in = settings.value("inMs").toInteger();
         const auto out = settings.value("outMs").toInteger();
         const auto bound = clip.sourceDurationMs > 0 ? clip.sourceDurationMs : clip.endMs;
-        if (out - in < 40 || out > bound
+        if (!clip.visibleTrim(in, out, clip.timelineStartMs, project.canvas.fps) || out > bound
             || clip.timelineStartMs + qRound64(clip.sourceSpan(in, out)) > EditProject::maxTimelineMs) {
-            error = "The trim exceeds the source bounds or leaves less than 40 milliseconds.";
+            error = "The trim exceeds the source bounds or contains no project frame.";
             return false;
         }
         for (const auto peer : linkedClipGroup(project, target)) {
@@ -669,8 +672,8 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         const auto in = qRound64(clip.sourceForLocalTime(start - origin));
         const auto out = end == clip.timelineEndMs() ? clip.endMs
             : qRound64(clip.sourceForLocalTime(end - origin));
-        if (out - in < 40) {
-            error = "The range must cover at least 40 source milliseconds.";
+        if (!clip.visibleTrim(in, out, start, project.canvas.fps)) {
+            error = "The range must cover at least one project frame.";
             return false;
         }
         if (tool.operation == EditOperation::TrimRange) {
@@ -680,8 +683,9 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         const bool keepLeft = start > origin;
         const bool keepRight = end < clip.timelineEndMs();
-        if ((keepLeft && in - clip.startMs < 40) || (keepRight && clip.endMs - out < 40)) {
-            error = "A remaining fragment would be shorter than 40 source milliseconds.";
+        if ((keepLeft && !clip.visibleTrim(clip.startMs, in, origin, project.canvas.fps))
+            || (keepRight && !clip.visibleTrim(out, clip.endMs, end, project.canvas.fps))) {
+            error = "A remaining fragment would contain no project frame.";
             return false;
         }
         if (!keepLeft && !keepRight) {
@@ -724,7 +728,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
         }
         for (auto beat = beats.crbegin(); beat != beats.crend(); ++beat) {
             if (!splitLinked(project, target, selection, *beat)) {
-                error = "A detected beat would leave a fragment shorter than 40 source milliseconds.";
+                error = "A detected beat would leave a fragment without a project frame.";
                 return false;
             }
         }
@@ -814,7 +818,7 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
             {"durationMs", settings.value("durationMs")}}, error);
     case EditOperation::Split:
         if (!splitLinked(project, target, selection, settings.value("timelineMs").toInteger())) {
-            error = "Split inside the clip with at least 40 source milliseconds on either side.";
+            error = "Split inside the clip with at least one project frame on either side.";
             return false;
         }
         break;
