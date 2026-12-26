@@ -300,8 +300,8 @@ class _Skin:
             previous = u
         self.rings(rows, color, smooth)
 
-    def finish(self, rig):
-        name = ACTORS[self.index]
+    def finish(self, rig, name=None):
+        name = name or ACTORS[self.index]
         mesh = bpy.data.meshes.new(name + " • tailored skin")
         mesh.from_pydata(self.points, [], self.faces)
         mesh.update()
@@ -315,6 +315,8 @@ class _Skin:
         for poly, (slot, smooth) in zip(mesh.polygons, self.styles):
             poly.material_index = slot
             poly.use_smooth = smooth
+        if rig is None:
+            return actor
         for name, groups in self.weights.items():
             if name not in rig.data.bones:
                 raise ValueError(f"Missing skin binding {name}")
@@ -489,10 +491,6 @@ def _face_curves(curves, samples, opponents, fps):
 
 
 def _action(rig, index, samples, opponents, rest, weapon, first, fps):
-    action = bpy.data.actions.new(ACTORS[index] + " • fighting technique")
-    slot = action.slots.new("OBJECT", rig.name)
-    layer = action.layers.new("Body and follow-through")
-    bag = layer.strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
     curves = defaultdict(list)
     bones = rig.data.bones
     last, previous = {}, {}
@@ -526,12 +524,21 @@ def _action(rig, index, samples, opponents, rest, weapon, first, fps):
                     curves[key, prop, c].append(float(value))
         previous, last = last, pose
     _face_curves(curves, samples, opponents, fps)
+    _commit_action(rig, ACTORS[index] + " • fighting technique", curves, first)
+
+
+def _commit_action(rig, name, curves, first):
+    """Bulk-key local transforms, on a bone or on an independent object."""
+    action = bpy.data.actions.new(name)
+    slot = action.slots.new("OBJECT", rig.name)
+    layer = action.layers.new("Body and follow-through")
+    bag = layer.strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
     for (key, prop, c), values in curves.items():
-        pb = rig.pose.bones[key]
+        pb = rig.pose.bones[key] if key else rig
         pb.rotation_mode = "QUATERNION"
         if max(values) - min(values) < 1.e-6:
             values = values[:1]
-        curve = bag.fcurves.new(pb.path_from_id(prop), index=c, group_name=key)
+        curve = bag.fcurves.new(pb.path_from_id(prop) if key else prop, index=c, group_name=key or rig.name)
         points = curve.keyframe_points
         points.add(len(values))
         points.foreach_set("co", [x for n, value in enumerate(values) for x in (first+n, value)])
@@ -1017,6 +1024,37 @@ def _blade(skin, bone):
                 skin.patch(vertices if s>0 else reversed(vertices), g, color)
 
 
+def _prepare(frames, first_frame, fps):
+    if bpy.context.mode != "OBJECT":
+        raise ValueError("Build the cast in Object Mode.")
+    if (type(first_frame) is not int or type(fps) not in (float, int)
+            or not isfinite(fps) or fps <= 0):
+        raise ValueError("Expected an integer first frame and a positive frame rate.")
+    return _validate(frames)
+
+
+def _build_actor(index, tracks, weapon, first_frame, fps):
+    p = _reference()
+    if weapon:
+        p["grip"] = p["hand."+weapon]
+        p["tip"] = p["grip"] + X*.82
+    rest = _bones(p, weapon)
+    _chains(rest, index)
+    skin = _Skin(index)
+    _torso(skin, rest)
+    for side, s in SIDES:
+        _legs(skin, rest, side, s)
+        _arms(skin, rest, side, s)
+    _head(skin, p, rest)
+    _secondary(skin)
+    if weapon:
+        _blade(skin, rest["blade"])
+    rig = _armature(ACTORS[index], rest)
+    skin.finish(rig)
+    _action(rig, index, tracks[index], tracks[1-index], rest, weapon, first_frame, fps)
+    return rig
+
+
 def build_cast(frames, *, first_frame=1, fps=30):
     """Create Renn and Maia and return their two keyed armature objects.
 
@@ -1024,33 +1062,7 @@ def build_cast(frames, *, first_frame=1, fps=30):
     A sword wielder also supplies grip and tip in every frame. Inputs and
     existing objects stay untouched. Scene playback rate is caller-owned.
     """
-    if bpy.context.mode != "OBJECT":
-        raise ValueError("Build the cast in Object Mode.")
-    if (type(first_frame) is not int or type(fps) not in (float, int)
-            or not isfinite(fps) or fps <= 0):
-        raise ValueError("Expected an integer first frame and a positive frame rate.")
-    tracks, weapons = _validate(frames)
-    rigs = []
-    for index, samples in enumerate(tracks):
-        p = _reference()
-        weapon = weapons[index]
-        if weapon:
-            p["grip"] = p["hand."+weapon]
-            p["tip"] = p["grip"] + X*.82
-        rest = _bones(p, weapon)
-        _chains(rest, index)
-        skin = _Skin(index)
-        _torso(skin, rest)
-        for side, s in SIDES:
-            _legs(skin, rest, side, s)
-            _arms(skin, rest, side, s)
-        _head(skin, p, rest)
-        _secondary(skin)
-        if weapon:
-            _blade(skin, rest["blade"])
-        rig = _armature(ACTORS[index], rest)
-        skin.finish(rig)
-        _action(rig, index, samples, tracks[1-index], rest, weapon, first_frame, fps)
-        rigs.append(rig)
+    tracks, weapons = _prepare(frames, first_frame, fps)
+    rigs = [_build_actor(i, tracks, weapons[i], first_frame, fps) for i in range(2)]
     bpy.context.view_layer.update()
     return rigs
