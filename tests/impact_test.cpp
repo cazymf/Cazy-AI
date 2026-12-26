@@ -26,7 +26,7 @@ namespace {
 constexpr int width = 320, height = 180, bytes = width * height * 3;
 #define CHECK_HIT(t) do { if (!(t)) { qWarning("Impact regression %d: %s", __LINE__, #t); return 1; } } while (false)
 
-bool render(const EditClip& clip, const QString& path, QByteArray& rgb, qint64 from = 0, int count = 36)
+bool renderSet(const QList<EditClip>& clips, const QString& path, QByteArray& rgb, qint64 from, int count)
 {
     VideoExport exportJob;
     QEventLoop loop;
@@ -42,7 +42,7 @@ bool render(const EditClip& clip, const QString& path, QByteArray& rgb, qint64 f
     output.studioEncodeProfile = "High";
     output.rangeStartMs = from;
     output.rangeDurationMs = qRound64(count * 1000. / 30);
-    exportJob.start({clip}, path, output);
+    exportJob.start(clips, path, output);
     if (exportJob.isRunning()) loop.exec();
     if (!success) return false;
     QProcess decode;
@@ -51,6 +51,11 @@ bool render(const EditClip& clip, const QString& path, QByteArray& rgb, qint64 f
     if (!decode.waitForFinished(10000) || decode.exitCode()) return false;
     rgb = decode.readAllStandardOutput();
     return rgb.size() == count * bytes;
+}
+
+bool render(const EditClip& clip, const QString& path, QByteArray& rgb, qint64 from = 0, int count = 36)
+{
+    return renderSet({clip}, path, rgb, from, count);
 }
 
 double difference(const QByteArray& a, int frame, const QByteArray& b, int other)
@@ -157,6 +162,11 @@ int verifyImpactSync()
     CHECK_HIT(!testMarks.clips[0].creativeEffects.isEmpty());
     for (const auto& fx : testMarks.clips[0].creativeEffects) CHECK_HIT(fx.id!="color.exposure");
     const auto guards=directCopilotCommand("Anime impact on every other block without flash", {});
+    bool groupIntent = false;
+    const auto request = QStringLiteral("Anime impact on every other block without flash across all selected clips.");
+    CHECK_HIT(directCopilotCommand(request, {}, &groupIntent) == guards && groupIntent);
+    CHECK_HIT(directCopilotCommand(request, {}).isEmpty());
+    CHECK_HIT(!directCopilotCommand("Camera shake on every hit", {}, &groupIntent).isEmpty() && !groupIntent);
     CHECK_HIT(guards.size()==1 && guards.first().toObject()["parameters"].toObject()["rhythm"].toInt()==6
         && guards.first().toObject()["parameters"].toObject()["every"].toInt()==2);
     auto noMarks=tagged;
@@ -275,6 +285,102 @@ int verifyImpactSync()
         while (!ready() && elapsed.elapsed() < timeout) { QApplication::processEvents(); QThread::msleep(8); }
         return ready();
     };
+    // The selection can include a bed, an overlay and a title. Cadence
+    // counts one event per time in the union of selected picture ranges.
+    {
+        EditProject p;
+        p.canvas = {320, 180, 25};
+        p.videoTracks = 3;
+        auto shot = base;
+        shot.endMs = shot.sourceDurationMs = 800;
+        for (int t : {0, 800, 1800, 400}) {
+            shot.timelineStartMs = t;
+            p.clips.append(shot);
+        }
+        p.clips[3].track = 1;
+        p.clips.append(sound);
+        EditClip title;
+        title.title = "Leave alone";
+        title.track = 2;
+        title.endMs = 2600;
+        p.clips.append(title);
+        const QSet<int> selected{5, 1, 4, 0, 3, 2};
+        for (int t : {120,400,800,840,1200,1600,1760,1840,2080,2600})
+            p.markers.append(TimelineMarker{t,-1,"",TimelineMarker::Contact});
+        ImpactBatch accents;
+        CHECK_HIT(impactSchedule(p, selected, -1, {RhythmSource::Contacts,2,0,80}, accents,error));
+        CHECK_HIT(accents.markers == 7 && accents.used == 4 && accents.peaks.size() == 4
+            && accents.peaks.value(0) == QList<qint64>{120}
+            && accents.peaks.value(1) == QList<qint64>({0,400})
+            && accents.peaks.value(2) == QList<qint64>{280}
+            && accents.peaks.value(3) == QList<qint64>{400});
+        CHECK_HIT(impactSchedule(p, selected, -1, {RhythmSource::Contacts,1,0,80}, accents,error));
+        CHECK_HIT(accents.markers == 7 && accents.used == 6 && accents.merged == 1);
+        auto trimmed = p;
+        auto& sped = trimmed.clips[2];
+        sped.sampleOffsetMs = 103;
+        sped.velocity = {{0, 1.}, {300,.6}, {790,1.}};
+        CHECK_HIT(impactSchedule(trimmed, selected, -1, {RhythmSource::Contacts,2,0,80}, accents,error));
+        CHECK_HIT(accents.peaks[2].first() == 297);
+        auto bedOnly = p;
+        bedOnly.clips[4].timelineStartMs = 1800;
+        CHECK_HIT(!impactSources(bedOnly, 0).contains(4) && impactSources(bedOnly, selected).contains(4));
+        CHECK_HIT(impactSchedule(bedOnly, selected, 4, {RhythmSource::Bass}, accents,error));
+        CHECK_HIT(accents.peaks.keys() == QList<int>{2});
+        CHECK_HIT(!impactSchedule(p, {1,22}, -1, {RhythmSource::Contacts}, accents,error));
+        CHECK_HIT(accents.peaks.isEmpty() && !error.isEmpty());
+
+        // No partial change, even on an earlier layer, when a later clip is full.
+        auto full = p;
+        for (int j = 0; j < 32; ++j) full.clips[2].creativeEffects.append(pattern.creativeEffects.first());
+        ImpactDialog locked(full, 0, 120, nullptr, selected);
+        locked.selectRhythm("impact.strike", RhythmSource::Contacts, 2, false);
+        auto* group = locked.findChild<QCheckBox*>("impactAcrossClips");
+        auto* apply = locked.findChild<QPushButton*>("applyImpact");
+        CHECK_HIT(group && apply && !group->isChecked() && apply->isEnabled());
+        group->click();
+        CHECK_HIT(!apply->isEnabled() && locked.resultProject() == full);
+        group->click();
+        CHECK_HIT(apply->isEnabled() && locked.resultProject().clips[2] == full.clips.at(2));
+        locked.reject();
+    }
+    {
+        // A cut must not restart every-other-hit selection. The middle
+        // picture stays clean, even when this is the initially focused clip.
+        EditProject p;
+        p.canvas = {320,180,30};
+        p.markers = marks;
+        auto shot = base;
+        shot.endMs = shot.sourceDurationMs = 400;
+        for (int t : {0,400,800}) {
+            shot.timelineStartMs = t;
+            p.clips.append(shot);
+        }
+        ImpactDialog group(p, 1, 200, nullptr, {1,2,0});
+        group.selectRhythm("impact.strike", RhythmSource::Contacts, 2, false, true);
+        auto* include = group.findChild<QCheckBox*>("impactAcrossClips");
+        auto* focus = group.findChild<QComboBox*>("impactInspectClip");
+        auto* defaults = group.findChild<QPushButton*>("impactResetDefaults");
+        CHECK_HIT(include && focus && defaults);
+        CHECK_HIT(include->isChecked());
+        CHECK_HIT(group.grouped() && focus->count() == 2 && group.previewIndex() == 0);
+        focus->setCurrentIndex(1);
+        CHECK_HIT(group.previewIndex() == 2 && group.localPeak() == 200);
+        const auto result = group.resultProject();
+        CHECK_HIT(result.clips.at(1) == p.clips.at(1) && !result.clips.at(0).creativeEffects.isEmpty()
+                  && !result.clips.at(2).creativeEffects.isEmpty() && result.markers == marks);
+        defaults->click();
+        CHECK_HIT(!group.grouped() && group.previewIndex() == 1);
+        group.reject();
+        QByteArray reference, processed;
+        CHECK_HIT(renderSet(p.clips, dir.filePath("before.mp4"),reference,0,36));
+        CHECK_HIT(renderSet(result.clips, dir.filePath("after.mp4"),processed,0,36));
+        for (int i : {6,18,30}) {
+            const auto shift = difference(processed,i,reference,i);
+            qInfo() << "Group impact frame" << i << "mean RGB change" << shift;
+            CHECK_HIT(i == 18 ? shift < 4. : shift > 8.);
+        }
+    }
     ImpactDialog editor(original, 0, 180);
     editor.setAttribute(Qt::WA_DontShowOnScreen);
     editor.show();

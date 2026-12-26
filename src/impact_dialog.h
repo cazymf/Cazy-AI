@@ -17,21 +17,32 @@ class QCheckBox;
 
 class ImpactDialog final : public QDialog {
 public:
-    ImpactDialog(const EditProject& project, int index, qint64 localMs, QWidget* parent = nullptr);
+    ImpactDialog(const EditProject& project, int index, qint64 localMs, QWidget* parent = nullptr,
+                 const QSet<int>& selection = {});
     ~ImpactDialog() override;
     const EditClip& resultClip() const { return edited; }
     EditProject resultProject() const;
     qint64 localPeak() const;
-    void selectRhythm(const QString& style, RhythmSource rhythm, int every, bool light);
+    int previewIndex() const { return inspecting; }
+    bool grouped() const;
+    void selectRhythm(const QString& style, RhythmSource rhythm, int every, bool light, bool group = false);
 
 private:
     void updateControls();
     void analyzeSource();
+    void listSources();
+    void inspectClip(int index, qint64 nearMs);
     void refreshPreview();
     void showTiming();
 
     EditProject draft;
     const int target;
+    int inspecting;
+    QSet<int> visuals;
+    QCheckBox* across;
+    QComboBox* inspect;
+    ImpactBatch batch;
+    QMap<int, EditClip> changes;
     EditClip original, edited;
     RenderLoop* preview;
     QComboBox *styles, *placement, *sources;

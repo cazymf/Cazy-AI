@@ -930,7 +930,7 @@ public:
         const auto capture = [](QDialog* dialog, const QString& id) {
             const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
             if (dir.isEmpty()) return;
-            const auto prefix = id == "marker-impact" ? QString("impact") : id;
+            const auto prefix = id.endsWith("-impact") ? QString("impact") : id;
             auto* play = dialog->findChild<QPushButton*>(prefix + "Play");
             QElapsedTimer timer;
             timer.start();
@@ -1045,6 +1045,39 @@ public:
         if (project != marked) return false;
         history.redo();
         if (project != keyed) return false;
+        auto cues = marked;
+        cues.markers.prepend(TimelineMarker{40, -1, "Entry", TimelineMarker::Contact});
+        open(cues, {});
+        selectClip(0);
+        selectAllClips();
+        const auto pictures = multiSelection;
+        const auto previousTime = playhead;
+        if (pictures.size() != 2) return false;
+        QTimer::singleShot(0, &modalTest, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* accept = dialog->findChild<QPushButton*>("applyImpact");
+            auto* include = dialog->findChild<QCheckBox*>("impactAcrossClips");
+            auto* previewClip = dialog->findChild<QComboBox*>("impactInspectClip");
+            if (!include || !previewClip || !include->isVisible() || include->isChecked()) {
+                dialog->reject();
+                return;
+            }
+            include->click();
+            if (previewClip->count() != 2 || !previewClip->isVisible()) { dialog->reject(); return; }
+            previewClip->setCurrentIndex(1);
+            capture(dialog, "group-impact");
+            if (accept && accept->isEnabled()) accept->click(); else dialog->reject();
+        });
+        if (!openImpactDesigner("impact.recoil", {{"rhythm", int(RhythmSource::Contacts)}})
+            || selected != 1 || multiSelection != pictures || project.markers != cues.markers
+            || project.clips[0].creativeEffects.isEmpty() || project.clips[1].creativeEffects.isEmpty()
+            || qAbs(playhead - (start + 200)) > 1) return false;
+        const auto together = project;
+        history.undo();
+        if (project != cues || multiSelection != pictures || selected != 0 || playhead != previousTime) return false;
+        history.redo();
+        if (project != together || multiSelection != pictures || selected != 1) return false;
         auto groupFixture = hit;
         auto& from = groupFixture.clips[1];
         from.transform.scale = 1.25;
@@ -5604,7 +5637,8 @@ private:
             startDirectorLyrics(editor, !command.endsWith("without vocal separation"));
             return;
         }
-        auto direct = directCopilotCommand(prompt, editor);
+        bool includeSelection = false;
+        auto direct = directCopilotCommand(prompt, editor, &includeSelection);
         if (direct.isEmpty() && hasSelection() && project.clips.at(selected).track >= 0
             && editor.rangeStartMs < 0 && editor.rangeEndMs < 0) {
             auto fullClip = editor;
@@ -5627,12 +5661,12 @@ private:
                     addDirectorMessage("assistant", "Choose a marker interval from 1 to 16.");
                     return;
                 }
-                if (!hasSelection() || project.clips.at(selected).track < 0 || project.clips.at(selected).isTitle()) {
+                if (impactTarget() < 0) {
                     addDirectorMessage("assistant", "Select the video or image that should receive the accents.");
                     return;
                 }
-                const bool added = openImpactDesigner(tool.chopped(5), settings);
-                addDirectorMessage("assistant", added ? "Added editable effect keys at the chosen times on the selected clip."
+                const bool added = openImpactDesigner(tool.chopped(5), settings, includeSelection);
+                addDirectorMessage("assistant", added ? "Added editable effect keys at the reviewed times."
                                                       : "No accents were added.");
                 return;
             }
@@ -6362,28 +6396,46 @@ private:
 
     void designImpact() { openImpactDesigner({}, {}); }
 
-    bool openImpactDesigner(const QString& style, const QJsonObject& settings)
+    int impactTarget() const
+    {
+        const auto visual = [this](int i) {
+            return i >= 0 && i < project.clips.size() && project.clips.at(i).track >= 0
+                && !project.clips.at(i).isTitle();
+        };
+        if (visual(selected)) return selected;
+        // Select All can leave the audio bed or a title as the primary.
+        int first = -1;
+        for (int i : multiSelection)
+            if (visual(i) && (first < 0 || i < first)) first = i;
+        return first;
+    }
+
+    bool openImpactDesigner(const QString& style, const QJsonObject& settings, bool includeSelection = false)
     {
         if (!finishInspectorEdit()) return false;
-        if (!hasSelection() || project.clips.at(selected).isTitle() || project.clips.at(selected).track < 0) {
+        const int index = impactTarget();
+        if (index < 0) {
             statusBar()->showMessage("Select a video or image clip to place an impact.", 5500);
             return false;
         }
-        const int index = selected;
+        const int primary = selected;
         const auto snapshot = project;
         const auto start = project.clips.at(index).timelineStartMs;
         stopPlayback();
-        ImpactDialog dialog(snapshot, index, playhead - start, this);
+        const auto selection = multiSelection;
+        ImpactDialog dialog(snapshot, index, playhead - start, this, selection);
         if (!style.isEmpty())
             dialog.selectRhythm(style, RhythmSource(settings.value("rhythm").toInt(1)), settings.value("every").toInt(1),
-                                settings.value("flash").toBool(false));
+                                settings.value("flash").toBool(false), includeSelection);
         if (dialog.exec() != QDialog::Accepted) return false;
-        if (project != snapshot || selected != index || inspector->hasDraft()) {
+        if (project != snapshot || selected != primary || selection != multiSelection || inspector->hasDraft()) {
             statusBar()->showMessage("The timeline changed. Reopen the impact designer.", 6500);
             return false;
         }
-        commit("Design impact", dialog.resultProject(), index);
-        seek(start + dialog.localPeak());
+        const auto focus = dialog.previewIndex();
+        const auto position = project.clips.at(focus).timelineStartMs + dialog.localPeak();
+        commit("Design impact", dialog.resultProject(), focus, dialog.grouped() ? selection : QSet<int>{}, position);
+        seek(position);
         return true;
     }
 

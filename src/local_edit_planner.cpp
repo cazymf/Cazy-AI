@@ -16,8 +16,9 @@ LocalEditPlanner::LocalEditPlanner(QObject* parent) : QObject(parent)
     network.setProxy(QNetworkProxy::NoProxy);
 }
 
-QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext& context)
+QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext& context, bool* includeSelection)
 {
+    if (includeSelection) *includeSelection = false;
     static const QRegularExpression punctuation("[.!?]+$");
     auto command = instruction.simplified().toLower().remove(punctuation);
     if (command == "undo" || command == "undo that" || command == "undo that last change" || command == "undo last change")
@@ -43,8 +44,14 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
     if (command == "disable interpolation" || command == "disable optical flow" || command == "disable rife")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", false}}}}};
     static const QRegularExpression hit(
-        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom|manga rush|anime impact|shock ?waves?|shock rings?)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient|contact|hit|block|counter|highlight)(?: marker)?s?)?( (?:with|without) flash)?$)");
+        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom|manga rush|anime impact|shock ?waves?|shock rings?)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient|contact|hit|block|counter|highlight)(?: marker)?s?)?( (?:with|without) flash)?( (?:across|on|for) (?:all |the )?selected clips)?$)");
     if (const auto match = hit.match(command); match.hasMatch()) {
+        if (!match.captured(5).isEmpty()) {
+            // Only the interactive designer has the current selection
+            // and can show the complete proposal before applying it.
+            if (!includeSelection || match.captured(3).isEmpty()) return {};
+            *includeSelection = true;
+        }
         const auto name = match.captured(1);
         const auto style = name.contains("burst") ? "impact.burst"
             : name.startsWith("shock") ? "impact.wave"

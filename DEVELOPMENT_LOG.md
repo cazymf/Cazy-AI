@@ -1,5 +1,9 @@
 # Development log
 
+## Keep an impact rhythm through cuts
+
+Impact sync, its designer and the local edit planner can target an explicit selection. The editor shows each affected picture and commits the validated group together. A single-clip request keeps its existing scope. Coverage in the impact and workspace tests includes stacked pictures, gaps, audio-only tracks, short trims, a blocked clip, cadence and undo. The decoded three-cut 30 fps fixture showed the first and third cues with mean channel changes near 60 of 255. The skipped middle cue stayed under 2. All 11 selected editor checks passed on Windows. Recheck the combined editor before shipping and retain the independent release gate.
+
 ## Integrate Fight Studio direction with editor playback and updates
 
 Merged the optional direction entry point and the update guard in FightStudio. The stable installer must start before the last recovery copy is retired. Windows Release passed 12 editor and render checks followed by seven startup, workspace, project and updater checks. All 61 local Python checks passed using the installed codecs. Windows packaging now runs the reference and movie checks against the test installation, plus the director and Foley suites.
