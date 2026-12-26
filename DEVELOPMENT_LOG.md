@@ -1,5 +1,11 @@
 # Development log
 
+## Prepare 0.9.0 for Windows verification
+
+CMake, README, release notes, roadmap and the Windows release description now cover Smooth, editing tools and Fight Studio. The combined playback pass completed 18 checks, followed by 11 workspace checks including a real short MMD test render. In a 32.9 second layered exercise the viewer painted all 1,974 images with a largest gap of 24 ms. Loader activity can still miss a frame. A separate single-effect pass under load skipped one of 1,122 images. The lowest automatic size is for timing, with separate controls to inspect detail. These measurements are local examples.
+
+Next verify a fresh Release build, check the app and installer, and require Windows CI on the exact pull request. Check the published manifest and setup against the tag before installing. Older software cannot read a project using the new schema. Keep existing projects untouched.
+
 ## Lantern port stage
 
 Scene now offers a moonlit harbor with ferries, animated lights, water reflections and a clear fighting floor. The Qt resource archive includes the scene builder. Changing the stage leaves solved timing intact. Clean review keeps the neutral grid.

@@ -253,6 +253,19 @@ jobs:
           "@
             $updateNotes = "$edition`n`n$updateNotes"
           }
+          if ($tag -eq 'v0.9.0') {
+            $edition = @"
+          ## Smooth playback and Fight Studio
+
+          - Choose **Smooth** above the viewer to review ramps, layered effects and sound. Existing preferences carry over. Use **Maximum** when paused and **Shift+B** for detailed range checks. Smooth can reduce picture size, approximate interpolation and skip selected finishing effects. Export settings are independent.
+          - Try waveform gain, markers, linked trims, finishing presets and a short Quality Lab test before a full render.
+          - Open **Studios > Fight Studio** for paired action, adjustable contacts, impact holds, camera cuts, trails, Foley and an editable Blender scene. Rendering needs a compatible local Blender installation.
+          - Keep a copy for older editors. Projects with markers, embedded finishing presets or retained title timing require the new project reader.
+
+          [Playback](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/PLAYBACK_REVIEW.md) / [Fight Studio](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/FIGHT_STUDIO.md) / [Changes and limits](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CHANGELOG.md)
+          "@
+            $updateNotes = "$edition`n`n$updateNotes"
+          }
           $notesFile = Join-Path $env:RUNNER_TEMP 'cazy-release-notes.md'
           $updateNotes | Set-Content -LiteralPath $notesFile -Encoding utf8
           $installer = Get-Item -LiteralPath dist/CazyAI-Setup.exe

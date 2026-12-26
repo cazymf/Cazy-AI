@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.0 · Smooth playback and Fight Studio
+
+- Choose **Smooth** above the viewer to start with the first pictures while the next sections load. Check a speed ramp with the real mix, seek into a prepared section and change audio without discarding matching picture data. New installs start on Smooth and upgrades keep previous settings. See [playback details](docs/PLAYBACK_REVIEW.md).
+- Smooth trades detail for continuity. It can step from 720p to about 240p on complex sequences, approximate RIFE and optical flow with blends, and skip Studio finishing and vector shutter. Use Maximum when paused or Full FX for closer review. Some sources, unsupported edits and heavy effects still require preparation. Export keeps the requested quality.
+- Adjust waveform gain and watch stereo levels, identify shots by their filmstrips, mark moments during playback, trim at the playhead with Q and W, and apply a [finishing preset](docs/FINISHING_PRESETS.md) in one undoable edit. Check a [short Quality Lab render](docs/QUALITY_TEST_RENDER.md) before committing to a long export.
+- Improve timing at cuts, grouped transforms, ramps, title trims, crop, transitions, silent tracks and source replacements. Correct cadence through Quality Lab, color signaling and sparse optical-flow holds. Guard the audio meter during shutdown.
+- Create an editable exchange in **Studios → Fight Studio**. Edit moves, hand targets and reactions. Inspect reach and footwork with a fixed camera. Direct a take with animated environments, held impacts, trails, fragments, camera cues and generated Foley. Send a verified movie and optional markers to the timeline. See [Fight Studio](docs/FIGHT_STUDIO.md) for supported rigs, local Blender setup and optional local direction. Plans use a bounded vocabulary of paired actions. Review contact and costume clearance for each rig.
+- Protect saves, recovery and updater settings. Keep an original copy for older editors. Projects with markers, embedded finishing recipes or retained timing for trimmed titles use schema 5. Other edits stay on schema 4. See [update and rollback notes](docs/UPDATE_SAFETY.md).
+
 ## v0.8.1 · Visual import and responsive editing
 
 - Choose clips by picture in **Import media**. Start with large thumbnails, right-click to change sizes or switch to Details, and use Ctrl + wheel to zoom the grid.

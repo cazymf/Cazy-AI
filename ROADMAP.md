@@ -1,5 +1,12 @@
 # Cazy AI roadmap
 
+## 0.9 release checks
+
+- [x] Integrate adaptive review, the finishing tools and the two-character workspace in the same editor.
+- [ ] Verify the combined Windows build, installer and updater on the stable channel.
+- [ ] Exercise additional codecs and longer sessions on other devices and look for interruptions around costly edits.
+- [ ] Expand rig coverage, contact diagnostics and secondary motion beyond the current paired actions.
+
 ## Contact, timing and direction
 
 - [x] Propose locally, optionally use motion timing, review and undo an exchange.
