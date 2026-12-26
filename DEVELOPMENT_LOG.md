@@ -1,5 +1,11 @@
 # Development log
 
+## Keep the audio meter within the player's lifetime
+
+An intermittent access violation after playback was reproduced in two isolated tests. Both call stacks ended in the Qt 6.8 audio buffer output destructor calling its previous player, even after detachment. Move the reusable meter into PreviewMonitor and declare both that tap and MixerDialog's samples after their players so they are released first. The old full test failed on the 18th instrumented run. Fifteen Release checks and 150 shortened exit trials passed after the fix, including 13 with a queued device lookup. A lifecycle assertion now checks the order directly.
+
+ReviewTransport also presents the first valid composited image during cold seek and Play while waiting for a continuous lead. It reuses the image when starting the clock. Playback quality, warm preparation and Fight Studio have more precise hints and command search terms. Next run the extended exit and marker tests, and verify the packaged build.
+
 ## Resume near a buffered edge
 
 ReviewTransport now checks a continuous lead across both queues before starting playback. Only the end of the requested range can shorten the lead. A private seek to the last picture of a warmed block previously played one frame and fell back to a full movie. The new regression in stream-review fails on the prior implementation. Seven affected tests passed. A separate 32.9 second, 60 fps run with a 1440p120 source delivered 1,974 of 1,974 pictures at 720p, a 249 ms first frame and a 25 ms maximum gap. This test used a muted physical audio sink.

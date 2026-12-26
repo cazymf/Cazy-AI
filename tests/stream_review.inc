@@ -193,9 +193,19 @@ bool Studio::verifyStreamReview(const QDir& root)
         connect(&edge, &ReviewTransport::unavailable, &edge, [&](const QString&) { failed = true; });
         LIVE_CHECK(edge.cue(clips, options, {}, 0, 4000, true));
         LIVE_CHECK(wait([&]{ return !edge.busy(); }) && edge.bufferedRange().second == 1000);
+        QImage starting;
+        bool handedOff = false;
+        connect(&edge, &ReviewTransport::startingPicture, &edge, [&](const QImage& frame, qint64 at, int fps) {
+            failed |= edge.playing() || edge.usingDevice() || edge.heldPosition() >= 0
+                || !starting.isNull() || at != 967 || fps != 30;
+            starting = frame;
+        });
+        connect(&edge, &ReviewTransport::picture, &edge, [&](const QImage& frame, qint64 at, int) {
+            if (at == 967) handedOff = !starting.isNull() && frame == starting;
+        });
         LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false) && edge.stats.hits == 0);
         LIVE_CHECK(wait([&]{ return failed || edge.heldPosition() >= 1100; }));
-        LIVE_CHECK(!failed && edge.stats.underruns == 0);
+        LIVE_CHECK(!failed && handedOff && edge.stats.underruns == 0);
         edge.pause();
         LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false) && edge.stats.hits == 1);
         edge.clear();

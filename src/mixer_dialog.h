@@ -65,6 +65,6 @@ private:
     qint64 start = 0;
     qint64 length = 0;
     VideoExport job;
-    QAudioBufferOutput samples;
     QMediaPlayer player;
+    QAudioBufferOutput samples; // detach while the player is still alive
 };
