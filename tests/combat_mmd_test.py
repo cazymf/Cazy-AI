@@ -15,7 +15,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
+def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.,
+             expressive=False, unsafe=False):
     """Build a compact skinned mannequin with deliberately misleading display axes."""
     p = cast._reference()
     model = pmx.Model()
@@ -28,7 +29,7 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
         return tuple(scale*12.5*c for c in (v.y*(1.025 if altered else 1.),
                                           v.z*(.965 if altered else 1.), -v.x))
 
-    def joint(key, jp, parent, pos):
+    def joint(key, jp, parent, pos, tail=None):
         b = pmx.Bone()
         b.name = key if english else jp
         b.name_e = key if english else ""
@@ -37,7 +38,7 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
         b.location = point(pos)
         # Deliberately unrelated to the child joint. Retargeting from
         # these display tails instead of anatomical vectors must fail.
-        b.displayConnection = (.07, .35, -.2)
+        b.displayConnection = (.07, .35, -.2) if tail is None else point(tail-pos)
         index = indices[key] = len(model.bones)
         model.bones.append(b)
         if not parent:
@@ -47,6 +48,10 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
         base = len(model.vertices)
         if key.startswith("foot."):
             offsets = ((-.05, -.03, -.089), (-.05, .03, -.089), (.16, 0, -.089), (0, 0, .03))
+        elif key.startswith("eye."):
+            offsets = ((.02, .008, 0), (.02, -.008, 0), (.02, 0, .008), (.028, 0, 0))
+        elif tail is not None:
+            offsets = ((0, .004, 0), (0, -.004, 0), (0, 0, .004), (tail-pos)*.95)
         else:
             offsets = ((0, .03, 0), (-.03, -.03, 0), (.03, -.03, 0), (0, 0, .04))
         for offset in offsets:
@@ -58,6 +63,7 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
             model.vertices.append(vertex)
         for face in ((0, 1, 2), (1, 0, 3), (0, 2, 3), (2, 1, 3)):
             model.faces.append(tuple(base+i for i in face))
+        return base
 
     joint("root", "全ての親", "", cast.V())
     joint("pelvis", "下半身", "root", p["pelvis"])
@@ -65,6 +71,10 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
     joint("chest", "上半身２", "spine", p["chest"])
     joint("neck", "首", "chest", p["neck"])
     joint("head", "頭", "neck", p["head"])
+    if expressive:
+        blink = pmx.VertexMorph("Blink" if english else "まばたき", "", pmx.Morph.CATEGORY_EYE)
+        brow = pmx.VertexMorph("Angry" if english else "怒り", "", pmx.Morph.CATEGORY_EYEBROW)
+        model.morphs.extend((blink, brow))
     for side, sign in cast.SIDES:
         s = "."+side
         jp = "左" if sign > 0 else "右"
@@ -74,7 +84,42 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
         joint("upper_arm"+s, jp+"腕", "clavicle"+s, p["shoulder"+s])
         joint("forearm"+s, jp+"ひじ", "upper_arm"+s, p["elbow"+s])
         joint("hand"+s, jp+"手首", "forearm"+s, p["wrist"+s])
-        joint("finger3"+s, jp+"中指１", "hand"+s, p["hand"+s])
+        if not expressive:
+            joint("finger3"+s, jp+"中指１", "hand"+s, p["hand"+s])
+        else:
+            pivot = p["head"]+cast.X*.04+cast.Y*(.035*sign)
+            if not unsafe or side == "L":
+                joint("eye"+s, jp+"目", "head", pivot)
+            for key, shape, z in (("lid", blink, .005), ("brow", brow, .032)):
+                pos = pivot+cast.X*.02+cast.Z*z
+                if unsafe and key == "lid":
+                    pos = p["ankle"+s]
+                base = joint(key+s, jp+key, "head", pos)
+                for index in range(base, base+4):
+                    offset = pmx.VertexMorphOffset()
+                    offset.index, offset.offset = index, point(-cast.Z*.010)
+                    shape.offsets.append(offset)
+            axis = (p["hand"+s]-p["wrist"+s]).normalized()
+            span = (-cast.X).cross(axis).normalized()*sign
+            for i, (en, kanji) in enumerate((("index", "人指"), ("middle", "中指"),
+                                             ("ring", "薬指"), ("little", "小指"),
+                                             ("thumb", "親指"))):
+                start = p["hand"+s]+span*((1-i)*.021)
+                delta = axis*.022
+                if i == 4:
+                    start = p["wrist"+s]+axis*.025+span*.028
+                    delta = span*.012+axis*.015
+                parent = "hand"+s
+                for j in range(3):
+                    if unsafe and side == "L" and i == 3 and j == 2:
+                        break
+                    number = str(j if i == 4 else j+1)
+                    key = en+number+s
+                    base = joint(key, jp+kanji+number, parent, start, start+delta)
+                    if unsafe and side == "R" and i == 1 and j == 2:
+                        # This finger also drives a vertex near the elbow.
+                        model.vertices[base].co = point(p["elbow"+s])
+                    parent, start = key, start+delta
         joint("thigh"+s, jp+"足", "pelvis", p["hip"+s])
         joint("shin"+s, jp+"ひざ", "thigh"+s, p["knee"+s])
         joint("foot"+s, jp+"足首", "shin"+s, p["ankle"+s])
@@ -87,7 +132,17 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
     model.materials.append(mat)
     path = folder / (name+".pmx")
     pmx.save(str(path), model)
-    if not english and reach == 1.:
+    if expressive and not english and not unsafe:
+        # PMD records terminal directions as explicit end bones.
+        for k, index in indices.items():
+            if not k.startswith(("thumb2.", "middle3.", "little3.", "ring3.", "index3.")):
+                continue
+            bone, end = model.bones[index], pmx.Bone()
+            end.name, end.parent = bone.name+"先", index
+            end.location = tuple(a+b for a, b in zip(bone.location, bone.displayConnection))
+            model.bones.append(end)
+        _pmd(folder/"LifeLegacy.pmd", model)
+    if not english and reach == 1. and not expressive:
         _pmd(folder/"Legacy.pmd", model)
         texture = pmx.Texture()
         texture.path = "unavailable.png"
@@ -102,7 +157,7 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.):
 
 
 def _pmd(path, model):
-    """PMD 1.0, Shift-JIS bone names, one material and a base morph."""
+    """PMD 1.0, Shift-JIS names, one material and optional facial morphs."""
     with path.open("wb") as stream:
         def write(pattern, *args):
             stream.write(struct.pack("<"+pattern, *args))
@@ -122,9 +177,13 @@ def _pmd(path, model):
             tail = next((j for j, b in enumerate(model.bones) if b.parent == i), 0)
             write("20sHHBH3f", bone.name.encode("cp932"), bone.parent & 65535,
                   tail, int(not i), 0, *bone.location)
-        write("HH20sIB", 0, 1, b"base", len(model.vertices), 0)
+        write("HH20sIB", 0, 1+len(model.morphs), b"base", len(model.vertices), 0)
         for i, vertex in enumerate(model.vertices):
             write("I3f", i, *vertex.co)
+        for morph in model.morphs:
+            write("20sIB", morph.name.encode("cp932"), len(morph.offsets), morph.category)
+            for offset in morph.offsets:
+                write("I3f", offset.index, *offset.offset)
         write("BBIB", 0, 0, 0, 0)
         for i in range(10):
             write("100s", f"toon{i+1:02d}.bmp".encode())
@@ -191,6 +250,89 @@ def _round_trip(bpy, mmd, paths, frames, folder):
     print("Verified", [a["kind"] for a in report["actors"]])
 
 
+def _performance(bpy, cast, mmd, pmx, folder):
+    """A closing fist triggers a blink. Body drift is checked on the reopened scene."""
+    frames = _take(cast)
+    for n, (hero, rival) in enumerate(frames):
+        for person, offset in ((hero, cast.V((-.39, 0., 0.))), (rival, cast.V((.39, .18, 0.)))):
+            center = cast.V(person["pelvis"])
+            shift = offset-cast.V((center.x, center.y, 0.))
+            for key in person:
+                person[key] = list(cast.V(person[key])+shift)
+            person.pop("grip")
+            person.pop("tip")
+        origin = cast.V(rival["shoulder.L"])
+        axis = cast.Quaternion(cast.Y, abs(n-8)*.18) @ (cast.V(hero["head"])-origin).normalized()
+        for key, length in (("elbow.L", .306), ("wrist.L", .569), ("hand.L", .650)):
+            rival[key] = list(origin+axis*length)
+
+    def evaluate(path, enabled, groups):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        rigs, report = mmd.build_cast(frames, models=(path, None), first_frame=7, performance=enabled)
+        info = report["actors"][0]
+        assert set(info["performance"]) == ({"blink", "brows", "gaze", "curl.L", "curl.R"}
+                                            if enabled else set()), info
+        name = rigs[0].name
+        saved = str(folder/"check-life.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=saved, compress=True)
+        bpy.ops.wm.open_mainfile(filepath=saved, load_ui=False, use_scripts=False)
+        scene = bpy.context.scene
+        rig = scene.objects[name]
+        mapping = dict(rig["cai_combat_mapping"])
+        mesh = next(obj for obj in scene.objects if obj.type == "MESH" and
+                    any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers))
+        assert bool(mesh.data.shape_keys.animation_data) == enabled
+        indices = [[v.index for v in mesh.data.vertices
+                    if any(g.group == mesh.vertex_groups[key].index and g.weight > .8 for g in v.groups)]
+                   for key in groups]
+        assert all(indices)
+        rows = []
+        for j in range(len(frames)):
+            scene.frame_set(j+7)
+            graph = bpy.context.evaluated_depsgraph_get()
+            posed = rig.evaluated_get(graph)
+            skin = mesh.evaluated_get(graph)
+            body = [tuple(posed.matrix_world @ p) for key, bone in mapping.items()
+                    if not key.startswith("finger.") for p in
+                    (posed.pose.bones[bone].head, posed.pose.bones[bone].tail)]
+            rows.append([body]+[[tuple(skin.matrix_world @ skin.data.vertices[k].co) for k in group]
+                                for group in indices])
+        return rows, report["contact_drift_mm"]
+
+    jp = _fixture(cast, pmx, folder, "LifeJP", expressive=True)
+    en = _fixture(cast, pmx, folder, "LifeEN", english=True, expressive=True)
+    for path in (jp, en, folder/"LifeLegacy.pmd"):
+        groups = (("lid.L", "brow.L", "eye.L", "middle3.L", "index3.R") if path == en
+                  else ("左lid", "左brow", "左目", "左中指3", "右人指3"))
+        baseline, drift = evaluate(path, False, groups)
+        animated, current = evaluate(path, True, groups)
+        assert current == drift
+        delta = [max(dist(a, b) for base, test in zip(baseline, animated)
+                     for a, b in zip(base[i], test[i])) for i in range(6)]
+        assert delta[0] < .000001 and all(x > minimum for x, minimum in
+                                         zip(delta[1:], (.005, .002, .0005, .02, .02))), delta
+        print(path.name, "body / eyelid / brow / eye / L / R (mm)", [round(d*1000, 4) for d in delta])
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    # No incoming threat, no gaze offset. Do not add static face curves.
+    _, quiet = mmd.build_cast(_take(cast), models=(jp, None), performance=True)
+    assert quiet["actors"][0]["performance"] == ["curl.L", "curl.R"]
+    assert all(not o.data.shape_keys.animation_data for o in bpy.context.scene.objects
+               if o.type == "MESH" and o.data.shape_keys)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    unsafe = _fixture(cast, pmx, folder, "Unsafe", expressive=True, unsafe=True)
+    _, report = mmd.build_cast(frames, models=(unsafe, None), performance=True)
+    info = report["actors"][0]
+    assert info["performance"] == ["brows"], info
+    for reason in ("blink", "Gaze unchanged", "L hand", "R hand"):
+        assert any(reason in warning for warning in info["warnings"])
+    try:
+        mmd.build_cast(frames, models=(unsafe, None), performance="yes")
+    except ValueError as exc:
+        assert "boolean" in str(exc)
+    else:
+        raise AssertionError("A string enabled the opt-in performance pass")
+
+
 def main():
     import bpy
     process = sys.argv[:sys.argv.index("--")] if "--" in sys.argv else sys.argv
@@ -232,6 +374,7 @@ def main():
             else:
                 raise AssertionError("An invalid model selection silently succeeded")
             assert objects == set(bpy.data.objects)
+        _performance(bpy, cast, mmd, pmx, folder)
         assert originals == [sha256(p.read_bytes()).digest() for p in files]
         bpy.ops.wm.read_factory_settings(use_empty=True)
     print("Combat MMD regression passed")
