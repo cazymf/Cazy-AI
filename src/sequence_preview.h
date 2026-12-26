@@ -18,6 +18,24 @@ struct PreviewSettings {
     bool maximum = false;
     bool singleFrame = false;
     bool continuous = false;
+    bool smooth = false;
+    // UI-only choice. Resolve before passing dimensions to a renderer.
+    static constexpr int smoothChoice = -4;
+    static constexpr qint64 shortEditMs = 12'000;
+    bool singleMovie(qint64 duration) const
+    {
+        return continuous || ((smooth || longEdge == smoothChoice) && duration <= shortEditMs);
+    }
+    int displayEdge() const { return longEdge == smoothChoice ? 1280 : longEdge; }
+    PreviewSettings forPlayback(int automaticEdge) const
+    {
+        auto result = *this;
+        result.adaptive = longEdge == -1;
+        result.maximum = longEdge == -2;
+        result.smooth = longEdge == smoothChoice;
+        result.longEdge = result.adaptive ? automaticEdge : result.maximum ? 0 : displayEdge();
+        return result;
+    }
     bool operator==(const PreviewSettings&) const = default;
 };
 
@@ -51,6 +69,9 @@ public:
     void stopWarming();
     quint64 reuseCount = 0;
     quint64 warmedCount = 0;
+    quint64 remixedCount = 0;
+    quint64 remixFallbacks = 0;
+    void clear();
 
 signals:
     void rendering();
@@ -74,6 +95,9 @@ private:
         quint64 revision;
         PreviewSources::ProxyOrigins proxyOrigins;
         bool sameInputs(const Request& other) const;
+        bool samePictures(const Request& other) const;
+        bool uninterrupted() const;
+        bool canWarm() const;
     };
     struct Range {
         qint64 start;
@@ -93,6 +117,10 @@ private:
 
         bool intact() const;
     };
+    struct Alternate {
+        Request inputs;
+        Cache cache;
+    };
     struct Job {
         Range range;
         PreviewSources sources;
@@ -101,10 +129,13 @@ private:
         bool cancelled = false;
         bool announced = false;
         bool adaptive = false;
+        std::optional<Cache> remix;
     };
 
     void drive();
-    void start(const Request& request, const Range& range, bool prefetch);
+    void start(const Request& request, Range range, bool prefetch, bool allowRemix = true);
+    void changeInputs(const Request& next);
+    void enforceBudget();
     void renderFinished(bool success, const QString& result);
     void cancelJob();
     void startPrefetch();
@@ -131,6 +162,7 @@ private:
     std::optional<Cache> prefetched;
     std::optional<qint64> failedPrefetchAt;
     QList<Cache> recent;
+    QList<Alternate> alternatives;
     QStringList retiredFiles;
     quint64 renderId = 0;
     int adaptiveLongEdge = 1280;
