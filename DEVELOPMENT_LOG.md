@@ -1,5 +1,12 @@
 # Development log
 
+## Detailed pan and colour at a parked frame · development build
+
+- Extended `src/static_zoom.h` and `src/video_export.cpp` to preserve sample detail through eligible crops, position changes and grades. `src/live_timeline.cpp` samples fully covered pans at the chosen preview resolution. The offset test caught translation being applied twice in a development revision. The direct crop now includes the translation only once.
+- `src/paused_spatial.h`, `src/frame_reader.cpp`, `src/paused_timeline.*` and `cmake/FrameReader.cmake` share the existing filter builders with a one-frame software graph using the bundled SDK. The worker can deliver an exact parked edit first. Source validation, cancellation, limited graph threads and file rendering on failure are retained. A recording with no MP4 pixel-aspect box initially missed the local path. Accepting explicit square pixels in both the bitstream and decoded frame made all 26 sampled grade and scale changes eligible without changing any of the 39 comparison images.
+- [Measurements and commands](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) cover the previous build at `811167f`, 150 paired chart pictures, independent MP4 decoding, a reopened three-clip timeline, 13 jumps across a 147.8 s 1440p120 recording, live offscreen playback and the separate renderer with absent and incompatible filter libraries. Inspected saved-project cut boundaries, the shifted live marker and the stripe detail. Tests use `tests/cold_seek_test.cpp`, `tests/paused_edits_benchmark.py`, `tests/interactive_frames_test.cpp` and `tests/preview_safety_test.cpp`.
+- The 16-test Windows Release group passed on both the native build (61.07 s) and the portable build with the optional reader disabled (62.78 s). Raw cold seeks can still spend hundreds of milliseconds decoding a long GOP. Next compare the optional temporary seek index with unindexed first and settled captures on the same recording. Profile first-use interpolation separately. No installation, updater or project-format changes.
+
 ## Import dialog teardown · development build
 
 - Traced an intermittent access violation to the file picker event filter. It asked the list for its viewport even after the list had been deleted. An instrumented copy of the previous implementation observed 32 late destruction events in four runs. The new close-order check failed on that copy, including a run without screenshots.

@@ -79,4 +79,41 @@ The two native one-to-one paused pictures matched their independent source crops
 
 The live test uses a separate silent video with a marker that turns green. It exercises actual media playback, switches 720p → 360p while running, pauses, restores 720p and resumes in the second half. The measured stripe response rose from 120 to 241.5 at 720p and 0 to 241 at 360p. The resumed view showed the new marker at the correct position.
 
-On returning to already completed views, this run recorded 78.2 → 0.092 ms and 89.0 → 0.087 ms for sharpened 360p and 720p frames. Switching 0.5× speed interpolation off and back on gave 251.4 → 0.094 ms and 1415.0 → 0.087 ms respectively. These are in-process picture delivery times from one run, excluding the monitor refresh. The first interpolated view still took 1383 ms. Downsampling directly from a larger source can cost more than enlarging an already small image, particularly at fractional scale. Live clips with an offset, rotated metadata or nonmatching aspect keep the original limited sampler.
+On returning to already completed views, this run recorded 78.2 → 0.092 ms and 89.0 → 0.087 ms for sharpened 360p and 720p frames. Switching 0.5× speed interpolation off and back on gave 251.4 → 0.094 ms and 1415.0 → 0.087 ms respectively. These are in-process picture delivery times from one run, excluding the monitor refresh. The first interpolated view still took 1383 ms. Downsampling directly from a larger source can cost more than enlarging an already small image, particularly at fractional scale. At this earlier checkpoint, clips with an offset, rotated metadata or nonmatching aspect retained the original limited sampler.
+
+## Pan, crop and colour controls
+
+The static Fit calculation also handles different aspect ratios, nonuniform input crops and colour controls. It reproduces [crop rounding](https://ffmpeg.org/doxygen/8.0/vf__crop_8c_source.html), [Fit sizing](https://ffmpeg.org/doxygen/8.0/scale__eval_8c_source.html), even transform sizes and the compositor's chroma-aligned position. The direct crop includes any pan, so overlay must not translate those pixels a second time. Partially exposed backgrounds keep normal composition. Live playback can use the visible source rectangle when an unrotated, matching-aspect pan still covers the canvas. The offset playback test measured stripe contrast of 241.5 and 241 at 720p and 360p, with the marker shifted by the expected 160 × 72 and 80 × 36 pixels.
+
+On Windows x64 the paused worker can now run one frame through the bundled software filter graph, using the same crop, scale, point colour, unsharp and overlay builders as the file renderer. The input is a verified original from the native reader. A parked inspector change can skip an ungraded or approximate draft. Cold seeks still show the first picture before local filtering. One preceding sample can remain under the existing 24 MiB budget to support returning to the previous playhead.
+
+The filter path requires a single opaque layer, a regular Fit preview up to 1920 × 1080 by area, a fully declared limited-range BT.709 square-pixel source and an intermediate no larger than 4096 × 2160 by area. A missing container aspect declaration is accepted only when both the decoder and bitstream declare square pixels. Unknown or conflicting metadata cannot take the shortcut. Scale, pan, crop, brightness, contrast, saturation, Warm and Monochrome are eligible. Sharpen is eligible at normal scale. Maximum, effects that depend on history, speed changes, masks, transitions, multiple layers and animated transforms retain the existing renderer.
+
+The graph uses only built-in filter names and numeric values. No file inputs or arbitrary graph text enter the local filter path. It runs on the existing cancellable worker with a two-thread graph limit and releases its frame and graph after each operation. Every private library must resolve to the bundled path and match its SDK version. A missing or incompatible filter, unsupported frame or failed graph leaves the normal FFmpeg path available. The optional test copies the executable and decoder libraries to a disposable directory while leaving a working filter visible on PATH. All 15 settled pictures matched with the library absent, and again with an incompatible library. The bitstream-only aspect reproduction also passed.
+
+### Measurements
+
+Use the same benchmark command as above with `--check-spatial` in place of `--require-native`. For this comparison the baseline is `811167f`. Repeating the following invocation with each executable and a fresh directory measures editing without another export.
+
+```powershell
+& "$build\CazyCreativeTest.exe" --measure-seeks $chart $freshDirectory inspect 60
+```
+
+Five alternating runs of each build produced 150 matching settled PNGs. These medians are milliseconds from the request to the first picture and the settled picture on a parked 1440p24 source. Skipping the temporary unfiltered image can cost a few milliseconds up front.
+
+| Edit | Previous first / settled | New first / settled |
+| --- | ---: | ---: |
+| 169% at 360p | 5.6 / 215.1 | 15.2 / 15.2 |
+| 101% at 360p | 4.6 / 66.1 | 11.2 / 11.2 |
+| Sharpen at 360p | 3.1 / 146.5 | 14.7 / 14.7 |
+| Sharpen at 720p | 3.3 / 88.0 | 20.8 / 20.8 |
+
+The 480-frame MP4 check passed for both builds. A separate 300% scale test with a 75% source crop kept contrast of 245 in the viewer and 242.7 after encoding. On a saved and reopened one-second project with a cropped, panned Warm grade, the edited frames 15, 30 and 44 had RGB mean absolute errors of 0.60, 0.49 and 0.49 against the independently decoded movie. The two unmodified neighbours, frames 14 and 45, were 3.69 and 3.70. The latter use the standard fast Fit sampler.
+
+A separate local 147.8 s gameplay recording at 2560 × 1440 and 120 fps tested 13 nonsequential positions on a 60 fps timeline. Build both revisions with the current `tests/cold_seek_test.cpp` harness. Supply a local SDR recording, its duration in whole milliseconds and a private output directory. This developer check writes a project and sampled PNGs. Keep those files private.
+
+```powershell
+& "$build\CazyCreativeTest.exe" --measure-seeks $recording $freshDirectory spatial 60 profile $durationMs
+```
+
+All 39 first, final and adjusted captures matched between builds. The median delay from first picture to the sharpened monochrome picture fell from 105.2 to 23.4 ms. A subsequent 169% zoom change at the same position took 95.7 and 16.0 ms respectively. Both local filters ran at all 13 positions. Raw CPU seeking still depends on the source's keyframes. With the temporary NVIDIA index disabled, the new build's median first picture took 204.8 ms, with some seeks exceeding half a second. These timings came from a busy shared system and exclude monitor presentation. No claim of instant cold seeking or faster interpolation follows from the parked-edit figures.

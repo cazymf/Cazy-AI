@@ -26,7 +26,9 @@ For comparisons at a parked playhead, let the image settle, change the viewer si
 
 Pause on a clip and adjust **Motion → Scale**. The image and the zoom field follow valid changes. Use **Apply changes** or **Ctrl+Enter** to commit the edit. A preview alone leaves the saved project and undo history unchanged.
 
-For a detailed crop, set the canvas to **Fit** and match the source aspect ratio. For example, 200% scale on 2560 × 1440 footage at 1280 × 720 shows the center 1280 × 720 source pixels. This works on plain, square-pixel SDR video. Rotation, masks, effects and animated scale can still require processing in canvas coordinates.
+For a detailed crop, set the canvas to **Fit** and adjust **Scale** and position. For example, 200% scale on a 2560 × 1440 recording in a 1280 × 720 viewer shows 1280 × 720 source pixels. Panning moves that window across the recording. On compatible square-pixel SDR clips, crop and colour changes also retain the available source detail. Rotation, masks, effects and animated scale can still require processing in canvas coordinates.
+
+On supported Windows builds, the paused viewer can apply crop, position, scale and colour directly to the current source frame. An eligible parked edit can appear at its final quality on the first update. Large images, stacked effects and retimed clips can still show a draft first. The final export always reads the original media.
 
 | What you want | Control |
 | --- | --- |

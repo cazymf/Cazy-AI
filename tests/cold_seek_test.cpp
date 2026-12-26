@@ -16,6 +16,13 @@ quint64 reuses(const Timeline& timeline)
     return 0;
 }
 
+template<class Timeline>
+quint64 spatialCount(const Timeline& timeline)
+{
+    if constexpr (requires { timeline.spatialFrames(); }) return timeline.spatialFrames();
+    return 0;
+}
+
 struct Capture {
     QImage first, final;
     qint64 firstUs = -1, finalUs = -1;
@@ -112,12 +119,14 @@ int inspectPausedEdits(const QString& path, const QDir& out, bool exportClips)
         settings.maxFps = 0;
         settings.longEdge = step.edge;
         const auto hits = view.cacheHits();
+        const auto filtered = spatialCount(view);
         const auto frame = seek(view, project, 1050, settings);
         if (frame.firstUs < 0 || frame.finalUs < 0 || frame.first.width() != step.edge
             || frame.final.width() != step.edge || !frame.first.save(out.filePath(step.name + "-first.png"))
             || !frame.final.save(out.filePath(step.name + "-final.png"))) return 9;
         report.append(QJsonObject{{"step", step.name}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs},
-                                  {"cache", view.cacheHits() > hits}, {"original", frame.usedOriginal}});
+                                  {"cache", view.cacheHits() > hits}, {"original", frame.usedOriginal},
+                                  {"spatial", spatialCount(view) > filtered}});
     }
     if (exportClips) {
         for (int i = 0; i < steps.size(); ++i) {
@@ -155,7 +164,8 @@ int measureSeeks(const QStringList& args)
     const auto mode = args.at(2);
     const auto rate = args.at(3).toInt();
     if (!input.isFile() || input.suffix() != "mp4" || !QList<int>{24, 30, 60, 120}.contains(rate)
-        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect"}.contains(mode))
+        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect", "spatial"}
+                .contains(mode))
         return 2;
     QDir out(args.at(1));
     if (out.exists() || !QDir().mkpath(out.absolutePath())) return 3;
@@ -166,7 +176,9 @@ int measureSeeks(const QStringList& args)
     EditClip clip;
     clip.path = input.absoluteFilePath();
     const auto duration = args.value(5, "14000").toLongLong();
-    if (duration < 14000 || duration > 55000) return 2;
+    // Read-only long recording profiles sample across the whole clip.
+    // Never accidentally export an entire multi-minute recording.
+    if (duration < 14000 || duration > 3'600'000 || (duration > 55000 && args.value(4) != "profile")) return 2;
     clip.sourceDurationMs = clip.endMs = duration;
     if (mode == "trim") {
         clip.startMs = 109;
@@ -216,23 +228,35 @@ int measureSeeks(const QStringList& args)
     settings.maxFps = 0;
     QJsonArray results;
     QList<qint64> positions{8151, 1090, 6201, 13236, 3908, 10810, 0, 9880, 12459, 4008, 4170, 1235, 8325};
-    if (duration == 55000)
+    if (duration >= 55000) {
         positions = {54887, 3908, 43178, 30038, 47208, 873, 26388, 11849, 38450, 15428, 0, 5418, 51250};
+        for (auto& at : positions) at = at * duration / 55000;
+    }
     for (const auto at : std::as_const(positions)) {
+        const auto count = spatialCount(view);
         const auto frame = seek(view, project, at, settings);
         if (frame.firstUs < 0 || frame.finalUs < 0
             || !frame.first.save(out.filePath(QString("%1-first.png").arg(at)))
             || !frame.final.save(out.filePath(QString("%1-final.png").arg(at)))) return 5;
         QJsonObject sample{{"ms", at}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs},
-                           {"original", frame.usedOriginal}};
-        if (mode == "blur") {
+                           {"original", frame.usedOriginal}, {"spatial", spatialCount(view) > count}};
+        if (mode == "blur" || mode == "spatial") {
             auto edit = project;
-            edit.clips.first().brightness = .14;
+            if (mode == "blur") {
+                edit.clips.first().brightness = .14;
+            } else {
+                auto& layer = edit.clips.first();
+                layer.effect = ClipEffect::None;
+                layer.look = ClipLook::Normal;
+                layer.transform.scale = 1.69;
+            }
+            const auto filtered = spatialCount(view);
             const auto changed = seek(view, edit, at, settings);
-            if (changed.finalUs < 0 || changed.final == frame.final
+            if (changed.finalUs < 0 || (mode == "blur" && changed.final == frame.final)
                 || !changed.final.save(out.filePath(QString("%1-adjusted.png").arg(at)))) return 8;
             sample["adjustUs"] = changed.finalUs;
             sample["adjustOriginal"] = changed.usedOriginal;
+            sample["adjustSpatial"] = spatialCount(view) > filtered;
         }
         results.append(sample);
     }

@@ -2,6 +2,7 @@
 #include "edit_commands.h"
 #include "frame_reader.h"
 #include "static_zoom.h"
+#include "paused_spatial.h"
 #include "media_types.h"
 #include "storage_paths.h"
 #include "studio_fx.h"
@@ -14,6 +15,7 @@
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 using Abort = FrameReader::Abort;
@@ -129,6 +131,7 @@ struct PausedTimeline::Request {
     bool maximum = false;
     bool rapid = false;
     bool collectingHistory = false;
+    qsizetype spatialClip = -1;
     PreviewSources sources;
     std::atomic_bool cancelled{false};
     CazyStorageConfig storage;
@@ -160,6 +163,23 @@ struct PausedTimeline::RawFrames {
         for (const auto& sample : parked)
             if (sample->edgeUs == edge && sample->source.path == path && sample->source.intact()) return sample;
         return reader.original(path, edge);
+    }
+    void remember(PausedFrames batch)
+    {
+        // Returning to the preceding playhead can hit a cached display
+        // image with no corresponding decoder sample. Keep that original
+        // too when it fits the same 24 MiB budget as a shutter batch.
+        if (batch.size() == 1 && batch.first()->squareLimited709) {
+            const auto& latest = *batch.first();
+            for (const auto& previous : std::as_const(parked)) {
+                if (latest.source == previous->source && latest.edgeUs != previous->edgeUs
+                    && latest.planes.size() + previous->planes.size() <= PausedSourceFrame::maxBytes) {
+                    batch.append(previous);
+                    break;
+                }
+            }
+        }
+        parked = std::move(batch);
     }
     static bool appendOriginal(PausedFrames& batch, std::shared_ptr<const PausedSourceFrame> sample)
     {
@@ -238,6 +258,12 @@ struct PausedTimeline::RawFrames {
         Result result;
         const Abort abort = [&item] { return item.cancelled.load(std::memory_order_relaxed); };
         const auto& edit = item.timeline;
+        if (item.spatialClip >= 0) {
+            result.image = renderPausedSpatial(edit.clips.at(item.spatialClip), *item.originals.first(),
+                                               item.size, item.fps, abort);
+            result.refine = false;
+            return result;
+        }
         const auto index = [fps = item.fps](qint64 t) { return qRound64(t * (fps / 1000.)); };
         QList<const EditClip*> layers;
         for (const auto& clip : edit.clips) {
@@ -261,6 +287,7 @@ struct PausedTimeline::RawFrames {
             && std::none_of(layers.cbegin(), layers.cend(), [](const EditClip* clip) {
                 return !clip->transitionStyle.isEmpty();
             });
+        bool trySpatial = !item.maximum && !studio && layers.size() == 1;
         for (const auto* layer : layers) {
             if (abort()) return {};
             const auto& clip = *layer;
@@ -284,6 +311,29 @@ struct PausedTimeline::RawFrames {
                     && clip.speed == 1. && clip.velocity.isEmpty()
                     && !clip.sampleOffsetMs && !clip.motionInterpolation && !clip.velocityShutter
                     && previousCount + clip.motionBlurFrames <= PausedSourceFrame::maxSamples;
+                trySpatial = trySpatial && reusable && spatialCandidate(clip, edit.canvas.mode);
+                if (trySpatial) {
+                    // At a parked playhead the source may already be here.
+                    // Avoid a second resize and flashing an ungraded draft
+                    // during an inspector drag. Keep direct 1:1 crops cheap.
+                    pixels = original(path, boundary);
+                    if (pixels && !pixels->source.intact()) pixels.reset();
+                    if (pixels && pixels->squareLimited709) {
+                        const auto target = sourceZoomTarget(clip, pixels->size, item.size, edit.canvas.mode);
+                        if (hasGrade(clip) || !staticZoomCrop(clip, pixels->size, target, item.size).isValid()) {
+                            trySpatial = false;
+                            auto exact = renderPausedSpatial(clip, *pixels, item.size, item.fps, abort);
+                            if (abort()) return {};
+                            if (!exact.isNull()) {
+                                remember({pixels});
+                                result.image = std::move(exact);
+                                result.refine = false;
+                                result.usedSpatial = true;
+                                return result;
+                            }
+                        }
+                    }
+                }
                 QList<qint64> history;
                 if (reusable && clip.motionBlurFrames > 1) {
                     const auto at = item.frame - index(clip.timelineStartMs);
@@ -306,12 +356,13 @@ struct PausedTimeline::RawFrames {
                 if ((refine || detail) && frame.displayReady && reusable) {
                     missingHistory = result.originals.size() != previousCount + history.size();
                     if (missingHistory) result.originals.resize(previousCount);
-                    pixels = original(path, boundary);
+                    if (!pixels) pixels = original(path, boundary);
                     // At a literal one-to-one crop the native picture is
                     // already final for a lone, opaque SDR video layer.
                     if (!refine && layers.size() == 1 && pixels && pixels->squareLimited709
                         && frame.image.size() == pixels->size && opaqueZoom(clip)) {
-                        const auto crop = staticZoomCrop(clip, pixels->size, zoomed, item.size);
+                        const auto crop = staticZoomCrop(clip, pixels->size,
+                            sourceZoomTarget(clip, pixels->size, item.size, edit.canvas.mode), item.size);
                         if (crop.isValid()) {
                             painter.drawImage(QPoint(), frame.image, crop);
                             continue;
@@ -333,7 +384,9 @@ struct PausedTimeline::RawFrames {
         }
         painter.end();
         if (!refine || result.proxy) result.originals.clear();
-        if (!result.proxy) parked = result.originals;
+        if (!result.proxy) remember(result.originals);
+        if (trySpatial && result.originals.size() == 1 && result.originals.first()->squareLimited709)
+            result.spatialClip = layers.first() - edit.clips.constData();
         result.image = std::move(image);
         result.refine = refine;
         return result;
@@ -359,7 +412,12 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
             } else {
                 for (const auto& file : result.slow) seeks.consider(file);
                 if (result.image.isNull()) {
+                    // Includes any unavailable or failed local filter path.
+                    // Keep the verified original for the ordinary renderer.
                     scheduleFinal(0);
+                } else if (result.usedSpatial || done->spatialClip >= 0) {
+                    ++spatial;
+                    complete(result.image);
                 } else if (result.proxy) {
                     // Never put the draft in the settled picture cache. A
                     // parked playhead always goes back to the actual source.
@@ -373,6 +431,11 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
                     // current picture is already safe to display.
                     done->collectingHistory = true;
                     done->indexed.clear();
+                    emit picture(result.image, done->position, true);
+                    if (done == wanted) dispatch();
+                } else if (result.spatialClip >= 0) {
+                    done->originals = result.originals;
+                    done->spatialClip = result.spatialClip;
                     emit picture(result.image, done->position, true);
                     if (done == wanted) dispatch();
                 } else if (result.refine) {
@@ -409,6 +472,11 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
 PausedTimeline::~PausedTimeline()
 {
     cancel();
+}
+
+bool PausedTimeline::refining() const
+{
+    return originalDelay.isActive() || finalDelay.isActive() || finalRequested || (wanted && wanted->spatialClip >= 0);
 }
 
 void PausedTimeline::cancel()
