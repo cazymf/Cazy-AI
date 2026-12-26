@@ -1,5 +1,9 @@
 # Development log
 
+## Keep the wrist clear between sword beats
+
+Adjusted the reach reserve as the sword winds back and hold the low guard until the parry arc has cleared. Added grip, crossing and fast-elbow regressions in the solver suite. In one 750-frame pair, fully occluded blade samples fell from 204 to 121 in the locked view and from 159 to 108 in the directed view. Some individual angles still hide the edge. These are mesh visibility samples for the built-in cast. All 68 movement, timing, direction, job and sound checks passed on the revised implementation. Keep testing body clearance in longer imported-rig shots.
+
 ## Guard spacing, approach steps and portable sound
 
 Combat solver now reserves clearance for a folded hilt, favors continuous wrist roll and clears the toe sooner before a stride or kick recovery. In a 750-frame paired scene, a deformed mesh check went from 87 blade-to-body frames to zero outside the deliberate gripping fingers. The largest measured hand step fell from 94 to 41 degrees. Two grip exceptions remain in a wider sweep. The fixed-camera review showed takeoff and landing without accents or camera motion.

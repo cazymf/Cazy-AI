@@ -1096,6 +1096,13 @@ def guard_grip(body, goal, blade, side, times):
         return depth-.014*(1.-exp(-depth/.014)) if depth > 0. else 0.
 
     freedom = min((ease(abs(dt)/(.26*b.length)) for b, dt in times), default=1.)
+    # A parry release and the next wind-up can line the reach up with
+    # the shaft. Leave room for the wrist cone without changing the
+    # blade direction or moving the contact itself.
+    reach = dot(sub(goal, body["shoulder."+side]), blade)
+    limit = UPPER_ARM + .80*LOWER_ARM + .529*FIST
+    if reach > limit-.024:
+        goal = sub(goal, mul(blade, freedom*reserve(reach-limit+.024)))
     shaft = mul(blade, .104)
     axis, face = nearest_pair(goal, sub(goal, shaft), body["head"], body["neck"])
     clear = reserve(.145-dist(axis, face))
@@ -1114,6 +1121,13 @@ def sample(frame, fps, beats, stops, weapon):
     angle = stage[-1]
     body, feet, anchors = [], [], []
     stow = blade_guard(beats, frame) if weapon else 0.
+    # Keep the wind-up and parry clear. Let the tip settle into a low
+    # guard only outside the .72 release window used by swords().
+    drop = 0.
+    if stow:
+        settle = min((ease((abs(dt)/b.length-.72)/.28) for b, dt in times
+                      if b.move == "slash"), default=1.)
+        drop = .31 * settle * stow**4
     targets, flare, blades = [], [], []
     for actor in (0, 1):
         anchor, plant = support(stage, actor)
@@ -1131,7 +1145,7 @@ def sample(frame, fps, beats, stops, weapon):
             sign = SIDES[key]
             targets[actor][key] = offset(pose["chest"], actor, .326, .172*sign, -.024)
             upright = offset(ZERO, actor, .72, -.112*sign, .69)
-            folded = offset(ZERO, actor, -.083, .925*sign, -.387)
+            folded = offset(ZERO, actor, -.083, .925*sign, -.387-drop)
             blades.append(swing(upright, folded, stow))
     contact = None
     for b, dt in times:

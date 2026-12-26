@@ -113,6 +113,28 @@ class CombatTests(unittest.TestCase):
                     self.assertGreater(dist(a, body["tip"]), .04)
         self.assertEqual([12, 44, 59], crossings)
 
+    def test_parry_release_can_reach_the_next_windup_without_bending_the_grip(self):
+        # The low parry recovery runs into the opposite fighter's backswing.
+        # Before the correction the blade lined up with a nearly straight
+        # forearm at frame 59 (30 fps) and frame 119 (60 fps).
+        for fps, first, second in ((24, 45, 54), (30, 56, 67), (60, 113, 135)):
+            with self.subTest(fps=fps):
+                beats = [dict(frame=first, actor=1, side="R", move="slash", response="block",
+                              power=.85, windup=.88, pressure=.20, stance=.97),
+                         dict(frame=second, actor=0, side="R", move="slash", response="block",
+                              power=.78, windup=.9, pressure=.14, stance=1.04)]
+                solved = c.solve(dict(fps=fps, frames=fps*3, beats=beats))
+                report = solved["report"]
+                self.assertEqual(report["grip_exceptions"], [])
+                self.assertEqual([e["frame"] for e in report["contacts"]], [first, second])
+                self.assertLess(report["max_contact_error_mm"], .01)
+                self.assert_geometry(solved["frames"], True)
+                for frame, pair in enumerate(solved["frames"]):
+                    for pose in pair:
+                        shaft = c.unit(c.sub(pose["tip"], pose["grip"]))
+                        lower = c.unit(c.sub(pose["wrist.R"], pose["elbow.R"]))
+                        self.assertTrue(-.50 <= c.dot(shaft, lower) <= .82, frame)
+
     def test_folded_sword_clears_guard_and_face_between_contacts(self):
         # A parry into a side step and a bare-hand counter. The shaft behind
         # the glove used to enter the eye even though the tip was clear.
@@ -149,6 +171,43 @@ class CombatTests(unittest.TestCase):
                             self.assertGreater(c.dot(normal, previous[key]), .71)
                         previous[key] = normal
 
+
+    def test_low_guard_on_kicks_waits_for_parry_release(self):
+        rows = ((62, 1, "L", "slash", "block", 1.07, .98, .06, .95),
+                (74, 0, "L", "kick", "hit", 1.37, 1.04, .07, .97),
+                (87, 0, "R", "slash", "block", 1.03, 1.02, .22, 1.06),
+                (99, 1, "R", "kick", "hit", 1.35, 1.11, .15, .97))
+        beats = [dict(frame=n, actor=a, side=s, move=m, response=r, power=p,
+                      windup=w, pressure=t, stance=h) for n, a, s, m, r, p, w, t, h in rows]
+        solved = c.solve(dict(fps=30, frames=114, beats=beats))
+        self.assertEqual(solved["report"]["warnings"], [])
+        self.assertLess(solved["report"]["max_contact_error_mm"], .01)
+        for n in (74, 99):
+            for pose in solved["frames"][n]:
+                # The stowed blade should read below the forearm in profile
+                # while still clearing the stage.
+                self.assertGreater(pose["grip"][2]-pose["tip"][2], .44)
+                self.assertGreater(pose["tip"][2], .10)
+        # A premature drop into the low guard gave a second false crossing.
+        a, b = solved["frames"][94]
+        p, q = c.nearest_pair(a["grip"], a["tip"], b["grip"], b["tip"])
+        self.assertGreater(dist(p, q), .025)
+
+    def test_heavy_slash_lifts_out_of_the_kick_without_an_elbow_snap(self):
+        beats = [dict(frame=149, actor=1, move="slash", response="evade", side="R",
+                      power=.96, windup=.85, pressure=.24, stance=.96),
+                 dict(frame=174, actor=0, move="kick", response="hit", side="L",
+                      power=1.35, windup=1., pressure=.19, stance=.97),
+                 dict(frame=204, actor=0, move="slash", response="hit", side="L",
+                      power=1.35, windup=.99, pressure=.04, stance=1.04)]
+        solved = c.solve(dict(fps=60, frames=228, beats=beats))
+        self.assertEqual(solved["report"]["warnings"], [])
+        self.assertEqual([e["frame"] for e in solved["report"]["contacts"]], [149, 174, 204])
+        self.assertLess(solved["report"]["max_contact_error_mm"], .01)
+        # Keep the 14 m/s review threshold independently of the report.
+        # The prematurely lowered blade spiked to 16.34 m/s at frame 185.
+        path = [pair[0]["elbow.L"] for pair in solved["frames"][174:]]
+        self.assertLess(max(dist(a, b)*60 for a, b in zip(path, path[1:])), 14.)
 
     def test_both_actors_and_both_sides(self):
         for actor, side, move, response, strength in product(
