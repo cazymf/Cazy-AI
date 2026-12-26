@@ -1,4 +1,5 @@
 #include "edit_project.h"
+#include "project_files.h"
 #include "composition_engine.h"
 #include "creative_tools.h"
 #include "edit_commands.h"
@@ -10,12 +11,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <limits>
 #include <algorithm>
+#include <initializer_list>
 
 namespace {
-constexpr qint64 projectFileLimit = 16 * 1024 * 1024;
+constexpr qint64 projectFileLimit = ProjectFileGuard::limit;
 
 QJsonObject encodeTransform(const ClipTransform& transform)
 {
@@ -175,6 +176,74 @@ QJsonObject encodeClip(const EditClip& clip)
             {"offsetMs", clip.transitionOffsetMs}});
     }
     return result;
+}
+
+// Historical projects omit defaults. A value of the wrong type is not
+// an omission: quietly converting it to a default loses the user's edit
+// on the next save. Check only the fields read by this schema.
+bool typedFields(const QJsonObject& object, QJsonValue::Type type, std::initializer_list<const char*> names)
+{
+    for (const auto* name : names) {
+        const auto value = object.value(QLatin1StringView(name));
+        if (!value.isUndefined() && value.type() != type) return false;
+    }
+    return true;
+}
+
+bool integerFields(const QJsonObject& object, std::initializer_list<const char*> names)
+{
+    for (const auto* name : names) {
+        const auto value = object.value(QLatin1StringView(name));
+        constexpr int invalid = std::numeric_limits<int>::min();
+        if (!value.isUndefined() && value.toInt(invalid) == invalid) return false;
+    }
+    return true;
+}
+
+bool typedTransform(const QJsonValue& value)
+{
+    return value.isUndefined() || (value.isObject() && typedFields(value.toObject(), QJsonValue::Double,
+        {"x", "y", "scale", "rotation", "opacity"}));
+}
+
+bool typedClip(const QJsonObject& data, int schema)
+{
+    if (!typedFields(data, QJsonValue::String, {"path"})
+        || !typedFields(data, QJsonValue::Double, {"speed", "volume"}) || !integerFields(data, {"look"}))
+        return false;
+    if (schema == 2) return true;
+    if (!typedFields(data, QJsonValue::Double, {"pan", "cropLeft", "cropTop", "cropRight", "cropBottom",
+            "brightness", "contrast", "saturation", "maskWidth", "maskHeight", "maskFeather"})
+        || !integerFields(data, {"sourceMs", "fadeIn", "fadeOut", "audioFadeIn", "audioFadeOut",
+            "motionBlurFrames", "blend", "mask", "effect", "titleSize"})
+        || !typedFields(data, QJsonValue::String, {"audioLink", "title", "titleColor"})
+        || !typedFields(data, QJsonValue::Bool, {"audioUnlinked", "autoAudioIn", "autoAudioOut"})
+        || !typedFields(data, QJsonValue::Object, {"fadeAnchors", "titleStyle"})
+        || !typedFields(data, QJsonValue::Array, {"keyframes"}) || !typedTransform(data.value("transform")))
+        return false;
+    for (const auto& item : data.value("keyframes").toArray()) {
+        const auto frame = item.toObject();
+        if (!item.isObject() || !typedTransform(frame.value("transform"))) return false;
+        if (frame.contains("ease")) {
+            const auto ease = frame.value("ease").toArray();
+            if (ease.size() != 2 || !ease[0].isDouble() || !ease[1].isDouble()) return false;
+        }
+    }
+    if (schema >= 4 && data.contains("transition")) {
+        const auto transition = data.value("transition");
+        if (!transition.isObject() || !integerFields(transition.toObject(), {"offsetMs"})) return false;
+    }
+    if (data.contains("titleStyle")) {
+        const auto style = data.value("titleStyle").toObject();
+        if (!typedFields(style, QJsonValue::String, {"family", "gradientEnd", "glowColor",
+                "outlineColor", "background", "shadowColor"})
+            || !typedFields(style, QJsonValue::Double, {"leading", "shearX"})
+            || !typedFields(style, QJsonValue::Bool, {"bold", "italic"})
+            || !integerFields(style, {"letterSpacing", "alignment", "textAlpha", "backgroundAlpha",
+                "shadowAlpha", "shadowX", "shadowY", "shadowFeather"}))
+            return false;
+    }
+    return true;
 }
 
 EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
@@ -497,8 +566,9 @@ qint64 EditProject::durationMs() const
     return length;
 }
 
-bool EditProject::save(const QString& path, QString& error) const
+bool EditProject::save(const QString& path, QString& error, ProjectFileGuard* guard) const
 {
+    if (guard) guard->conflict = false;
     if (!validProjectSettings(*this)) {
         error = "The project contains invalid track or volume settings.";
         return false;
@@ -577,27 +647,14 @@ bool EditProject::save(const QString& path, QString& error) const
                 "or split the timeline across projects, then save again. No file was replaced.";
         return false;
     }
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
-        error = file.errorString();
-        return false;
-    }
-    error.clear();
-    return true;
+    return ProjectFileGuard::publish(path, bytes, error, guard);
 }
 
-bool EditProject::load(const QString& path, EditProject& project, QString& error)
+bool EditProject::load(const QString& path, EditProject& project, QString& error, QByteArray* fileData)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        error = file.errorString();
-        return false;
-    }
-    if (file.size() > projectFileLimit) {
-        error = "This project exceeds the 16 MB limit. Open a smaller version or a recovery copy.";
-        return false;
-    }
-    const auto object = QJsonDocument::fromJson(file.readAll()).object();
+    QByteArray bytes;
+    if (!ProjectFileGuard::read(path, bytes, error)) return false;
+    const auto object = QJsonDocument::fromJson(bytes).object();
     const auto schema = object.value("schema").toInt();
     error = "The file is not a supported Cazy AI project.";
     if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > 4
@@ -614,6 +671,10 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             canvas.value("blur").toInt(-1), canvas.value("brightness").toInt(-1)};
     }
     if (schema >= 3) {
+        if (!typedFields(object, QJsonValue::Double, {"masterVolume"})) {
+            error = "The project's master volume must be a number.";
+            return false;
+        }
         loaded.videoTracks = object.value("videoTracks").toInt(-1);
         loaded.audioTracks = object.value("audioTracks").toInt(-1);
         loaded.masterVolume = object.value("masterVolume").toDouble(1);
@@ -675,13 +736,21 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
     if (!validProjectSettings(loaded))
         return false;
     for (const auto& source : object.value("media").toArray()) {
-        if (source.isString() && !source.toString().isEmpty() && !loaded.media.contains(source.toString()))
+        if (!source.isString()) {
+            error = "An item in the project's media list is not a file path.";
+            return false;
+        }
+        if (!source.toString().isEmpty() && !loaded.media.contains(source.toString()))
             loaded.media.append(source.toString());
     }
 
     qint64 legacyPosition = 0;
     if (schema >= 2) {
         for (const auto& edit : object.value("clips").toArray()) {
+            if (!edit.isObject() || !typedClip(edit.toObject(), schema)) {
+                error = QString("Timeline clip %1 contains a setting of the wrong type.").arg(loaded.clips.size() + 1);
+                return false;
+            }
             auto clip = decodeClip(edit.toObject(), schema, legacyPosition);
             if (!validClip(clip, loaded)) {
                 error = "A timeline clip has invalid editing settings.";
@@ -713,6 +782,7 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         }
     }
     project = std::move(loaded);
+    if (fileData) *fileData = std::move(bytes);
     error.clear();
     return true;
 }

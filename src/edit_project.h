@@ -9,6 +9,8 @@
 #include <QJsonObject>
 #include <QStringList>
 
+struct ProjectFileGuard;
+
 struct EditProject {
     static constexpr int maxTracks = 16;
     static constexpr qint64 maxMediaMs = 86'400'000;
@@ -36,8 +38,8 @@ struct EditProject {
     void setTrackGain(int track, double gain);
     bool containsTrack(int track) const { return track >= -audioTracks && track < videoTracks; }
     bool operator==(const EditProject&) const = default;
-    bool save(const QString& path, QString& error) const;
-    static bool load(const QString& path, EditProject& project, QString& error);
+    bool save(const QString& path, QString& error, ProjectFileGuard* guard = nullptr) const;
+    static bool load(const QString& path, EditProject& project, QString& error, QByteArray* fileData = nullptr);
 };
 
 QList<qint64> timelineBeats(const EditProject& project);
