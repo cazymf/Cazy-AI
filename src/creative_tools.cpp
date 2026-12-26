@@ -246,10 +246,11 @@ const QList<EditTool>& editingTools()
             {{"impactMs", 0, EditProject::maxTimelineMs, QJsonValue::Undefined},
              {"durationMs", 120, 3000, style.durationMs}, {"strength", 1, 200, 100}, {"flash", 0, 0, true, true}}});
         commands.append({style.id + ".sync",
-            style.description + ". Repeat on markers from one analyzed audio clip. Use rhythm 1 for beats, 2 for bass, "
-            "3 for transients. Count every Nth marker after skipping the first K, where K is less than N.",
+            style.description + ". Rhythm from audio: 1 beats, 2 bass, 3 transients. From timeline markers only: "
+            "4 hits and blocks, 5 hits, 6 blocks, 7 counters, 8 highlights. A hit means Contact. "
+            "Count every Nth marker after skipping the first K, where K is less than N.",
             EditOperation::RhythmImpact,
-            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, 3, 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
+            {{"sourceIndex", -1, 99999, -1}, {"rhythm", 1, int(RhythmSource::Highlights), 1}, {"every", 1, 16, 1}, {"skip", 0, 15, 0},
              {"gapMs", 20, 5000, 150}, {"durationMs", 120, 3000, style.durationMs},
              {"strength", 1, 200, 100}, {"flash", 0, 0, false, true}}});
         if (style.hasCenter) {
@@ -609,17 +610,26 @@ bool editTimeline(EditProject& project, int& selection, int target, const EditTo
     switch (tool.operation) {
     case EditOperation::RhythmImpact: {
         const auto* style = findImpactStyle(tool.id.chopped(5));
-        const auto candidates = impactSources(project, target);
-        const int source = settings.value("sourceIndex").toInt(-1);
-        const int index = source < 0 ? candidates.value(0, -1) : source;
-        if (!style || !candidates.contains(index)) {
-            error = "Choose an overlapping soundtrack in the impact designer.";
-            return false;
-        }
+        if (!style) { error = "Unknown impact type."; return false; }
         const RhythmTiming timing{RhythmSource(settings.value("rhythm").toInt(1)), settings.value("every").toInt(1),
             settings.value("skip").toInt(0), settings.value("gapMs").toInt(150)};
         ImpactSchedule schedule;
-        if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        const int source = settings.value("sourceIndex").toInt(-1);
+        if (markerClock(timing.clock)) {
+            if (source >= 0) {
+                error = "Choose timeline markers or a soundtrack as the timing source.";
+                return false;
+            }
+            if (!markerImpactSchedule(clip, project.markers, project.canvas.fps, timing, schedule, error)) return false;
+        } else {
+            const auto candidates = impactSources(project, target);
+            const int index = source < 0 ? candidates.value(0, -1) : source;
+            if (!candidates.contains(index)) {
+                error = "Choose an overlapping soundtrack in the impact designer.";
+                return false;
+            }
+            if (!impactSchedule(clip, project.clips.at(index), project.canvas.fps, timing, schedule, error)) return false;
+        }
         return applyImpactSeries(clip, style->id, schedule.localPeaks, settings.value("durationMs").toInt(style->durationMs),
             settings.value("strength").toInt(100), settings.value("flash").toBool(false), error, impactCenter);
     }

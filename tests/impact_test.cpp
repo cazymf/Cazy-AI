@@ -117,6 +117,52 @@ int verifyImpactSync()
     scene.media = {video.path, sound.path};
     const auto original = scene;
     int cursor = 0;
+    // Timeline events are independent of source speed, soundtrack and
+    // terminology in the marker name. Ranges fire on the in point only.
+    EditProject tagged;
+    tagged.canvas = scene.canvas;
+    tagged.media = {video.path};
+    tagged.clips = {video};
+    tagged.markers = {{0,-1,"Outside",TimelineMarker::Block},
+        {530,-1,"A",TimelineMarker::Contact},{550,-1,"Dodged",TimelineMarker::Note},
+        {680,-1,"Guard",TimelineMarker::Block},{750,-1,"Hit",TimelineMarker::Camera},
+        {880,-1,"B",TimelineMarker::Contact},{1255,-1,"Shield",TimelineMarker::Block},
+        {1290,-1,"Turn",TimelineMarker::Counter},{1310,1400,"Peak",TimelineMarker::Highlight},
+        {1633,-1,"At the exclusive end",TimelineMarker::Block}};
+    CHECK_HIT(markerImpactSchedule(video,tagged.markers,60,{RhythmSource::Contacts},hits,error));
+    CHECK_HIT(hits.markers == 4 && hits.localPeaks == QList<qint64>({200,350,550,917}));
+    CHECK_HIT(markerImpactSchedule(cropped,tagged.markers,60,{RhythmSource::Hits},hits,error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({207,557}));
+    CHECK_HIT(markerImpactSchedule(video,tagged.markers,60,{RhythmSource::Blocks,2,1},hits,error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({917}));
+    CHECK_HIT(markerImpactSchedule(video,tagged.markers,60,{RhythmSource::Highlights},hits,error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({983}));
+    CHECK_HIT(markerImpactSchedule(video,tagged.markers,60,{RhythmSource::Counters},hits,error));
+    CHECK_HIT(hits.localPeaks == QList<qint64>({950}));
+    CHECK_HIT(!markerImpactSchedule(video,tagged.markers,60,{RhythmSource::Bass},hits,error));
+    auto ramped = video;
+    ramped.endMs = ramped.sourceDurationMs = 8000;
+    ramped.timelineStartMs = 0;
+    ramped.velocity = {{0,1.},{3000,1.5},{6000,1.}};
+    for (const int rate : {24,30,60}) {
+        const QList<TimelineMarker> events{{0,-1,"",TimelineMarker::Block},{3000,-1,"",TimelineMarker::Contact},
+            {3001,-1,"",TimelineMarker::Block},{ramped.timelineEndMs(),-1,"",TimelineMarker::Block}};
+        CHECK_HIT(markerImpactSchedule(ramped,events,rate,{RhythmSource::Contacts},hits,error));
+        CHECK_HIT(hits.localPeaks==QList<qint64>({0,3000}) && hits.merged==1 && hits.markers==3);
+    }
+    auto commands = directCopilotCommand("Camera shake on every contact", {});
+    CHECK_HIT(commands.size()==1 && validateCopilotPlan(tagged,cursor,commands,error));
+    auto testMarks=tagged;
+    CHECK_HIT(applyCreativeBatch(testMarks,cursor,commands,error) && testMarks.markers==tagged.markers);
+    CHECK_HIT(!testMarks.clips[0].creativeEffects.isEmpty());
+    for (const auto& fx : testMarks.clips[0].creativeEffects) CHECK_HIT(fx.id!="color.exposure");
+    const auto guards=directCopilotCommand("Anime impact on every other block without flash", {});
+    CHECK_HIT(guards.size()==1 && guards.first().toObject()["parameters"].toObject()["rhythm"].toInt()==6
+        && guards.first().toObject()["parameters"].toObject()["every"].toInt()==2);
+    auto noMarks=tagged;
+    noMarks.markers.clear();
+    const auto untouched=noMarks;
+    CHECK_HIT(!applyCreativeBatch(noMarks,cursor,guards,error) && noMarks==untouched && !error.isEmpty());
     auto actions = directCopilotCommand("Add impacts on every other beat", {});
     CHECK_HIT(actions.size() == 1 && validateCopilotPlan(scene, cursor, actions, error));
     CHECK_HIT(applyCreativeBatch(scene, cursor, actions, error) && scene.clips[1] == sound);
@@ -203,7 +249,10 @@ int verifyImpactSync()
     base.timelineStartMs = 0;
     base.endMs = base.sourceDurationMs = 1200;
     auto pattern = base;
-    CHECK_HIT(applyImpactSeries(pattern, "impact.strike", {200, 600, 1000}, 180, 100, false, error));
+    const QList<TimelineMarker> marks{{200,-1,"",TimelineMarker::Contact},{400,-1,"Miss",TimelineMarker::Note},
+        {600,-1,"",TimelineMarker::Block},{1000,-1,"",TimelineMarker::Contact}};
+    CHECK_HIT(markerImpactSchedule(base,marks,30,{RhythmSource::Contacts},hits,error));
+    CHECK_HIT(applyImpactSeries(pattern,"impact.strike",hits.localPeaks,180,100,false,error));
     QByteArray a, b, c;
     CHECK_HIT(render(base, dir.filePath("base.mp4"), a) && render(pattern, dir.filePath("pattern.mp4"), b));
     CHECK_HIT(render(pattern, dir.filePath("excerpt.mp4"), c, 400, 12));

@@ -929,7 +929,8 @@ public:
         const auto capture = [](QDialog* dialog, const QString& id) {
             const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS");
             if (dir.isEmpty()) return;
-            auto* play = dialog->findChild<QPushButton*>(id + "Play");
+            const auto prefix = id == "marker-impact" ? QString("impact") : id;
+            auto* play = dialog->findChild<QPushButton*>(prefix + "Play");
             QElapsedTimer timer;
             timer.start();
             while (play && !play->isEnabled() && timer.elapsed() < 9000) {
@@ -937,7 +938,7 @@ public:
                 QThread::msleep(6);
             }
             if (play && play->isEnabled()) play->click();
-            if (auto* frames = dialog->findChild<QSlider*>(id + "Position"))
+            if (auto* frames = dialog->findChild<QSlider*>(prefix + "Position"))
                 frames->setValue(frames->maximum() / 2);
             dialog->grab().save(QDir(dir).filePath("styled-" + id + ".png"));
         };
@@ -1017,6 +1018,32 @@ public:
         if (synced.size() != 2 || synced.first().keys.size() != 6 || project.durationMs() != scored.durationMs()) return false;
         history.undo();
         if (project != scored) return false;
+        auto marked = faded;
+        const auto start = marked.clips.at(1).timelineStartMs;
+        marked.markers = {{start+200,-1,"Impact",TimelineMarker::Contact},
+                          {start+350,-1,"Miss",TimelineMarker::Note},
+                          {start+600,-1,"Guard",TimelineMarker::Block}};
+        open(marked, {});
+        selectClip(1);
+        QTimer::singleShot(0, &modalTest, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* accept = dialog->findChild<QPushButton*>("applyImpact");
+            auto* source = dialog->findChild<QComboBox*>("impactSource");
+            auto* analyze = dialog->findChild<QPushButton*>("impactAnalyze");
+            auto* count = dialog->findChild<QLabel*>("impactCounter");
+            capture(dialog, "marker-impact");
+            if (accept && accept->isEnabled() && source && !source->isVisible() && analyze && !analyze->isVisible()
+                && count && count->text().endsWith("/ 2")) accept->click();
+            else dialog->reject();
+        });
+        if (!openImpactDesigner("impact.recoil", {{"rhythm", int(RhythmSource::Contacts)}})
+            || project.markers != marked.markers || project.clips[1].creativeEffects.isEmpty()) return false;
+        const auto keyed = project;
+        history.undo();
+        if (project != marked) return false;
+        history.redo();
+        if (project != keyed) return false;
         auto groupFixture = hit;
         auto& from = groupFixture.clips[1];
         from.transform.scale = 1.25;
@@ -5578,7 +5605,7 @@ private:
             if (tool.startsWith("impact.") && tool.endsWith(".sync")) {
                 const auto settings = direct.first().toObject().value("parameters").toObject();
                 if (const int every = settings.value("every").toInt(); every < 1 || every > 16) {
-                    addDirectorMessage("assistant", "Choose a beat interval from 1 to 16.");
+                    addDirectorMessage("assistant", "Choose a marker interval from 1 to 16.");
                     return;
                 }
                 if (!hasSelection() || project.clips.at(selected).track < 0 || project.clips.at(selected).isTitle()) {
@@ -5586,7 +5613,7 @@ private:
                     return;
                 }
                 const bool added = openImpactDesigner(tool.chopped(5), settings);
-                addDirectorMessage("assistant", added ? "Added the rhythm as editable effect keys on the selected clip."
+                addDirectorMessage("assistant", added ? "Added editable effect keys at the chosen times on the selected clip."
                                                       : "No accents were added.");
                 return;
             }

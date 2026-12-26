@@ -1,5 +1,10 @@
 # Cazy AI roadmap
 
+## Timeline cues
+
+- [x] Turn hand-placed or Fight Studio markers into editable impact layers on a selected image or video. Check timing, spacing and undo from the designer.
+- [ ] Extend cue placement across a deliberate multi-clip selection while preserving independent trims and layer limits.
+
 ## Timeline responsiveness
 
 - [x] Honor uninterrupted playback across retimed clips, prepare short reviews while paused and reuse unchanged video for mix edits.

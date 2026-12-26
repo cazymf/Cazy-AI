@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Animation events and editing cues
+
+[Unreal Engine animation notifies](https://dev.epicgames.com/documentation/unreal-engine/animation-notifies-in-unreal-engine) document placing sound and particle events on an animation timeline. CAI maps its own typed project markers to its existing effect envelopes. Windows tests used the existing Qt and FFmpeg stack. No engine code, effects assets, services or licenses were added.
+
 ## Progressive review
 
 Kept the existing Qt 6.8 and FFmpeg tools. [Qt audio buffering](https://doc.qt.io/qt-6.8/qaudiosink.html) and [device enumeration](https://doc.qt.io/qt-6.8/qmediadevices.html) informed the push queue and overlapping discovery. Windows file checks use the [filesystem change time](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info) when available, in addition to portable stamps. No new packages or bundled code. The [Windows results](docs/PLAYBACK_REVIEW.md) include timebase, audio, stale source and color checks.

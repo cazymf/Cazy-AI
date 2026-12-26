@@ -1,5 +1,11 @@
 # Development log
 
+## Impact timing from the edit
+
+The impact designer, creative tools, local commands and Director review labels share five additional timing options for markers on the project timeline. A contact means a hit or a block. Explicit hit, block, counter and highlight modes filter independently. Range starts fire once. No soundtrack lookup or music analysis is needed. Repeating exposure pulses remain opt-in. Existing beat and transient modes keep their timing.
+
+The build passed eleven editor checks plus focused rhythm and control checks. The decoded marker test produced accents on frames 6, 18 and 30 at 30 fps. The new controls were also exercised through an actual modal preview, undo and redo. Continue with segmented playback and the full paired movement update.
+
 ## Progressive playback and interactive editing
 
 ReviewTransport and VideoExport now supply bounded Smooth picture and sound queues. Main and TimelineView expose a shared buffered range, immediate cached scrubs, an independent paused still, stale file guards and a full-movie fallback. The color fixture checks 601 and 709 at both ranges, moving scales and mixed cuts. Title, effect stack and paused edits now use background work, correctly numbered title windows and absolute keyframe focus. The [reproduction guide and results](docs/PLAYBACK_REVIEW.md) cover effects, audio edits and rolling sections.

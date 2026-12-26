@@ -110,7 +110,8 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     placement = new QComboBox(this);
     placement->setObjectName("impactPlacement");
     placement->setAccessibleName("Place impact");
-    placement->addItems({"Single hit", "Music beats", "Bass hits", "Transients"});
+    for (int i = 0; i <= int(RhythmSource::Highlights); ++i) placement->addItem(rhythmLabel(RhythmSource(i)));
+    placement->setToolTip("Use beats from audio or markers already on the timeline. A hit uses a Contact marker.");
     header->insertWidget(1, placement);
     description = new QLabel(this);
     description->setWordWrap(true);
@@ -179,7 +180,9 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     rhythm = new QWidget;
     auto* pattern = new QVBoxLayout(rhythm);
     pattern->setContentsMargins(0, 0, 0, 0);
-    auto* sourceRow = new QHBoxLayout;
+    auto* soundtrack = new QWidget;
+    auto* sourceRow = new QHBoxLayout(soundtrack);
+    sourceRow->setContentsMargins(0,0,0,0);
     sources = new QComboBox;
     sources->setObjectName("impactSource");
     sources->setAccessibleName("Rhythm source");
@@ -199,7 +202,7 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
     sourceRow->addWidget(new QLabel("Soundtrack"));
     sourceRow->addWidget(sources, 1);
     sourceRow->addWidget(analyze);
-    pattern->addLayout(sourceRow);
+    pattern->addWidget(soundtrack);
     const auto number = [](const char* name, const QString& label, int low, int high, int value) {
         auto* n = new EditorNumberField<QSpinBox>;
         n->setObjectName(name);
@@ -276,10 +279,11 @@ ImpactDialog::ImpactDialog(const EditProject& project, int index, qint64 localMs
         updateControls();
     });
     connect(before, &QPushButton::toggled, this, &ImpactDialog::updateControls);
-    connect(placement, &QComboBox::currentIndexChanged, this, [this](int mode) {
+    connect(placement, &QComboBox::currentIndexChanged, this, [this, soundtrack](int mode) {
         analysisError.clear();
         rhythm->setVisible(mode > 0);
-        // Exposure pulses are opt-in when repeating on an audio track.
+        soundtrack->setVisible(!markerClock(RhythmSource(mode)));
+        // Exposure pulses are opt-in when repeating on either clock.
         if (mode) { const QSignalBlocker block(flash); flash->setChecked(false); }
         else at = initial;
         updateControls();
@@ -359,7 +363,8 @@ void ImpactDialog::selectRhythm(const QString& style, RhythmSource clock, int ev
     placement->setCurrentIndex(int(clock));
     step->setValue(every);
     flash->setChecked(light);
-    if (sources->currentIndex() >= 0 && draft.clips.at(sources->currentData().toInt()).music == ClipMusic{})
+    if (!markerClock(clock) && sources->currentIndex() >= 0
+        && draft.clips.at(sources->currentData().toInt()).music == ClipMusic{})
         analyzeSource();
 }
 
@@ -371,7 +376,7 @@ void ImpactDialog::analyzeSource()
         message->setText("Canceling audio analysis…");
         return;
     }
-    if (sources->currentIndex() < 0) return;
+    if (markerClock(RhythmSource(placement->currentIndex())) || sources->currentIndex() < 0) return;
     measuring = sources->currentData().toInt();
     analysisError.clear();
     updateControls();
@@ -404,13 +409,15 @@ void ImpactDialog::updateControls()
     apply->setEnabled(false);
     apply->setText(synced ? "Add accents" : "Add impact");
     before->setText(before->isChecked() ? "Show effect" : "Show original");
+    const RhythmTiming timing{RhythmSource(placement->currentIndex()), step->value(), phase->value()-1, gap->value()};
     QString error;
     if (busy) error = "Analyzing the selected audio locally…";
     else if (!synced) schedule.localPeaks = {initial};
+    else if (markerClock(timing.clock))
+        markerImpactSchedule(original, draft.markers, draft.canvas.fps, timing, schedule, error);
     else if (index < 0) error = "Add a soundtrack that overlaps the video to sync impacts.";
     else if (!analysisError.isEmpty()) error = analysisError;
     else {
-        const RhythmTiming timing{RhythmSource(placement->currentIndex()), step->value(), phase->value()-1, gap->value()};
         impactSchedule(original, draft.clips.at(index), draft.canvas.fps, timing, schedule, error);
     }
     if (error.isEmpty())

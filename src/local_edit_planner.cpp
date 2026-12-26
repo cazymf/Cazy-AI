@@ -1,5 +1,6 @@
 #include "local_edit_planner.h"
 #include "creative_tools.h"
+#include "impact_sync.h"
 #include "edit_project.h"
 #include "ollama_request.h"
 
@@ -42,7 +43,7 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
     if (command == "disable interpolation" || command == "disable optical flow" || command == "disable rife")
         return {QJsonObject{{"tool", "clip.velocityMotion"}, {"parameters", QJsonObject{{"interpolate", false}}}}};
     static const QRegularExpression hit(
-        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom|manga rush|anime impact|shock ?waves?|shock rings?)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient)s?)?( (?:with|without) flash)?$)");
+        R"(^(?:add |apply |give me |put |sync )?(?:an? )?(impact punch|impacts?|prismatic burst|burst|camera shake|camera recoil|shake|rush focus|dream bloom|manga rush|anime impact|shock ?waves?|shock rings?)(?: here| at the playhead| (?:on|to) (?:the |each |every )?(?:(other|second|third|fourth|\d{1,2})(?:nd|rd|th|st)? )?(beat|bass hit|transient|contact|hit|block|counter|highlight)(?: marker)?s?)?( (?:with|without) flash)?$)");
     if (const auto match = hit.match(command); match.hasMatch()) {
         const auto name = match.captured(1);
         const auto style = name.contains("burst") ? "impact.burst"
@@ -54,7 +55,11 @@ QJsonArray directCopilotCommand(const QString& instruction, const CopilotContext
             const auto ordinal = match.captured(2);
             const int every = ordinal.isEmpty() ? 1 : ordinal == "other" || ordinal == "second" ? 2
                 : ordinal == "third" ? 3 : ordinal == "fourth" ? 4 : ordinal.toInt();
-            const int rhythm = match.captured(3) == "beat" ? 1 : match.captured(3) == "bass hit" ? 2 : 3;
+            const auto source = match.captured(3);
+            const int rhythm = int(source == "beat" ? RhythmSource::Beat : source == "bass hit" ? RhythmSource::Bass
+                : source == "transient" ? RhythmSource::Transient : source == "contact" ? RhythmSource::Contacts
+                : source == "hit" ? RhythmSource::Hits : source == "block" ? RhythmSource::Blocks
+                : source == "counter" ? RhythmSource::Counters : RhythmSource::Highlights);
             return {QJsonObject{{"tool", QString::fromLatin1(style) + ".sync"}, {"parameters", QJsonObject{
                 {"rhythm", rhythm}, {"every", every}, {"flash", match.captured(4) == " with flash"}}}}};
         }

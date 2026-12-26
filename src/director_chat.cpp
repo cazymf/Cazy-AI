@@ -2,6 +2,7 @@
 #include "creative_tools.h"
 #include "editor_style.h"
 #include "impact_fx.h"
+#include "impact_sync.h"
 #include "reference_style.h"
 #include "ollama_request.h"
 
@@ -103,7 +104,7 @@ QString describeDirectorActions(const QJsonArray& actions)
             if (sync) {
                 const auto rhythm = options.value("rhythm").toInt(1);
                 const int interval = options.value("every").toInt(1);
-                const auto source = rhythm == 2 ? "bass hits" : rhythm == 3 ? "transients" : "beats";
+                const auto source = rhythm == 1 ? QString("beats") : rhythmLabel(RhythmSource(rhythm)).toLower();
                 line += QString(" on %1").arg(source);
                 if (interval > 1) line += QString(" (1 in %1)").arg(interval);
             }
