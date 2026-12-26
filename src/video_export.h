@@ -38,7 +38,7 @@ struct ExportSettings {
 };
 
 // Same title rasterizer used by the shared preview/export pipeline.
-QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs = 1200);
+QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs = 1200, int fps = 0);
 
 class VideoExport final : public QObject {
     Q_OBJECT

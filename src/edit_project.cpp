@@ -120,6 +120,8 @@ QJsonObject encodeClip(const EditClip& clip)
             markers.append(QJsonObject{{"sourceMs", marker.sourceMs}, {"evidence", marker.evidence}, {"sourceFps", marker.sourceFps}});
         result.insert("gameplayMarkers", markers);
     }
+    if (clip.revealBaseMs)
+        result.insert("revealTiming", QJsonArray{clip.revealBaseMs, clip.revealAdvanceMs});
     const auto& titleStyle = clip.titleStyle;
     if (titleStyle != TitleStyle{})
         result.insert("titleStyle", QJsonObject{{"family", titleStyle.family}, {"gradientEnd", titleStyle.gradientEnd},
@@ -335,6 +337,12 @@ EditClip decodeClip(const QJsonObject& data, int schema, qint64 legacyPosition)
         clip.music.transients = readTimes("transients");
         clip.music.bassHits = readTimes("bassHits");
     }
+    if (data.contains("revealTiming")) {
+        const auto clock = data.value("revealTiming").toArray();
+        clip.revealBaseMs = clock.size() == 2 ? clock.at(0).toInteger(-1) : -1;
+        clip.revealAdvanceMs = clock.size() == 2 ? clock.at(1).toInteger(-1) : -1;
+        if (clip.revealBaseMs == 0) clip.revealBaseMs = -1;
+    }
     clip.title = data.value("title").toString();
     clip.titleColor = data.value("titleColor").toString("#ffffff");
     clip.titleSize = data.value("titleSize").toInt(72);
@@ -372,6 +380,9 @@ bool validClip(const EditClip& c, const EditProject& project)
             return false;
         previousMarker = marker.sourceMs;
     }
+    if ((c.revealBaseMs || c.revealAdvanceMs) && (!c.isTitle() || c.titleStyle.revealMs <= 0
+        || c.revealBaseMs <= 0 || c.revealBaseMs > EditProject::maxTimelineMs
+        || c.revealAdvanceMs < 0 || c.revealAdvanceMs > EditProject::maxTimelineMs)) return false;
     const auto& style = c.titleStyle;
     static const QRegularExpression titleColorPattern(QStringLiteral("^#[0-9a-fA-F]{6}$"));
     if (style != TitleStyle{} && (!c.isTitle() || style.family.size() > 128

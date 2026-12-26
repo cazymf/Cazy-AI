@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Editor reliability pass
+
+Start with the [editor audit](docs/EDITOR_AUDIT.md). Split-title timing is covered. Verify linked audio, timeline edits, seek accuracy, high-zoom playback, media browsing, speed controls, Quality Lab and the integrated export in one build. Preserve old project reads and run native graphics checks before delivery.
+
 ## Visual editing and defaults
 
 [0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1) shipped thumbnails in the import chooser, paused frame seeking, continuous playhead dragging, preview-size changes during playback, live inspector feedback and scoped resets. The Windows installer and both update channels passed verification. See the [guide](docs/VISUAL_EDITING.md) and [measurements](DEVELOPMENT_LOG.md).

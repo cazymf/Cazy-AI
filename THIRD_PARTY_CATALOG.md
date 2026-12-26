@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Editing audit
+
+The title fix uses the existing Qt text boundaries and FFmpeg render path. No new dependency or license. See the editor audit for decoded-frame checks. For timeline behavior we reviewed [Adobe sync lock](https://helpx.adobe.com/nz/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html), [Apple range selection](https://support.apple.com/en-ca/guide/final-cut-pro/ver28cca92/mac) and [Resolve 20 editing guidance](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf). These are design references. No product code or artwork was imported.
+
 ## Visual editing
 
 - The Windows file picker extends the existing [Qt 6.8 QFileDialog](https://doc.qt.io/qt-6.8/qfiledialog.html) views. A native [Windows shell thumbnail](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitemimagefactory-getimage) can depend on installed thumbnail providers. The editor uses its existing media tools to decode representative video frames, with icons as the last fallback. Tested real file selection, scrolling, failure, sort, navigation and thumbnail sizing.

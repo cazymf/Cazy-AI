@@ -99,6 +99,13 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
     clip.endMs = sourceOutMs;
     preserveClipFades(previous, clip);
     if (clip.isTitle()) {
+        // Keep the phase of the uncut type-on animation on both fragments.
+        // A later edit to the reveal control can start a new animation.
+        if (previous.titleStyle.revealMs && (offset != 0 || sourceOutMs != previous.endMs)) {
+            clip.revealBaseMs = previous.revealBaseMs ? previous.revealBaseMs : previous.durationMs();
+            clip.revealAdvanceMs = qBound<qint64>(0,
+                previous.revealAdvanceMs + offset, EditProject::maxTimelineMs);
+        }
         // Titles have a generated duration and no source media offset.
         clip.startMs = 0;
         clip.endMs = sourceOutMs - sourceInMs;

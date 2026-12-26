@@ -533,7 +533,10 @@ bool styleTitle(EditProject& project, int target, const QJsonObject& settings, Q
         style.glowRadius = settings.value("glowRadius").toInt(style.glowRadius);
         style.outlineWidth = settings.value("outlineWidth").toInt(style.outlineWidth);
         style.letterSpacing = settings.value("letterSpacing").toInt(style.letterSpacing);
-        style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+        if (settings.contains("revealMs")) {
+            style.revealMs = settings.value("revealMs").toInt(style.revealMs);
+            clip.restartReveal();
+        }
         clip.titleColor = settings.value("color").toString(clip.titleColor);
         clip.titleSize = settings.value("size").toInt(clip.titleSize);
         const auto animation = settings.value("animation").toString();

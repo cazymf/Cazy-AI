@@ -1,5 +1,9 @@
 # Development log
 
+## Editing audit · split title timing
+
+The native Windows starting revision ran all 63 checks across the offscreen and native graphics runs. The new title-editor check then caught a reveal reset and a faster left half. Stored the original reveal duration and grid offset across trims and multiple cuts. Added an explicit restart control in Title generator and tests for reopening, invalid data, four sampling rates and decoded MP4 comparisons. [Editor audit](docs/EDITOR_AUDIT.md) records the measurements. Changes span edit_clip, edit_commands, edit_project, creative_tools, catalog_grid, title_editor, paused_timeline, video_export and tests/title_editor_test. Next assess linked audio merges, large timeline editing, recovery and the mixed action benchmark. Development only.
+
 ## Paused effects and long-GOP seeks · development build
 
 - Benchmarked the unmodified production source at `0019ce0` and the local editor branch using the same test-only harness. The long pause was a second independent source decode for the effects graph. `src/frame_reader.*` now skips eligible early non-reference AVC packets conservatively. `src/paused_timeline.*` and `src/video_export.*` pass bounded, unscaled source planes to a matching paused filter graph. Timeline serialization, delivery encoders, playback and the temporary NVIDIA cache remain unchanged.

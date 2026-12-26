@@ -519,8 +519,8 @@ QImage rasterTitle(const EditClip& clip, const ExportSettings& settings, double 
             painter.drawText(rect, align | Qt::AlignVCenter | Qt::TextWordWrap, clip.title);
         } else {
             painter.setRenderHint(QPainter::Antialiasing);
-            const auto revealDuration = qMin(double(style.revealMs), clip.durationMs() * .75);
-            auto shape = styledTitleShape(clip, painter, font, rect, localMs, revealDuration);
+            auto shape = styledTitleShape(clip, painter, font, rect,
+                clip.revealTimeMs(localMs, settings.fps), clip.revealDurationMs());
             if (style.shearX != 0) {
                 QTransform shear;
                 shear.translate(rect.center().x(), rect.center().y());
@@ -834,9 +834,10 @@ QStringList encoderSettings(qsizetype encoder, const ExportSettings& settings)
 }
 }
 
-QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs)
+QImage titleRasterPreview(const EditClip& clip, int width, int height, double localMs, int fps)
 {
     ExportSettings settings;
+    settings.fps = fps;
     settings.width = width;
     settings.height = height;
     return rasterTitle(clip, settings, localMs);
@@ -1758,8 +1759,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
         bool titleSequence = false;
         if (clip.isTitle()) {
             const auto start = layer.sourceFrame - layer.prerollFrames;
-            const auto reveal = qMin(double(clip.titleStyle.revealMs), clip.durationMs() * .75);
-            const auto end = qCeil(reveal * settings.fps / 1000.0);
+            const auto end = qCeil(clip.revealDurationMs() * settings.fps / 1000.0)
+                - clip.revealAdvanceFrames(settings.fps);
             titleSequence = end > start;
             if (titleSequence) {
                 const auto prefix = QString("title-%1-").arg(i);
