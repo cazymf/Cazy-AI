@@ -78,6 +78,13 @@ def _texture_path(folder, reference):
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError("MMD textures must be regular image files without links.")
+    # Do not hand an obvious archive with an image suffix to the decoder.
+    # Some MMD sphere maps carry an ordinary BMP/PNG under .sph or .spa,
+    # so check the actual decoded image as well, not a suffix/signature pair.
+    with image.open("rb") as stream:
+        if stream.read(8).startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08",
+                                     b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07")):
+            raise ValueError("An MMD texture is an archive. Extract the model's image files first.")
     return image
 
 
@@ -221,6 +228,14 @@ def _load(path, warnings):
     meshes = [obj for obj in created if obj.type == "MESH" and obj.mmd_type == "NONE"]
     if len(rigs) != 1 or not any(len(m.data.polygons) for m in meshes):
         raise ValueError("MMD Tools did not produce one rig with a visible body.")
+    # MMD Tools can return a FILE image with a zero-size buffer if Blender
+    # could not decode it. Inspect only nodes on this actor and keep the
+    # importer's alpha/color handling. build_cast rolls back a failed import.
+    images = {node.image for mesh in meshes for mat in mesh.data.materials
+              if mat and mat.node_tree for node in mat.node_tree.nodes
+              if node.type == "TEX_IMAGE" and node.image is not None}
+    if any(image.source != "FILE" or min(image.size) < 1 or not image.has_data for image in images):
+        raise ValueError("An MMD texture could not be decoded. Check its image format and contents.")
     bpy.context.view_layer.update()
     return rigs[0], meshes
 
@@ -656,6 +671,7 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
     scene = bpy.context.scene
     original_frame, subframe = scene.frame_current, scene.frame_subframe
     before = set(bpy.data.objects)
+    prior_images = set(bpy.data.images)
     selection = tuple(bpy.context.selected_objects)
     active = bpy.context.view_layer.objects.active
     try:
@@ -733,6 +749,10 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
             bpy.ops.object.mode_set(mode="OBJECT")
         for obj in set(bpy.data.objects)-before:
             bpy.data.objects.remove(obj, do_unlink=True)
+        # MMD Tools reuses an image by file path, including failed decodes.
+        # Do not let those buffers poison a corrected import in this worker.
+        for image in set(bpy.data.images)-prior_images:
+            bpy.data.images.remove(image, do_unlink=True)
         raise
     finally:
         scene.frame_set(original_frame, subframe=subframe)
@@ -856,16 +876,21 @@ class _Performance:
         # Require meaningful, bilateral vertex movement localized to the head.
         groups = {g.index for g in mesh.vertex_groups if g.name in self.face_groups}
         local = self.actor.to_local @ mesh.matrix_world
-        to_world = mesh.matrix_world.to_3x3()
+        to_head = local.to_3x3()
         sides = set()
         for j, point in enumerate(block.data):
             rest = reference.data[j].co
-            delta = to_world @ (point.co-rest)
+            delta = (to_head @ (point.co-rest))*self.actor.scale
             if delta.length < .00002:
                 continue
             offset = ((local @ rest)-self.head.head_local)*self.actor.scale
             verts = mesh.data.vertices[j].groups
-            if (not isfinite(delta.length) or delta.length > .095 or offset.length > .27
+            # Some morphs named Blink or Angry also move a rear tie/lock.
+            # Skipping the FK pass would not undo a keyed shape. Require
+            # both endpoints to stay on the facial side of the head pivot.
+            if (not isfinite(delta.length) or delta.length > .095
+                    or not isfinite(offset.length) or offset.length > .27
+                    or min(offset.dot(self.actor.forward), (offset+delta).dot(self.actor.forward)) < -.01
                     or sum(g.weight for g in verts if g.group in groups) < .5):
                 return None
             lateral = offset.dot(self.actor.left)
@@ -882,7 +907,7 @@ class _Performance:
                  [.30*t for _, t, _ in signals])):
             target = self._morph(category, names)
             if not target:
-                self.warnings.append(f"No unambiguous two-sided {alias} morph. Kept the rest shape.")
+                self.warnings.append(f"No safe, isolated two-sided {alias} morph. Kept the rest shape.")
             elif max(values) > .001:
                 keys, block = target
                 by_mesh[keys].append((block, values))
@@ -1041,6 +1066,7 @@ class _Tail:
         pose = actor.rig.pose.bones
         self.kind, start = _strand_id(pose[root.name])
         self.bones = chain = []
+        marker = None
         bone = root
         while True:
             if (len(chain) >= 8 or start not in (0, 1) or not details._free(pose[bone.name])
@@ -1055,7 +1081,8 @@ class _Tail:
             bone = children[0]
             if (not bone.children and _name(bone.name).endswith(("先", "end", "tip"))
                     and (bone.head_local-chain[-1].tail_local).length*actor.scale < .001):
-                break  # optional unweighted PMD display tail
+                marker = bone.name
+                break  # optional display tail, only if unweighted
         if len(chain) < 3:
             raise ValueError("The chain needs an anchor and at least two follow-through links.")
         self.head_rest = head.matrix_local.inverted()
@@ -1070,14 +1097,14 @@ class _Tail:
                 or any(not .018 <= d.length <= .24 for d in self.segments)
                 or sum(d.length for d in self.segments) > .88):
             raise ValueError("Unexpected attachment or segment dimensions.")
-        self.limits = self._clearance(details)
+        self.limits = self._clearance(details, marker)
         self.keys = [[] for _ in chain]
         self.turns = [Vector() for _ in chain]
         self.lag = [Vector() for _ in chain]
         self.previous = None
         self.older = self.tips = None
 
-    def _clearance(self, details):
+    def _clearance(self, details, marker):
         # Work in meters in the unrotated head frame. A weighted vertex
         # must be supported exclusively by neighboring links. For each
         # influence, bound the displacement caused by every upstream turn
@@ -1101,11 +1128,15 @@ class _Tail:
                 raise ValueError("The skin must use linear armature deformation.")
             for v in mesh.data.vertices:
                 weights = [(groups[g.group], g.weight) for g in v.groups
-                           if g.weight > .00001 and g.group in groups]
+                           if g.weight > 0. and g.group in groups]
                 active = [(index[n], w) for n, w in weights if n in index]
                 landmark = any(n in face or n == neck for n, _ in weights)
                 if not active and not landmark:
                     continue
+                # The display tip inherits every turn, but its vertices
+                # are outside the measured chain's displacement bounds.
+                if marker and any(n == marker for n, _ in weights):
+                    raise ValueError("The display tip has skin weights and needs manual rigging.")
                 point = (local @ v.co-self.head_center)*actor.scale
                 if not isfinite(point.length):
                     raise ValueError("Invalid accessory weights or coordinates.")
