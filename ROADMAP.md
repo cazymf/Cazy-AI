@@ -6,7 +6,7 @@ The editor reliability checklist now has a combined local build. Named cue point
 
 ## Quality Lab delivery checks
 
-The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Next verify and correct Native / Duplicate sampling on exact half-frame ties when converting edited 24 fps material to 60 fps.
+The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Native / Duplicate now keeps exact half-frame ties for complete integer-rate timeline masters. The [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence) compares every picture and audio window to a full render. Extend the same comparison to model-backed paths when available.
 
 ## Timeline source previews
 

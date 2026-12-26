@@ -6,6 +6,11 @@ Windows Release at ed60520 passed all 18 focused checks including quality-test-r
 
 Q and W retained the expected 468 decoded pictures across four project rates. The sample picker selected 4.5 to 8.5 seconds of a ten-second overlapping test edit. An independent decode of that sample matched all 96 pictures in the full MP4 within a maximum frame-average RGB difference of 0.110 out of 255. Inspected both rows including the title. The separate 24 to 60 fps Native / Duplicate cadence fix is still under test. Next check the combined optical flow matrix, delivery cadence, preset persistence, and contact editing in a dedicated fight workspace.
 
+## Quality Lab frame identity · development build
+
+- The old path converted the edited master's rational timestamps to microseconds before frame duplication. At 24 to 60 fps this moved 12 of 180 source changes one output frame early. A new source marker assertion failed on frame 12, where 65 replaced 64. The native delivery path now keeps the original time base for verified whole, constant integer-rate timeline masters. Other input, trim, model and sequence paths retain their existing guards.
+- All ten native and ten portable CTests passed, including the formerly failing marker. A second decoder inspected every output in [the six-file fixture](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence). Both builds passed all 606 pictures and the 50 ms audio windows, with worst short-vs-full frame mean absolute RGB error of 0.1223 on a 255 scale. All 40 Quality Lab guards passed on FFmpeg 8.1 and 7.1, including nonintegral rates and a sparse variable-rate source.
+
 ## Sequence markers and reversible highlight cuts
 
 Added the M, I, O, Ctrl+M, Shift+M, Ctrl+Left/Right and Ctrl+Shift+H commands, a ruler menu and a marker list. Markers are a bounded optional field in schema 4. Playback continues while flagging a frame. Use the list to check the cut duration and adjust handles, then create a single undoable edit. The edit preserves detached links within each section. It rejects an unsafe global scene, an unrepresentable cut, an empty selection and an unsavable project. The marker dialog retains its draft if assembly fails.

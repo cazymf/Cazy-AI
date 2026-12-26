@@ -142,9 +142,10 @@ class ExportPlan:
     notes: tuple[str, ...]
     preroll: float = 0.
     size: tuple[int, int] = (0, 0)
+    whole_master_frames: int = 0
 
 
-def export_plan(quality, info, opts, sample=False, bounds=None, source_path=None):
+def export_plan(quality, info, opts, sample=False, bounds=None, source_path=None, *, timeline_master=False):
     """Resolve the same recipe for inspection, encoding and final sample audit."""
     duration = render_duration(info, opts, sample)
     width, height, fps = quality.output_specs(info, opts)
@@ -195,7 +196,19 @@ def export_plan(quality, info, opts, sample=False, bounds=None, source_path=None
                 or isinstance(bounds, StreamRange) and bounds.pictures == 1):
             raise ValueError("This AI pass needs at least two source frames. Extend the trim or use "
                              "Native / Duplicate with Lanczos, Temporal mix and restoration Off.")
-    return ExportPlan(duration, fps, frames, held, tuple(notes), preroll, (width, height))
+    # An edited timeline has already been cut on the project grid. For a
+    # complete native CFR master with matching packet count and duration,
+    # keep the demuxer's rational clock through the final fps filter.
+    whole = 0
+    if (timeline_master and not sample and not opts.start and not opts.duration and not preroll
+            and opts.frame_method == "Native / Duplicate" and not fluid and opts.upscale == "Lanczos"
+            and opts.restoration_model == "Off" and isinstance(bounds, StreamRange)
+            and not bounds.video_start and bounds.video_end and bounds.pictures and bounds.pictures > 0
+            and 0 < source <= 240 and source == int(source)
+            and abs(bounds.video_end * source - bounds.pictures) < .001
+            and duration + 1e-6 >= bounds.video_end):
+        whole = bounds.pictures
+    return ExportPlan(duration, fps, frames, held, tuple(notes), preroll, (width, height), whole)
 
 
 _active_plan = ContextVar("quality_export_plan", default=None)
@@ -305,7 +318,7 @@ def compare_stills(quality, source, timestamp, opts, folder, bounds, visual_fx=N
         return tuple(str(root / path.name) for path in images)
 
 
-def temporal_command(command, duration, fps, held_frames=0, preroll=0.):
+def temporal_command(command, duration, fps, held_frames=0, preroll=0., whole_master_frames=0):
     """Correct the pinned renderer's temporal passes only, leaving its other jobs intact."""
     if not duration or not fps or "-vf" not in command or "-t" not in command:
         return command
@@ -333,6 +346,10 @@ def temporal_command(command, duration, fps, held_frames=0, preroll=0.):
     if "-i" in command and not sequence and command.index("-t") < command.index("-i"):
         result[command.index("-t") + 1] = f"{duration + 1 + preroll:.6f}"
     stop = f"settb=AVTB,trim=end={duration:.6f}"
+    if whole_master_frames > 0 and final_encode and filtered and not (flow or sequence or extracting or preroll):
+        # 5/24 s lands exactly on 12.5 output ticks at 60 Hz. A premature
+        # conversion to 208333 microseconds advances that picture to tick 12.
+        stop = f"trim=end_frame={whole_master_frames}"
     # During an off-grid seek, rounding the next packet down can replace
     # the verified initial picture before it has even been displayed.
     rounding = ":round=up" if preroll and not sequence else ""
@@ -427,7 +444,8 @@ def protect_temporal_exports(quality):
         duration, fps = kwargs.get("ffmpeg_duration"), kwargs.get("ffmpeg_fps")
         plan = _active_plan.get()
         held = plan.held_frames if plan and fps == plan.fps and "-r" in cmd else 0
-        guarded = temporal_command(cmd, duration, fps, held, plan.preroll if plan else 0.)
+        guarded = temporal_command(cmd, duration, fps, held, plan.preroll if plan else 0.,
+                                   plan.whole_master_frames if plan else 0)
         result = original(guarded, *args, **kwargs)
         if guarded is not cmd and "-r" in guarded:
             verify_frames(quality.engine.get_ffprobe(), guarded[-1],

@@ -163,3 +163,7 @@ OpenCV and SciPy run in the existing Motion Studio environment. Optional OCR use
 ## Reference pose review
 
 RTMW 2D and HumanArt YOLOX use local ONNX weights through rtmlib 0.0.16. The optional review pack is placed beside the existing Motion Studio runtime. Weights and their redistributability remain under review. No weights ship in the CAI installer. MMD Tools Append 4.5.14 loaded in Blender 5.3 during a local compatibility check.
+
+## Native delivery cadence
+
+The existing FFmpeg [trim](https://ffmpeg.org/ffmpeg-filters.html#trim), [fps](https://ffmpeg.org/ffmpeg-filters.html#fps-1) and [settb](https://ffmpeg.org/ffmpeg-filters.html#settb_002c-asettb) documentation informed frame-count trimming on complete edited masters. A second decoder runs only during the optional [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence). No new binaries or media are shipped.

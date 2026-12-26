@@ -137,18 +137,21 @@ bool Studio::verifyQualityTest(const QDir& scratch)
         return clicked && qualityLab->busy();
     };
     const auto currentTest = [&] { return QDir::fromNativeSeparators(result->toolTip()); };
-    const auto decode = [&](const QString& path, int frameCount, int origin) {
+    const auto decode = [&](const QString& path, int frameCount, int origin, int fps = 24) {
         QByteArray rgb;
         CHECK_TRIAL(tool({"-threads", "2", "-i", path, "-an", "-fps_mode", "passthrough",
                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"}, &rgb));
         constexpr int stride = 320 * 180 * 3;
         CHECK_TRIAL(rgb.size() == frameCount * stride);
-        for (int i = 0; i < frameCount && origin >= 0; ++i) {
+        for (int i = 0; i < frameCount; ++i) {
             const auto* pixels = reinterpret_cast<const uchar*>(rgb.constData()) + i * stride;
             int marker = 0;
             for (int bit = 0; bit < 8; ++bit)
                 marker |= int(pixels[3 * (16 * 320 + 20 + 40 * bit)] > 128) << bit;
-            const auto frame = origin + i;
+            // The last source before the sample's upper edge, excluding
+            // a picture exactly on that edge. Native 24 to 60 duplicates
+            // frames in an exact 3, 2 cadence.
+            const auto frame = origin + ((2 * i + 1) * 24 - 1) / (2 * fps);
             const auto expected = frame >= 15 && frame < 23 ? 14 : frame;
             if (marker != expected) {
                 qWarning() << "Source marker" << i << marker << expected;
@@ -185,7 +188,7 @@ bool Studio::verifyQualityTest(const QDir& scratch)
     // The sample must not shorten a three-second 60 fps test by one frame.
     rate->setCurrentText("60");
     CHECK_TRIAL(request(Placement::Manual, 3, 2.5) && completed());
-    CHECK_TRIAL(rate->currentText() == "60" && decode(currentTest(), 180, -1));
+    CHECK_TRIAL(rate->currentText() == "60" && decode(currentTest(), 180, 60, 60));
     rate->setCurrentText("Source");
     CHECK_TRIAL(QFileInfo(saved).isFile() && saved != currentTest());
     scope->setCurrentIndex(1);

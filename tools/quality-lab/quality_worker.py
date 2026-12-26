@@ -148,7 +148,8 @@ def main():
         emit("probe", info=quality.media_summary(info), fps=info.fps, settings=quality.encode_settings(opts))
         return
     if mode in ("inspect", "render"):
-        plan = export_plan(quality, info, opts, request.get("sample", False), bounds, source)
+        plan = export_plan(quality, info, opts, request.get("sample", False), bounds, source,
+                           timeline_master=bool(contract))
     issue = ""
     if not available and mode in ("inspect", "render", "compare"):
         issue = portable_recipe_issue(engine.get_ffmpeg(), opts, visual_fx, still=mode == "compare")
