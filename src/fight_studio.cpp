@@ -1118,7 +1118,7 @@ bool FightStudio::savePlan()
     return false;
 }
 
-bool FightStudio::discardChanges()
+bool FightStudio::discardChanges(bool releaseDraft)
 {
     if (rendering()) { updateStatus(tr("Cancel the running job or wait until it finishes."),true); return false; }
     stop();
@@ -1127,7 +1127,7 @@ bool FightStudio::discardChanges()
          QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
     if (result==QMessageBox::Save) return savePlan();
     if (result!=QMessageBox::Discard) return false;
-    forgetDraft();
+    if (releaseDraft) forgetDraft();
     return true;
 }
 
@@ -1252,7 +1252,7 @@ void FightStudio::resumeDraft(const QString& id)
     refreshDrafts();
 }
 
-bool FightStudio::closeForExit()
+bool FightStudio::closeForExit(bool releaseDraft)
 {
     if (rendering()) {
         if (!isVisible()) show();
@@ -1260,7 +1260,7 @@ bool FightStudio::closeForExit()
         updateStatus(tr("The render is still running. Cancel it or wait before closing."),true);
         return false;
     }
-    return discardChanges();
+    return discardChanges(releaseDraft);
 }
 
 void FightStudio::closeEvent(QCloseEvent* event)

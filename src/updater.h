@@ -13,7 +13,8 @@ public:
     explicit Updater(QObject* parent=nullptr);
     void check(bool interactive);
     void download();
-    void install();
+    // Starts verified Setup only. The editor owns consent and shutdown.
+    bool install();
     bool busy() const { return active; }
 signals:
     void status(const QString& message);

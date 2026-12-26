@@ -218,11 +218,11 @@ void Updater::download() {
         active=false; emit status("Verified update ready to install"); emit ready();
     });
 }
-void Updater::install() {
-    if(isDevelopmentPreview() || active || downloadedPath.isEmpty()) return;
+bool Updater::install() {
+    if(isDevelopmentPreview() || active || downloadedPath.isEmpty()) return false;
     if (!matchesInstaller(downloadedPath, expectedSize, expectedHash)) {
         error("Installer integrity check failed");
-        return;
+        return false;
     }
     const QDir installation(QCoreApplication::applicationDirPath());
     const auto workspace = cazyStorageConfig().primary;
@@ -235,12 +235,12 @@ void Updater::install() {
             const auto destination = backup.filePath(relative);
             if (!QDir().mkpath(QFileInfo(destination).absolutePath()) || !QFile::copy(path, destination)) {
                 error("Could not preserve the previous application for rollback.");
-                return;
+                return false;
             }
         }
     }
     QStringList arguments;
     arguments << ("/DIR=" + QDir::toNativeSeparators(QCoreApplication::applicationDirPath()));
-    if (!QProcess::startDetached(downloadedPath, arguments)) { error("Could not start the installer"); return; }
-    QCoreApplication::quit();
+    if (!QProcess::startDetached(downloadedPath, arguments)) { error("Could not start the installer"); return false; }
+    return true;
 }

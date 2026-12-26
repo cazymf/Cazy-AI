@@ -2392,6 +2392,7 @@ public:
     bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyHighlights(const QDir& scratch);
     int verifyFightStudio(const QDir& scratch);
+    bool verifyUpdateSafety(const QDir& scratch);
     bool verifyRippleShortcuts();
     bool verifyQualityTest(const QDir& scratch);
     bool verifyFinishing(const QDir& scratch);
@@ -3363,6 +3364,10 @@ protected:
 
     void closeEvent(QCloseEvent* event) override
     {
+        if (confirmingUpdate) {
+            event->ignore();
+            return;
+        }
         if (exporter.isRunning() || neuralExportActive)
             statusBar()->showMessage("Finish or cancel the export before closing.");
         else if (confirmDiscard() && (!fightStudio || fightStudio->closeForExit())) {
@@ -6702,6 +6707,40 @@ private:
         exportDialog->setValue(exportPercent);
     }
 
+    bool updateCanProceed()
+    {
+        QString reason;
+        if (QApplication::activeModalWidget())
+            reason = tr("Finish the open dialog first.");
+        else if (exporter.isRunning() || neuralExportActive || manualRenderer.isRunning()
+                 || (qualityLab && (qualityLab->busy() || !qualityLab->isEnabled())))
+            reason = tr("Finish or cancel the export, pre-render or Quality Lab task first.");
+        else if ((fightStudio && fightStudio->rendering()) || (motionStudio && motionStudio->busy())
+                 || !mmdJob.isEmpty() || !montageJob.isEmpty())
+            reason = tr("Finish or cancel the active studio job first.");
+        else if (tracking.isRunning() || assetTransfer || director->busy() || musicJob || lyricsJob || referenceJob)
+            reason = tr("Finish or cancel the active analysis or transfer first.");
+        if (reason.isEmpty()) return true;
+        statusBar()->showMessage(tr("%1 Retry with Help > Check for updates.").arg(reason), 10000);
+        return false;
+    }
+
+    bool confirmUpdateInstall(const std::function<bool()>& launch)
+    {
+        if (confirmingUpdate || !updateCanProceed()) return false;
+        const QScopedValueRollback<bool> guard(confirmingUpdate, true);
+        // Modal event loops can start work between prompts. Never hand off
+        // to Setup until every editor has consented and the last check passes.
+        if (QMessageBox::question(this, tr("Install update"), tr("Install the verified update and close Cazy AI?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes
+            || !updateCanProceed() || !confirmDiscard() || !updateCanProceed()
+            || (fightStudio && !fightStudio->closeForExit(false)) || !updateCanProceed() || !launch())
+            return false;
+        releaseRecovery();
+        if (fightStudio) fightStudio->finishUpdateExit();
+        return true;
+    }
+
     void wireJobs()
     {
         progress = new QProgressBar;
@@ -6788,13 +6827,10 @@ private:
                 QMessageBox::warning(this, "Update", message);
         });
         connect(&updater, &Updater::ready, this, [this] {
-            if (exporter.isRunning() || neuralExportActive || manualRenderer.isRunning()) {
-                statusBar()->showMessage("Finish the export before installing an update.");
-                return;
-            }
-            if (QMessageBox::question(this, "Install update", "Install the verified update and close Cazy AI?")
-                == QMessageBox::Yes && confirmDiscard())
-                updater.install();
+            // All close decisions precede launch. Avoid a second Discard
+            // dialog (and a possible veto) while Setup is already running.
+            if (confirmUpdateInstall([this] { return updater.install(); }))
+                QCoreApplication::exit(0);
         });
         inspector->setTrackingAvailable(MotionTracking::isAvailable());
         connect(inspector, &ClipInspector::trackRequested, this, &Studio::trackMotion);
@@ -11403,6 +11439,7 @@ private:
     QPushButton* cancelExport = nullptr;
     QProgressBar* progress = nullptr;
     Updater updater;
+    bool confirmingUpdate = false;
     VideoExport exporter;
     QElapsedTimer exportElapsed;
     QTimer exportProgressTimer;
@@ -11457,6 +11494,7 @@ private:
     std::function<void()> refreshEffectFavorites;
 };
 
+#include "../tests/update_safety.inc"
 #include "../tests/responsive_editing.inc"
 #include "../tests/timeline_integrity.inc"
 #include "../tests/highlights.inc"
@@ -11765,7 +11803,8 @@ int main(int argc, char** argv)
         Studio studio(false);
         return studio.verifyTitleTiming() ? 0 : 22;
     }
-    if (app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
+    if (app.arguments().contains("--update-safety-test")
+        || app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
         || app.arguments().contains("--timeline-integrity-test")
         || app.arguments().contains("--highlights-test")
         || app.arguments().contains("--inspector-draft-test")
@@ -11778,6 +11817,8 @@ int main(int argc, char** argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolated.path());
         QSettings().setValue("storage/primary", isolated.path());
         Studio studio(false);
+        if (app.arguments().contains("--update-safety-test"))
+            return studio.verifyUpdateSafety(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--highlights-test"))
             return studio.verifyHighlights(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--timeline-integrity-test"))
