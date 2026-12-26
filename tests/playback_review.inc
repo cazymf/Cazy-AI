@@ -78,6 +78,9 @@ bool Studio::verifyPlaybackReview(const QDir& root)
     QString cache;
     connect(&preview, &SequencePreview::rendering, &audio, [&] { ++renders; });
     connect(&preview, &SequencePreview::ready, &audio, [&](const QString& path) { ++loads; cache = path; });
+    // Exercise the complete-movie fallback under a low memory budget.
+    // The independent streaming regression exercises the normal path.
+    draftPlayer.setPictureBudget(0);
     warm->setChecked(true);
     pausedFps = 120;
     previewSettings.continuous = true;

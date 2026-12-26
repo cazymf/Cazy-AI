@@ -220,11 +220,10 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
     });
     reset->trigger();
     store.sync();
-    // Restoring the dock layout can resize the viewer between events. Auto
-    // must converge on the current viewer size after that layout finishes.
-    const auto newSize = [&] { return previewDimensions(project.canvas,
-        automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF())); };
-    if (previewSettings.longEdge != -1 || previewSettings.maxFps != 30 || pausedQuality != -3 || pausedFps != -1
+    // Smooth is the default. The user's uncommitted transform must survive
+    // the quality change and any dock layout restoration.
+    const auto newSize = [&] { return previewDimensions(project.canvas, 1280); };
+    if (previewSettings.longEdge != PreviewSettings::smoothChoice || previewSettings.maxFps != 30 || pausedQuality != -3 || pausedFps != -1
         || !quickSeek || store.contains("render/ramBudgetGiB") || store.contains("qualityLab/lastRecipe")
         || store.contains("storage/minimumCacheBytes") || store.value("storage/primary").toString() != folder
         || store.value("qualityLab/presets/keep").toString() != "saved"
@@ -240,6 +239,11 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
         capture(this, "reset-reverted");
         return fail("revert after reset");
     }
+    // Auto still follows the viewer after restoring the dock layout.
+    playbackQuality->setCurrentIndex(playbackQuality->findData(-1));
+    if (!until([&] { return matches(previewDimensions(project.canvas,
+        automaticPreviewLongEdge(project.canvas, monitor->size() * monitor->devicePixelRatioF())),
+        true, 169); })) return fail("automatic resolution after reset");
     // Exercise the multi-clip video item too. A fixed-size Qt item cache
     // used to scale the picture into the top-left and leave the rest black.
     auto liveProject = original;

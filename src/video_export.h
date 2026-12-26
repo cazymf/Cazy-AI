@@ -59,6 +59,20 @@ class VideoExport final : public QObject {
 public:
     explicit VideoExport(QObject* parent = nullptr);
     ~VideoExport() override;
+    // The editor can play a bounded raw draft as soon as enough samples
+    // have arrived. The two queues run independently so a mix edit does
+    // not restart image processing and a grade does not re-stretch sound.
+    enum class ReviewTrack { Picture, Sound };
+    // Pictures are planar 4:2:0, limited BT.601 throughout the block.
+    struct ReviewBuffer {
+        QByteArray data; // owned and read on the rendering event loop
+    };
+    void startReview(const QList<EditClip>& clips, ExportSettings options, ReviewTrack track,
+                     const std::shared_ptr<ReviewBuffer>& buffer);
+    void clearReviewCache();
+    qsizetype reviewCacheBytes() const { return memoBytes; }
+    quint64 stretchHits() const { return reusedAudio; }
+    static bool samePreviewSound(const QList<EditClip>& a, const QList<EditClip>& b);
     static bool isAvailable();
     static QString ffmpegExecutable();
     static QString ffprobeExecutable();
@@ -92,9 +106,9 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, ProbeRemix, Remix, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
+    enum class Step { Idle, DrawTitles, Review, ProbeRemix, Remix, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
         GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput, PausedFrame };
-    enum class Output { Movie, EffectInput, PausedFrame };
+    enum class Output { Movie, EffectInput, PausedFrame, ReviewSound, ReviewPicture };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
     enum class DeliverySignal { Automatic, Limited709, Full709 };
     struct Streams {
@@ -137,6 +151,9 @@ private:
     void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode,
                PausedFrames originals = {}, const QString& cachedVideo = {});
     bool remixing() const { return !remixSource.path.isEmpty(); }
+    bool audioOnly() const { return remixing() || outputMode == Output::ReviewSound; }
+    bool pictureOnly() const { return outputMode == Output::PausedFrame || outputMode == Output::ReviewPicture; }
+    void streamReview(QStringList args);
     qint64 frameAt(qint64 milliseconds) const;
     qint64 transitionLength(const EditClip& clip) const;
     void planRenderWindows();
@@ -180,6 +197,26 @@ private:
     ExportSettings settings;
     Output outputMode = Output::Movie;
     PreviewFileStamp remixSource;
+    struct StretchKey {
+        PreviewFileStamp source, decoder, stretcher;
+        qint64 start = 0, first = 0, last = 0;
+        int stream = -1;
+        double speed = 1.;
+        QList<VelocityKey> keys;
+        bool operator==(const StretchKey&) const = default;
+    };
+    struct Stretched {
+        StretchKey key;
+        QByteArray wave;
+    };
+    StretchKey stretchKey(const Layer& layer) const;
+    bool restoreStretch(Layer& layer);
+    void rememberStretch(const Layer& layer);
+    QList<Stretched> stretched;
+    qsizetype memoBytes = 0;
+    quint64 reusedAudio = 0;
+    std::shared_ptr<ReviewBuffer> review;
+    qint64 expectedBytes = 0;
     QImage inputImage;
     QImage pausedImage;
     qsizetype pausedBytes = 0;
@@ -204,6 +241,7 @@ private:
     qint64 glStart = 0;
     qint64 glLength = 0;
     qsizetype glNextLayer = 0;
-    std::unique_ptr<QTemporaryDir> temporary;
+    struct Scratch;
+    std::shared_ptr<Scratch> temporary;
     std::unique_ptr<QTemporaryDir> delivery;
 };

@@ -60,6 +60,56 @@ QImage actualFrame(EditClip clip, ProjectCanvas canvas, qint64 localMs)
     return QImage::fromData(decode.readAllStandardOutput(), "png");
 }
 
+int titleWindowIsolation()
+{
+    // 25 inputs cross the window budget. The second window reuses slot
+    // zero with a much shorter reveal. A shared PNG stem lets image2
+    // read leftover red frames, then hold the wrong card to the end.
+    QTemporaryDir temp;
+    TITLE_CHECK(temp.isValid());
+    const auto path = temp.filePath("cards.mp4");
+    QList<EditClip> cards;
+    qint64 time = 0;
+    for (int i = 0; i < 25; ++i) {
+        EditClip c;
+        c.title = QString("TITLE CARD %1").arg(i);
+        c.titleStyle.background = !i ? "#cb1e23" : i == 24 ? "#124eaa" : "#19331c";
+        c.titleStyle.backgroundAlpha = 255;
+        c.titleStyle.revealMs = !i ? 900 : i == 24 ? 100 : 0;
+        c.timelineStartMs = time;
+        c.endMs = !i ? 1000 : i == 24 ? 1200 : 200;
+        time += c.endMs;
+        cards.append(c);
+    }
+    VideoExport job;
+    QEventLoop loop;
+    bool success = false;
+    QObject::connect(&job, &VideoExport::finished, &loop, [&](bool ok, const QString& detail) {
+        if (!ok) std::fprintf(stderr, "Title window export: %s\n", qPrintable(detail));
+        success = ok;
+        loop.quit();
+    });
+    ExportSettings settings{320, 180, 30, 17, false};
+    settings.canvas = {320, 180, 30};
+    settings.preview = true;
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    job.start(cards, path, settings);
+    if (job.isRunning()) loop.exec();
+    TITLE_CHECK(success);
+    QProcess decode;
+    decode.start(VideoExport::ffmpegExecutable(), {"-nostdin", "-v", "error", "-i", path, "-an",
+        "-vf", "crop=8:8:12:12,scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"});
+    TITLE_CHECK(decode.waitForFinished(10000) && decode.exitCode() == 0);
+    const auto sample = decode.readAllStandardOutput();
+    TITLE_CHECK(sample.size() == 204 * 3);
+    for (int frame = 0; frame < 204; ++frame) {
+        const auto rgb = reinterpret_cast<const uchar*>(sample.constData() + frame * 3);
+        const int channel = frame < 30 ? 0 : frame < 168 ? 1 : 2;
+        TITLE_CHECK(rgb[channel] > rgb[(channel + 1) % 3] && rgb[channel] > rgb[(channel + 2) % 3]);
+    }
+    return 0;
+}
+
 QRectF ink(const QImage& source)
 {
     auto image = source.convertToFormat(QImage::Format_RGB32);
@@ -92,6 +142,7 @@ int verifyTitleEditor()
     // Cutting a title must not rescale the reveal on its left half, or
     // restart it on the right. Compare decoded pixels, including the seam.
     if (VideoExport::isAvailable()) {
+        TITLE_CHECK(titleWindowIsolation() == 0);
         EditProject one;
         one.canvas = {480, 270, 60};
         EditClip word;

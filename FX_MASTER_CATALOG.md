@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Interactive effect review
+
+The progressive transport can play the reduced-cost compositor output with independent picture and sound reuse. Paused effect-key inspection moves to the matching sample even when the render loop changes window. A title reveal can defer soft edges while the designer is moving. Final title rasterization stays unchanged. Verified with mixed signal charts, a 25-card sequence, a trimmed effect and two retimed edits. See [playback review](docs/PLAYBACK_REVIEW.md).
+
 ## Smooth playback
 
 Timeline-only review at up to a 1280-pixel long edge. Preserve speed keys, project sampling, clip effects, transforms, titles, cuts and the mix. Use frame blending for requested motion interpolation. Omit vector shutter and Studio finishing from the draft. Use a paused frame, pre-render or final render for finishing decisions. The [transport regressions](docs/PLAYBACK_REVIEW.md) check edit preservation and audio restoration.

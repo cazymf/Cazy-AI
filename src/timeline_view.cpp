@@ -937,6 +937,15 @@ void TimelineView::paintEvent(QPaintEvent*)
     drawCursor(painter);
 }
 
+void TimelineView::setBufferedRange(QPair<qint64,qint64> range)
+{
+    if (range == bufferedRange) return;
+    bufferedRange = range;
+    // Update only the ruler. Rebuilding the entire track layer on every
+    // new decoded buffer would compete directly with playback.
+    viewport()->update(gutterWidth, rulerHeight - 5, viewport()->width() - gutterWidth, 2);
+}
+
 void TimelineView::drawCursor(QPainter& painter) const
 {
     const int width = viewport()->width();
@@ -957,6 +966,12 @@ void TimelineView::drawCursor(QPainter& painter) const
     if (hasFocus())
         painter.fillRect(QRect(0, rulerHeight - 2, gutterWidth - 1, 2), mint);
 
+    if (bufferedRange.second > bufferedRange.first) {
+        const auto left = qMax(double(gutterWidth), positionAt(bufferedRange.first));
+        const auto right = qMin(double(width), positionAt(bufferedRange.second));
+        if (right > left)
+            painter.fillRect(QRectF(left, rulerHeight - 5, right - left, 2), QColor(0x65afff));
+    }
     const double marker = positionAt(playheadMs);
     if (marker >= gutterWidth && marker < width) {
         const int x = qRound(marker);

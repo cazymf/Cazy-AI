@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Progressive review
+
+Kept the existing Qt 6.8 and FFmpeg tools. [Qt audio buffering](https://doc.qt.io/qt-6.8/qaudiosink.html) and [device enumeration](https://doc.qt.io/qt-6.8/qmediadevices.html) informed the push queue and overlapping discovery. Windows file checks use the [filesystem change time](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info) when available, in addition to portable stamps. No new packages or bundled code. The [Windows results](docs/PLAYBACK_REVIEW.md) include timebase, audio, stale source and color checks.
+
 ## Short timeline review
 
 Use the pinned, existing FFmpeg and Qt Multimedia runtimes. [FFmpeg stream copy](https://ffmpeg.org/ffmpeg.html#Streamcopy) preserves H.264 packets for verified mix-only changes. [minterpolate](https://ffmpeg.org/ffmpeg-filters.html#minterpolate) supports the cheaper blend used in Smooth. A [Qt media player](https://doc.qt.io/qt-6/qmediaplayer.html) load remains separate from a cache hit. Measured cold, warm, replay and invalidation cases on Windows are in [playback review](docs/PLAYBACK_REVIEW.md). No additional code, weights, or licensing changes.

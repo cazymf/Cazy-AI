@@ -56,6 +56,7 @@
 #include <QProcessEnvironment>
 #include "render_complete_dialog.h"
 #include "sequence_preview.h"
+#include "review_transport.h"
 #include "paused_timeline.h"
 #include "storage_paths.h"
 #include "studio_import.h"
@@ -346,7 +347,7 @@ public:
             QSettings settings;
             restoreGeometry(settings.value("window/geometry").toByteArray());
             initialDockSizing = !restoreState(settings.value("window/state").toByteArray(), 2);
-            previewSettings.longEdge = settings.value("preview/longEdge", previewSettings.longEdge).toInt();
+            previewSettings.longEdge = settings.value("preview/longEdge", PreviewSettings::smoothChoice).toInt();
             previewSettings.maxFps = settings.value("preview/maxFps", previewSettings.maxFps).toInt();
             previewSettings.continuous = settings.value("preview/continuous", false).toBool();
             pausedQuality = settings.value("preview/pausedQuality", pausedQuality).toInt();
@@ -2397,6 +2398,7 @@ public:
     bool verifyFinishing(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
     bool verifyPlaybackReview(const QDir& root);
+    bool verifyStreamReview(const QDir& root);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
     {
@@ -4630,6 +4632,7 @@ private:
             if (!sourceMode) stopPlayback();
             if (live) live->release();
             preview.clear();
+            draftPlayer.clear();
             invalidateManualPreviews();
             if (!sourceMode) requestPreview(false);
             if (!automatic->isChecked())
@@ -4769,7 +4772,7 @@ private:
             gpuProxies->setChecked(false);
             usePreviewProxies->setChecked(false);
             warm->setChecked(true);
-            previewSettings = {-1, 30};
+            previewSettings = {PreviewSettings::smoothChoice, 30};
             pausedQuality = -3;
             pausedFps = -1;
             quickSeek = true;
@@ -6550,6 +6553,51 @@ private:
 
     void wirePreview()
     {
+        draftMeter.setInterval(100);
+        connect(&draftMeter, &QTimer::timeout, this, [this] {
+            timeline->setBufferedRange(draftPlayer.bufferedRange());
+            if (!draftPlayer.busy()) draftMeter.stop();
+        });
+        draftWarm.setSingleShot(true);
+        connect(&draftWarm, &QTimer::timeout, this, [this] {
+            if (!sourceMode && !playback && previewSettings.longEdge == PreviewSettings::smoothChoice
+                && warm->isChecked() && !inspector->hasDraft() && !manualPendingValid
+                && !loopingRange() && !playSelectedRange && manualPreviews.isEmpty()
+                && !dragInFlight && !slider->isSliderDown() && !timeline->draggingPlayhead()
+                && !exporter.isRunning() && !neuralExportActive && !LiveTimeline::supports(project))
+                requestPreview(true, true);
+        });
+        connect(&draftPlayer, &ReviewTransport::picture, this, [this](const QImage& image, qint64 at, int rate) {
+            if (!playback || sourceMode || !draftPlayer.requested()) return;
+            if (loopingRange() || playSelectedRange) at = qMax(at, copilotContext.rangeStartMs);
+            playhead = at;
+            timeline->setPlayhead(playhead);
+            monitor->showTimelineFrame(image);
+            setTransportLabel("Pause");
+            const auto label = tr("Smooth \u00b7 %1\u00d7%2").arg(image.width()).arg(image.height());
+            if (previewTitle->text() != label) previewTitle->setText(label);
+            countFrame(-1, at * 1000, 1000000 / rate);
+            updateTime();
+        });
+        connect(&draftPlayer, &ReviewTransport::audioWarning, this, [this](const QString& message) {
+            statusBar()->showMessage(message, 6000);
+        });
+        connect(&draftPlayer, &ReviewTransport::unavailable, this, [this](const QString& message) {
+            if (sourceMode || !playback) return;
+            statusBar()->showMessage(tr("%1 Preparing a complete preview.").arg(message), 7000);
+            requestPreview(true, false, false);
+        });
+        connect(&draftPlayer, &ReviewTransport::ended, this, [this] {
+            if (!playback || sourceMode) return;
+            playhead = loopingRange() ? copilotContext.rangeStartMs : previewPlaybackEnd();
+            timeline->setPlayhead(playhead);
+            if (loopingRange()) requestPreview(true);
+            else {
+                stopPlayback();
+                previewTitle->setText(tr("Timeline preview"));
+            }
+            updateControls();
+        });
         manualRemixDelay.setSingleShot(true);
         connect(&manualRemixDelay, &QTimer::timeout, this, [this] {
             if (manualRenderer.isRunning() || playback || sourceMode || inspector->hasDraft()
@@ -6664,6 +6712,10 @@ private:
         });
         connect(&paused, &PausedTimeline::picture, this, [this](const QImage& image, qint64 position, bool refining) {
             if (sourceMode || playback || playhead != position) return;
+            // Don't regress a composited memory frame to a bare decoder
+            // frame on the way to the final still.
+            if (draftVisible && refining) return;
+            draftVisible = false;
             monitor->showTimelineFrame(image);
             const auto caption = paused.sharpening() ? tr("Seek preview") : refining ? tr("Draft · refining FX") :
                 inspector->hasDraft() ? tr("Clip preview") : tr("Timeline");
@@ -7866,6 +7918,9 @@ private:
         auto* previousOutput = transport->audioBufferOutput();
         transport->setAudioBufferOutput(&meterOutput);
         float pendingPeak = 0.f;
+        connect(&draftPlayer, &ReviewTransport::soundPeak, &dialog, [&](float value) {
+            pendingPeak = qMax(pendingPeak, value);
+        });
         connect(&meterOutput, &QAudioBufferOutput::audioBufferReceived, &dialog, [&](const QAudioBuffer& buffer) {
             const auto* output = transport->audioOutput();
             if (!monitor->showingLive() && output && !output->isMuted())
@@ -8090,7 +8145,7 @@ private:
             return;
         }
         seek(position);
-        dragInFlight = paused.hasRequest();
+        dragInFlight = !draftVisible && paused.hasRequest();
     }
 
     void receivedDragSample()
@@ -8105,6 +8160,7 @@ private:
 
     void cancelPausedRequest()
     {
+        draftVisible = false;
         dragInFlight = false;
         nextDragPosition.reset();
         paused.cancel();
@@ -8126,6 +8182,12 @@ private:
         updateControls();
     }
 
+    void resetDraftMeter()
+    {
+        draftMeter.stop();
+        timeline->setBufferedRange({});
+    }
+
     void clearPlaybackShortcut()
     {
         slowPlayback.stop();
@@ -8134,6 +8196,8 @@ private:
 
     void stopPlayback()
     {
+        draftWarm.stop();
+        draftPlayer.pause();
         clearPlaybackShortcut();
         cancelPausedRequest();
         previewResize.stop();
@@ -8152,6 +8216,9 @@ private:
     // settings, including when paused resolution or frame rate is independent.
     bool capturePlaybackFrame()
     {
+        // Frames and playhead arrive together on the sample queue. Never
+        // replace this value with a late timestamp from the movie player.
+        if (draftPlayer.requested()) return draftPlayer.heldPosition() >= 0;
         const bool onLive = live && live->running();
         qint64 held = -1;
         if (onLive) {
@@ -8196,7 +8263,7 @@ private:
         } else if (playback) {
             const bool captured = capturePlaybackFrame();
             const bool refine = pausedQuality != -3 || pausedFps >= 0
-                || (timelineTransport && previewSettings.longEdge == PreviewSettings::smoothChoice);
+                || ((timelineTransport || draftPlayer.requested()) && previewSettings.longEdge == PreviewSettings::smoothChoice);
             stopPlayback();
             previewTitle->setText("Timeline preview paused");
             // Space twice should resume a hot movie without decoding an FX
@@ -8377,8 +8444,8 @@ private:
             const auto seekState = paused.seekCacheSummary();
             performance->setText(tr("%1 FPS | ~%2 gaps | RAM %3 MiB | %4 hits")
                 .arg(qRound(best.frames * 1000. / elapsed)).arg(best.gaps)
-                .arg((monitor->cachedBytes() + paused.cachedBytes()) / 1048576)
-                .arg(monitor->cacheHits() + preview.reuseCount + paused.cacheHits())
+                .arg((monitor->cachedBytes() + paused.cachedBytes() + draftPlayer.cachedBytes()) / 1048576)
+                .arg(monitor->cacheHits() + preview.reuseCount + paused.cacheHits() + draftPlayer.stats.hits + draftPlayer.stats.seekHits)
                 + vram + (proxyCandidate.isEmpty() ? QString{} : tr(" | Proxy"))
                 + (seekState.isEmpty() ? QString{} : " | " + seekState));
         });
@@ -8438,7 +8505,12 @@ private:
         warm = menu->addAction("Prepare effects preview while paused");
         warm->setCheckable(true);
         connect(warm, &QAction::toggled, this, [this](bool enabled) {
-            if (!enabled) preview.stopWarming();
+            if (!enabled) {
+                draftWarm.stop();
+                draftPlayer.stopWarming();
+                timeline->setBufferedRange(draftPlayer.bufferedRange());
+                preview.stopWarming();
+            }
             if (persistent) QSettings().setValue("preview/warm", enabled);
         });
         warm->setChecked(persistent && QSettings().value("preview/warm", true).toBool());
@@ -8703,9 +8775,11 @@ private:
         refreshFraming();
     }
 
-    void requestPreview(bool playing, bool warmOnly = false)
+    void requestPreview(bool playing, bool warmOnly = false, bool permitStream = true)
     {
         if (!warmOnly) {
+            draftWarm.stop();
+            draftPlayer.pause();
             clearPlaybackShortcut();
             awaitingManualPlayback = false;
             wantedDirectProbe.clear();
@@ -8746,12 +8820,27 @@ private:
                     QString reason;
                     if (!inspector->readDraft(edit, false) || !buildInspectorEdit(scene, edit, reason)) return;
                 }
+                if (previewSettings.longEdge == PreviewSettings::smoothChoice) {
+                    const auto rate = options.maxFps ? qMin(options.maxFps, scene.canvas.fps) : scene.canvas.fps;
+                    const auto picture = draftPlayer.cachedPicture(scene.clips, scene.canvas, playhead, rate);
+                    if (!picture.isNull()) {
+                        draftVisible = true;
+                        monitor->showTimelineFrame(picture);
+                        previewTitle->setText(tr("Smooth \u00b7 refining FX"));
+                        previewTitle->setToolTip(tr("At %1. Replacing the playback picture with the paused quality.").arg(timeText(playhead)));
+                    }
+                }
                 paused.request(scene, playhead, options);
+                // Begin the two lightweight lanes without waiting for a
+                // high quality still to finish its temporal effects pass.
+                if (previewSettings.longEdge == PreviewSettings::smoothChoice && warm->isChecked())
+                    draftWarm.start(180);
                 return;
             }
             // Do not launch a competing effects render while the same range
             // is being pre-rendered. The completion handler honors Play.
-            if (manualPendingValid && manualRenderer.isRunning() && manualCancel->isEnabled()
+            if (previewSettings.longEdge != PreviewSettings::smoothChoice
+                && manualPendingValid && manualRenderer.isRunning() && manualCancel->isEnabled()
                 && (!previewSettings.singleMovie(end) || manualPending.end >= end)
                 && playhead >= manualPending.start && playhead < manualPending.end) {
                 if (warmOnly) return;
@@ -8796,6 +8885,12 @@ private:
                 && manualPictures.isEmpty() && !manualRenderer.isRunning()
                 && !exporter.isRunning() && !neuralExportActive;
             if (warmOnly && !preview.warmOnPause) return;
+            // Never silently start a long neural or vector-motion export
+            // simply because the user stopped moving the playhead.
+            if (warmOnly && !options.smooth && (activeStudioMotion(project.studioMotion)
+                || std::any_of(project.clips.cbegin(), project.clips.cend(), [](const EditClip& c) {
+                    return c.velocityShutter || c.rifeInterpolation;
+                }))) return;
             if (proxies != lastProxyMode) {
                 lastProxyMode = proxies;
                 ++revision;
@@ -8808,6 +8903,29 @@ private:
             auto clips = project.clips;
             if (proxies)
                 for (auto& clip : clips) clip.path = substitutes.value(clip.path, clip.path);
+            if (options.smooth && permitStream && !exporter.isRunning() && !neuralExportActive) {
+                const auto size = previewDimensions(project.canvas, options.longEdge);
+                ExportSettings draft;
+                draft.width = size.width();
+                draft.height = size.height();
+                draft.fps = options.maxFps > 0 ? qMin(options.maxFps, project.canvas.fps) : project.canvas.fps;
+                draft.canvas = project.canvas;
+                draft.masterVolume = project.masterVolume;
+                draft.trackVolumes = project.trackVolumes;
+                draft.trackAudioEffects = project.trackAudioEffects;
+                if (draftPlayer.cue(clips, draft, origins, playhead, end, warmOnly)) {
+                    if (!draftMeter.isActive()) draftMeter.start();
+                    timeline->setBufferedRange(draftPlayer.bufferedRange());
+                    preview.cancel();
+                    if (!warmOnly) {
+                        monitor->pause();
+                        previewTitle->setText(tr("Starting Smooth preview\u2026"));
+                        previewTitle->setToolTip(smoothHint());
+                    }
+                    return;
+                }
+            }
+            if (!warmOnly) resetDraftMeter();
             preview.request(clips, end, project.masterVolume, playhead, playing,
                 revision, project.trackVolumes, project.canvas, project.trackAudioEffects, options,
                 project.studioFx, project.studioMotion, origins, warmOnly);
@@ -8948,7 +9066,7 @@ private:
         refreshPreviewQualityControls();
         const auto* player = monitor->transport();
         const auto* item = library->currentItem();
-        setTransportLabel((player->isPlaying() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
+        setTransportLabel((player->isPlaying() || draftPlayer.playing() || (live && live->running())) ? "Pause" : !sourceMode && playback ? "Cancel playback" : "Play");
         play->setEnabled(sourceMode ? player->duration() > 0 && !monitor->isLoading() : !project.clips.isEmpty());
         slider->setEnabled(displayDuration() > 0);
         const auto source = item ? item->data(Qt::UserRole).toString() : QString{};
@@ -9009,8 +9127,9 @@ private:
 
     QString smoothHint() const
     {
-        return tr("Smooth uses a 720p draft for playback. Slow motion uses frame blending. "
-                  "Studio FX and vector shutter wait for pause or export. Your edit and export settings stay intact.");
+        return tr("Smooth starts playing a 720p draft as frames arrive. Slow motion uses frame blending. "
+                  "Studio FX and vector shutter wait for pause or export. Blue under the ruler shows the mix and pictures in memory. "
+                  "Green marks a manual pre-render. Export settings stay intact.");
     }
 
     void addPreviewQualities(QComboBox* quality, bool playing = true)
@@ -9040,7 +9159,8 @@ private:
         const int active = separate ? pausedQuality : previewSettings.longEdge;
         playbackQuality->setCurrentIndex(playbackQuality->findData(active));
         playbackQuality->setToolTip(separate
-            ? tr("Showing the separate paused quality. Choose a value here to set both paused and playing quality.")
+            ? tr("Paused at %1. Play uses %2. Choosing a quality here sets both.")
+                .arg(playbackQuality->currentText(), playbackQuality->itemText(playbackQuality->findData(previewSettings.longEdge)))
             : active == PreviewSettings::smoothChoice ? smoothHint()
             : tr("Set paused and playing quality. Choose Smooth to review demanding edits faster. Export is independent."));
     }
@@ -9048,6 +9168,7 @@ private:
     void savePreviewSettings(std::optional<PreviewSettings> prior = {})
     {
         refreshPreviewQualityControls();
+        if (prior && *prior != previewSettings) resetDraftMeter();
         paused.setSeekCacheEnabled(persistent && quickSeek);
         if (persistent) {
             QSettings settings;
@@ -10281,8 +10402,10 @@ private:
         if (reset) {
             paused.clear();
             preview.clear();
+            draftPlayer.clear();
         }
         timelineDuration = project.durationMs();
+        resetDraftMeter();
         stopPlayback();
         invalidateManualPreviews(!reset);
         ++revision;
@@ -11615,6 +11738,9 @@ private:
     bool timelineQualityMode = false;
     bool neuralExportActive = false;
     SequencePreview preview;
+    ReviewTransport draftPlayer;
+    QTimer draftWarm, draftMeter;
+    bool draftVisible = false;
     PausedTimeline paused;
     struct ManualPreview {
         qint64 start = 0;
@@ -11719,6 +11845,7 @@ int Studio::verifyFightStudio(const QDir& scratch)
 #include "../tests/quality_test_render.inc"
 #include "../tests/finishing_test.inc"
 #include "../tests/playback_review.inc"
+#include "../tests/stream_review.inc"
 
 int main(int argc, char** argv)
 {
@@ -11751,7 +11878,7 @@ int main(int argc, char** argv)
         return 2;
     if (smoke && !QMediaFormat{}.supportedFileFormats(QMediaFormat::Decode).contains(QMediaFormat::MPEG4))
         return 3;
-    if (app.arguments().value(1) == "--playback-review-test") {
+    if (app.arguments().value(1) == "--playback-review-test" || app.arguments().value(1) == "--stream-review-test") {
         QTemporaryDir temp;
         if (!temp.isValid()) return 1;
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -11763,6 +11890,8 @@ int main(int argc, char** argv)
         store.setValue("storage/autoCache", false);
         if (!VideoExport::isAvailable()) return 77;
         Studio studio(false);
+        if (app.arguments().value(1) == "--stream-review-test")
+            return studio.verifyStreamReview(QDir(temp.path())) ? 0 : 1;
         return studio.verifyPlaybackReview(QDir(temp.path())) ? 0 : 1;
     }
     if (app.arguments().value(1) == "--responsive-editing-test") {

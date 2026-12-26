@@ -1,5 +1,11 @@
 # Development log
 
+## Progressive playback and interactive editing
+
+ReviewTransport and VideoExport now supply bounded Smooth picture and sound queues. Main and TimelineView expose a shared buffered range, immediate cached scrubs, an independent paused still, stale file guards and a full-movie fallback. The color fixture checks 601 and 709 at both ranges, moving scales and mixed cuts. Title, effect stack and paused edits now use background work, correctly numbered title windows and absolute keyframe focus. The [reproduction guide and results](docs/PLAYBACK_REVIEW.md) cover effects, audio edits and rolling sections.
+
+Windows Release passed 24 targeted editor, display, delivery and transport checks. A cold 8.743 s edit played all 262 frames after 973 ms. A separate warmed review started in 15 ms. Next work includes multi-window compositions, grouped edit focus, direction tools and release verification.
+
 ## Continuous timeline review and reusable audio
 
 SequencePreview now honors render-ahead on ramps and FX. Short eligible movies can prepare while paused and survive a quality round trip. Smooth uses the real retiming and mix with a lower-cost preview. Shift+B and automatic playback can reconstruct audio without changing valid pictures. The editor stops stale sound on quality changes, preserves the presented frame on pause, and prevents rejected or cancelled mixes from re-entering indefinitely. A draft shortcut appears during long preparations. See [playback evidence](docs/PLAYBACK_REVIEW.md).
