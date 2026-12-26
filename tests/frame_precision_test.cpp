@@ -1,4 +1,5 @@
 #include "edit_commands.h"
+#include "highlight_edit.h"
 #include "creative_tools.h"
 #include <QMouseEvent>
 #include "timeline_view.h"
@@ -143,6 +144,55 @@ bool directorCuts(const EditProject& source)
     return !run(project, "clip.trim", {{"inMs",0},{"outMs",1}}) && project == source;
 }
 
+bool sampleHighlights(const EditProject& uncut, const QTemporaryDir& dir, const QByteArray& full)
+{
+    const auto fps = uncut.canvas.fps;
+    const int n = fps / 2, mid = n/2;
+    const EditFrameGrid grid{fps};
+    auto original = uncut;
+    if (detachGameplayAudio(original, 0) != 1) return false;
+    original.clips[1].audioGainKeys = {{10,.23}, {105,.75}, {400,.1}};
+    original.markers = {{grid.time(1),grid.time(mid-1),"First"}, {grid.time(2),-1,"Impact",TimelineMarker::Contact},
+                        {grid.time(mid+1),grid.time(n-1),"Second"}};
+    const auto selection = QList<TimelineMarker>{original.markers.first(),original.markers.last()};
+    const auto savedOriginal = original;
+    EditProject cut, check;
+    QString reason;
+    const auto path = dir.filePath(QString("highlights-%1").arg(fps));
+    if (!Highlights::assemble(original, selection, 1000, 500, cut, reason) || original != savedOriginal
+        || !cut.save(path + ".cazyai", reason) || !EditProject::load(path + ".cazyai", check, reason) || check != cut
+        || check.clips.size() != 4 || check.markers.size() != 3 || check.markers[1].at != grid.time(1)
+        || check.clips[0].audioLink != check.clips[2].audioLink || check.clips[1].audioLink != check.clips[3].audioLink
+        || check.clips[0].audioLink == check.clips[1].audioLink
+        || check.clips[2].audioGainKeys != original.clips[1].audioGainKeys) {
+        std::fprintf(stderr, "Highlight project %d failed %s\n", fps, qPrintable(reason));
+        return false;
+    }
+    QByteArray pixels;
+    if (!decode(check, path+".mp4", pixels) || pixels.size() != bytes * (n - 4)) {
+        std::fprintf(stderr, "Highlight count %d Hz expected %d got %lld\n", fps, n - 4, (long long)pixels.size()/bytes);
+        return false;
+    }
+    double worst = 0.;
+    for (int frame = 0; frame < n - 4; ++frame) {
+        const int source = frame < mid - 2 ? frame + 1 : frame + 3;
+        qint64 diff = 0;
+        for (int i = 0; i < bytes; ++i)
+            diff += qAbs(int(uchar(pixels[frame*bytes+i])) - int(uchar(full[source*bytes+i])));
+        const auto mae = diff / double(bytes);
+        worst = qMax(worst, mae);
+        if (mae > 3.) {
+            std::fprintf(stderr, "Highlight %d Hz frame %d source %d error %.2f\n", fps, frame, source, mae);
+            return false;
+        }
+    }
+    if (const auto shots = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !shots.isEmpty()) {
+        QFile::copy(path + ".mp4", QDir(shots).filePath(QString("highlights-%1.mp4").arg(fps)));
+    }
+    std::printf("Highlights %d Hz, %d retained frames. Maximum mean gray error %.3f.\n", fps, n-4, worst);
+    return true;
+}
+
 bool sampleFrames(const EditProject& uncut, const QTemporaryDir& dir)
 {
     const auto fps = uncut.canvas.fps;
@@ -174,6 +224,7 @@ bool sampleFrames(const EditProject& uncut, const QTemporaryDir& dir)
                      (long long)after.size()/bytes, n);
         return false;
     }
+    if (!sampleHighlights(uncut, dir, before)) return false;
     double largest = 0;
     for (int frame = 0; frame < n; ++frame) {
         const bool blank = frame == 0 || frame == n/2 || frame == n-1;
@@ -216,7 +267,7 @@ int verifyFramePrecision()
                 const auto last = grid.lastOffset(start, edge);
                 if (grid.moved(start, first) - start < edge || grid.moved(start, first - 1) - start >= edge
                     || grid.moved(start, last) - start > edge || grid.moved(start, last + 1) - start <= edge) {
-                    std::fprintf(stderr, "Source handle limits %d Hz at %lld delta %lld\\n", fps,
+                    std::fprintf(stderr, "Source handle limits %d Hz at %lld delta %lld\n", fps,
                                  (long long)start, (long long)edge);
                     ++failures;
                     break;

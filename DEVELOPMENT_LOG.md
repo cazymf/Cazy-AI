@@ -1,5 +1,13 @@
 # Development log
 
+## Sequence markers and reversible highlight cuts
+
+Added the M, I, O, Ctrl+M, Shift+M, Ctrl+Left/Right and Ctrl+Shift+H commands, a ruler menu and a marker list. Markers are a bounded optional field in schema 4. Playback continues while flagging a frame. Use the list to check the cut duration and adjust handles, then create a single undoable edit. The edit preserves detached links within each section. It rejects an unsafe global scene, an unrepresentable cut, an empty selection and an unsavable project. The marker dialog retains its draft if assembly fails.
+
+The Windows timeline-highlights test placed M on a playing 60 fps fixture without interrupting transport. It exercised an end-exclusive range, mouse snapping, styled text, marker persistence, oversized fan-out, canceled edits, failed builds, undo and redo. Frame-precision exported two disjoint passages from the reopened project. All 101 expected pictures were retained at 24, 30, 60 and 120 fps combined, with maximum mean gray error 0.75 out of 255. Inspected a 120 fps montage and corrected overlapping controls in the compact marker window. See [precision editing](docs/PRECISION_EDITING.md).
+
+Next integrate the paired preview, hardware color, trim and test-render changes. Check the hosted bundle with pinned notices. Keep active exports and user projects separate from test media.
+
 ## Release notice staging
 
 A hosted Windows run exhausted all four retries on an upstream 503 while retrieving notices after building the application. The release workflow now uses the existing LicenseSourcePath option to stage exact copies of its three pinned texts from licenses. Their SHA-256 checks still run. Git preserves the original bytes on Windows. The offline test rejects network access and checks that all three files arrive. Builds without the local copies retain the existing checked download and retry behavior. No executable or user content is part of this change.

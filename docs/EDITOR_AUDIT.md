@@ -77,3 +77,4 @@ The first 30 confirmed defects include 13 of E01–E14 and E15–E31. E11 is a u
 | E29 | A marked range could include the next shot or miss a picture. | Compare the saved range with the same absolute frame numbers in a full export. |
 | E30 | A cropped ramp passed an exponent to FFmpeg and failed at its first frame. | Check the 211 ms trim with and without flow in velocity-seek. |
 | E31 | Editing the master volume cleared a mixed selection. | Change the master level with a title, sound and picture selected, then check undo and redo. |
+| E32 | A visible gameplay marker was ignored when snapping a dragged clip edge. | Drag a few pixels past 5.8 s with the same visible marker. Check the exact edge, marker removal and disabled snapping in timeline-highlights. |

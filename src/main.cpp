@@ -1,4 +1,5 @@
 #include <QMap>
+#include <QFontDatabase>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -64,6 +65,8 @@
 #include "audio_peak.h"
 #include "gain_dialog.h"
 #include "mixer_dialog.h"
+#include "marker_dialog.h"
+#include "highlight_edit.h"
 #include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -2383,6 +2386,7 @@ public:
     }
 
     bool verifyTimelineIntegrity(const QDir& scratch);
+    bool verifyHighlights(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -4204,6 +4208,7 @@ private:
         trackMenu->addAction("Remove outermost empty video track", this, [this] { changeTracks(true, -1); });
         trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
         trackMenu->addSeparator();
+        markerMenu = trackMenu->addMenu(tr("Markers and highlights"));
         filmstrips = trackMenu->addAction(EditorStyle::icon(Symbol::Video), tr("Show timeline filmstrips"));
         filmstrips->setObjectName("timelineFilmstrips");
         filmstrips->setToolTip(tr("Show source frames along video clips. Thumbnails follow trims and speed changes."));
@@ -4275,6 +4280,11 @@ private:
             name(tracks,"Tracks"); name(title,"Title"); name(transition,"Transition"); name(velocity,"Speed");
             name(impact,"Impact"); name(copy,"Duplicate"); name(split,"Split"); name(fit,"Fit");
         });
+        auto* addMarker = EditorStyle::tool(body, Symbol::Marker, tr("Mark moment (M) · Shift+M for highlights"));
+        addMarker->setObjectName("markTimelineMoment");
+        connect(addMarker, &QToolButton::clicked, this, [this] { placeMarker(playhead); });
+        EditorStyle::watchWidth(body, [addMarker](int width) { addMarker->setVisible(width >= 850); });
+        row->addWidget(addMarker);
         row->addWidget(stripToggle);
         row->addWidget(zoom);
         row->addWidget(fit);
@@ -4921,20 +4931,7 @@ private:
                 QSettings().setValue("director/automaticConfirmedRamps", enabled);
         });
         registerShortcut("workspace.directorOpen", copilot->addAction("Edit with local AI…", this, &Studio::planCreativeEdits), {"Ctrl+Shift+K"});
-        copilot->addAction("Set range start at playhead", this, [this] {
-            copilotContext.rangeStartMs = playhead;
-            if (copilotContext.rangeEndMs <= playhead)
-                copilotContext.rangeEndMs = -1;
-            showCopilotRange();
-        });
-        copilot->addAction("Set range end at playhead", this, [this] {
-            if (copilotContext.rangeStartMs >= 0 && playhead > copilotContext.rangeStartMs) {
-                copilotContext.rangeEndMs = playhead;
-                showCopilotRange();
-            } else {
-                statusBar()->showMessage("Set a range start before the end.", 5000);
-            }
-        });
+        setupMarkers(copilot);
         copilot->addAction("Analyze selected clip audio…", this, &Studio::analyzeSelectedMusic);
         copilot->addAction("Review gameplay events…", this, &Studio::reviewGameplayEvents);
         copilot->addAction("Clear edit range", this, [this] {
@@ -5008,6 +5005,7 @@ private:
         qualityAction->setProperty("quickRank",5);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
+        player->addMenu(markerMenu);
         player->addAction(filmstrips);
         registerShortcut("timeline.filmstrips", filmstrips, {"Ctrl+Alt+F"});
         player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
@@ -5462,6 +5460,7 @@ private:
     }
 
 #include "montage_integration.inc"
+#include "marker_commands.inc"
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
         const auto montageInstruction = prompt.toLower();
@@ -10028,6 +10027,7 @@ private:
                     if (marker.sourceMs >= clip.startMs && marker.sourceMs < clip.endMs)
                         confirmedEvents.append(clip.timelineStartMs + qRound64(clip.localTimeForSource(marker.sourceMs)));
         timeline->setGameplayMarkers(confirmedEvents);
+        timeline->setTimelineMarkers(project.markers);
         timeline->setSelectedClip(hasSelection() ? selected : -1);
         timeline->setSelectedClips(multiSelection);
         if (hasSelection()) {
@@ -11286,6 +11286,7 @@ private:
     ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;
     QAction* filmstrips = nullptr;
+    QMenu* markerMenu = nullptr;
     PreviewMonitor* monitor = nullptr;
     ClipInspector* inspector = nullptr;
     QLabel* previewTitle = nullptr;
@@ -11360,6 +11361,7 @@ private:
 
 #include "../tests/responsive_editing.inc"
 #include "../tests/timeline_integrity.inc"
+#include "../tests/highlights.inc"
 
 int main(int argc, char** argv)
 {
@@ -11584,6 +11586,7 @@ int main(int argc, char** argv)
     }
     if (app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
         || app.arguments().contains("--timeline-integrity-test")
+        || app.arguments().contains("--highlights-test")
         || app.arguments().contains("--inspector-draft-test")
         || app.arguments().contains("--preview-proxy-test")) {
         QTemporaryDir isolated;
@@ -11594,6 +11597,8 @@ int main(int argc, char** argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolated.path());
         QSettings().setValue("storage/primary", isolated.path());
         Studio studio(false);
+        if (app.arguments().contains("--highlights-test"))
+            return studio.verifyHighlights(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--timeline-integrity-test"))
             return studio.verifyTimelineIntegrity(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--inspector-draft-test"))

@@ -16,6 +16,7 @@ set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_ti
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/audio_envelope.cpp src/audio_envelope.h
   src/gain_dialog.cpp src/gain_dialog.h
+  src/timeline_marker.h src/highlight_edit.cpp src/highlight_edit.h src/marker_dialog.cpp src/marker_dialog.h
   src/mixer_dialog.cpp src/mixer_dialog.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
   src/effect_center_dialog.cpp src/effect_center_dialog.h src/editor_number_field.h
@@ -107,6 +108,8 @@ set_tests_properties(inspector-draft PROPERTIES TIMEOUT 45)
 set_tests_properties(project-recovery PROPERTIES TIMEOUT 30)
 add_test(NAME timeline-integrity COMMAND CazyAI --timeline-integrity-test)
 set_tests_properties(timeline-integrity PROPERTIES TIMEOUT 40)
+add_test(NAME timeline-highlights COMMAND CazyAI --highlights-test)
+set_tests_properties(timeline-highlights PROPERTIES TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME timeline-tools COMMAND CazyAI --timeline-tools-test)
 set_tests_properties(timeline-tools PROPERTIES TIMEOUT 40)
 set_tests_properties(timeline-range-and-export PROPERTIES TIMEOUT 30)

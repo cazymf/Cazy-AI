@@ -2,7 +2,7 @@
 
 ## Highlights and action editing
 
-The editor reliability checklist now has a combined local build. Next verify named cue points and ranges, assembly of a reversible rough cut, keyboard ripple, a reusable grade, mix and delivery preset, and a short full-quality test of a demanding section. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Next combine keyboard ripple, a reusable grade, mix and delivery preset and a short full-quality test of a demanding section. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
 
 ## Timeline source previews
 

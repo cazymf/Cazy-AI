@@ -1,5 +1,15 @@
 # Precision editing
 
+## Mark plays, beats and contact frames
+
+Press **M** while the timeline plays to flag the current frame. Press **I** at the beginning of a passage, **O** at the first frame after it and **Ctrl+M** to keep that exact range. Repeat as needed. A flag at an existing range start keeps its label. Click a flag, or use Ctrl+Left and Ctrl+Right to move between markers. Dragging with snapping includes range edges, music beats and gameplay events. Right-click the time ruler for the marker commands.
+
+Open **Shift+M** to name, recolor by type, move, add, or delete a marker. Choose **Apply markers** to save the list in your project. Use **Go to marker** to load its range and seek. Markers stay at their sequence times when you move media. If a trim leaves a marker past the end, move it, remove it or leave it unchecked.
+
+To assemble a highlights video, check the passages in this window, set Before and After for point markers, and choose **Build rough cut**. The selection applies to this assembly only. **Ctrl+Shift+H** is the quick version. It uses all ranges and Highlight points, with two seconds before and 1.5 seconds after each point. Other note types are left out unless you select them in the window. Overlapping passages merge in chronological order. CAI keeps all tracks in the chosen windows and moves their notes. **Undo** restores the previous edit and marked playback range. The source files never change.
+
+Assemble before using a project-wide motion scene. The editor rejects empty passages, an ending in a gap, cuts it cannot place at the exact project frame and results too large to save. If needed, adjust a range edge by one frame. Up to 4,096 markers can be kept. Save a copy before editing in an older version, which can drop marker data on save.
+
 ## Single-frame cuts and precise moves
 
 Choose the project's frame rate before trimming a fast burst. Move the playhead with the left and right arrows. Hold Alt to nudge the selected event by a project frame, or Alt+Shift for a second. Ripple trim moves the following events on affected tracks. Slide moves the event between touching neighbors. Slip moves the source window within its unused footage.
