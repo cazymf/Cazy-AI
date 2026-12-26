@@ -46,6 +46,20 @@ In **Impact designer** or the **Effect stack**, use **Pick center** for a GPU la
 6. Drag **Impact punch**, **Prismatic burst**, **Camera recoil**, **Rush focus**, **Dream bloom**, **Manga rush** or **Shock ring** onto a frame. Or choose **Impact designer** for a silent, isolated clip loop and compare it with the original. Set strength, length and the optional light hit. Each style adds editable layers. Zoom and shake share one camera transform. The new light layers target highlights and respect transparency. The preview is limited to 480 pixels on its long edge and 30 fps. Check final timing on the actual timeline.
 7. Use **Workspace → Color scopes** or the monitor's context menu. Waveform shows luma across the image, RGB parade separates channels, vectorscope shows hue and saturation, and histogram shows channel distributions. Freeze retains a reading while editing. The sample is the displayed SDR picture, excluding editor handles and bars, bounded by 384 × 216. Preview resolution, proxies and display conversion affect measurements. Use a dedicated color-managed environment for HDR mastering.
 
+## Slowing just part of a shot
+
+1. Select the video or its linked audio. Park the playhead near the action. In Video FX search **slow**, **flow**, **time warp** or **keyframes** and choose **Speed ramp**. If you already set a speed, interpolation, vector blur or ripple in **Smooth slow motion**, its **Speed ramp** button carries the draft over. Cancel in the ramp discards that draft.
+2. Choose **Insert slow section**. Enter the two **source** times including any trim. For example, from 0.280 s through 0.680 s at 20%, the 0.400 s of action lasts 2.000 s. The easing before and after adds time separately. Set **Ease on each side** to 120 ms to begin the change at 0.160 s and finish the return at 0.800 s, subject to the trim.
+3. Review the total clip length and point count. The insert replaces points inside the hold and easing, matches the previous curve at the outer edges and keeps surrounding keys. Each side uses up to three linear segments. If the clip would exceed 24 points, the editor asks for a smaller point count. The three presets along the top replace the whole curve.
+4. Keep **Use Optical flow for this clip** checked to generate intermediate pictures throughout the clip. Uncheck it to retain the existing method. A clip with RIFE already selected keeps it by default. The side thumbnail shows the original source. Inspect interpolated motion in the timeline or a short export, especially near fast edges and cuts.
+5. Select a point on the graph. Left and Right or the source field's step controls move it by a project-frame interval on the source ruler. Shift with Left or Right nudges by 1 ms. Check the collision message and use ripple if subsequent clips should move. **Apply ramp** commits one change including linked timing. **Undo** inside the dialog also restores the interpolation choice made with an insertion.
+
+## Interpolating several clips at once
+
+Select clips and choose **Edit → Frame interpolation for selection** or search Video FX for **flow** and use **Optical flow / Selected clips**. The dialog counts each method and shows skipped audio, stills and titles. Selection follows links, so selecting linked audio includes the paired video even when a title has focus. The audio itself stays intact. A selection without eligible video cannot be applied.
+
+Pick **Native / Duplicate**, **Optical flow** or **RIFE AI**. A mixed selection starts with no choice. A missing RIFE runtime prevents applying that choice. The Apply count includes only videos that change. This operation preserves audio, clip positions, speed points, trims, vector blur, titles and neighboring cuts. One Undo restores the earlier methods and selection. Use final-output frame generation in Quality Lab separately when needed.
+
 ## Matching shots without replacing them
 
 1. Select the clip with the desired look and copy it (Ctrl+C). Select the destination shots. Select All also works.
