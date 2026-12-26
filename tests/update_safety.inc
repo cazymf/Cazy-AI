@@ -1,3 +1,55 @@
+#include <QScopeGuard>
+
+// Only inject metadata. No requests, installer files, launch calls or changes
+// to the user's settings. Exercise the same Updater after an opt-out.
+struct UpdateChannelTest {
+    static bool run(const QDir& scratch)
+    {
+        QSettings settings;
+        const auto relative = scratch.relativeFilePath(settings.fileName());
+        if (settings.format() != QSettings::IniFormat || QDir::isAbsolutePath(relative)
+            || relative.startsWith("../")) return false;
+        const auto key = QStringLiteral("updates/experimental");
+        const auto saved = settings.value(key);
+        const auto restore = qScopeGuard([&] {
+            if (saved.isValid()) settings.setValue(key, saved);
+            else settings.remove(key);
+        });
+        const auto metadata = [](const QString& tag, bool experimental, bool draft = false) {
+            const QString file = experimental ? "CazyAI-Experimental-Setup.exe" : "CazyAI-Setup.exe";
+            const auto url = QStringLiteral("https://github.com/" CAZY_RELEASE_REPO "/releases/download/")
+                + tag + "/" + file;
+            return QJsonObject{{"tag_name", tag}, {"draft", draft}, {"prerelease", experimental},
+                {"assets", QJsonArray{QJsonObject{{"name", file}, {"browser_download_url", url},
+                    {"size", 42}, {"digest", "sha256:" + QString(64, 'a')}}}}};
+        };
+        const QString stable = "v901.1.2";
+        const QString preview = "v901.1.3-experimental.1";
+        const auto trial = metadata(preview, true);
+        const QJsonArray releases{metadata(stable, false), trial, metadata("v901.1.4", false, true)};
+        QString offered;
+        int failures = 0;
+        Updater probe;
+        QObject::connect(&probe, &Updater::updateAvailable, [&](const QString& tag) { offered = tag; });
+        QObject::connect(&probe, &Updater::failed, [&] { ++failures; });
+        const auto select = [&](const QJsonArray& list, bool mixed, const QString& expected) {
+            offered.clear();
+            probe.active = true;
+            probe.acceptReleases(list, false, mixed);
+            return !probe.busy() && offered == expected;
+        };
+
+        settings.setValue(key, true);
+        if (!select({trial}, false, {}) || !select(releases, true, preview)
+            || !probe.installerAllowed() || failures) return false;
+        settings.setValue(key, false);
+        if (probe.installerAllowed() || failures != 1 || probe.busy()) return false;
+        // Even a mixed result in flight now selects only the stable release.
+        if (!select(releases, true, stable) || !probe.installerAllowed()) return false;
+        return select({metadata(stable, false)}, false, stable) && probe.installerAllowed() && failures == 1;
+    }
+};
+
 // Only reached after test preferences and recovery paths have been isolated.
 // Setup is deliberately absent. The real approval flow receives a launch spy.
 bool Studio::verifyUpdateSafety(const QDir& scratch)
@@ -6,6 +58,7 @@ bool Studio::verifyUpdateSafety(const QDir& scratch)
         qWarning() << "Update safety:" << reason;
         return false;
     };
+    if (!UpdateChannelTest::run(scratch)) return fail("stable and experimental release selection");
     int attempts = 0;
     const auto check = [&](QList<QMessageBox::StandardButton> answers, bool launchSucceeds,
                            bool shouldAttempt, int startJobAfter = -1) {

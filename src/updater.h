@@ -23,6 +23,7 @@ signals:
     void ready();
     void failed(const QString& message, bool interactive);
 private:
+    friend struct UpdateChannelTest;
     QNetworkAccessManager network;
     QUrl assetUrl;
     QByteArray expectedHash;
@@ -36,5 +37,6 @@ private:
     void error(const QString& message, bool interactive=true);
     void checkReleaseEndpoint(bool experimental);
     void checkStableManifest(const QString& apiError, bool experimental);
-    void acceptReleases(const QJsonArray& releases, bool fallback);
+    void acceptReleases(const QJsonArray& releases, bool fallback, bool checkedExperimental = false);
+    bool installerAllowed();
 };

@@ -1,5 +1,11 @@
 # Development log
 
+## Respect the current update channel throughout an update
+
+Updater now requires both the original request and the current preference to permit an experimental release. It rechecks before using the cache, completing a download or starting Setup. The isolated update-safety test uses in-memory metadata, refuses a stale experimental offer and accepts a stable retry on the same updater without contacting GitHub. Two negative controls failed on the old acceptance paths. Eight integrated checks passed. The earlier mixer lifetime correction passed 25 consecutive full playback reviews.
+
+Recheck the complete Windows build including editing-controls, which failed on an earlier hosted build before the meter correction. Confirm manifest and installer hashes only after publication.
+
 ## Keep the audio meter within the player's lifetime
 
 An intermittent access violation after playback was reproduced in two isolated tests. Both call stacks ended in the Qt 6.8 audio buffer output destructor calling its previous player, even after detachment. Move the reusable meter into PreviewMonitor and declare both that tap and MixerDialog's samples after their players so they are released first. The old full test failed on the 18th instrumented run. Fifteen Release checks and 150 shortened exit trials passed after the fix, including 13 with a queued device lookup. A lifecycle assertion now checks the order directly.

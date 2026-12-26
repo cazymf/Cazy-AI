@@ -25,6 +25,11 @@ bool isDevelopmentPreview()
     return QFileInfo(QDir(QCoreApplication::applicationDirPath()).filePath(".cazy-development-preview")).isFile();
 }
 
+bool includeExperimental()
+{
+    return QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool();
+}
+
 bool matchesInstaller(const QString& path, qint64 size, const QByteArray& checksum)
 {
     QFile installer(path);
@@ -59,7 +64,7 @@ void Updater::check(bool interactive) {
     }
     active=true; interactiveCheck=interactive; assetUrl=QUrl(); expectedHash.clear(); downloadedPath.clear();
     emit status("Checking GitHub releases...");
-    const bool experimental = QSettings().value("updates/experimental", bool(CAZY_EXPERIMENTAL)).toBool();
+    const bool experimental = includeExperimental();
     checkReleaseEndpoint(experimental);
 }
 
@@ -87,7 +92,7 @@ void Updater::checkReleaseEndpoint(bool experimental) {
             checkStableManifest(reason, experimental);
             return;
         }
-        acceptReleases(experimental ? doc.array() : QJsonArray{doc.object()}, false);
+        acceptReleases(experimental ? doc.array() : QJsonArray{doc.object()}, false, experimental);
     });
 }
 
@@ -122,7 +127,10 @@ void Updater::checkStableManifest(const QString& apiError, bool experimental) {
     });
 }
 
-void Updater::acceptReleases(const QJsonArray& releases, bool fallback) {
+void Updater::acceptReleases(const QJsonArray& releases, bool fallback, bool checkedExperimental) {
+    // A user can turn this channel off during a request. Stable metadata
+    // and the fallback manifest must never offer an experimental binary.
+    const bool allowExperimental = checkedExperimental && includeExperimental();
     static const QRegularExpression semver("^v([0-9]+\\.[0-9]+\\.[0-9]+)(?:-experimental\\.([1-9][0-9]*))?$");
     const auto version = [](const QRegularExpressionMatch& match) {
         const auto base = QVersionNumber::fromString(match.captured(1)).segments();
@@ -136,6 +144,7 @@ void Updater::acceptReleases(const QJsonArray& releases, bool fallback) {
         const auto candidate = item.toObject();
         const auto match = semver.match(candidate.value("tag_name").toString());
         if (!match.hasMatch() || candidate.value("draft").toBool()
+            || (!allowExperimental && !match.captured(2).isEmpty())
             || candidate.value("prerelease").toBool() != !match.captured(2).isEmpty())
             continue;
         if (CAZY_EXPERIMENTAL && match.captured(2).isEmpty() && match.captured(1) == QStringLiteral(CAZY_VERSION))
@@ -167,8 +176,15 @@ void Updater::acceptReleases(const QJsonArray& releases, bool fallback) {
     else
         emit updateAvailable(tag);
 }
+bool Updater::installerAllowed() {
+    if (assetUrl.fileName() != "CazyAI-Experimental-Setup.exe" || includeExperimental()) return true;
+    error("Experimental updates are off. Check for updates again to find a stable version.");
+    return false;
+}
+
 void Updater::download() {
     if(isDevelopmentPreview() || active || assetUrl.isEmpty() || expectedHash.size()!=32) return;
+    if (!installerAllowed()) return;
     active=true; hash.reset(); emit status("Downloading update...");
     const auto config = cazyStorageConfig();
     const auto cache = cazyCacheDirectory();
@@ -213,13 +229,16 @@ void Updater::download() {
         consume(); const bool valid=reply->error()==QNetworkReply::NoError && !*writeFailed && *written==expectedSize && hash.result()==expectedHash;
         reply->deleteLater();
         if(!valid) { file->cancelWriting(); file.reset(); error("Update download failed integrity verification; nothing installed"); return; }
-        bool saved=file->commit(); file.reset();
+        auto pending = std::move(file);
+        if (!installerAllowed()) return;
+        bool saved=pending->commit(); pending.reset();
         if(!saved) { error("Unable to finalize installer"); return; }
         active=false; emit status("Verified update ready to install"); emit ready();
     });
 }
 bool Updater::install() {
     if(isDevelopmentPreview() || active || downloadedPath.isEmpty()) return false;
+    if (!installerAllowed()) return false;
     if (!matchesInstaller(downloadedPath, expectedSize, expectedHash)) {
         error("Installer integrity check failed");
         return false;
