@@ -17,6 +17,7 @@ Smooth is the initial playback choice on new installations. Existing saved setti
 - The picture budget is at most 512 MiB, subject to the memory guard. Long reviews rotate three picture sections and two sound sections. The mix can reuse prepared pitch stretches.
 - A seek can immediately show a matching Smooth frame, followed by the ordinary paused renderer. A different cadence, geometry, picture edit, source change or proxy mismatch prevents reuse. The full-quality still can take longer with neural or vector effects.
 - Title rasterization leaves the event loop. During an animated reveal, the title designer resolves soft glow and feathered shadows on pause. Decoded playback and export keep complete styling. Selecting a key in the paused effects monitor follows its absolute timeline time, including after a trim.
+- A picture or sound section can itself require several bounded filter graphs. These append to one buffer per lane. Audio uses differences between rounded frame boundaries to keep the total sample count exact. Changing just the gain does not require building picture graphs again.
 - Complex graphs, memory pressure, slower decoding and device errors can still require a conventional rendered preview. Manual ranges remain available for finishing.
 
 ### Observed on Windows
@@ -58,3 +59,9 @@ A private 8.743 s edit used a 2560 by 1440 H.264 120 fps source on a 1920 by 108
 One preparation removes two stops but can lengthen the initial wait. A cached request resolved within the millisecond timer tick. That is separate from decoder and display startup. The 30 fps files had 262 distinct frames each. All 87 audio windows had signal. Raw decoded audio matched the v0.8.1 continuous render at zero sample offset. The H.264 payload was unchanged after each gain edit. Average differences on 192 by 108 luma probes versus the full reference were 0.209 of 255 for Full FX and 2.709 for Smooth. Lower resolution and motion blending are visible on rapid movement. At 24 fps, rounding the endpoint once now preserves 210 pictures.
 
 A muted Qt monitor test delivered 262 pictures and 410 audio buffers in one run. Shorter preview keyframe spacing reduced a seek near the end from about 136 ms to 17–20 ms on this sample. These values do not predict performance on arbitrary hardware, projects or codecs. Cold Full FX, especially neural interpolation and long effects stacks, remains a separate workload.
+
+## Dense edits and cancellation
+
+Run stream-review with 26 alternating cards and 26 changes in gain at 29 fps. The test reads both raw lanes, verifies each change including the last two and checks the exact number of samples. Run responsive-editing to change the scale of two selected clips with the playhead inside the second one. Confirm the inspector preview stays on that clip. Canvas keys use the time within each member. A single undo restores the group.
+
+Timeline-filmstrip checks the audio lane in batches, including a clip replacement during extraction. In one local 2,000-cut edit the last of 25 visible waveforms arrived at 1.29 seconds instead of 4.27. Faster extraction still depends on cache and decoder availability. Playback-review also checks cancellation with a worker queue held busy. An obsolete title raster keeps its own scratch folder until the worker returns, without holding up a replacement preview. On a separate two-worker stress run, reusing identical title rasters shortened median first-picture time from 2.38 to 0.99 seconds. Decoded frames and PCM matched the previous run.

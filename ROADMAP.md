@@ -5,7 +5,8 @@
 - [x] Honor uninterrupted playback across retimed clips, prepare short reviews while paused and reuse unchanged video for mix edits.
 - [x] Provide a reduced-cost playback option with separate paused and export fidelity.
 - [x] Start Smooth from bounded picture and sound streams, reuse exact scrubs and measure startup and stalls. See [review checks](docs/PLAYBACK_REVIEW.md).
-- [ ] Expand rolling playback to segmented compositions and stress grouped inspector changes in dense edits.
+- [x] Expand rolling playback to segmented compositions and stress grouped inspector changes in dense edits.
+- [ ] Measure parked-frame adjustments after seeking among several filtered clips and recheck the rolling player on the packaged build.
 
 ## Fight Studio
 

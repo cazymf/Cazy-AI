@@ -1,5 +1,11 @@
 # Development log
 
+## Rolling graphs, responsive cancellation and dense selections
+
+VideoExport appends segmented picture and sound graphs to independent review buffers, retains cumulative sample boundaries and skips duplicate title draws. Main cancels superseded work, keeps the meter tap alive and preserves the visible member during group scale changes. TimelineView requests waveform batches without a timer per clip. Release CTest passed 21 of 21 checks, including the new 29 fps review-window test, two-clip canvas keys, cancelled titles, source swaps and waveform replacement. See the [timings and limitations](docs/PLAYBACK_REVIEW.md).
+
+Next check still-frame adjustment latency after source eviction, run the integrated Windows suite and verify the packaged application.
+
 ## Progressive playback and interactive editing
 
 ReviewTransport and VideoExport now supply bounded Smooth picture and sound queues. Main and TimelineView expose a shared buffered range, immediate cached scrubs, an independent paused still, stale file guards and a full-movie fallback. The color fixture checks 601 and 709 at both ranges, moving scales and mixed cuts. Title, effect stack and paused edits now use background work, correctly numbered title windows and absolute keyframe focus. The [reproduction guide and results](docs/PLAYBACK_REVIEW.md) cover effects, audio edits and rolling sections.

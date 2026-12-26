@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QProcess>
 #include <QSaveFile>
 #include <QScrollBar>
@@ -210,6 +211,54 @@ int verifyTimelineFilmstrip()
     cuts.start();
     if (!check("quick-cuts", expected)) return 1;
     std::printf("Twelve distinct cuts visible after %lld ms.\n", static_cast<long long>(cuts.elapsed()));
+    // Distinct trims share the source file but each needs its own peaks.
+    // Hide during an active scan, then verify that all visible cuts resume.
+    {
+        TimelineView waves;
+        waves.setAttribute(Qt::WA_DontShowOnScreen);
+        waves.setTrackCounts(1, 1);
+        waves.resize(1198, 248);
+        for (auto& event : shorts) {
+            event.track = -1;
+            event.volume = 1.;
+        }
+        waves.setClips(shorts);
+        waves.setZoomPercent(0);
+        waves.show();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        bool interrupted = false;
+        qsizetype drawn = 0;
+        while (elapsed.elapsed() < 10000 && drawn < shorts.size()) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            if (!interrupted) {
+                auto* job = waves.findChild<QFutureWatcherBase*>(QString(), Qt::FindDirectChildrenOnly);
+                if (job && job->isRunning()) {
+                    waves.hide();
+                    if (!job->isCanceled() && !job->isFinished())
+                        return std::fprintf(stderr, "Hidden timeline kept scanning audio.\n"), 1;
+                    waves.show();
+                    interrupted = true;
+                }
+            }
+            const auto image = waves.viewport()->grab().toImage();
+            const auto dpr = image.devicePixelRatio();
+            drawn = 0;
+            for (int i = 0; i < shorts.size(); ++i) {
+                const auto rect = waves.viewportClipRect(i);
+                for (int y = rect.top() + 20; y < rect.bottom(); ++y) {
+                    const auto pixel = image.pixelColor(qRound(rect.center().x() * dpr), qRound(y * dpr));
+                    if (pixel.green() >= 175 && pixel.blue() >= 150 && pixel.red() < 145) {
+                        ++drawn;
+                        break;
+                    }
+                }
+            }
+            QThread::msleep(8);
+        }
+        if (drawn != shorts.size()) return std::fprintf(stderr, "Missing waveform after resume.\n"), 1;
+        std::printf("Twelve detached waveform trims visible after %lld ms.\n", static_cast<long long>(elapsed.elapsed()));
+    }
     // A still image can have a non-zero trim despite having one picture.
     QImage still(180, 320, QImage::Format_RGB32);
     still.fill(QColor(41,124,253));

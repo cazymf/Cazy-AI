@@ -3502,7 +3502,8 @@ private:
             if (sourceMode || playback || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
                 seek(clip.timelineStartMs);
             framingButton->setChecked(true);
-            auto transform = transformAt(project.clips.at(selected), playhead - project.clips.at(selected).timelineStartMs);
+            const auto& visible = project.clips.at(framingTarget());
+            auto transform = transformAt(visible, playhead - visible.timelineStartMs);
             transform.scale = zoom;
             applyFraming(transform);
         });
@@ -3687,7 +3688,7 @@ private:
         connect(play, &QPushButton::clicked, this, &Studio::togglePlayback);
         connect(framingButton, &QPushButton::toggled, this, [this](bool enabled) {
             if (enabled && hasSelection()) {
-                const auto& clip = project.clips[selected];
+                const auto& clip = project.clips.at(framingTarget());
                 if (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())
                     seek(clip.timelineStartMs);
                 else if (playback)
@@ -7913,15 +7914,19 @@ private:
         QAudioOutput speakers;
         MixerDialog dialog(before, current, [this] { stopPlayback(); return playhead; }, &speakers, this);
         connect(&dialog, &MixerDialog::monitorRequested, &dialog, [this] { togglePlayback(); });
-        QAudioBufferOutput meterOutput;
         auto* transport = monitor->transport();
-        auto* previousOutput = transport->audioBufferOutput();
-        transport->setAudioBufferOutput(&meterOutput);
+        // An existing tap may belong to another consumer. On Qt 6.8 a
+        // temporary replacement can detach it again when destroyed.
+        auto* meter = transport->audioBufferOutput();
+        if (!meter) {
+            meter = &meterOutput;
+            transport->setAudioBufferOutput(meter);
+        }
         float pendingPeak = 0.f;
         connect(&draftPlayer, &ReviewTransport::soundPeak, &dialog, [&](float value) {
             pendingPeak = qMax(pendingPeak, value);
         });
-        connect(&meterOutput, &QAudioBufferOutput::audioBufferReceived, &dialog, [&](const QAudioBuffer& buffer) {
+        connect(meter, &QAudioBufferOutput::audioBufferReceived, &dialog, [&](const QAudioBuffer& buffer) {
             const auto* output = transport->audioOutput();
             if (!monitor->showingLive() && output && !output->isMuted())
                 pendingPeak = qMax(pendingPeak, audioPeak(buffer) * output->volume());
@@ -7940,7 +7945,8 @@ private:
         meterRefresh.stop();
         mixerMeterActive = false;
         if (live) live->meterAudio = false;
-        transport->setAudioBufferOutput(previousOutput);
+        if (transport->audioBufferOutput() == &meterOutput)
+            transport->setAudioBufferOutput(nullptr);
         livePeaks.clear();
         if (!accepted) return;
         if (!current()) {
@@ -8061,7 +8067,7 @@ private:
         timeline->setSelectedClip(index);
         timeline->setSelectedClips(multiSelection);
         inspector->setClip(clip, clip.sourceDurationMs);
-        if ((followSelection || (framingButton->isChecked() && clip.track >= 0))
+        if ((followSelection || (framingButton->isChecked() && clip.track >= 0 && framingTarget() == index))
             && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs()))
             seek(clip.timelineStartMs);
         else
@@ -8197,7 +8203,11 @@ private:
     void stopPlayback()
     {
         draftWarm.stop();
+        // Canceling preparation before the first picture is different
+        // from briefly pausing a playing movie for an immediate resume.
+        const bool cancelledStart = draftPlayer.requested() && !draftPlayer.playing();
         draftPlayer.pause();
+        if (cancelledStart && (!warm || !warm->isChecked())) draftPlayer.stopWarming();
         clearPlaybackShortcut();
         cancelPausedRequest();
         previewResize.stop();
@@ -8766,8 +8776,15 @@ private:
         const auto& clip = project.clips.at(selected);
         if (clip.track < 0) return;
         if (inspector->hasDraft() && (sourceMode || playhead < clip.timelineStartMs || playhead >= clip.timelineEndMs())) {
-            seek(clip.timelineStartMs);
-            return;
+            // Scale applies to every selected video. Let the user judge the
+            // clip already in view, even when the inspector names another.
+            EditClip draft;
+            const bool group = framingTarget() != selected && inspector->readDraft(draft, false);
+            if (group) draft.transform.scale = clip.transform.scale;
+            if (!group || draft != clip) {
+                seek(clip.timelineStartMs);
+                return;
+            }
         }
         if (sourceMode) return;
         // Do not commit, change the undo stack or seek the transport on a drag.
@@ -8780,6 +8797,8 @@ private:
         if (!warmOnly) {
             draftWarm.stop();
             draftPlayer.pause();
+            if (previewSettings.longEdge != PreviewSettings::smoothChoice || !permitStream)
+                draftPlayer.stopWarming();
             clearPlaybackShortcut();
             awaitingManualPlayback = false;
             wantedDirectProbe.clear();
@@ -8962,11 +8981,37 @@ private:
 
     bool hasSelection() const { return selected >= 0 && selected < project.clips.size(); }
 
+    int framingTarget() const
+    {
+        const auto& primary = project.clips.at(selected);
+        if (sourceMode || primary.track < 0 || multiSelection.size() < 2
+            || (primary.timelineStartMs <= playhead && playhead < primary.timelineEndMs())) return selected;
+        // Preserve the active layer preference across a cut. Use a stable
+        // tie break so QSet iteration cannot switch targets on a dissolve.
+        int active = -1;
+        for (const int index : multiSelection) {
+            if (index < 0 || index >= project.clips.size()) continue;
+            const auto& c = project.clips.at(index);
+            if (c.track != primary.track || c.timelineStartMs > playhead || c.timelineEndMs() <= playhead) continue;
+            if (active < 0 || c.timelineStartMs > project.clips.at(active).timelineStartMs
+                || (c.timelineStartMs == project.clips.at(active).timelineStartMs && index > active))
+                active = index;
+        }
+        return active < 0 ? selected : active;
+    }
+
     EditClip currentInspectorView() const
     {
         const auto& clip = project.clips.at(selected);
         EditClip draft;
-        return inspector->hasDraft() && inspector->editing(clip) && inspector->readDraft(draft, false) ? draft : clip;
+        const auto& edited = inspector->hasDraft() && inspector->editing(clip)
+            && inspector->readDraft(draft, false) ? draft : clip;
+        const int active = framingTarget();
+        if (active == selected) return edited;
+        auto visible = project.clips.at(active);
+        if (!qFuzzyCompare(edited.transform.scale, clip.transform.scale))
+            resizeForeground(visible, edited.transform.scale);
+        return visible;
     }
 
     void refreshFraming()
@@ -9011,7 +9056,8 @@ private:
             return;
         if (!finishInspectorEdit()) return;
         auto next = project;
-        auto& clip = next.clips[selected];
+        const int active = framingTarget();
+        auto& clip = next.clips[active];
         const auto local = playhead - clip.timelineStartMs;
         if (clip.track < 0 || local < 0 || local >= clip.durationMs())
             return;
@@ -9019,7 +9065,7 @@ private:
         writeFramingAt(clip, local, transform);
         if (resized) {
             for (const int index : multiSelection) {
-                if (index == selected || index < 0 || index >= next.clips.size()) continue;
+                if (index == active || index < 0 || index >= next.clips.size()) continue;
                 auto& other = next.clips[index];
                 if (other.track < 0) continue;
                 const auto time = qBound<qint64>(0, local, qMax<qint64>(0, other.durationMs() - 1));
@@ -10274,6 +10320,7 @@ private:
             if (qualityTimeline && qualityLab) qualityLab->setEnabled(false);
         }
         stopPlayback();
+        draftPlayer.stopWarming();
         exportElapsed.restart();
         exportPercent = 0;
         exportStage = "Preparing render";
@@ -11536,12 +11583,20 @@ private:
         directSizes.clear();
         if (proxyStop) *proxyStop = true;
         proxyChecked.clear();
-        if (musicJob)
-            musicJob->cancel();
-        if (lyricsJob)
-            lyricsJob->cancel();
-        if (referenceJob)
-            referenceJob->cancel();
+        // Detached analysis jobs own their inputs by value. A slow
+        // cancellation from the old project must not block new work
+        // or clear the new Director's status on completion.
+        const auto abandon = [this](auto*& slot) {
+            auto* watcher = std::exchange(slot, nullptr);
+            if (!watcher) return;
+            watcher->disconnect(this);
+            watcher->cancel();
+            watcher->deleteLater();
+        };
+        if (musicJob || lyricsJob || referenceJob) statusBar()->clearMessage();
+        abandon(musicJob);
+        abandon(lyricsJob);
+        abandon(referenceJob);
         delete directorPlanner;
         directorPlanner = nullptr;
         delete directorVision;
@@ -11601,6 +11656,9 @@ private:
     bool recoveredProject = false;
     bool recoveryIncludesDraft = false;
     bool applyingInspector = false;
+    // Also keep this tap alive if another consumer takes over while the
+    // dialog is open. Destroying a replaced tap can detach its successor.
+    QAudioBufferOutput meterOutput;
     bool mixerMeterActive = false;
     struct PreviewProxy {
         PreviewFileStamp source;

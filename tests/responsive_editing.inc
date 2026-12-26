@@ -308,5 +308,59 @@ bool Studio::verifyResponsiveEditing(const QString& folder)
     if (!playback || !live->running() || live->playbackLimit() != 640 || items.isEmpty()
         || items != live->scene()->items()) return fail("live resize without decoder replacement");
     stopPlayback();
+    // A group can outlive the primary clip's own time range. Editing the
+    // shared scale over the green second half must leave it under the cursor.
+    auto group = original;
+    auto first = clip;
+    first.transform = {};
+    first.endMs = 1000;
+    auto second = first;
+    second.timelineStartMs = second.startMs = 1000;
+    second.endMs = 2000;
+    group.clips = {first, second};
+    open(group, {});
+    framingButton->setChecked(false);
+    selectClip(0);
+    framingButton->setChecked(true);
+    seek(1500);
+    selectAllClips();
+    framingButton->setChecked(false);
+    if (!until([&] { return matches(low, true, 100); })) return fail("group start frame");
+    scale->setValue(135);
+    if (!until([&] { return matches(low, true, 135); }) || playhead != 1500 || selected != 0
+        || multiSelection.size() != 2 || project != group) return fail("group scale draft stays on second clip");
+    revert->click();
+    if (!until([&] { return matches(low, true, 100); }) || playhead != 1500) return fail("group scale revert");
+    scale->setValue(140);
+    apply->click();
+    if (!until([&] { return matches(low, true, 140); }) || playhead != 1500
+        || project.clips.at(0).transform.scale != 1.4 || project.clips.at(1).transform.scale != 1.4)
+        return fail("apply group scale");
+    history.undo();
+    if (project != group || playhead != 1500) return fail("undo group scale");
+    group.clips[0].keyframes = {{0, {}}, {800, {0, 0, 1.4}}};
+    group.clips[1].keyframes = {{0, {0, 0, 1.2}}, {800, {0, 0, .9}}};
+    open(group, {});
+    selectClip(0);
+    selectAllClips();
+    seek(1500);
+    if (qAbs(canvasZoom->value() - 101.25) > .1) return fail("show visible group member scale");
+    canvasZoom->setValue(149);
+    QMetaObject::invokeMethod(canvasZoom, "editingFinished", Qt::DirectConnection);
+    framingButton->setChecked(false);
+    if (playhead != 1500 || selected != 0 || multiSelection.size() != 2
+        || !until([&] { return matches(low, true, 149); })) return fail("canvas scale stays on second clip");
+    for (const auto& edited : std::as_const(project.clips)) {
+        const auto& keys = edited.keyframes;
+        if (keys.size() != 3 || keys.at(1).timeMs != 500 || keys.at(1).transform.scale != 1.49)
+            return fail("correct group local key time");
+    }
+    history.undo();
+    if (project != group || playhead != 1500) return fail("undo group framing");
+    selectClip(0);
+    seek(1500);
+    framingButton->setChecked(true);
+    if (playhead != 0) return fail("unselected clip keeps single framing behavior");
+    framingButton->setChecked(false);
     return true;
 }

@@ -17,6 +17,10 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QFileInfo>
+#include <QThreadPool>
+#include <QSemaphore>
+#include <QtConcurrentRun>
 #include <QTimer>
 #include <cstdio>
 
@@ -58,6 +62,60 @@ QImage actualFrame(EditClip clip, ProjectCanvas canvas, qint64 localMs)
         "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"});
     if (!decode.waitForFinished(10000) || decode.exitCode()) return {};
     return QImage::fromData(decode.readAllStandardOutput(), "png");
+}
+
+int titleCancellation()
+{
+    // Hold the only analysis slot. Cancellation must free the exporter
+    // before a queued raster can even start. An old callback must never
+    // finish the next job or publish an unwanted movie.
+    QTemporaryDir dir;
+    TITLE_CHECK(dir.isValid());
+    QSemaphore entered, release;
+    auto* pool = QThreadPool::globalInstance();
+    const int limit = pool->maxThreadCount();
+    pool->setMaxThreadCount(1);
+    auto occupied = QtConcurrent::run([&] {
+        entered.release();
+        release.tryAcquire(1, 15000);
+    });
+    const bool waiting = entered.tryAcquire(1, 3000);
+    EditClip clip;
+    clip.title = "A queued title";
+    clip.endMs = 1000;
+    clip.titleStyle.revealMs = 800;
+    const auto path = dir.filePath("discard.mp4");
+    VideoExport job;
+    ExportSettings settings{320, 180, 30, 17, false};
+    settings.canvas = {320, 180, 30};
+    settings.preview = true;
+    QEventLoop loop;
+    int cancelled = 0, ready = 0, other = 0;
+    QObject::connect(&job, &VideoExport::finished, &loop, [&](bool ok, const QString& text) {
+        if (ok) ++ready;
+        else if (text.contains("cancel", Qt::CaseInsensitive)) ++cancelled;
+        else ++other;
+        loop.quit();
+    });
+    job.start({clip}, path, settings);
+    job.cancel();
+    job.cancel();
+    QApplication::processEvents();
+    const bool acknowledged = cancelled == 1 && !job.isRunning();
+    if (acknowledged) {
+        clip.titleStyle.backgroundAlpha = 255;
+        clip.titleStyle.background = "#102d9e";
+        job.startPausedFrame({clip}, settings);
+    }
+    release.release();
+    occupied.waitForFinished();
+    pool->setMaxThreadCount(limit);
+    TITLE_CHECK(waiting && acknowledged);
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    if (job.isRunning()) loop.exec();
+    TITLE_CHECK(ready == 1 && cancelled == 1 && !other && !QFileInfo::exists(path));
+    TITLE_CHECK(!job.pausedFrame().isNull() && job.pausedFrame().pixelColor(9, 9).blue() > 120);
+    return 0;
 }
 
 int titleWindowIsolation()
@@ -142,6 +200,7 @@ int verifyTitleEditor()
     // Cutting a title must not rescale the reveal on its left half, or
     // restart it on the right. Compare decoded pixels, including the seam.
     if (VideoExport::isAvailable()) {
+        TITLE_CHECK(titleCancellation() == 0);
         TITLE_CHECK(titleWindowIsolation() == 0);
         EditProject one;
         one.canvas = {480, 270, 60};
