@@ -1,5 +1,11 @@
 # Development log
 
+## Import dialog teardown · development build
+
+- Traced an intermittent access violation to the file picker event filter. It asked the list for its viewport even after the list had been deleted. An instrumented copy of the previous implementation observed 32 late destruction events in four runs. The new close-order check failed on that copy, including a run without screenshots.
+- `src/media_picker.cpp` now limits the shared controller and its event filters, timers and context-menu callbacks to the active dialog. `tests/media_picker_test.cpp` confirms the controller is gone before either view is destroyed on both Open and Cancel. It still checks real thumbnail colours, context menus, selection and persistent view choices.
+- With the offscreen Qt platform, a local font folder and `CAZY_TEST_SCREENSHOTS` set to an existing writable directory, `ctest --test-dir $build -R '^import-thumbnails$' --repeat until-fail:80 --output-on-failure` passed 80 native runs. The portable build passed 25. Both passed four more runs at each of 100%, 150% and 200% scale. Inspected the selected video and image tiles. The combined 16-test group also passed with screenshot capture enabled in both builds, taking 42.24 s and 42.02 s respectively. No installer or updater change is included.
+
 ## Fit zoom detail and paused comparisons · development build
 
 - Reproduced lost texture in the actual paused viewer, live sampler and MP4 renderer. `src/static_zoom.h` shares the even-size geometry. The reader, paused timeline, live timeline and export graph now retain the available detail on eligible static zooms. An initial version triggered unnecessary refinement on same-size footage and lost a return seek. Limiting that pass to larger display samples restored the existing responsive-editing test.
