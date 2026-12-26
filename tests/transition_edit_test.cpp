@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -19,11 +20,163 @@
 
 #define CHECK_CUT(v) do { if (!(v)) { qWarning("Transition regression at %d: %s", __LINE__, #v); return 1; } } while (false)
 
+namespace {
+constexpr int testWidth = 320, testHeight = 180, frameBytes = testWidth * testHeight * 3;
+
+bool renderPictures(const QString& file, const QList<EditClip>& clips, const ExportSettings& settings,
+                    QByteArray* pixels, QImage* still = nullptr)
+{
+    VideoExport job;
+    QEventLoop wait;
+    bool ok = false;
+    QObject::connect(&job, &VideoExport::finished, &wait, [&](bool success, const QString& error) {
+        if (!success && (pixels || still)) qWarning() << "Transition render" << error;
+        ok = success;
+        wait.quit();
+    });
+    QTimer::singleShot(12000, &job, &VideoExport::cancel);
+    if (still) job.startPausedFrame(clips, settings);
+    else job.start(clips, file, settings);
+    if (job.isRunning()) wait.exec();
+    if (!ok) return false;
+    if (still) {
+        *still = job.pausedFrame();
+        return still->size() == QSize(testWidth, testHeight);
+    }
+    if (!pixels) return true;
+    QProcess decode;
+    decode.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-xerror", "-i", file,
+        "-an", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"});
+    if (!decode.waitForFinished(12000) || decode.exitStatus() != QProcess::NormalExit || decode.exitCode())
+        return false;
+    *pixels = decode.readAllStandardOutput();
+    return !pixels->isEmpty();
+}
+
+int verifyTransitionPictures(const QTemporaryDir& dir)
+{
+    auto shot = [&](const QString& name, QColor color, int w, int h, int at, int length, int track) {
+        QImage image(w, h, QImage::Format_RGBA8888);
+        image.fill(color);
+        EditClip result;
+        result.path = dir.filePath(name + ".png");
+        if (!image.save(result.path)) result.path.clear();
+        result.endMs = result.sourceDurationMs = length;
+        result.timelineStartMs = at;
+        result.track = track;
+        return result;
+    };
+    const auto green = shot("floor", QColor("#18c843"), 320, 180, 0, 1600, 0);
+    auto red = shot("from", QColor("#da2216"), 320, 180, 0, 1000, 1);
+    auto blue = shot("to", QColor("#1543d7"), 180, 320, 600, 1000, 1);
+    CHECK_CUT(!green.path.isEmpty() && !red.path.isEmpty() && !blue.path.isEmpty());
+    blue.transitionStyle = "fade";
+    blue.transitionMs = 400;
+    ExportSettings full{testWidth, testHeight, 30, 10, false};
+    full.canvas = {testWidth, testHeight, 30};
+    const auto out = dir.filePath("checked.mp4");
+    auto sample = [](const QByteArray& data, int frame, int x) {
+        const auto at = frameBytes * frame + 3 * ((testHeight / 2) * testWidth + x);
+        return QColor(uchar(data[at]), uchar(data[at + 1]), uchar(data[at + 2]));
+    };
+    auto withinTolerance = [](QColor a, QColor b) {
+        return qAbs(a.red() - b.red()) <= 16 && qAbs(a.green() - b.green()) <= 16
+            && qAbs(a.blue() - b.blue()) <= 16;
+    };
+    QByteArray pixels, excerpt;
+    const QList<EditClip> scene{green, red, blue};
+    CHECK_CUT(renderPictures(out, scene, full, &pixels) && pixels.size() == 48 * frameBytes);
+    // Outside the incoming portrait, the outgoing red must dissolve to the
+    // lower green layer over the same 12 frames as the blue center.
+    CHECK_CUT(withinTolerance(sample(pixels, 0, 24), QColor(218, 34, 22)));
+    CHECK_CUT(withinTolerance(sample(pixels, 18, 24), QColor(218, 34, 22)));
+    CHECK_CUT(withinTolerance(sample(pixels, 24, 24), QColor(121, 117, 44)));
+    CHECK_CUT(withinTolerance(sample(pixels, 24, 160), QColor(120, 51, 119)));
+    CHECK_CUT(withinTolerance(sample(pixels, 29, 24), QColor(40, 186, 62)));
+    CHECK_CUT(withinTolerance(sample(pixels, 30, 24), QColor(24, 200, 67)));
+    CHECK_CUT(withinTolerance(sample(pixels, 47, 160), QColor(21, 67, 215)));
+    // Insertion order is also the stable z order. A future shot can sit
+    // between the outgoing and incoming layers and must survive the wipe.
+    auto later = green;
+    later.track = 1;
+    later.timelineStartMs = 1600;
+    later.endMs = later.sourceDurationMs = 700;
+    CHECK_CUT(renderPictures(out, {red, later, blue}, full, &excerpt) && excerpt.size() == 69 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(excerpt, 24, 24), QColor(109, 17, 11)));
+    CHECK_CUT(withinTolerance(sample(excerpt, 48, 24), QColor(24, 200, 67)));
+    CHECK_CUT(withinTolerance(sample(excerpt, 68, 160), QColor(24, 200, 67)));
+    auto crop = full;
+    crop.setTimelineRange(700, 1167);
+    CHECK_CUT(renderPictures(out, scene, crop, &excerpt) && excerpt.size() == 14 * frameBytes);
+    for (int i = 0; i < 14; ++i)
+        for (const int x : {24, 160, 292})
+            CHECK_CUT(withinTolerance(sample(pixels, 21 + i, x), sample(excerpt, i, x)));
+    auto transparent = shot("straight-alpha", QColor(20, 70, 215, 128), 320, 180, 600, 1000, 1);
+    transparent.transitionStyle = "fade";
+    transparent.transitionMs = 400;
+    CHECK_CUT(renderPictures(out, {green, red, transparent}, full, &pixels) && pixels.size() == 48 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 24, 160), QColor(120, 84, 82)));
+    CHECK_CUT(withinTolerance(sample(pixels, 30, 160), QColor(22, 135, 141)));
+    QImage stopped;
+    crop.setTimelineRange(800, 950);
+    CHECK_CUT(renderPictures({}, {green, red, transparent}, crop, nullptr, &stopped)
+        && withinTolerance(stopped.pixelColor(160, 90), sample(pixels, 24, 160)));
+    blue.transitionStyle = "cai.DipToBlack";
+    CHECK_CUT(renderPictures(out, {red, blue}, full, &pixels) && pixels.size() == 48 * frameBytes);
+    CHECK_CUT(sample(pixels, 27, 24).value() < 12 && sample(pixels, 29, 24).value() < 12);
+    // A plain layered overlap must keep the old backdrop.
+    blue.transitionStyle.clear();
+    blue.transitionMs = 0;
+    CHECK_CUT(renderPictures(out, {red, blue}, full, &pixels) && pixels.size() == 48 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 29, 24), QColor(218, 34, 22)));
+
+    // At 24 fps two 9-picture marked intervals round in opposite directions
+    // if the duration is rounded independently from the absolute start.
+    full.fps = full.canvas.fps = 24;
+    red.endMs = red.sourceDurationMs = blue.timelineStartMs = 1020;
+    auto marked = full;
+    marked.setTimelineRange(620, 1020);
+    CHECK_CUT(renderPictures(out, {red, blue}, marked, &pixels) && pixels.size() == 9 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 8, 160), QColor(218, 34, 22)));
+    auto requested = full;
+    requested.rangeStartMs = 620;
+    requested.rangeDurationMs = 400;
+    CHECK_CUT(renderPictures(out, {red, blue}, requested, &pixels) && pixels.size() == 10 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 9, 160), QColor(21, 67, 215)));
+    red.endMs = red.sourceDurationMs = blue.timelineStartMs = 1030;
+    marked.setTimelineRange(680, 1030);
+    CHECK_CUT(renderPictures(out, {red, blue}, marked, &pixels) && pixels.size() == 9 * frameBytes);
+    blue.timelineStartMs = 680;
+    blue.transitionStyle = "fade";
+    blue.transitionMs = 350;
+    CHECK_CUT(renderPictures(out, {red, blue}, marked, &pixels) && pixels.size() == 9 * frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 8, 160), QColor(43, 63, 193)));
+    marked.setTimelineRange(680, 681);
+    CHECK_CUT(!renderPictures(out, {red, blue}, marked, nullptr));
+    auto tiny = red;
+    tiny.endMs = tiny.sourceDurationMs = 1;
+    marked.setTimelineRange(0, 1);
+    CHECK_CUT(renderPictures(out, {tiny}, marked, &pixels) && pixels.size() == frameBytes);
+    CHECK_CUT(withinTolerance(sample(pixels, 0, 160), QColor(218, 34, 22)));
+    requested.rangeStartMs = 3000;
+    CHECK_CUT(!renderPictures(out, {red, blue}, requested, nullptr));
+    CHECK_CUT(renderPictures({}, {red, blue}, requested, nullptr, &stopped)
+        && withinTolerance(stopped.pixelColor(160, 90), QColor(21, 67, 215)));
+    blue.transitionStyle = "invalid";
+    marked.setTimelineRange(1200, 1500);
+    CHECK_CUT(!renderPictures(out, {red, blue}, marked, nullptr));
+    red.creativeEffects = {{"camera.zoom", -8}};
+    CHECK_CUT(!renderPictures(out, {red}, full, nullptr));
+    return 0;
+}
+}
+
 int verifyTransitionEdit()
 {
     if (!VideoExport::isAvailable()) return 77;
     QTemporaryDir scratch;
     CHECK_CUT(scratch.isValid());
+    CHECK_CUT(verifyTransitionPictures(scratch) == 0);
     EditProject base;
     base.canvas = {320, 180, 60};
     for (int i = 0; i < 3; ++i) {

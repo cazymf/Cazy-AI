@@ -6219,8 +6219,7 @@ private:
         // Full project resolution/FPS and effects, but use the native encoder
         // fallback chain for preview cache files. HQ export can require an
         // encoder that is not available in the bundled LGPL media tools.
-        settings.rangeStartMs = start;
-        settings.rangeDurationMs = end - start;
+        settings.setTimelineRange(start, end);
         settings.masterVolume = project.masterVolume;
         settings.trackVolumes = project.trackVolumes;
         settings.trackAudioEffects = project.trackAudioEffects;
@@ -9457,8 +9456,7 @@ private:
             settings.quality = 12;
             const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
             if (last <= first) { done(false, "Choose a nonempty timeline export range."); return; }
-            settings.rangeStartMs = first;
-            settings.rangeDurationMs = last - first;
+            settings.setTimelineRange(first, last);
             const auto storage = cazyStorageConfig();
             for (const auto& clip : project.clips) {
                 if (clip.path.isEmpty() || clip.timelineEndMs() <= first || clip.timelineStartMs >= last)
@@ -9692,14 +9690,11 @@ private:
             : studioTemplateQuality(settings.studioEncodeProfile);
         settings.preferHardware = encoder->currentIndex() == 0;
         if (region->currentData() == "content") {
-            settings.rangeStartMs = contentStart;
-            settings.rangeDurationMs = project.durationMs() - contentStart;
+            settings.setTimelineRange(contentStart, project.durationMs());
         } else if (region->currentData() == "selection") {
-            settings.rangeStartMs = selectionStart;
-            settings.rangeDurationMs = selectionEnd - selectionStart;
+            settings.setTimelineRange(selectionStart, selectionEnd);
         } else if (region->currentData() == "marked") {
-            settings.rangeStartMs = start;
-            settings.rangeDurationMs = end - start;
+            settings.setTimelineRange(start, end);
         }
         settings.masterVolume = project.masterVolume;
         settings.canvas = project.canvas;

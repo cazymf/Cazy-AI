@@ -934,6 +934,7 @@ void VideoExport::startPausedFrame(const QList<EditClip>& input, const ExportSet
     // One sample at the caller's clock, even at 240 fps. Avoid initializing
     // CUDA/NVENC for a single picture. Authored GPU effects still run.
     view.rangeDurationMs = 1;
+    view.absoluteRange = false;
     view.preferHardware = false;
     view.studioEncodeProfile.clear();
     begin(input, {}, view, Output::PausedFrame, std::move(originals));
@@ -1037,6 +1038,7 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
     QList<EditClip> samplingClips;
     samplingClips.reserve(input.size());
     qint64 sequenceEnd = 0;
+    qint64 durationMs = 0;
     for (auto clip : input) {
         // Filter the render copy once, before GPU selection or split
         // reconstruction. Disabled passes need no provider or conversion.
@@ -1076,13 +1078,32 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
             samplingClips.append(clip);
         const auto& span = samplingClips.constLast();
         sequenceEnd = qMax(sequenceEnd, qMax(frameAt(span.timelineStartMs) + 1, frameAt(span.timelineEndMs())));
+        durationMs = qMax(durationMs, span.timelineEndMs());
     }
 
-    const auto windowStart = qMin(sequenceEnd - 1, frameAt(qMin(options.rangeStartMs,
-                                                               std::numeric_limits<qint64>::max() / 100000)));
-    totalFrames = options.rangeDurationMs == 0 ? sequenceEnd - windowStart
-        : qMin(sequenceEnd - windowStart, qMax<qint64>(1, frameAt(qMin(options.rangeDurationMs,
-                                                                     std::numeric_limits<qint64>::max() / 100000))));
+    constexpr qint64 limit = std::numeric_limits<qint64>::max() / 100000;
+    const auto requestedStart = frameAt(qMin(options.rangeStartMs, limit));
+    if (mode == Output::Movie && (!options.preview || options.absoluteRange) && options.rangeStartMs >= durationMs) {
+        emit finished(false, tr("The requested export starts at or past the end of the timeline."));
+        return;
+    }
+    const auto windowStart = qMin(sequenceEnd - 1, requestedStart);
+    if (options.absoluteRange) {
+        // Match the same frames as [in, out) in a full render. Rounding the
+        // duration independently can leak the next shot or lose a picture.
+        // At the physical end use the same forced final picture as the
+        // complete timeline, even for a single sub-frame source clip.
+        const auto end = options.rangeDurationMs >= durationMs - options.rangeStartMs
+            ? sequenceEnd : frameAt(options.rangeStartMs + options.rangeDurationMs);
+        if (end <= requestedStart) {
+            emit finished(false, tr("No complete frame falls in this range. Widen the selection or raise the output frame rate."));
+            return;
+        }
+        totalFrames = end - requestedStart;
+    } else {
+        totalFrames = options.rangeDurationMs == 0 ? sequenceEnd - windowStart
+            : qMin(sequenceEnd - windowStart, qMax<qint64>(1, frameAt(qMin(options.rangeDurationMs, limit))));
+    }
     const auto windowEnd = windowStart + totalFrames;
     layers.clear();
     for (qsizetype i = 0; i < samplingClips.size(); ++i) {
@@ -1093,6 +1114,17 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
         const auto visibleEnd = qMin(last, windowEnd);
         if (visibleEnd <= visibleStart || (mode == Output::PausedFrame && clip.track < 0))
             continue;
+        // Camera passes bypass the color stack and a cropped range may
+        // start after the overlap. Validate every participating clip here.
+        if (!validLibraryTransition(clip)) {
+            emit finished(false, tr("The clip contains an unsupported transition."));
+            return;
+        }
+        if (clip.creativeEffects.size() > 32
+            || !std::all_of(clip.creativeEffects.cbegin(), clip.creativeEffects.cend(), validCreativeEffect)) {
+            emit finished(false, tr("The clip contains an invalid creative effect."));
+            return;
+        }
         auto copy = clip;
         if (!clip.isTitle()) {
             if (!resolvedSources.contains(clip.path))
@@ -1518,6 +1550,12 @@ qint64 transitionOffsetFrames(const EditClip& clip, int fps)
 }
 }
 
+qint64 VideoExport::transitionLength(const EditClip& clip) const
+{
+    const auto start = clip.timelineStartMs - clip.transitionOffsetMs;
+    return qMax<qint64>(1, frameAt(start + clip.transitionMs) - frameAt(start));
+}
+
 void VideoExport::boundGpuWindows()
 {
     QList<qint64> cuts;
@@ -1538,7 +1576,7 @@ void VideoExport::boundGpuWindows()
             continue;
         const auto first = layer.firstFrame - layer.sourceFrame
             - transitionOffsetFrames(layer.clip, settings.fps);
-        const auto end = first + qMax<qint64>(1, frameAt(layer.clip.transitionMs));
+        const auto end = first + transitionLength(layer.clip);
         const auto visibleStart = qMax(first, layer.firstFrame);
         const auto visibleEnd = qMin(end, layer.firstFrame + layer.frames);
         if (visibleStart >= visibleEnd)
@@ -1733,6 +1771,47 @@ void VideoExport::render(qsizetype firstVideoLayer)
     const auto originals = paused && !resumeGpu ? prepareOriginals(renderLayers, args, graph)
                                                 : QHash<qsizetype, QString>{};
     if (!originals.isEmpty()) ++inputIndex;
+    const auto entranceFrame = [&](const Layer& layer) {
+        return layer.firstFrame - layer.sourceFrame - transitionOffsetFrames(layer.clip, settings.fps);
+    };
+    const auto visualLayer = [&](const Layer& layer) {
+        const auto& clip = layer.clip;
+        return clip.track >= 0 && (clip.isTitle() || streamCache.value(clip.path).video >= 0)
+            && (clip.transitionStyle.isEmpty() || entranceFrame(layer) < layer.firstFrame + layer.frames);
+    };
+    // A transition needs two independent composites. Save a reference to
+    // the canvas just before the outgoing shot is painted. Otherwise Fit
+    // margins, masks and transparent pixels on the incoming side retain
+    // the outgoing picture right up to the cut, then abruptly disappear.
+    QHash<qsizetype, QStringList> canvasCopies;
+    QHash<qsizetype, qsizetype> independentInputs;
+    for (qsizetype i = firstVideoLayer; i < renderLayers.size(); ++i) {
+        const auto& incoming = renderLayers.at(i);
+        const auto& clip = incoming.clip;
+        if (clip.transitionStyle.isEmpty() || !visualLayer(incoming)) continue;
+        const auto first = entranceFrame(incoming);
+        const auto start = qMax(first, incoming.firstFrame);
+        const auto end = qMin(first + transitionLength(clip), incoming.firstFrame + incoming.frames);
+        if (end <= start) continue;
+        const auto endMs = clip.timelineStartMs - clip.transitionOffsetMs + clip.transitionMs;
+        qsizetype outgoing = -1;
+        // The outgoing shot may itself have been cut into independently
+        // edited pieces. Retain every lower track and longer manual overlay.
+        for (auto j = i; j > firstVideoLayer;) {
+            const auto& previous = renderLayers.at(--j);
+            if (previous.clip.track != clip.track) break;
+            if (previous.firstFrame >= end || previous.firstFrame + previous.frames <= start
+                || !visualLayer(previous)) continue;
+            if (previous.clip.timelineEndMs() > endMs) break;
+            outgoing = j;
+        }
+        if (outgoing >= 0) {
+            canvasCopies[outgoing].append(label("xfcanvas", i));
+            independentInputs.insert(i, outgoing);
+        }
+        // Later video layers are evaluated in the next shader pass.
+        if (clip.transitionStyle.startsWith("gpu.")) break;
+    }
     for (qsizetype i = firstVideoLayer; i < renderLayers.size(); ++i) {
         const auto& layer = renderLayers[i];
         const auto& clip = layer.clip;
@@ -1740,11 +1819,10 @@ void VideoExport::render(qsizetype firstVideoLayer)
         // A shader joins the two images at this point in the layer stack.
         // Defer only the video above it. Mix audio from every track once
         // during the initial pass, including audio on deferred clips.
-        const auto transitionFrame = layer.firstFrame - layer.sourceFrame - transitionOffsetFrames(clip, settings.fps);
+        const auto transitionFrame = entranceFrame(layer);
         // Extending the in point can place an entire window before the
         // transition. Preserve its underlying image and still mix the audio.
-        const bool visual = clip.track >= 0 && streams.video >= 0
-            && (clip.transitionStyle.isEmpty() || transitionFrame < layer.firstFrame + layer.frames);
+        const bool visual = visualLayer(layer);
         if (visual && !glShader.isEmpty() && glNextLayer == 0)
             glNextLayer = i;
         const bool hasVideo = visual && glNextLayer == 0;
@@ -2034,18 +2112,36 @@ void VideoExport::render(qsizetype firstVideoLayer)
             graph << (inputVideo + filters.join(',') + layerVideo);
 
             const auto composed = label("base", i + 1);
-            const qint64 transitionFrames = qMax<qint64>(1, frameAt(clip.transitionMs));
+            if (const auto it = canvasCopies.constFind(i); it != canvasCopies.cend()) {
+                const auto current = label("xfcurrent", i);
+                graph << (base + "split=" + QString::number(it->size() + 1) + current + it->join(QString{}));
+                base = current;
+            }
+            const auto transitionFrames = clip.transitionStyle.isEmpty() ? 0 : transitionLength(clip);
             const bool withTransition = !clip.transitionStyle.isEmpty()
                 && transitionFrame + transitionFrames > layer.firstFrame;
             const bool nativeGl = withTransition && clip.transitionStyle.startsWith("gpu.");
             QString backdrop = base;
-            const auto under = label("xfunder", i);
+            auto under = label("xfunder", i);
             const auto output = withTransition ? label("xfover", i) : composed;
-            if (withTransition) {
-                if (!validLibraryTransition(clip)) {
-                    finish(false, tr("The clip contains an unsupported transition."));
-                    return;
+            if (const auto it = independentInputs.constFind(i); it != independentInputs.cend()) {
+                const auto saved = label("xfcanvas", i);
+                const auto end = transitionFrame + transitionFrames;
+                if (i > it.value() + 1 && end < renderFrames) {
+                    // Layer order need not match time order. A later shot may
+                    // have been inserted between this pair. Only substitute
+                    // the clean background through the end of the overlap.
+                    const auto tail = label("xflater", i);
+                    const auto head = label("xfclean", i);
+                    backdrop = label("xfbackdrop", i);
+                    graph << (base + "split=2" + under + tail)
+                          << (saved + "trim=end_frame=" + QString::number(end) + head)
+                          << (tail + head + normalOverlay("x=0:y=0", false) + backdrop);
+                } else {
+                    under = base;
+                    backdrop = saved;
                 }
+            } else if (withTransition) {
                 backdrop = label("xfbackdrop", i);
                 graph << (base + "split=2" + under + backdrop);
             }
