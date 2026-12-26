@@ -22,6 +22,7 @@ using Abort = FrameReader::Abort;
 struct Sample {
     QImage image;
     bool displayReady = false;
+    bool spatialSource = false;
 };
 
 double phaseMs(const EditClip& clip, int fps)
@@ -186,6 +187,15 @@ struct PausedTimeline::RawFrames {
     }
     void remember(PausedFrames batch)
     {
+        // The same source sample can have several display sizes. Retain
+        // eligibility, not a copy of its planes, if the viewer outlives
+        // the decoder's current picture and both parked originals.
+        if (batch.size() == 1 && batch.first()->spatialColor()) {
+            const auto& latest = *batch.first();
+            for (auto& entry : saved)
+                if (entry.edge == latest.edgeUs && entry.stamp == latest.source)
+                    entry.sample.spatialSource = true;
+        }
         // Returning to the preceding playhead can hit a cached display
         // image with no corresponding decoder sample. Keep that original
         // too when it fits the same 24 MiB budget as a shutter batch.
@@ -380,6 +390,12 @@ struct PausedTimeline::RawFrames {
                     missingHistory = result.originals.size() != previousCount + history.size();
                     if (missingHistory) result.originals.resize(previousCount);
                     if (!pixels) pixels = original(path, boundary);
+                    if (!pixels && trySpatial && frame.spatialSource) {
+                        // Show the cached draft immediately. Reacquire the
+                        // exact source once via the cancellable history pass.
+                        if (item.collectingHistory) pixels = reader.readOriginal(path, boundary, abort);
+                        else result.needsHistory = true;
+                    }
                     // At a literal one-to-one crop the native picture is
                     // already final for a lone, opaque SDR video layer.
                     if (!refine && layers.size() == 1 && pixels && pixels->squareLimited709
@@ -466,7 +482,7 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
                     done->spatialClip = result.spatialClip;
                     // The indexed picture already shows the requested
                     // point. Avoid a second ungraded draft before colour.
-                    if (!done->indexShown) emit picture(result.image, done->position, true);
+                    if (!done->indexShown && !done->collectingHistory) emit picture(result.image, done->position, true);
                     if (done == wanted) dispatch();
                 } else if (result.refine) {
                     done->originals = result.originals;

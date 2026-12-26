@@ -1,5 +1,11 @@
 # Development log
 
+## Parked filtered edits and title scratch work
+
+PausedTimeline now recovers a previously verified spatial source after its original planes have been evicted. StaticZoom and VideoExport keep fit, Sharpen or Vignette and the transform in export order. Unsupported combinations use the previous route. Temporary preview titles use faster lossless compression.
+
+On one dense Windows fixture, returning to a sharpened clip gave a 10 ms median draft. Refinement after eviction was 143 ms versus 374 ms. The next two scale edits settled within 21 ms instead of 372 to 394 ms. All 39 still comparisons and 1,003 decoded delivery frames matched. Fifteen offscreen checks passed. The skipped OpenGL case passed with three other native GPU checks. Eight follow-up checks passed after the title change. Test cold play from the last few buffered frames before release.
+
 ## Rolling graphs, responsive cancellation and dense selections
 
 VideoExport appends segmented picture and sound graphs to independent review buffers, retains cumulative sample boundaries and skips duplicate title draws. Main cancels superseded work, keeps the meter tap alive and preserves the visible member during group scale changes. TimelineView requests waveform batches without a timer per clip. Release CTest passed 21 of 21 checks, including the new 29 fps review-window test, two-clip canvas keys, cancelled titles, source swaps and waveform replacement. See the [timings and limitations](docs/PLAYBACK_REVIEW.md).
