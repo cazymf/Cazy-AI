@@ -87,6 +87,7 @@ private:
         GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput, PausedFrame };
     enum class Output { Movie, EffectInput, PausedFrame };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
+    enum class DeliverySignal { Automatic, Limited709, Full709 };
     struct Streams {
         int video = -1;
         int audio = -1;
@@ -103,6 +104,7 @@ private:
         bool reorderedVideo = false;
         bool squareUnrotated = false;
         bool limited709 = false;
+        bool full709 = false;
     };
     struct Probe {
         PreviewFileStamp source;
@@ -139,6 +141,7 @@ private:
                                               QStringList& graph) const;
     QStringList gpuResultInputs() const;
     QStringList colorRefreshOptions(RenderWindow window) const;
+    DeliverySignal deliverySignal() const;
     QStringList deliveryEncoderSettings() const;
     void encodeWindow(QStringList arguments, bool useOriginals = false);
     void assemble();

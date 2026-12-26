@@ -14,12 +14,16 @@ from cold_seek_benchmark import ffmpeg, require, run
 def examine(args, name, fps, grey_count):
     path = args.output / name
     stream = json.loads(run([args.ffprobe, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,avg_frame_rate,color_space,color_range,color_transfer",
+        "-show_entries", "stream=width,height,avg_frame_rate,color_space,color_range,color_transfer,color_primaries",
         "-of", "json", path]))["streams"][0]
     require((stream["width"], stream["height"], stream["avg_frame_rate"]) == (320, 180, f"{fps}/1"),
             f"Unexpected canvas or frame rate in {name}: {stream}")
-    require((stream.get("color_space"), stream.get("color_transfer"), stream.get("color_range"))
-            == ("bt709", "bt709", "tv"), f"Expected a limited Rec.709 delivery in {name}")
+    require((stream.get("color_space"), stream.get("color_transfer"),
+             stream.get("color_primaries"), stream.get("color_range"))
+            == ("bt709", "bt709", "bt709", "tv"), f"Expected a limited Rec.709 delivery in {name}")
+    # The decoder can infer this from H.264 even if the MP4 lacks its own signal.
+    require(path.read_bytes().count(bytes.fromhex("00000013 636f6c72 6e636c78 0001 0001 0001 00")) == 1,
+            f"Missing limited Rec.709 MP4 colr box in {name}")
     # The title is in the middle, so inspect a patch clear of it and the
     # moving edges. A misplaced cut or an extra graded clip must fail.
     pixels = ffmpeg(args, "-threads", "2", "-i", path, "-an", "-vf", "crop=40:20:70:122",

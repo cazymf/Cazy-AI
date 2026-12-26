@@ -2429,8 +2429,15 @@ void VideoExport::render(qsizetype firstVideoLayer)
 
     if (!glShader.isEmpty())
         graph << (glBefore + "format=rgba[glfrom]") << (base + "format=rgba[glto]");
-    else
-        graph << (base + (gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null")) + "[v]");
+    else {
+        auto output = gpuComposite ? QStringLiteral("hwdownload,format=yuv420p") : QStringLiteral("null");
+        // The MP4 muxer needs primaries and transfer on its input frames.
+        // Encoder flags alone can leave colr absent even with a correct VUI.
+        // Keep the graph's matrix and range negotiation intact.
+        if (studioFxGraph.isEmpty() && deliverySignal() != DeliverySignal::Automatic)
+            output += QStringLiteral(",setparams=color_primaries=bt709:color_trc=bt709");
+        graph << (base + output + "[v]");
+    }
     for (auto track = effectedAudio.cbegin(); track != effectedAudio.cend(); ++track) {
         const auto filter = trackAudioFilter(settings.trackAudioEffects.value(track.key()));
         if (filter.isEmpty()) {
@@ -2563,20 +2570,46 @@ QStringList VideoExport::colorRefreshOptions(RenderWindow window) const
     return {"-/force_key_frames", QFileInfo(list.fileName()).fileName()};
 }
 
+VideoExport::DeliverySignal VideoExport::deliverySignal() const
+{
+    if (outputMode != Output::Movie) return DeliverySignal::Automatic;
+    if ((!settings.preview && !settings.studioEncodeProfile.isEmpty()) || convertsHdr())
+        return DeliverySignal::Limited709;
+    if (!studioFxGraph.isEmpty() || activeStudioMotion(settings.studioMotion))
+        return DeliverySignal::Automatic;
+
+    // Preserve a native SDR signal only with explicit, unanimous source
+    // declarations in this export range. Never infer it from resolution,
+    // a single matrix field, or the first picture in a mixed edit.
+    auto signal = DeliverySignal::Automatic;
+    for (const auto& layer : layers) {
+        const auto& clip = layer.clip;
+        if (clip.track < 0 || clip.isTitle()) continue;
+        const auto stream = streamCache.constFind(clip.path);
+        if (stream == streamCache.cend()) return DeliverySignal::Automatic;
+        if (stream->video < 0) continue;
+        if (stream->still || !layer.motionPath.isEmpty() || clip.transitionStyle.startsWith("gpu.")
+            || (!stream->limited709 && !stream->full709)) return DeliverySignal::Automatic;
+        const auto next = stream->full709 ? DeliverySignal::Full709 : DeliverySignal::Limited709;
+        if (signal != DeliverySignal::Automatic && signal != next) return DeliverySignal::Automatic;
+        signal = next;
+    }
+    return signal;
+}
+
 QStringList VideoExport::deliveryEncoderSettings() const
 {
     auto args = encoderSettings(encoderIndex, settings);
     args += {"-pix_fmt", "yuv420p"};
-    // Studio and tone-mapped pictures have a defined delivery space. The
-    // encoder flags request the matrix/range conversion. Also signal it in
-    // the H.264 VUI: NVENC can drop primaries/transfer after overlay, and
-    // Media Foundation may omit the whole signal. Native SDR retains its
-    // existing source-dependent matrix and range.
-    const bool studio = !settings.preview && !settings.studioEncodeProfile.isEmpty();
-    if (studio || convertsHdr()) {
-        args += {"-color_range", "tv", "-colorspace", "bt709",
+    // Request the real matrix/range before writing the H.264 sequence
+    // header. The Windows encoders may drop part or all of the signal.
+    const auto signal = deliverySignal();
+    if (signal != DeliverySignal::Automatic) {
+        const bool full = signal == DeliverySignal::Full709;
+        args += {"-color_range", full ? "pc" : "tv", "-colorspace", "bt709",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-bsf:v",
-            "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0"};
+            QStringLiteral("h264_metadata=colour_primaries=1:transfer_characteristics=1:"
+                           "matrix_coefficients=1:video_full_range_flag=%1").arg(int(full))};
     }
     return args;
 }
@@ -2906,10 +2939,12 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                     if (stepMs <= 1001) streams.videoSeekGridMs = int(stepMs);
                 }
                 const auto pixelFormat = stream.value("pix_fmt").toString();
-                streams.limited709 = pixelFormat == "yuv420p" && stream.value("color_range").toString() == "tv"
-                    && stream.value("color_primaries").toString() == "bt709"
+                const bool declared709 = stream.value("color_primaries").toString() == "bt709"
                     && stream.value("color_transfer").toString() == "bt709"
                     && stream.value("color_space").toString() == "bt709";
+                const auto range = stream.value("color_range").toString();
+                streams.limited709 = declared709 && pixelFormat == "yuv420p" && range == "tv";
+                streams.full709 = declared709 && (pixelFormat == "yuv420p" || pixelFormat == "yuvj420p") && range == "pc";
                 streams.displayFilter = sourceDisplayFilter(stream, streams.displayError);
                 streams.alpha = pixelFormat == "pal8" || pixelFormat == "argb" || pixelFormat == "abgr"
                     || pixelFormat.startsWith("rgba") || pixelFormat.startsWith("bgra")

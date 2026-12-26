@@ -172,6 +172,8 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 
 ## Color and cinematic
 
+[SDR delivery tests](docs/COLOR_DELIVERY_CHECKS.md#native-delivery-and-playback-cache) cover colour declarations and sample levels after grading, mirroring, monochrome and zoom.
+
 | Capability | Status |
 | --- | --- |
 | Vibrance | Tested |
