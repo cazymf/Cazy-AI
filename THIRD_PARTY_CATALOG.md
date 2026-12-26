@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Lantern port
+
+The night scene uses original painted geometry, vertex colors, material nodes, lights and animation keys. The [EEVEE transparency ordering guidance](https://docs.blender.org/manual/en/4.5/render/eevee/material_settings.html) informed the placement of the additive halo groups. Saved and reopened in Blender 5.3 on Windows, with matching 720p frame 59. No new asset packs, shaders from third parties or plugins.
+
 ## Paired direction and effects
 
 Local prompting uses the already supported [Ollama structured response interface](https://docs.ollama.com/capabilities/structured-outputs). Only the direction text, duration and schema go to a local endpoint. Video stays in the local FFmpeg timing analysis. No model or source media is distributed. Guided mode and editing work without Ollama. Live inference checked one installed 12B model. Model quality, license and memory use depend on the user's local installation.

@@ -524,9 +524,11 @@ QWidget* FightStudio::createProductionPanel()
     auto* production=form(box);
     view=combo("fightCamera");
     view->addItem(tr("Directed"),"director"); view->addItem(tr("Fixed side"),"locked");
-    stage=combo("fightStage",{"terrace","neutral"});
+    stage=combo("fightStage",{"terrace","neutral","lantern"});
     stage->setItemText(0,tr("Solstice terrace"));
     stage->setItemText(1,tr("Neutral grid"));
+    stage->setItemText(2,tr("Lantern port"));
+    stage->setItemData(2,tr("Moonlit harbor with animated lights and water. Visible in Blender and rendered video."),Qt::ToolTipRole);
     resolution=combo("fightSize");
     resolution->addItem(tr("640 × 360"),360);
     resolution->addItem(tr("1280 × 720"),720);
@@ -566,7 +568,7 @@ QWidget* FightStudio::createProductionPanel()
     box->addWidget(simple);
     connect(simple,&QPushButton::clicked,this,[this]{
         loading=true;
-        view->setCurrentIndex(1); stage->setCurrentIndex(1);
+        view->setCurrentIndex(1); stage->setCurrentIndex(stage->findData("neutral"));
         hitStop->setValue(0); foley->setValue(0);
         loading=false; changeSettings(); perspective->setCurrentIndex(1);
     });
@@ -1106,7 +1108,7 @@ QString planError(const QJsonObject& value)
             || (s.contains("hitStop") && (s["hitStop"].toInt(-1)<0 || s["hitStop"].toInt()>4))
             || !within(s["foley"],0.,2.)
             || (s.contains("view") && !choice(s["view"],{"director","locked"}))
-            || (s.contains("stage") && !choice(s["stage"],{"terrace","neutral"}))
+            || (s.contains("stage") && !choice(s["stage"],{"terrace","neutral","lantern"}))
             || (s.contains("height") && !QList<int>{360,720,1080}.contains(s["height"].toInt()))
             || (s.contains("samples") && !QList<int>{4,8,16,32}.contains(s["samples"].toInt()))
             || !within(s["accents"],0.,1.5))
@@ -1423,7 +1425,7 @@ bool FightStudio::initialize()
         return false;
     }
     for (const auto* name:{"combat_job.py","combat_solver.py","combat_camera.py","combat_scene.py",
-                           "combat_stage.py","combat_accents.py","combat_cast.py","combat_mmd.py",
+                           "combat_stage.py","combat_lantern.py","combat_accents.py","combat_cast.py","combat_mmd.py",
                            "combat_director.py","combat_rhythm.py","combat_foley.py"}) {
         const auto path=workspace.filePath(name);
         if (!QFileInfo::exists(path) && !QFile::copy(QString(":/motion-studio/")+name,path)) {

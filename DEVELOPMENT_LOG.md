@@ -1,5 +1,11 @@
 # Development log
 
+## Lantern port stage
+
+Scene now offers a moonlit harbor with ferries, animated lights, water reflections and a clear fighting floor. The Qt resource archive includes the scene builder. Changing the stage leaves solved timing intact. Clean review keeps the neutral grid.
+
+Checked the original cast in several views, saved and reopened the Blender scene, and compared a 720p frame exactly. All 69 Python checks passed. An offscreen Windows test rendered a 180-frame clip with a sparse generated PMX fixture and one built-in character, verified the movie and exercised timeline handoff. Both stereo channels had zero sample lag versus the generated track. The set is designed for the included cameras. Check custom angles and costume clearance independently. Next run the complete Windows candidate.
+
 ## Keep the wrist clear between sword beats
 
 Adjusted the reach reserve as the sword winds back and hold the low guard until the parry arc has cleared. Added grip, crossing and fast-elbow regressions in the solver suite. In one 750-frame pair, fully occluded blade samples fell from 204 to 121 in the locked view and from 159 to 108 in the directed view. Some individual angles still hide the edge. These are mesh visibility samples for the built-in cast. All 68 movement, timing, direction, job and sound checks passed on the revised implementation. Keep testing body clearance in longer imported-rig shots.

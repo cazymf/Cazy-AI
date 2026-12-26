@@ -373,6 +373,11 @@ for mode in ("packed", "linked", "silent"):
             mark["response"]=response
             self.assertFalse(camera.confirmed_impact(event()))
 
+    def test_lantern_port_keeps_timing_and_camera(self):
+        night = document("sword",stage="lantern")
+        self.assertEqual(job._safe_doc(night)[1]["stage"],"lantern")
+        self.assertEqual(job.compute(night),job.compute(document("sword")))
+
     def test_diagnostic_poses_identical(self):
         for kind in ("hands","sword","rush"):
             diag=job.compute(document(kind,view="locked",stage="neutral",accents=0))

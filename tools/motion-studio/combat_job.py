@@ -55,7 +55,7 @@ def _safe_doc(doc):
         raise ValueError("Unsupported render options.")
     settings = {**SETTINGS, **controls}
     if (settings["view"] not in ("locked", "director")
-            or settings["stage"] not in ("terrace", "neutral")
+            or settings["stage"] not in ("terrace", "neutral", "lantern")
             or type(settings["height"]) is not int or settings["height"] not in SIZES
             or type(settings["samples"]) is not int or settings["samples"] not in SAMPLES
             or type(settings["accents"]) not in (float, int) or not 0. <= settings["accents"] <= 1.5):

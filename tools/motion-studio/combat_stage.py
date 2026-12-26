@@ -1,7 +1,7 @@
-"""Painted mountain terrace and neutral review floor for CAI Fight Studio.
+"""Painted terrace, Lantern port and neutral review floor for CAI Fight Studio.
 
 All geometry, vertex colours and lights are generated locally. Coordinates
-are in metres. The floor is at z=0 in both environments. No image plates.
+are in metres. The floor is at z=0 in each environment. No image plates.
 """
 from math import cos, sin, tau, pi, radians, floor
 from random import Random
@@ -317,8 +317,12 @@ def _lighting(scene, parent, plain):
 
 
 def dress(scene, stage):
+    if stage == "lantern":
+        from combat_lantern import lantern_port
+        lantern_port(scene)
+        return
     if stage not in ("terrace", "neutral"):
-        raise ValueError("Choose the terrace or neutral stage.")
+        raise ValueError("Choose the terrace, lantern or neutral stage.")
     plain = stage == "neutral"
     group = collection("Stage   /   " + ("Measurement" if plain else "Solstice terrace"))
     _lighting(scene, group, plain)

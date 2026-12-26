@@ -11,6 +11,7 @@
     <file>combat_mmd.py</file>
     <file>combat_scene.py</file>
     <file>combat_stage.py</file>
+    <file>combat_lantern.py</file>
     <file>combat_accents.py</file>
     <file>capture.py</file>
     <file>mmd_job.py</file>
