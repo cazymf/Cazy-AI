@@ -39,6 +39,10 @@ The current release links Video FX to speed commands, supports draggable source-
 
 The development build adds [local slow sections and interpolation across a selection](docs/PRECISION_EDITING.md#slowing-just-part-of-a-shot), precise source stepping and a bounded ramp thumbnail cache. Next compare optical flow with clip-level RIFE on licensed footage containing cut boundaries, fine foreground detail and occlusions. Keep rendered timing checks separate from judgments about artifacts.
 
+## Clip audio automation
+
+The development build includes [a gain graph and timed volume changes](docs/PRECISION_EDITING.md#making-room-for-an-impact-or-a-line-of-dialogue). Validate large compressed multichannel recordings and long sessions separately from the stereo pulse tests. Track-wide automation and automatic dialogue detection remain separate work.
+
 ## MMD Studio 0.7.0
 
 Shipped workflow scope includes direct body VMD, single-performer capture, editable motion, model-supplied rigid body simulation, toon materials, camera framing, 60 fps and alpha rendering. Next validation targets are varied PMD stages, sustained hand tracking and acrobatic pose recovery.

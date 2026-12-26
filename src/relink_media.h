@@ -8,10 +8,20 @@
 // Validate their furthest source out points, never the retimed timeline length.
 struct RelinkUse {
     qint64 videoEnd = 0, audioEnd = 0;
+    qint64 embeddedEnd = 0;
+    bool embeddedEdits = false;
     void include(const EditClip& clip)
     {
         auto& end = clip.track < 0 ? audioEnd : videoEnd;
         end = qMax(end, clip.endMs);
+        // Legacy projects do not record whether the missing video had a
+        // soundtrack. An enabled picture can carry audio without a separate
+        // audio event. Respect deliberate clip mutes and detached links.
+        if (clip.track >= 0 && clip.builtInAudioEnabled() && clip.volume > 0.) {
+            embeddedEnd = qMax(embeddedEnd, clip.endMs);
+            embeddedEdits |= !clip.audioGainKeys.isEmpty() || clip.volume != 1. || clip.pan != 0.
+                || clip.audioFadeInMs || clip.audioFadeOutMs || clip.music != ClipMusic{};
+        }
     }
 };
 
@@ -87,8 +97,14 @@ inline RelinkReview reviewRelink(const RelinkUse& use, bool originalStill, bool 
         return length;
     };
     result.videoMs = check(video, use.videoEnd, "Video");
-    result.audioMs = check(audio, use.audioEnd, "Audio");
+    if (!audio.isEmpty()) result.audioMs = check(audio, qMax(use.audioEnd, use.embeddedEnd), "Audio");
     if (!issues.isEmpty())
         result.warning = issues.join('\n') + "\nKeeping the cuts may freeze the last frame or leave silence.";
+    if (use.embeddedEnd && audio.isEmpty()) {
+        if (!result.warning.isEmpty()) result.warning += '\n';
+        result.warning += use.embeddedEdits
+            ? "The replacement has no audio. The embedded audio edits will be preserved but silent."
+            : "The replacement has no audio. If the missing video had sound, keeping these cuts will silence it.";
+    }
     return result;
 }

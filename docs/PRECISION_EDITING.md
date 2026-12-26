@@ -66,6 +66,19 @@ Select clips and choose **Edit → Frame interpolation for selection** or search
 
 Pick **Native / Duplicate**, **Optical flow** or **RIFE AI**. A mixed selection starts with no choice. A missing RIFE runtime prevents applying that choice. The Apply count includes only videos that change. This operation preserves audio, clip positions, speed points, trims, vector blur, titles and neighboring cuts. One Undo restores the earlier methods and selection. Use final-output frame generation in Quality Lab separately when needed.
 
+## Making room for an impact or a line of dialogue
+
+1. Put the playhead where the sound should drop. Select the audio clip or its linked video, then choose **Edit → Clip gain envelope**. The command search also accepts **duck**, **volume** and **waveform**. If the playhead is outside the clip, the cursor opens at its midpoint.
+2. Try **Target gain** at 25%, **Lead in** at 60 ms, **Hold** at 180 ms and **Return** at 200 ms. Choose **Insert change**. The volume falls before the cursor, stays at 25% from the cursor and returns to the original curve. Zero mutes the interval. Above 100% boosts it. The times follow playback, including speed ramps. The edit stops at the trim. Existing points inside the edit window are replaced.
+3. The blue bars show original source peaks, before the mixer. The green line is the gain applied on top of clip and track volume. Drag a point, or select one and type an exact source millisecond and gain. **Move cursor** releases that point. Shift-click also positions the cursor without adding a point. Zoom in for tight changes. **All points** includes keys hidden by a trim.
+4. **Undo** and **Redo** work within the dialog. **Reset to defaults** removes all envelope points, including those outside the trim. **Apply gain** makes one timeline edit. It preserves fades, pan, track level, linked video and timing. If the track is muted, editing its curve leaves it muted.
+
+The project stores up to 32 points per clip, at whole source milliseconds. Very short changes may need longer timings at slow speeds. The graph requires a decodable source for its blue waveform. A missing waveform leaves the controls available. Review a short timeline range to hear the mix and judge final loudness.
+
+**Silent delivery.** Set the master output to 0% to render a silent speed ramp without installing the pitch stretcher. Track and clip mutes also work. Restore the mixer when you want the soundtrack back. Unmuted variable-speed audio still requires the supported Rubber Band tool.
+
+**Replacing missing media.** If an enabled video might have used embedded sound, CAI warns before accepting a replacement with no audio or a shorter audio stream. Choose **Keep cuts** to accept the silence and preserve timing and gain points. An intentionally muted clip can remain silent. An explicit audio-track event needs a replacement with an audio stream.
+
 ## Matching shots without replacing them
 
 1. Select the clip with the desired look and copy it (Ctrl+C). Select the destination shots. Select All also works.

@@ -14,6 +14,8 @@ set(CAZY_RELEASE_REPO "cazymf/Cazy-AI" CACHE STRING "Public GitHub releases repo
 configure_file(src/build_config.h.in generated/build_config.h @ONLY)
 set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_timing.cpp src/lyrics_analysis.cpp src/reference_style.cpp tools/copilot/copilot.qrc)
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
+  src/audio_envelope.cpp src/audio_envelope.h
+  src/gain_dialog.cpp src/gain_dialog.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
   src/effect_center_dialog.cpp src/effect_center_dialog.h src/editor_number_field.h
   src/title_editor.cpp src/title_editor.h
@@ -131,6 +133,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   tests/hdr_delivery_test.cpp
   tests/light_pass_test.cpp
   tests/velocity_audio_test.cpp
+  tests/audio_envelope_test.cpp
   tests/velocity_seek_test.cpp
   tests/trim_phase_test.cpp tests/vector_clock_test.cpp
   tests/transition_edit_test.cpp
@@ -217,6 +220,8 @@ set_tests_properties(preview-safety preview-safety-software PROPERTIES SKIP_RETU
 set_property(TEST preview-safety-software APPEND PROPERTY ENVIRONMENT "QT_FFMPEG_DECODING_HW_DEVICE_TYPES=,")
 add_test(NAME creative-render COMMAND CazyCreativeTest)
 add_test(NAME audio-gain COMMAND CazyCreativeTest --audio-gain-regression)
+add_test(NAME audio-automation COMMAND CazyCreativeTest --audio-automation-regression)
+set_tests_properties(audio-automation PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75)
 add_test(NAME lyric-alignment COMMAND CazyCreativeTest --lyric-alignment-regression)
 set_tests_properties(audio-gain lyric-alignment PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
 add_test(NAME preview-cache COMMAND CazyCreativeTest --preview-cache-regression)

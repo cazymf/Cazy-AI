@@ -614,6 +614,10 @@ int main(int argc, char** argv)
         extern int verifyVelocityAudio();
         return verifyVelocityAudio();
     }
+    if (app.arguments().value(1) == "--audio-automation-regression") {
+        extern int verifyAudioAutomation();
+        return verifyAudioAutomation();
+    }
     if (app.arguments().value(1) == "--light-pass-regression") {
         extern int verifyLightPass();
         return verifyLightPass();

@@ -61,6 +61,7 @@
 #include "vision_scan.h"
 
 #include "audio_peak.h"
+#include "gain_dialog.h"
 #include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -4823,7 +4824,8 @@ private:
         changeCut->setProperty("searchTerms","cut wipe dissolve crossfade blend");
         changeCut->setProperty("quickRank",7);
         edit->addAction("Edit title / typography…", this, &Studio::editTitleTypography);
-        edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
+        auto* envelope = edit->addAction("Clip gain envelope...", this, &Studio::editGainEnvelope);
+        envelope->setProperty("searchTerms", "audio volume duck dip boost mute gain automation waveform keyframes");
         edit->addAction("Audio mixer…", this, &Studio::adjustMix);
         auto* copilot = menuBar()->addMenu("&Copilot");
         auto* automatic = automaticRampsAction = copilot->addAction("Automatically apply confirmed impact ramps");
@@ -7557,67 +7559,21 @@ private:
             statusBar()->showMessage("Select an audio event or a clip with embedded audio.", 5000);
             return;
         }
+        stopPlayback();
         const auto before = project;
-        QDialog dialog(this);
-        dialog.setWindowTitle("Clip gain envelope");
-        dialog.resize(440, 370);
-        auto* layout = new QVBoxLayout(&dialog);
-        auto* table = new QTableWidget(0, 2, &dialog);
-        table->setHorizontalHeaderLabels({"Source time (ms)", "Gain (%)"});
-        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        layout->addWidget(table);
-        const auto addRow = [&](qint64 time, double gain) {
-            const auto row = table->rowCount();
-            table->insertRow(row);
-            table->setItem(row, 0, new QTableWidgetItem(QString::number(time)));
-            table->setItem(row, 1, new QTableWidgetItem(QString::number(gain * 100, 'g', 12)));
-        };
-        for (const auto& point : current.audioGainKeys) addRow(point.sourceMs, point.gain);
-        auto* controls = new QHBoxLayout;
-        auto* add = new QPushButton("Add point", &dialog);
-        auto* removePoint = new QPushButton("Remove point", &dialog);
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        EditorDefaults::add(buttons, [table] { table->setRowCount(0); })
-            ->setToolTip("Remove gain points for this clip. Choose OK to apply.");
-        controls->addWidget(add);
-        controls->addWidget(removePoint);
-        controls->addStretch();
-        controls->addWidget(buttons);
-        layout->addLayout(controls);
-        connect(add, &QPushButton::clicked, &dialog, [&] {
-            if (table->rowCount() < EditClip::maxAudioGainKeys)
-                addRow(table->rowCount() ? current.endMs : current.startMs, 1);
-        });
-        connect(removePoint, &QPushButton::clicked, &dialog, [&] {
-            if (table->currentRow() >= 0) table->removeRow(table->currentRow());
-        });
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            QList<EditClip::AudioGainKey> points;
-            QSet<qint64> times;
-            const auto end = current.sourceDurationMs > 0 ? current.sourceDurationMs : EditProject::maxMediaMs;
-            for (int row = 0; row < table->rowCount(); ++row) {
-                bool validTime = false, validGain = false;
-                const auto time = table->item(row, 0)->text().toLongLong(&validTime);
-                const auto gain = table->item(row, 1)->text().toDouble(&validGain);
-                if (!validTime || time < 0 || time > end || times.contains(time)
-                    || !validGain || !std::isfinite(gain) || gain < 0 || gain > 200) {
-                    table->setCurrentCell(row, 0);
-                    QMessageBox::warning(&dialog, "Clip gain", "Enter unique source times and gain between 0 and 200 percent.");
-                    return;
-                }
-                times.insert(time);
-                points.append({time, gain / 100.0});
-            }
-            std::sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.sourceMs < b.sourceMs; });
-            if (project == before) {
-                auto next = project;
-                next.clips[index].audioGainKeys = points;
-                commit("Edit clip gain envelope", std::move(next), selected, multiSelection);
-            }
-            dialog.accept();
-        });
-        dialog.exec();
+        const auto group = multiSelection;
+        const int focus = selected;
+        const bool muted = !current.volume || !project.masterVolume || !project.trackVolumes.value(current.track, 1.);
+        GainDialog dialog(current, sourceMode ? -1 : playhead, muted, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        if (project != before || selected != focus || multiSelection != group || inspector->hasDraft()) {
+            statusBar()->showMessage("The timeline changed. Reopen clip gain to keep both edits.", 6500);
+            return;
+        }
+        if (dialog.points() == current.audioGainKeys) return;
+        auto next = project;
+        next.clips[index].audioGainKeys = dialog.points();
+        commit("Edit clip gain envelope", std::move(next), focus, group);
     }
 
     void adjustMix()
