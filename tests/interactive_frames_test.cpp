@@ -29,20 +29,20 @@ bool ffmpeg(const QStringList& args, QByteArray* output = nullptr)
 // Exercise the real asynchronous path, including any delayed replacement
 // of a low-resolution picture. A good draft cannot mask a bad final frame.
 QImage settled(PausedTimeline& timeline, const EditClip& clip, int frame, CanvasMode mode = CanvasMode::Fit,
-               QString* failure = nullptr, int rate = fps)
+               QString* failure = nullptr, int rate = fps, PreviewSettings options = {0, 0})
 {
     EditProject project;
     project.canvas = {width, height, rate, mode};
     project.clips = {clip};
-    PreviewSettings options;
-    options.maxFps = options.longEdge = 0;
-    const auto target = qRound64(frame * 1000. / rate);
+    const auto expectedSize = previewDimensions(project.canvas, options.longEdge);
+    const auto clock = options.maxFps > 0 ? qMin(rate, options.maxFps) : rate;
+    const auto target = qRound64(frame * 1000. / clock);
     QImage result;
     QEventLoop wait;
     bool finished = false;
     QObject::connect(&timeline, &PausedTimeline::picture, &wait, [&](const QImage& image, qint64 at, bool draft) {
         if (draft) return;
-        if (at == target && image.size() == QSize(width, height)) result = image;
+        if (at == target && image.size() == expectedSize) result = image;
         finished = true;
         wait.quit();
     });
@@ -341,6 +341,187 @@ bool verifyOriginals(const QTemporaryDir& dir)
     return !sent && !changed.isNull() && changed != reference && changed == fileRender(clip, 30);
 }
 
+QImage decodedFrame(const QString& source, const QString& filter)
+{
+    QByteArray pixels;
+    if (!ffmpeg({"-i", source, "-vf", filter, "-frames:v", "1", "-pix_fmt", "rgba",
+                 "-f", "rawvideo", "-"}, &pixels) || pixels.size() != width * height * 4) return {};
+    return QImage(reinterpret_cast<const uchar*>(pixels.constData()), width, height, QImage::Format_RGBA8888).copy();
+}
+
+bool verifyStaticZoom(const QTemporaryDir& dir)
+{
+    // At 400% the middle 320x180 of a 1280x720 source maps one to one
+    // onto the viewer. A premature fit wipes out the two-pixel bars.
+    EditClip clip;
+    clip.path = dir.filePath("zoom.mp4");
+    clip.sourceDurationMs = clip.endMs = 1000;
+    clip.transform.scale = 4.;
+    if (!ffmpeg({"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1",
+                 "-f", "lavfi", "-i", "nullsrc=size=1280x96:rate=30:duration=1,"
+                 "geq=lum='if(bitand(X,2),230,20)':cb=128:cr=128",
+                 "-filter_complex", "[0:v][1:v]overlay=0:340:shortest=1,setsar=1",
+                 "-c:v", "libopenh264", "-b:v", "8M", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+                 "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-bsf:v",
+                 "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:"
+                 "video_full_range_flag=0", clip.path}))
+        return false;
+    const auto reference = decodedFrame(clip.path, "crop=320:180:480:270");
+    if (reference.isNull()) return false;
+
+    PausedTimeline timeline;
+    const auto viewer = settled(timeline, clip, 0);
+    const auto graph = fileRender(clip, 0);
+    const auto movie = dir.filePath("zoom-output.mp4");
+    VideoExport render;
+    ExportSettings options{width, height, fps, 14, false};
+    options.canvas = {width, height, fps};
+    options.rangeDurationMs = 250;
+    QEventLoop wait;
+    bool ok = false;
+    QObject::connect(&render, &VideoExport::finished, &wait, [&](bool success, const QString& detail) {
+        if (!success) qWarning() << detail;
+        ok = success;
+        wait.quit();
+    });
+    QTimer::singleShot(20000, &wait, &QEventLoop::quit);
+    render.start({clip}, movie, options);
+    if (render.isRunning()) wait.exec();
+    if (!ok) return false;
+    const auto output = decodedFrame(movie, "null");
+    const auto check = [&](const QImage& image, const QString& what, const QImage& expected) {
+        if (image.isNull() || image.size() != expected.size()) return false;
+        int response = 0;
+        qint64 difference = 0;
+        for (int x = 0; x < width; ++x) {
+            response += ((x & 2) ? 1 : -1) * qGray(image.pixel(x, 90));
+            for (int y = 0; y < height; ++y) {
+                const auto a = image.pixel(x, y);
+                const auto b = expected.pixel(x, y);
+                difference += qAbs(qRed(a) - qRed(b)) + qAbs(qGreen(a) - qGreen(b))
+                    + qAbs(qBlue(a) - qBlue(b));
+            }
+        }
+        const double contrast = response * 2. / width;
+        const double mae = difference / double(width * height * 3);
+        qInfo() << "Static zoom" << what << "stripe contrast" << contrast << "RGB MAE" << mae;
+        return contrast > 180. && mae < 8.;
+    };
+    const bool inView = check(viewer, "viewer", reference);
+    const bool inGraph = check(graph, "full paused graph", reference);
+    const bool inMovie = check(output, "decoded MP4", reference);
+    if (!inView || !inGraph || !inMovie) return false;
+
+    // The exact-pixel shortcut cannot bypass alpha or a timed fade.
+    clip.transform.opacity = .5;
+    const auto translucent = settled(timeline, clip, 0);
+    if (translucent.isNull() || translucent != fileRender(clip, 0)
+        || qAbs(qGray(translucent.pixel(102, 90)) - 125) > 14) return false;
+    clip.transform.opacity = 1.;
+    clip.fadeInMs = 500;
+    const auto transparent = settled(timeline, clip, 0);
+    if (transparent.isNull() || transparent != fileRender(clip, 0)
+        || qGray(transparent.pixel(102, 90)) > 4) return false;
+    clip.fadeInMs = 0;
+
+    // Moving the same clip by 40 and 18 pixels should move the source
+    // window by exactly those offsets in the opposite direction.
+    clip.transform.x = .125;
+    clip.transform.y = .1;
+    const auto shifted = decodedFrame(clip.path, "crop=320:180:440:252");
+    if (!check(settled(timeline, clip, 0), "offset viewer", shifted)
+        || !check(fileRender(clip, 0), "offset graph", shifted)) return false;
+
+    // Encoded dimensions can match the canvas while display dimensions
+    // do not. Both transforms must keep the fitted side bars at 150%.
+    const auto original = clip.path;
+    clip.transform = {};
+    clip.transform.scale = 1.5;
+    for (const auto rotation : {true, false}) {
+        clip.path = dir.filePath(rotation ? "turned.mp4" : "narrow.mp4");
+        const QStringList input = rotation
+            ? QStringList{"-display_rotation", "90", "-i", original}
+            : QStringList{"-i", original, "-bsf:v", "h264_metadata=sample_aspect_ratio=1/2", "-aspect", "8:9"};
+        if (!ffmpeg(input + QStringList{"-c", "copy", clip.path})) return false;
+        const auto image = settled(timeline, clip, 0);
+        if (image.isNull()) return false;
+        const auto direct = fileRender(clip, 0);
+        qInfo() << "Static zoom metadata" << QFileInfo(clip.path).fileName() << (image == direct)
+            << qGray(image.pixel(12, 90)) << qGray(image.pixel(160, 90)) << qGray(image.pixel(308, 90));
+        if (image != direct || qGray(image.pixel(12, 90)) > 5 || qGray(image.pixel(308, 90)) > 5
+            || qGray(image.pixel(160, 90)) < 50) return false;
+    }
+    // Refuse a wide-gamut source even when its dimensions would make
+    // it a perfect one-to-one crop of the selected viewer.
+    clip.path = dir.filePath("zoom-p3.mp4");
+    clip.transform.scale = 4.;
+    if (!ffmpeg({"-i", original, "-c", "copy", "-color_primaries", "smpte432", "-bsf:v",
+                 "h264_metadata=colour_primaries=12:transfer_characteristics=1:matrix_coefficients=1",
+                 clip.path})) return false;
+    QString failure;
+    return settled(timeline, clip, 0, CanvasMode::Fit, &failure).isNull() && failure.contains("wide-gamut");
+}
+
+bool verifyPausedToggles(const QTemporaryDir& dir)
+{
+    EditClip clip;
+    clip.path = dir.filePath("toggle.mp4");
+    clip.sourceDurationMs = clip.endMs = 1000;
+    if (!ffmpeg({"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                 "-c:v", "libopenh264", "-b:v", "3M", "-pix_fmt", "yuv420p", clip.path})) return false;
+
+    PausedTimeline view;
+    const auto sample = [&](int edge, int cap, bool max, bool expectedHit) {
+        const auto hits = view.cacheHits();
+        const auto result = settled(view, clip, 30, CanvasMode::Fit, nullptr, 120, {edge, cap, false, max});
+        if ((view.cacheHits() > hits) != expectedHit) {
+            qWarning() << "Unexpected paused cache reuse" << edge << cap << max << expectedHit;
+            return QImage{};
+        }
+        return result;
+    };
+    const auto full = sample(320, 60, false, false);
+    const auto half = sample(160, 60, false, false);
+    if (full.size() != QSize(320, 180) || half.size() != QSize(160, 90)
+        || sample(320, 60, false, true) != full || sample(0, 60, true, false).isNull()) return false;
+    // Frame 30 at 120 fps is a different moment from frame 30 at 60 fps.
+    const auto faster = sample(320, 120, false, false);
+    if (faster.isNull() || faster == full || sample(320, 60, false, true) != full) return false;
+    clip.speed = .5;
+    const auto slow = sample(320, 60, false, false);
+    clip.motionInterpolation = true;
+    const auto flow = sample(320, 60, false, false);
+    if (slow.isNull() || flow.isNull()) return false;
+    clip.motionInterpolation = false;
+    if (sample(320, 60, false, true) != slow) return false;
+    clip.motionInterpolation = true;
+    if (sample(320, 60, false, true) != flow) return false;
+    // Two edit states share one budget. The older unretimed state has
+    // been released and should be regenerated even at an identical size.
+    clip.speed = 1.;
+    clip.motionInterpolation = false;
+    if (sample(320, 60, false, false) != full) return false;
+    view.clear();
+    if (view.cachedBytes()) return false;
+
+    // Replacing a source under an inactive edit can never revive stale
+    // pixels when toggling back. Vary file size as well as its color.
+    clip.path = dir.filePath("switch.png");
+    QImage still(320, 180, QImage::Format_RGB32);
+    still.fill(Qt::red);
+    if (!still.save(clip.path)) return false;
+    const auto initial = sample(320, 60, false, false);
+    if (initial.isNull() || initial.pixelColor(10, 10) != QColor(Qt::red)) return false;
+    clip.transform.opacity = .5;
+    if (sample(320, 60, false, false).isNull()) return false;
+    clip.transform.opacity = 1.;
+    QImage changed(640, 360, QImage::Format_RGB32);
+    changed.fill(Qt::blue);
+    if (!changed.save(clip.path)) return false;
+    const auto replacement = sample(320, 60, false, false);
+    return !replacement.isNull() && replacement.pixelColor(10, 10) == QColor(Qt::blue);
+}
+
 bool verifyCacheRelease(const QTemporaryDir& dir)
 {
     if (!ffmpeg({"-f", "lavfi", "-i", "color=s=320x180", "-frames:v", "1", "-vf",
@@ -386,5 +567,7 @@ int verifyInteractiveFrames()
     if (!verifyReorderedFrames(dir)) failures |= 8;
     if (!verifyCacheRelease(dir)) failures |= 16;
     if (!verifyOriginals(dir)) failures |= 32;
+    if (!verifyStaticZoom(dir)) failures |= 64;
+    if (!verifyPausedToggles(dir)) failures |= 128;
     return failures;
 }

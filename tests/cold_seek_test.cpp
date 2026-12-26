@@ -58,6 +58,91 @@ Capture seek(PausedTimeline& view, const EditProject& project, qint64 at, const 
     result.usedOriginal = reuses(view) > before;
     return result;
 }
+
+bool renderMovie(const EditProject& project, const QSize& size, const QString& output)
+{
+    ExportSettings options;
+    options.width = size.width();
+    options.height = size.height();
+    options.canvas = project.canvas;
+    options.preferHardware = false;
+    options.fps = project.canvas.fps;
+    options.quality = 14;
+    VideoExport exportJob;
+    QEventLoop loop;
+    bool success = false;
+    QObject::connect(&exportJob, &VideoExport::finished, &loop, [&](bool ok, const QString& detail) {
+        if (!ok) qWarning() << detail;
+        success = ok;
+        loop.quit();
+    });
+    QTimer::singleShot(100000, &loop, &QEventLoop::quit);
+    exportJob.start(project.clips, output, options);
+    if (exportJob.isRunning()) loop.exec();
+    return success;
+}
+
+int inspectPausedEdits(const QString& path, const QDir& out, bool exportClips)
+{
+    struct Step { QString name; int edge; double scale; bool grade = false, slow = false, flow = false; };
+    const QList<Step> steps{
+        {"fit360", 640, 1.}, {"fit720", 1280, 1.},
+        {"zoom360", 640, 4.}, {"zoom720", 1280, 2.},
+        {"scale169", 640, 1.69}, {"scale101", 640, 1.01}, {"reset", 640, 1.},
+        {"grade360", 640, 1., true}, {"grade720", 1280, 1., true},
+        {"grade360back", 640, 1., true}, {"grade720back", 1280, 1., true},
+        {"slow", 640, 1., false, true}, {"flow", 640, 1., false, true, true},
+        {"slowback", 640, 1., false, true}, {"flowback", 640, 1., false, true, true},
+    };
+    EditProject project;
+    project.canvas = {1920, 1080, 60};
+    project.media = {path};
+    PausedTimeline view;
+    QJsonArray report;
+    for (const auto& step : steps) {
+        EditClip clip;
+        clip.path = path;
+        clip.sourceDurationMs = clip.endMs = 2000;
+        clip.transform.scale = step.scale;
+        if (step.grade) clip.effect = ClipEffect::Sharpen;
+        if (step.slow) clip.speed = .5;
+        clip.motionInterpolation = step.flow;
+        project.clips = {clip};
+        PreviewSettings settings;
+        settings.maxFps = 0;
+        settings.longEdge = step.edge;
+        const auto hits = view.cacheHits();
+        const auto frame = seek(view, project, 1050, settings);
+        if (frame.firstUs < 0 || frame.finalUs < 0 || frame.first.width() != step.edge
+            || frame.final.width() != step.edge || !frame.first.save(out.filePath(step.name + "-first.png"))
+            || !frame.final.save(out.filePath(step.name + "-final.png"))) return 9;
+        report.append(QJsonObject{{"step", step.name}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs},
+                                  {"cache", view.cacheHits() > hits}, {"original", frame.usedOriginal}});
+    }
+    if (exportClips) {
+        for (int i = 0; i < steps.size(); ++i) {
+            const auto& step = steps.at(i);
+            if (step.scale <= 1) continue;
+            EditClip clip;
+            clip.path = path;
+            clip.sourceDurationMs = clip.endMs = 2000;
+            clip.transform.scale = step.scale;
+            project.clips = {clip};
+            QString error;
+            if (!project.save(out.filePath(step.name + ".cazyai"), error)) return 11;
+            QElapsedTimer timer;
+            timer.start();
+            const auto size = previewDimensions(project.canvas, step.edge);
+            if (!renderMovie(project, size, out.filePath(step.name + ".mp4"))) return 12;
+            auto row = report.at(i).toObject();
+            row.insert("exportMs", timer.elapsed());
+            report.replace(i, row);
+        }
+    }
+    QFile log(out.filePath("timing.json"));
+    return log.open(QIODevice::WriteOnly | QIODevice::NewOnly) && log.write(QJsonDocument(report).toJson()) > 0
+        && log.flush() ? 0 : 10;
+}
 }
 
 // Optional developer benchmark. The companion script generates a numbered
@@ -70,12 +155,14 @@ int measureSeeks(const QStringList& args)
     const auto mode = args.at(2);
     const auto rate = args.at(3).toInt();
     if (!input.isFile() || input.suffix() != "mp4" || !QList<int>{24, 30, 60, 120}.contains(rate)
-        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum"}.contains(mode))
+        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect"}.contains(mode))
         return 2;
     QDir out(args.at(1));
     if (out.exists() || !QDir().mkpath(out.absolutePath())) return 3;
     QSettings().setValue("storage/primary", out.path());
     QSettings().setValue("storage/reserveBytes", 0);
+    if (mode == "inspect")
+        return rate == 60 ? inspectPausedEdits(input.absoluteFilePath(), out, args.value(4) == "export") : 2;
     EditClip clip;
     clip.path = input.absoluteFilePath();
     const auto duration = args.value(5, "14000").toLongLong();
@@ -153,25 +240,8 @@ int measureSeeks(const QStringList& args)
     if (!report.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         || report.write(QJsonDocument(results).toJson()) <= 0 || !report.flush()) return 6;
     if (args.value(4) == "export") {
-        ExportSettings options;
-        options.width = maximum ? project.canvas.width : portrait ? 360 : 640;
-        options.height = maximum ? project.canvas.height : portrait ? 640 : 360;
-        options.canvas = project.canvas;
-        options.preferHardware = false;
-        options.fps = rate;
-        options.quality = 14;
-        VideoExport exportJob;
-        QEventLoop loop;
-        bool success = false;
-        QObject::connect(&exportJob, &VideoExport::finished, &loop, [&](bool ok, const QString& detail) {
-            if (!ok) qWarning() << detail;
-            success = ok;
-            loop.quit();
-        });
-        QTimer::singleShot(100000, &loop, &QEventLoop::quit);
-        exportJob.start(project.clips, out.filePath("reference.mp4"), options);
-        if (exportJob.isRunning()) loop.exec();
-        if (!success) return 7;
+        const auto size = previewDimensions(project.canvas, settings.longEdge);
+        if (!renderMovie(project, size, out.filePath("reference.mp4"))) return 7;
     }
     return 0;
 }

@@ -1,5 +1,6 @@
 #include "video_export.h"
 #include "frame_reader.h"
+#include "static_zoom.h"
 #include "edit_commands.h"
 #include "storage_paths.h"
 #include "impact_fx.h"
@@ -629,7 +630,7 @@ QString opacityFilter(const EditClip& clip, const QString& sourceTime)
 }
 
 QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, qint64 sourceFrame,
-                         bool associateBeforeScaling)
+                         bool associateBeforeScaling, const QSize& zoomed)
 {
     QStringList filters;
     if (clip.cropLeft + clip.cropRight > 0.0 || clip.cropTop + clip.cropBottom > 0.0) {
@@ -643,9 +644,15 @@ QStringList imageFilters(const EditClip& clip, const ExportSettings& settings, q
     // seen by the radial sampler. The stack itself expects straight RGB.
     if (associateBeforeScaling)
         filters << "format=gbrap" << "premultiply=planes=7:inplace=1";
-    filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=%3:"
-                              "force_divisible_by=2:reset_sar=1:flags=%4")
-                   .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease", fill || hq ? "lanczos" : "bicubic");
+    if (zoomed.isValid()) {
+        filters << QStringLiteral("scale=%1:%2:reset_sar=1:flags=%3")
+                       .arg(zoomed.width()).arg(zoomed.height()).arg(hq ? "lanczos" : "bicubic");
+    } else {
+        filters << QStringLiteral("scale=%1:%2:force_original_aspect_ratio=%3:"
+                                  "force_divisible_by=2:reset_sar=1:flags=%4")
+                       .arg(settings.width).arg(settings.height).arg(fill ? "increase" : "decrease",
+                                                                     fill || hq ? "lanczos" : "bicubic");
+    }
     if (fill)
         filters << QStringLiteral("crop=%1:%2").arg(settings.width).arg(settings.height);
     if (associateBeforeScaling)
@@ -1253,7 +1260,8 @@ void VideoExport::probeNext()
                 }
             }
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
-                "-show_entries", "stream=index,codec_type,width,height,channels,time_base,has_b_frames,pix_fmt,color_space,color_transfer,"
+                "-show_entries", "stream=index,codec_type,width,height,sample_aspect_ratio,channels,time_base,"
+                "has_b_frames,pix_fmt,color_space,color_transfer,"
                 "color_primaries,color_range,codec_tag_string:stream_side_data=side_data_type:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
@@ -1924,7 +1932,28 @@ void VideoExport::render(qsizetype firstVideoLayer)
             const bool resizeAlpha = radial && streams.alpha && (streams.width != settings.width
                 || streams.height != settings.height || clip.cropLeft + clip.cropRight > 0.
                 || clip.cropTop + clip.cropBottom > 0.);
-            filters += imageFilters(clip, settings, filterStart, resizeAlpha);
+            // A larger, matching-aspect source should not be reduced
+            // to the canvas and then enlarged again. This is also used
+            // by the paused graph, including original-frame handoffs.
+            QSize zoomed;
+            if (!inputStill && !hasMotion && !streams.still && !streams.alpha && streams.squareUnrotated
+                && streams.displayFilter.isEmpty() && streams.width > settings.width
+                && qint64(streams.width) * settings.height == qint64(streams.height) * settings.width)
+                zoomed = staticZoomSize(clip, {settings.width, settings.height}, settings.canvas.mode);
+            const auto crop = staticZoomCrop(clip, {streams.width, streams.height}, zoomed,
+                                             {settings.width, settings.height});
+            if (crop.isValid()) {
+                filters << QStringLiteral("crop=%1:%2:%3:%4")
+                               .arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y());
+                zoomed = crop.size();
+            }
+            if (crop.isValid() && streams.limited709 && opaqueZoom(clip)) {
+                // Keep declared, limited-range BT.709 source planes intact
+                // instead of quantizing an unnecessary YUV/RGB round trip.
+                filters << QStringLiteral("setsar=1");
+            } else {
+                filters += imageFilters(clip, settings, filterStart, resizeAlpha, zoomed);
+            }
             if (clip.effect == ClipEffect::EdgeGlow) {
                 const auto matte = label("matte", i);
                 const auto edges = label("edges", i);
@@ -2010,7 +2039,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             // Split/merge planes require a stable size. Camera and transform
             // keyframes can change dimensions on every subsequent frame.
             if (coveredRadial) filters << radialCoverageConversion(i);
-            filters += transformFilters(clip, settings, filterStart);
+            if (!zoomed.isValid()) filters += transformFilters(clip, settings, filterStart);
             filters << QStringLiteral("format=yuva420p");
             QString position = positionOptions(clip, layer.sourceFrame - layer.firstFrame, settings.fps);
             if (blurTransform) {
@@ -2670,6 +2699,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 && stream.value("disposition").toObject().value("attached_pic").toInt() == 0) {
                 streams.video = stream.value("index").toInt(-1);
                 streams.reorderedVideo = stream.value("has_b_frames").toInt() > 0;
+                streams.squareUnrotated = stream.value("sample_aspect_ratio").toString() == "1:1";
+                for (const auto& side : stream.value("side_data_list").toArray())
+                    if (side.toObject().value("side_data_type").toString().contains("Display Matrix", Qt::CaseInsensitive))
+                        streams.squareUnrotated = false;
                 streams.width = stream.value("width").toInt();
                 streams.height = stream.value("height").toInt();
                 const auto base = stream.value("time_base").toString();
@@ -2683,6 +2716,10 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                     if (stepMs <= 1001) streams.videoSeekGridMs = int(stepMs);
                 }
                 const auto pixelFormat = stream.value("pix_fmt").toString();
+                streams.limited709 = pixelFormat == "yuv420p" && stream.value("color_range").toString() == "tv"
+                    && stream.value("color_primaries").toString() == "bt709"
+                    && stream.value("color_transfer").toString() == "bt709"
+                    && stream.value("color_space").toString() == "bt709";
                 streams.displayFilter = sourceDisplayFilter(stream, streams.displayError);
                 streams.alpha = pixelFormat == "pal8" || pixelFormat == "argb" || pixelFormat == "abgr"
                     || pixelFormat.startsWith("rgba") || pixelFormat.startsWith("bgra")

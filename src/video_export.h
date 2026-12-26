@@ -89,6 +89,8 @@ private:
         QString displayError;
         int videoSeekGridMs = 1;
         bool reorderedVideo = false;
+        bool squareUnrotated = false;
+        bool limited709 = false;
     };
     struct Probe {
         PreviewFileStamp source;

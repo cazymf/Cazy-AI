@@ -52,3 +52,31 @@ Read each arrow as baseline → revision. The first-jump column shows first/fina
 Both builds passed 12,856 independently decoded frame checks each. All 182 first pictures, 182 settled pictures and 26 additional parked edits matched the baseline pixel for pixel. The native source handoff completed all 156 eligible settled frames and all 26 parked edits. Independent file refinement remained in use for the rotated fixture. The clean clip settled directly. Brightness changes with an active four-frame shutter took 572.9 → 83.1 ms median on 1440p120 and 228.6 → 61.4 ms median on variable-rate material.
 
 These results concern specific synthetic edits. The largest benefit came from avoiding the second decode. Initial picture latency varied, especially on layered and rotated footage. No speed guarantee applies to every clip. The test does not cover device presentation latency, audio playback, unrelated project changes or media replaced with identical size, modification and creation timestamps.
+
+## Static zoom and repeated edits
+
+The viewer, live sampler and delivery graph previously reduced the entire source to the viewer or canvas before enlarging it. This erased fine edges even when there were enough source pixels. On an otherwise plain Fit video with square pixels, matching aspect and a larger unrotated SDR source, the graph can resize once to the final geometry. A centered one-to-one crop discards hidden margins first. Opaque limited-range BT.709 YUV420P retains its original planes through this crop. A fully tagged one-layer native picture can complete directly at one-to-one scale. Alpha, fades, HDR conversion, rotation, masks, clip effects and animation retain the processing they require. An incomplete colour declaration takes the normal colour conversion path.
+
+The limited live sampler paints the visible portion of a centered zoom into a viewer-sized image. The paused draft can allocate a larger display sample up to 4096 × 2160 pixels by area. Beyond that, the draft uses the normal size and the production graph handles the final picture. The viewer keeps two exact edit snapshots for comparisons and a single 128 MiB image cost budget. A hit requires the same effective dimensions, frame index, frame rate, maximum-quality flag and intact source stamps. A third edit evicts the older alternative. A project change or explicit clear releases both.
+
+For a paired measurement build `b84d1b9` with only the current `tests/cold_seek_test.cpp` substituted. The script uses the same tool arguments and fresh-output convention as above. Omit `--baseline` to test only the new build.
+
+```powershell
+ctest --test-dir $build --output-on-failure -R '^(responsive-editing|interactive-frames|preview-safety|preview-cache)$'
+python -B tests/paused_edits_benchmark.py --test "$build\CazyCreativeTest.exe" --baseline "$oldBuild\CazyCreativeTest.exe" --ffmpeg "$fixtureTools\ffmpeg.exe" --ffprobe "$mediaTools\ffprobe.exe" --output $freshDirectory --require-native
+```
+
+The test creates a two-second 2560 × 1440, 24 fps source with a striped band, an offset white marker and six bits of visible frame identity. It checks the actual BT.709 tags before comparison. Each build encodes four 60 fps MP4s, then a separate decoder reads all 480 frames. Every marker matched. The paused sample corresponds to frame 63 of the output and 25 of the source. RGB mean absolute error uses the 0–255 scale. Smaller is better.
+
+| Viewer and scale | Paused error vs MP4, before → after | Error vs direct source crop in new MP4 | First / settled, new build | Export time, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 360p · 400% | 1.994 → 0.204 | 0.204 | 10.0 / 10.0 ms | 615 → 475 ms |
+| 720p · 200% | 7.051 → 0.189 | 0.189 | 3.9 / 3.9 ms | 746 → 509 ms |
+| 360p · 169% | 3.509 → 0.351 | resampled | 7.3 / 193.9 ms | 524 → 659 ms |
+| 360p · 101% | 5.342 → 0.298 | resampled | 5.2 / 60.1 ms | 508 → 488 ms |
+
+The two native one-to-one paused pictures matched their independent source crops exactly. MP4 stripe contrast improved from 0 to 246.49 at 360p and 116.83 to 245.87 at 720p. The old 360p preview and MP4 were close only because both had lost the stripes. The 13-sample independent crop audit rejected the old render and accepted the new one. The first, middle and last comparison strips were inspected.
+
+The live test uses a separate silent video with a marker that turns green. It exercises actual media playback, switches 720p → 360p while running, pauses, restores 720p and resumes in the second half. The measured stripe response rose from 120 to 241.5 at 720p and 0 to 241 at 360p. The resumed view showed the new marker at the correct position.
+
+On returning to already completed views, this run recorded 78.2 → 0.092 ms and 89.0 → 0.087 ms for sharpened 360p and 720p frames. Switching 0.5× speed interpolation off and back on gave 251.4 → 0.094 ms and 1415.0 → 0.087 ms respectively. These are in-process picture delivery times from one run, excluding the monitor refresh. The first interpolated view still took 1383 ms. Downsampling directly from a larger source can cost more than enlarging an already small image, particularly at fractional scale. Live clips with an offset, rotated metadata or nonmatching aspect keep the original limited sampler.
