@@ -15,7 +15,14 @@
 
 ### Finishing monitor and CPU verification
 
-- `tests/finishing_test.inc` now checks the displayed color and final settled event at the unchanged playhead after Apply, Undo and Redo. The new checks passed native and portable builds, plus isolated CPU-only runs with verified OpenH264 and x264 outputs. [Timing and setup](docs/FINISHING_PRESETS.md#paused-color-and-encoder-fallback) distinguish the early response and the final color. Investigate why a native grade on an animated zoom can take longer to settle than the portable path.
+- `tests/finishing_test.inc` now checks the displayed color and final settled event at the unchanged playhead after Apply, Undo and Redo. The new checks passed native and portable builds, plus isolated CPU-only runs with verified OpenH264 and x264 outputs. [Timing and setup](docs/FINISHING_PRESETS.md#paused-color-and-encoder-fallback) distinguish the early response and the final color. The cost of handing an animated zoom to the separate compositor led to the following change.
+
+### Paused colour on animated clips
+
+- `src/paused_timeline.cpp`, `frame_reader.*`, `static_zoom.h`, `paused_spatial.h` and the paused graph in `video_export.cpp` now process simple opaque scale and pan keys locally. Untagged SDR stays untagged. Preserved early drafts, playback, existing direct crops and independent delivery. The first attempt differed from an unsplit animation at frame 15 after a legacy cut at 208 ms. Possible shared clocks now return to the full compositor. The new regression passes both tagged and untagged media.
+- [Twelve reopened edits](docs/PAUSED_SEEK.md#paused-colour-on-animated-clips) against `162f37e` matched all 624 PNGs and 1,500 decoded movie pictures. On 104 eligible positions, median settled time fell from 162.98 to 44.11 ms. Regrading at the parked playhead took 17.78 ms instead of 69.10 ms. Missing and incompatible optional libraries preserved pixels. Two further trimmed clips matched source markers across 413 and 827 decoded frames. The eight finishing-preset monitor captures matched the earlier version, with the moving zoom settling in 15–36 ms.
+- DevCore review guidance 57–59 led to independent frame and colour checks. The export checker initially assumed the first event marked the start. Specifying the real zero start preserved five black lead-in frames, passed the 13 sampled comparisons and rejected a same-length wrong cut. The tagged example’s ordinary export left primaries and transfer unspecified on both builds. The separate Quality Lab sample passed all seven SDR signal checks, 210 decoded frames and 48 audio ratios. No external model or new media dependency was required.
+- Both Windows Release configurations passed all 34 focused editor tests, native in 106.13 s and portable in 99.10 s. Next verify the integrated branch and profile stacked layers. Animated transparency, denser curves, speed changes and mixed metadata remain on the normal renderer.
 
 ## Quality Lab frame identity · development build
 

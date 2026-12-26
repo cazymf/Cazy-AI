@@ -566,6 +566,13 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& so
     result->squareLimited709 = declaredSquare && frame.color_range == AVCOL_RANGE_MPEG
         && frame.colorspace == AVCOL_SPC_BT709 && frame.color_primaries == AVCOL_PRI_BT709
         && frame.color_trc == AVCOL_TRC_BT709;
+    // Keep an entirely untagged stream untagged, just as the rawvideo
+    // input does. Partial and conflicting declarations still use the CLI.
+    result->squareUntagged = declaredSquare && frame.color_range == AVCOL_RANGE_UNSPECIFIED
+        && frame.colorspace == AVCOL_SPC_UNSPECIFIED && frame.color_primaries == AVCOL_PRI_UNSPECIFIED
+        && frame.color_trc == AVCOL_TRC_UNSPECIFIED && info.color_range == AVCOL_RANGE_UNSPECIFIED
+        && info.color_space == AVCOL_SPC_UNSPECIFIED && info.color_primaries == AVCOL_PRI_UNSPECIFIED
+        && info.color_trc == AVCOL_TRC_UNSPECIFIED;
     result->planes.resizeForOverwrite(frame.width * frame.height * 3 / 2);
     char* dest = result->planes.data();
     for (int plane = 0; plane < 3; ++plane) {
@@ -586,18 +593,22 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& so
 }
 
 QImage renderPausedSpatial(const EditClip& clip, const PausedSourceFrame& source, const QSize& canvas,
-                           int fps, const FrameReader::Abort& abort)
+                           int fps, const FrameReader::Abort& abort, qint64 sourceFrame)
 {
 #ifdef CAZY_NATIVE_FRAME_READER
     const auto stopped = [&] { return abort && abort(); };
     const auto w = source.size.width(), h = source.size.height();
-    if (stopped() || !source.squareLimited709 || w < 2 || h < 2 || w > 8192 || h > 8192 || w % 2 || h % 2
+    const auto limited = source.squareLimited709;
+    if (stopped() || !source.spatialColor() || w < 2 || h < 2 || w > 8192 || h > 8192 || w % 2 || h % 2
         || qint64(w) * h > 4096LL * 2160 || source.planes.size() != qint64(w) * h * 3 / 2
-        || source.stream < 0 || source.edgeUs <= 0 || source.matrix != AVCOL_SPC_BT709
-        || source.primaries != AVCOL_PRI_BT709 || source.transfer != AVCOL_TRC_BT709
-        || source.range != AVCOL_RANGE_MPEG || source.chroma < 0 || source.chroma >= AVCHROMA_LOC_NB
+        || source.stream < 0 || source.edgeUs <= 0
+        || source.matrix != (limited ? AVCOL_SPC_BT709 : AVCOL_SPC_UNSPECIFIED)
+        || source.primaries != (limited ? AVCOL_PRI_BT709 : AVCOL_PRI_UNSPECIFIED)
+        || source.transfer != (limited ? AVCOL_TRC_BT709 : AVCOL_TRC_UNSPECIFIED)
+        || source.range != (limited ? AVCOL_RANGE_MPEG : AVCOL_RANGE_UNSPECIFIED)
+        || source.chroma < 0 || source.chroma >= AVCHROMA_LOC_NB
         || !source.source.intact()) return {};
-    const auto filters = pausedSpatialGraph(clip, source.size, canvas, fps).toUtf8();
+    const auto filters = pausedSpatialGraph(clip, source.size, canvas, fps, sourceFrame, limited).toUtf8();
     if (filters.isEmpty() || stopped()) return {};
     const auto& api = mediaApi();
     if (!api.ready) return {};
@@ -623,10 +634,10 @@ QImage renderPausedSpatial(const EditClip& clip, const PausedSourceFrame& source
     frame->height = h;
     frame->format = AV_PIX_FMT_YUV420P;
     frame->sample_aspect_ratio = {1, 1};
-    frame->colorspace = AVCOL_SPC_BT709;
-    frame->color_range = AVCOL_RANGE_MPEG;
-    frame->color_primaries = AVCOL_PRI_BT709;
-    frame->color_trc = AVCOL_TRC_BT709;
+    frame->colorspace = static_cast<AVColorSpace>(source.matrix);
+    frame->color_range = static_cast<AVColorRange>(source.range);
+    frame->color_primaries = static_cast<AVColorPrimaries>(source.primaries);
+    frame->color_trc = static_cast<AVColorTransferCharacteristic>(source.transfer);
     frame->chroma_location = static_cast<AVChromaLocation>(source.chroma);
     frame->pts = 0;
     frame->duration = 1;
@@ -651,6 +662,7 @@ QImage renderPausedSpatial(const EditClip& clip, const PausedSourceFrame& source
     return QImage(frame->data[0], frame->width, frame->height, frame->linesize[0], QImage::Format_RGBA8888).copy();
 #else
     Q_UNUSED(clip)
+    Q_UNUSED(sourceFrame)
     Q_UNUSED(source)
     Q_UNUSED(canvas)
     Q_UNUSED(fps)

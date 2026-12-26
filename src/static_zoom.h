@@ -7,14 +7,19 @@
 
 // Coordinate-dependent effects and animated transforms retain their
 // existing order. Point colour controls can operate on the detailed crop.
-inline bool simpleGeometry(const EditClip& clip, CanvasMode mode, bool allowSharpen = false)
+inline bool simpleLayer(const EditClip& clip, CanvasMode mode, bool allowSharpen)
 {
     return mode == CanvasMode::Fit && !clip.isTitle() && !isStillImage(clip.path)
-        && clip.keyframes.isEmpty() && clip.transform.rotation == 0
+        && clip.transform.rotation == 0
         && (clip.effect == ClipEffect::None || (allowSharpen && clip.effect == ClipEffect::Sharpen))
         && clip.creativeEffects.isEmpty() && clip.transitionStyle.isEmpty()
         && clip.mask == MaskShape::None && clip.blend == BlendMode::Normal && clip.motionBlurFrames == 1
         && !clip.motionInterpolation && !clip.velocityShutter && clip.velocity.isEmpty();
+}
+
+inline bool simpleGeometry(const EditClip& clip, CanvasMode mode, bool allowSharpen = false)
+{
+    return clip.keyframes.isEmpty() && simpleLayer(clip, mode, allowSharpen);
 }
 
 inline bool opaqueZoom(const EditClip& clip)
@@ -40,6 +45,26 @@ inline bool spatialCandidate(const EditClip& clip, CanvasMode mode)
     return simpleGeometry(clip, mode, clip.transform.scale == 1.) && opaqueZoom(clip)
         && clip.speed == 1. && !clip.sampleOffsetMs && clip.transform.scale >= 1. && clip.transform.scale <= 4.
         && (clip.transform.scale > 1. || hasCrop(clip) || hasGrade(clip) || clip.effect == ClipEffect::Sharpen);
+}
+
+// A paused keyframed edit takes the normal fit, grade, then transform
+// route. Never fold keyframes into the static source zoom optimization.
+inline bool pausedSpatialCandidate(const EditClip& clip, CanvasMode mode)
+{
+    if (clip.keyframes.isEmpty()) return spatialCandidate(clip, mode);
+    if (clip.keyframes.size() > 8 || !simpleLayer(clip, mode, true) || !opaqueZoom(clip)
+        || clip.speed != 1. || clip.sampleOffsetMs) return false;
+    qint64 previous = -1;
+    for (const auto& key : clip.keyframes) {
+        const auto& t = key.transform;
+        if (!(key.timeMs > previous && key.timeMs <= clip.durationMs()
+              && t.opacity == 1. && t.rotation == 0. && t.scale >= .05 && t.scale <= 4.
+              && std::abs(t.x) <= 2. && std::abs(t.y) <= 2.
+              && key.ease.first >= 0. && key.ease.first <= 1.
+              && key.ease.second >= 0. && key.ease.second <= 1.)) return false;
+        previous = key.timeMs;
+    }
+    return true;
 }
 
 inline double filterPrecision(double value)

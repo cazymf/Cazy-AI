@@ -1,4 +1,5 @@
 #include "paused_timeline.h"
+#include "edit_commands.h"
 #include "frame_reader.h"
 #include "paused_spatial.h"
 
@@ -434,6 +435,49 @@ bool verifyGradedCut(const QTemporaryDir& dir, EditClip graded)
     return true;
 }
 
+bool verifyKeyed(EditClip clip, bool native)
+{
+    clip.transform = {};
+    clip.startMs = 109;
+    clip.endMs = 916;
+    clip.timelineStartMs = 79;
+    clip.look = ClipLook::Warm;
+    clip.brightness = .07;
+    clip.keyframes = {{0, {}, {.05, .95}}, {312, {-.13, .04, 1.36}}, {807, {.1, .15, .84}}};
+    PausedTimeline timeline;
+    const auto check = [&](int frame, bool eligible = true) {
+        const auto prior = timeline.spatialFrames();
+        const auto actual = settled(timeline, clip, frame);
+        const auto expected = fileRender(clip, frame);
+        const auto filtered = timeline.spatialFrames() != prior;
+        qInfo() << "Paused keys" << frame << "local" << filtered << "matches file" << (actual == expected);
+        return !actual.isNull() && actual == expected && filtered == (native && eligible);
+    };
+    if (!check(17) || !check(45)) return false;
+    clip.keyframes[1].transform.x = .04;
+    if (!check(45) || (native && !supersedeDuringRefine(clip, 43))) return false;
+    clip.keyframes[1].transform.rotation = 5;
+    if (!check(17, false)) return false;
+    clip.keyframes[1].transform.rotation = 0;
+    clip.keyframes[1].transform.opacity = .8;
+    if (!check(17, false)) return false;
+    clip.keyframes[1].transform.opacity = 1.;
+
+    // A legacy split stored no sampling phase. Its pieces may share a
+    // single clock in the renderer even though only one layer is visible.
+    EditClip left, right;
+    if (!splitParts(clip, 208, left, right)) return false;
+    right.sampleOffsetMs = 0;
+    EditProject split;
+    split.canvas = {width, height, fps};
+    split.clips = {left, right};
+    const auto before = timeline.spatialFrames();
+    const auto joined = settledProject(timeline, split, 15);
+    const auto expected = fileRender(clip, 15);
+    qInfo() << "Joined keys" << (timeline.spatialFrames() != before) << (joined == expected);
+    return !joined.isNull() && joined == expected && timeline.spatialFrames() == before;
+}
+
 bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
 {
     bool native = false;
@@ -487,7 +531,12 @@ bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
     clip.cropLeft = clip.cropRight = clip.cropTop = clip.cropBottom = 0.;
     if (!check(17, "grade only")) return false;
     clip.transform.scale = 1.69;
-    if (!check(17, "zoom grade")) return false;
+    if (!check(17, "zoom grade") || !verifyKeyed(clip, native)) return false;
+    auto untagged = clip;
+    untagged.path = dir.filePath("untagged.mp4");
+    if (!ffmpeg({"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=60:duration=1,setsar=1",
+                 "-c:v", "libopenh264", "-b:v", "3M", "-pix_fmt", "yuv420p", untagged.path})
+        || !verifyKeyed(untagged, native)) return false;
     if (native) {
         if (!supersedeDuringRefine(clip, 43)) return false;
         FrameReader reader;
