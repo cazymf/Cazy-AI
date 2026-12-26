@@ -1,5 +1,11 @@
 # Development log
 
+## Preserve new project edits across rollback
+
+Guard timeline markers, finishing presets saved in a project and retained title reveal timing with schema 5. Projects without these features still write schema 4, including after removing all new fields. The previous version must refuse projects it would silently simplify on save. The new loader still reads existing files. The migration check exercised both directions with disposable projects and the previous reader. See [update safety](docs/UPDATE_SAFETY.md).
+
+All ten focused integration tests passed in the combined editor. Next verify the streaming player, new direction tools and final delivery through the public update channel.
+
 ## Safer updater handoff
 
 A verified installer must wait for active renders, transfers, analysis and editor approval. Recheck after dialogs. Defer recovery cleanup until the installer really launches and avoid a second close prompt after launch. The editor now coordinates exit with the standalone workspaces and the updater reports launch failure. See [update safety](docs/UPDATE_SAFETY.md).

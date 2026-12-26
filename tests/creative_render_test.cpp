@@ -541,6 +541,10 @@ int main(int argc, char** argv)
         extern int verifyTimelineFocus();
         return verifyTimelineFocus();
     }
+    if (app.arguments().value(1) == "--project-schema-regression") {
+        extern int verifyProjectSchema();
+        return verifyProjectSchema();
+    }
     if (app.arguments().value(1) == "--quality-preset-regression") {
         extern int verifyQualityPresets();
         return verifyQualityPresets();
