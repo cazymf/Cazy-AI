@@ -147,6 +147,7 @@ FightStudio::FightStudio(QWidget* parent)
     setWindowFlags(Qt::Window | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
     setObjectName("fightStudio");
     resize(1160,734);
+    addonFolder=QDir(MotionStudio::runtime()).filePath("mmd-4.5.14");
     createLayout();
     updateEnablement();
     debounce.setInterval(125);
@@ -406,7 +407,8 @@ QWidget* FightStudio::createBeatPanel()
     actor=combo("fightActor");
     actor->addItems({tr("A   Renn"),tr("B   Maia")});
     attack=combo("fightAttack",{"jab","cross","hook","kick","slash","air_kick"});
-    reply=combo("fightResponse",{"block","dodge","hit"});
+    reply=combo("fightResponse",{"block","dodge","hit","evade"});
+    reply->setItemText(3,tr("Side step"));
     reply->setItemText(2,tr("Take the hit"));
     side=combo("fightSide");
     side->addItem(tr("Left"),"L"); side->addItem(tr("Right"),"R");
@@ -489,6 +491,13 @@ QWidget* FightStudio::createProductionPanel()
         });
         connect(clear,&QPushButton::clicked,this,[this,i]{selectModel(i,{});});
     }
+    performance=new QCheckBox(tr("Face, gaze and grip"));
+    performance->setToolTip(tr("Animate supported eye, brow and finger controls on imported models. Check the rig report after building."));
+    performance->setObjectName("fightPerformance");
+    box->addWidget(performance);
+    connect(performance,&QCheckBox::toggled,this,[this] {
+        if (!loading && !document.isEmpty()) apply(document,focus,cursor,false);
+    });
     refreshCast();
     box->addWidget(info(tr("Choose a local PMX or PMD for Blender. Plans save the moves only. The pose view shows the shared skeleton.")));
     box->addWidget(EditorStyle::caption(tr("TIMING"),w));
@@ -681,6 +690,9 @@ void FightStudio::updateReview()
                      .arg(entry["max_hand_drift_mm"].toDouble(),0,'f',1)
                      .arg(entry["max_foot_drift_mm"].toDouble(),0,'f',1)
                      .arg(entry["max_toe_drift_mm"].toDouble(),0,'f',1);
+            QStringList animated;
+            for (const auto& channel:entry["performance"].toArray()) animated<<channel.toString();
+            if (!animated.isEmpty()) lines<<tr("Keyed controls   %1").arg(animated.join(", "));
         }
     }
     lines<<""<<tr("CONTACTS");
@@ -690,6 +702,11 @@ void FightStudio::updateReview()
             ? tr("%1 mm clear").arg(b["clearance_mm"].toDouble(),0,'f',1)
             : tr("%1 mm error").arg(b["error_mm"].toDouble(),0,'f',1);
         lines<<tr("F%1   %2   %3").arg(b["frame"].toInt()).arg(b["response"].toString(),value);
+        if (b.contains("hit_body_gap_mm"))
+            lines<<tr("Off body by about %1 mm. Check the mark.").arg(b["hit_body_gap_mm"].toDouble(),0,'f',1);
+        if (b.contains("path_clearance_mm"))
+            lines<<tr("Step %1   %2 cm   ·   closest pass %3 mm").arg(b["step_side"].toString()).arg(qAbs(b["lateral_shift_mm"].toDouble())*.1,0,'f',1)
+                .arg(b["path_clearance_mm"].toDouble(),0,'f',1);
         if (b.contains("launch")) lines<<tr("Lift %1   ·   peak %2   ·   land %3")
            .arg(b["launch"].toInt()).arg(b["apex"].toInt()).arg(b["landing"].toInt());
     }
@@ -794,6 +811,7 @@ QString timingError(const QJsonObject& p)
     if (!QList<int>{24,30,60}.contains(fps) || count<fps || count>30*fps || beats.isEmpty() || beats.size()>181)
         return QObject::tr("Use 1 to 30 seconds at 24, 30 or 60 fps and at least one beat.");
     int previous=-1, rest=0;
+    bool lastEvade=false;
     QString blades[2];
     for (const auto& v:beats) {
         const auto b=v.toObject();
@@ -809,7 +827,11 @@ QString timingError(const QJsonObject& p)
         const int release=move=="air_kick" ? (3*fps+4)/5 : 0;
         if (f-prep<0 || f+release>=count)
             return QObject::tr("An air kick needs %1 frames before contact and %2 after.").arg(prep).arg(release);
-        const int gap=qMax((fps+5)/6,prep+rest);
+        const bool evading=b["response"].toString()=="evade";
+        if (evading && f<(fps+4)/5)
+            return QObject::tr("A side step needs at least %1 preparation frames.").arg((fps+4)/5);
+        const int gap=qMax(evading || lastEvade?(fps+4)/5:(fps+5)/6,prep+rest);
+        lastEvade=evading;
         if (previous>=0 && f-previous<gap)
             return QObject::tr("Leave at least %1 frames between these beats.").arg(gap);
         previous=f;
@@ -1005,7 +1027,7 @@ QString planError(const QJsonObject& value)
         const auto b=entry.toObject();
         if (!keysOnly(b,{"frame","actor","move","response","side","power","shot","windup","stance","pressure","adjust"})
                 || !choice(b["move"],{"jab","hook","cross","slash","kick","air_kick"})
-                || !choice(b["response"],{"block","dodge","hit"})
+                || !choice(b["response"],{"block","dodge","hit","evade"})
                 || !choice(b["side"],{"L","R"})
                 || (b.contains("shot") && !choice(b["shot"],{"auto","keep","low","high","close","orbit","follow","wide"}))
                 || !within(b["power"],.5,1.5) || !within(b["pressure"],-1.,1.)
@@ -1369,7 +1391,7 @@ void FightStudio::launch(const QString& action)
             request["ffprobe"]=ffprobe;
         }
         if (!modelPaths[0].isEmpty() || !modelPaths[1].isEmpty()) {
-            const auto addon=QDir(MotionStudio::runtime()).filePath("mmd-4.5.14");
+            const auto addon=addonFolder;
             if (!QFileInfo(QDir(addon).filePath("ready")).isFile()) {
                 updateStatus(tr("Install MMD Tools from MMD Studio before using a local character."),true); return;
             }
@@ -1378,6 +1400,7 @@ void FightStudio::launch(const QString& action)
             }
             request["models"]=QJsonArray{modelPaths[0],modelPaths[1]};
             request["addon"]=addon;
+            request["performance"]=performance->isChecked();
         }
         if (!QDir().mkpath(projects())) { updateStatus(tr("Cannot create the Fight Studio project folder."),true); return; }
         QTemporaryDir take(QDir(projects()).filePath(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-")+"XXXXXX"));
@@ -1547,6 +1570,10 @@ void FightStudio::selectModel(int i,const QString& path)
 
 void FightStudio::refreshCast()
 {
+    const QScopedValueRollback guard(loading,true);
+    const bool customActors=!modelPaths[0].isEmpty() || !modelPaths[1].isEmpty();
+    performance->setVisible(customActors);
+    if (!customActors) performance->setChecked(false);
     for (int i=0;i<2;++i) {
         auto* b=chooseActor[i];
         const bool custom=!modelPaths[i].isEmpty();

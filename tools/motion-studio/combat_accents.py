@@ -8,7 +8,7 @@ from math import cos, sin, pi, tau, sqrt
 from random import Random
 from mathutils import Vector as V
 from combat_stage import Paint, _paint, collection, blend, rgb
-from combat_camera import _basis
+from combat_camera import _basis, confirmed_impact
 
 
 def _bake(name, parent, material, first, samples):
@@ -196,7 +196,7 @@ def accents(plan, solution, framing, strength, drift=None):
         stroke = [_swing(frames, cameras[i], event, i, fps, power) for i in range(start,end)]
         _bake(label+"Swing", group, material, start+1, stroke)
         offset = drift[n] if drift is not None else 0.
-        if event["response"] in ("hit", "block") and event["error_mm"] is not None and event["error_mm"] + offset < 12.:
+        if confirmed_impact(event, offset):
             length = round(fps * (.17 if move == "slash" else .137))
             sparks = [_strike(cameras[i], event, (i-n)/length, power) for i in range(n,min(n+length,shot["end"]))]
             _bake(label+"Glints", group, material, n+1, sparks)

@@ -240,6 +240,9 @@ def build(request, scratch):
     models = request.get("models", ["", ""])
     if (not isinstance(models, list) or len(models) != 2 or not all(isinstance(p, str) for p in models)):
         raise ValueError("Choose a local MMD character or the original actor for each slot.")
+    performance = request.get("performance", False)
+    if type(performance) is not bool:
+        raise ValueError("Only an explicit local choice may enable rig performance.")
     addon = request.get("addon", "")
     if any(models) and (not isinstance(addon, str) or not Path(addon).is_absolute()):
         raise ValueError("Install CAI MMD Tools before selecting an imported character.")
@@ -255,7 +258,7 @@ def build(request, scratch):
         # Test it in every step, even if our movie scratch folder is elsewhere.
         connected = lambda: alive() and not (scratch/"cancel").exists()
         _save(work/"scene.json", dict(document=doc, solution=data, render=mode=="render",
-                                      models=models, addon=addon))
+                                      models=models, addon=addon, performance=performance))
         target = work/"scene.json"
         _run([blender, "--background", "--factory-startup", "--disable-autoexec", "--threads", 6,
               "--python-exit-code", 1, "--python", ROOT/"combat_scene.py", "--", target],

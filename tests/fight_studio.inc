@@ -39,6 +39,13 @@ bool FightStudio::verify(const QDir& scratch)
     trail->setChecked(true);
     if (!check(snapshot("First"),"cannot save pose view")) return false;
     perspective->setCurrentIndex(2);
+    reply->setCurrentIndex(reply->findData("evade"));
+    if (!check(wait(settled) && qAbs(report["contacts"].toArray().at(1).toObject()["lateral_shift_mm"].toDouble())>100.,
+               "sidestep did not move the guard")) return false;
+    timing->setValue(16);
+    if (!check(timing->value()==18,"sidestep spacing accepted overlapping marks")) return false;
+    undoButton->click();
+    if (!check(wait(settled) && document==initial,"sidestep did not undo")) return false;
     const auto original=canvas->grab().toImage();
     playRate->setCurrentIndex(0);
     play->click();
@@ -167,7 +174,11 @@ bool FightStudio::verify(const QDir& scratch)
     if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_60")) timebase->setCurrentIndex(timebase->findData(60));
     const auto pmx=qEnvironmentVariable("CAZY_TEST_FIGHT_PMX");
     if (!pmx.isEmpty()) {
+        const auto runtime=qEnvironmentVariable("CAZY_TEST_FIGHT_ADDON");
+        if (!runtime.isEmpty()) addonFolder=runtime;
         selectModel(0,pmx);
+        if (!check(performance->isVisible() && !performance->isChecked(),"performance opt-in was not explicit")) return false;
+        performance->click();
         if (!check(modelPaths[0]==pmx,"custom MMD selection failed")) return false;
     }
     if (!check(wait(settled) && saveAt(scratch.filePath("Render.cazyfight"),error),"render plan could not be saved")) return false;
@@ -186,6 +197,9 @@ bool FightStudio::verify(const QDir& scratch)
             && QFileInfo(scenePath).size()>1024,"real render or independent audit failed")) return false;
     if (!pmx.isEmpty() && !check(report.value("cast").toObject().value("actors").toArray().size()==2,
                                "imported rig audit missing")) return false;
+    if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_LIFE") && !check(
+        !report.value("cast").toObject().value("actors").toArray().first().toObject().value("performance").toArray().isEmpty(),
+        "expected performance controls were not animated")) return false;
     const auto videoUrl=player->source();
     play->click();
     if (!check(wait([this]{return movieActive && cursor>2 && movie->videoSink()->videoFrame().isValid();},5000)

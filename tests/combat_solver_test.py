@@ -277,6 +277,113 @@ class CombatTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.solve(bad)
 
+    def test_evade_footwork_and_counter_line(self):
+        p = c.default_plan()
+        for b in p["beats"]:
+            if b["response"] == "dodge":
+                b.update(response="evade")
+        out = c.solve(p)
+        events, frames = out["report"]["contacts"], out["frames"]
+        self.assertEqual([], out["report"]["warnings"])
+        self.assert_geometry(frames, False)
+        self.assertEqual([11, 18, 27, 37, 53, 64, 75], [e["frame"] for e in events])
+        for index, first, lead, follow in ((1, 12, 15, 17), (5, 54, 60, 63)):
+            e = events[index]
+            n, defender = e["frame"], 1-e["actor"]
+            self.assertEqual("evade", e["response"])
+            self.assertEqual("R", e["step_side"])
+            self.assertEqual(first, e["step_start"])
+            self.assertEqual(dict(R=lead, L=follow), e["plants"])
+            self.assertLess(e["lateral_shift_mm"], -400.)
+            self.assertGreater(e["path_clearance_mm"], 50.)
+            self.assertLessEqual(abs(n-e["clearance_frame"]), 3)
+            for side, start in e["plants"].items():
+                for key in ("toe."+side, "heel."+side):
+                    goal = frames[n][defender][key]
+                    self.assertGreater(dist(frames[start-1][defender][key], goal), .0001)
+                    for j in range(start, n+2):
+                        self.assertLess(dist(frames[j][defender][key], goal), .0001)
+            self.assertEqual(defender, events[index+1]["actor"])
+            self.assertLess(events[index+1]["error_mm"], .01)
+        # Land the right kick directly into the step. Picking the other side
+        # first used to send one boot through the planted foot around f58.
+        for j in range(53, 65):
+            body = frames[j][0]
+            a, b = c.nearest_pair(body["heel.L"], body["toe.L"], body["heel.R"], body["toe.R"])
+            self.assertGreater(dist(a, b), .12)
+
+    def test_evade_sides_strikes_and_first_approach(self):
+        for fps in (24, 30, 60):
+            step = (fps+4)//5
+            b = dict(actor=0, move="jab", response="evade", frame=step)
+            p = dict(fps=fps, frames=fps, beats=[b])
+            for resp in ("dodge", "evade"):
+                frames = c.solve(dict(p, beats=[dict(b, response=resp, frame=fps//2)]))["frames"]
+                foot_y = [sum(frame[1]["toe."+s][1] for s in "LR")*.5 for frame in frames]
+                shift = abs(foot_y[fps//2]-foot_y[0])
+                if resp == "evade":
+                    self.assertGreater(shift, .30)
+                else:
+                    self.assertLess(shift, .02)
+            p["beats"] = [dict(b, response="hit", frame=0), b, dict(b, response="block", frame=2*step)]
+            self.assertEqual(step, c.solve(p)["report"]["contacts"][1]["frame"])
+            for bad in ([dict(b, frame=step-1)],
+                        [dict(b, frame=1, response="hit"), b],
+                        [b, dict(b, frame=2*step-1, response="block")]):
+                with self.assertRaisesRegex(ValueError, "Evade"):
+                    c.solve(dict(p, beats=bad))
+        for a, side, move in product((0, 1), "LR", ("jab", "cross", "hook", "kick", "air_kick", "slash")):
+            with self.subTest(actor=a, side=side, move=move):
+                p = single(actor=a, side=side, move=move, response="evade", frame=30)
+                out = c.solve(dict(p, frames=60))
+                self.assertEqual([], out["report"]["warnings"])
+                e = out["report"]["contacts"][0]
+                self.assertIsNone(e["error_mm"])
+                self.assertEqual(side, e["step_side"])
+                self.assertLess(e["plants"][side], e["plants"]["R" if side == "L" else "L"])
+                self.assertGreater(e["path_clearance_mm"], 30.)
+                self.assertLess(out["report"]["max_plant_drift_mm"], .01)
+                if move == "air_kick":
+                    self.assert_flight(out, 30)
+
+    def test_evade_clearance_includes_recovery(self):
+        p = single(move="kick", response="evade", adjust=[.13, .4, -.12])
+        result = c.solve(p)
+        e = result["report"]["contacts"][0]
+        self.assertEqual(15, e["frame"])
+        self.assertEqual(16, e["clearance_frame"])
+        self.assertLess(e["path_clearance_mm"], 0)
+        self.assertTrue(any("clearance" in w for w in result["report"]["warnings"]))
+        self.assert_geometry(result["frames"], False)
+
+    def test_compact_opener_starts_on_the_support_foot(self):
+        for a, side, response in product((0, 1), "LR", ("evade", "block")):
+            p = single(actor=a, side=side, move="kick", frame=12, response=response, windup=.88)
+            out = c.solve(dict(p, fps=60, frames=60))
+            opening = [pair[a] for pair in out["frames"][:13]]
+            standing = ".R" if side == "L" else ".L"
+            for x, y in zip(opening, opening[1:]):
+                for part in ("toe", "heel"):
+                    self.assertLess(dist(x[part+standing], y[part+standing]), 1.e-6)
+                # Formerly the half-chambered boot snapped down on frame 1,
+                # then rose twice as fast to reach the unchanged frame 12.
+                self.assertLess(dist(x["ankle."+side], y["ankle."+side])*60, 12.)
+            self.assertEqual(12, out["report"]["contacts"][0]["frame"])
+            self.assertLess(out["report"]["max_contact_error_mm"], .01)
+
+    def test_hit_offset_can_be_reachable_but_off_body(self):
+        for actor in (0, 1):
+            p = single(actor=actor, move="hook", response="hit")
+            clean = c.solve(p)["report"]
+            self.assertEqual([], clean["warnings"])
+            self.assertNotIn("hit_body_gap_mm", clean["contacts"][0])
+            p["beats"][0].update(adjust=[-.2 if actor == 0 else .2, 0., 0.])
+            report = c.solve(p)["report"]
+            event = report["contacts"][0]
+            self.assertLess(event["error_mm"], .01)
+            self.assertGreater(event["hit_body_gap_mm"], 140.)
+            self.assertTrue(any("hit mark" in w and "mm" in w for w in report["warnings"]))
+
     def test_bad_input_rejected(self):
         for invalid in (None, True, [], {}, dict(fps=24, frames=24, beats=[]),
                         dict(fps=30, frames=30, beats=[1]), dict(single(), fps=25),

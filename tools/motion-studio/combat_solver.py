@@ -307,6 +307,7 @@ class Beat:
     windup: float = 1.
     counter: bool = False
     airborne: bool = False
+    evasion: float = 0.
 
     @property
     def sign(self):
@@ -358,7 +359,7 @@ def parse(plan):
             raise ValueError(f"Beat {i+1} needs an actor, 0 or 1.")
         if move not in ("jab", "cross", "hook", "kick", "slash", "air_kick"):
             raise ValueError(f"Beat {i+1} has an unknown move.")
-        if response not in ("block", "dodge", "hit") or side not in ("L", "R"):
+        if response not in ("block", "dodge", "hit", "evade") or side not in ("L", "R"):
             raise ValueError(f"Beat {i+1} has an unknown response or side.")
         if not number(power) or not .5 <= power <= 1.5:
             raise ValueError(f"Beat {i+1} needs power from 0.5 to 1.5.")
@@ -372,6 +373,11 @@ def parse(plan):
                                       ("windup", windup, .75, 1.25)):
             if not number(value) or not low <= value <= high:
                 raise ValueError(f"Beat {i+1} needs {name} from {low:g} to {high:g}.")
+        evasion = 0.
+        if response == "evade":
+            if frame < (fps+4)//5:
+                raise ValueError(f"Evade at {frame} needs at least {(fps+4)//5} approach frames.")
+            response, evasion = "dodge", SIDES[side]
         airborne = move == "air_kick"
         if airborne:
             lead, tail = air_margins(fps)
@@ -379,13 +385,15 @@ def parse(plan):
                 raise ValueError(f"Air kick at {frame} needs {lead} frames before and {tail} after it.")
             move = "kick"
         beats.append(Beat(frame, actor, move, response, side, power, tuple(adjust),
-                          pressure, stance, windup, airborne=airborne))
+                          pressure, stance, windup, airborne=airborne, evasion=evasion))
     beats.sort(key=lambda b: b.frame)
     for prev, cur in zip(beats, beats[1:]):
         lead, tail = air_margins(fps)
         spacing = (tail if prev.airborne else 0) + (lead if cur.airborne else 0)
         if cur.frame-prev.frame < spacing:
             raise ValueError(f"Contacts at {prev.frame} and {cur.frame} need {spacing} frames apart for the air kick.")
+        if (prev.evasion or cur.evasion) and 5*(cur.frame-prev.frame) < fps:
+            raise ValueError(f"Evade near {prev.frame} and {cur.frame} needs at least {(fps+4)//5} frames apart.")
         if 6*(cur.frame - prev.frame) < fps:
             raise ValueError(f"Contacts at {prev.frame} and {cur.frame} need at least 1/6 second apart.")
     if weapon:
@@ -395,6 +403,24 @@ def parse(plan):
         b, previous = beats[i], beats[i-1]
         if previous.response == "dodge" and previous.actor != b.actor and (b.frame-previous.frame)*30 < 17*fps:
             beats[i] = replace(b, counter=True)
+    for i, b in enumerate(beats):
+        if b.evasion:
+            # Exit on the attacker's outside. Alternate on a repeated attack
+            # from the same side, and shorten the step at compressed tempos.
+            side = b.sign
+            if i and beats[i-1].actor == b.actor and beats[i-1].evasion*side > 0.:
+                side *= -1.
+            # If the defender is coming out of a kick, receive that foot on
+            # its own side of the stance rather than crossing the planted ankle.
+            if i and beats[i-1].actor != b.actor and beats[i-1].move == "kick":
+                side = beats[i-1].sign
+            elif i+1 < len(beats) and beats[i+1].actor != b.actor and beats[i+1].move == "kick":
+                side = beats[i+1].sign
+            before = b.frame - (beats[i-1].frame if i else 0)
+            after = beats[i+1].frame-b.frame if i+1 < len(beats) else fps
+            room = min(before, after)*30./fps
+            bound = .344 if b.move == "kick" and not b.airborne else .292
+            beats[i] = replace(b, evasion=side*(bound+.115*ease((room-6.)/6.)))
     return fps, count, beats, weapon
 
 
@@ -405,12 +431,22 @@ class Stance:
     anchors: tuple
     plants: tuple
     beat: Beat | None
+    nominal: tuple
+    chamber: Beat | None = None
 
 
 def stop(tick, angle, anchors, beat, closing=False):
     # Cache plants in WORLD space. Rotating a stance in the fighters' basis
     # after solving a lock makes the supporting foot orbit the origin.
     plants = []
+    nominal = anchors
+    if beat and beat.evasion and not closing:
+        # Work in the current line of action. The target stays at the
+        # original stance while the defender steps diagonally off that line.
+        d = 1-beat.actor
+        retreat = (.125 if beat.move == "kick" and not beat.airborne else .064)+.11*abs(beat.evasion)
+        anchors = tuple(offset(p, d, -retreat, beat.evasion) if i == d else p
+                        for i, p in enumerate(anchors))
     for i, center in enumerate(anchors):
         feet = {}
         attack = beat and i == beat.actor
@@ -429,10 +465,15 @@ def stop(tick, angle, anchors, beat, closing=False):
             yaw = (.088 if front > 0 else .61)*sign
             if beat and beat.move == "kick" and attack and beat.side != side:
                 yaw = sign*.78
-            foot = offset(center, i, front*reach, sign*spread, ANKLE_HEIGHT)
+            shift = 0.
+            if beat and beat.evasion and not attack and not closing:
+                shift = sign*beat.evasion*.205
+                spread = .19
+                yaw -= beat.evasion*.656
+            foot = offset(center, i, front*reach+shift, sign*spread, ANKLE_HEIGHT)
             feet[side] = (rotate(foot, angle), yaw+angle)
         plants.append(feet)
-    return Stance(tick, angle, anchors, tuple(plants), None if closing else beat)
+    return Stance(tick, angle, anchors, tuple(plants), None if closing else beat, nominal)
 
 
 def strike_distance(b, tick, angle):
@@ -491,19 +532,32 @@ def choreography(beats, fps, count):
             carry = .184 if last.response == "hit" else .126 if chain else .064
             drive = min(1., gap/10.)
             centre = offset(centre, last.actor, carry*drive*last.power, .026*last.sign)
+            if last.evasion:
+                centre = offset(centre, last.actor, .0, -.34*last.evasion)
             centre = clamp(centre[0], -.72, .72), clamp(centre[1], -.23, .23), 0.
-            turn += clamp(.221*sin(i*1.15-1.1)-turn, -.21*drive, .21*drive)
+            step_angle = (.26 if last.evasion else .21)*drive
+            turn += clamp(.221*sin(i*1.15-1.1)-turn-.63*last.evasion, -step_angle, step_angle)
         space = strike_distance(event, event.frame*30./fps, turn)
         axis = offset(centre, event.actor, .14*event.pressure)
         anchors = tuple(offset(axis, a, -.5*space) for a in (0, 1))
         stops.append(stop(event.frame*30./fps, turn, anchors, event))
     first = stops[0]
     if first.tick > 4.:
-        start_back = 1.46 if beats[0].airborne else .236
+        compact = beats[0].move == "kick" and first.tick <= 12.
+        start_back = 1.46 if beats[0].airborne else .047 if compact else .236
         approach = tuple(offset(p, a, -start_back if a == beats[0].actor else -.047, -.043)
-                         for a, p in enumerate(first.anchors))
+                         for a, p in enumerate(first.nominal))
         initial_step = 24. if beats[0].airborne else 13.5 if beats[0].move == "kick" else 11.
-        stops.insert(0, stop(max(0., first.tick-initial_step), first.angle-.095, approach, None))
+        angle = first.angle-(.028 if beats[0].evasion else .095)
+        entry = stop(max(0., first.tick-initial_step), angle, approach, None)
+        if compact:
+            # A tight opening kick needs its pivot planted from frame zero.
+            # Waiting for an extra shuffle forces the boot to drop and rise
+            # again within a handful of samples as the strike starts.
+            a, leg = beats[0].actor, support_side(beats[0].side)
+            entry.plants[a][leg] = first.plants[a][leg]
+            entry = replace(entry, chamber=beats[0])
+        stops.insert(0, entry)
     last = stops[-1]
     tail = (count-1)*30./fps
     if tail - last.tick > 6.:
@@ -541,6 +595,10 @@ def support(stage, actor):
         lead = before.side
     elif after:
         lead = "L" if after.side == "R" else "R"
+    elif b.beat and b.beat.evasion and b.beat.actor != actor:
+        lead = "L" if b.beat.evasion > 0. else "R"
+    elif a.beat and a.beat.evasion and a.beat.actor != actor:
+        lead = "R" if a.beat.evasion > 0. else "L"
     root = mix(origin, destination, ease(t))
     feet = {}
     for side in SIDES:
@@ -638,6 +696,19 @@ def gesture(actor, tick, times):
                 p.lean += .096*press
                 p.tilt -= sign*.224*press
                 p.chin += .096*coil
+        elif b.evasion:
+            plant = pulse(t, -.925, -.16, .093, .91)
+            line = b.evasion*plant
+            p.lift -= .12*plant
+            p.shift -= .026*plant
+            p.side += .123*line
+            p.lean += .113*plant
+            p.roll += (.14 if b.move == "kick" else -.067)*line
+            p.yaw -= 1.07*line
+            p.hip -= .67*line
+            p.turn -= .982*line
+            p.chin += .049*plant
+            p.tilt += .3*line
         elif b.response == "dodge":
             slip = pulse(t, -.74, -.06, .10, .87)
             p.lift -= (.07 if b.move == "kick" else .178)*slip
@@ -710,6 +781,12 @@ def momentum(p, actor, carry):
         p.yaw += sign*.628*weight
         p.hip += sign*.243*weight
         p.tilt += sign*.19*weight
+    elif b.evasion:
+        p.lift -= .082*weight
+        p.turn -= .56*b.evasion*weight
+        p.yaw -= .43*b.evasion*weight
+        p.lean += .128*weight
+        p.roll -= .167*b.evasion*weight
     elif b.response == "dodge":
         p.lift -= .083*weight
         p.side += sign*.043*weight
@@ -811,6 +888,18 @@ def action_arms(b, dt, mark, direction, body, targets, flare):
     if kick:
         targets[a][side] = mix(targets[a][side], offset(body[a]["shoulder."+side], a, .052, s*.337, -.302),
                                pulse(t, -.53, -.08, .14, .84))
+    if b.evasion:
+        avoid = pulse(t, -.9, -.21, .16, .91)
+        for key, sign in SIDES.items():
+            # Keep the closest arm close to the ribs to clear the missed
+            # strike. Cock the far arm instead of relaxing into a low dodge.
+            close = sign*b.evasion < 0.
+            target = offset(body[d]["shoulder."+key], d, .17 if close else .12,
+                            sign*(.078 if close else .152), .024 if close else .152)
+            if close and kick:
+                target = offset(body[d]["shoulder."+key], d, .119, -.014*sign, .202)
+                flare[d][key] = -.127*avoid
+            targets[d][key] = mix(targets[d][key], target, avoid)
     if b.response == "block":
         guard_side = rear
         brace = pulse(t, -.77, -.105, .05, .78)
@@ -842,6 +931,8 @@ def kick_window(b, stage):
     # A chamber never lifts against an airborne supporting foot. The
     # synchronized step reaches its support mark first, even at edited tempos.
     push, land, u, _ = stage
+    if push.chamber is b:
+        return 1.
     if push is not land:
         if all(s.beat and s.beat.move == "kick" and s.beat.actor == b.actor for s in (land, push)):
             limit = .31 if push.beat.side == land.beat.side else .5
@@ -854,7 +945,7 @@ def kick_window(b, stage):
         else:
             weight = 1.
         return weight
-    return 1.
+    return float(push.beat is b)
 
 
 def leg_arc(hip, source, goal, amount):
@@ -905,7 +996,8 @@ def swords(b, dt, mark, body, targets, flare, blades, weapon):
     else:
         goal = sub(mark, mul(cut_direction(b), BLADE))
     hand = mix(hand, goal, reach)
-    hand = offset(hand, a, (.015-.035*rising)*follow, -.191*s*follow, (-.136+.33*rising)*follow)
+    trailing_side = .064*s if b.evasion else -.191*s
+    hand = offset(hand, a, (.015-.035*rising)*follow, trailing_side*follow, (-.136+.33*rising)*follow)
     targets[a][side] = hand
     flare[a][side] = .6*pulse(t, -.85, -.45, .08, .7)
     up = unit(offset(ZERO, a, -.38+.67*rising, .47*s, 1.-1.76*rising))
@@ -915,6 +1007,10 @@ def swords(b, dt, mark, body, targets, flare, blades, weapon):
         bevel = pulse(t, -.33, -.176, -.109, 0.)
         line = unit(offset(line, a, 0., s*.196*bevel, 0.))
     finish = unit(offset(ZERO, a, .86, -.58*s, -.26+.96*rising))
+    if b.evasion:
+        # Cut through the vacated line and recover on the outside. A
+        # follow-through into the escape lane can catch the raised guard.
+        finish = unit(offset(ZERO, a, .781, .96*b.evasion, -.37+.834*rising))
     blades[a] = swing(line, finish, follow)
     if b.response != "block":
         duck = pulse(t, -.76, -.20, .42, .99)
@@ -976,7 +1072,13 @@ def sample(frame, fps, beats, stops, weapon):
             blades.append(swing(upright, folded, stow))
     contact = None
     for b, dt in times:
-        mark, direction = mark_for(b, body, anchors, angle)
+        if b.evasion:
+            hold = next(s for s in stops if s.beat is b)
+            mark, direction = mark_for(b, body, hold.nominal, hold.angle)
+            mark = rotate(mark, hold.angle-angle)
+            direction = rotate(direction, hold.angle-angle)
+        else:
+            mark, direction = mark_for(b, body, anchors, angle)
         if b.frame == frame:
             contact = b, rotate(mark, angle), rotate(direction, angle)
         if b.move == "slash":
@@ -1366,10 +1468,73 @@ def contact_event(body, contact):
         miss = min(dist(center, enemy["head"])-.112,
                    dist(center, closest(enemy["pelvis"], enemy["neck"], center))-.13)-b.radius
     error = max(dist(actual, target), dist(response_point, target), dist(actual, response_point))
-    return dict(frame=b.frame, actor=b.actor, move=b.move, response=b.response, side=b.side,
+    return dict(frame=b.frame, actor=b.actor, move=b.move, response="evade" if b.evasion else b.response, side=b.side,
                 target=point(target), actual=point(actual), guard=point(response_point) if b.response == "block" else None,
                 error_mm=round(error*1000., 3) if b.response != "dodge" else None,
                 clearance_mm=round(miss*1000., 3) if b.response == "dodge" else None)
+
+
+def hit_body_gap(body, point):
+    """Approximate distance from an applied hit mark to the opponent.
+
+    The artist can move a reachable target away from the character. Include
+    shoulders, hands and legs so an intentional limb hit remains valid.
+    """
+    parts = [("neck", "head", .106), ("spine", "neck", .134),
+             ("pelvis", "spine", .113), ("shoulder.L", "shoulder.R", .083),
+             ("hip.L", "hip.R", .096)]
+    for side in (".L", ".R"):
+        for a, b, radius in (("shoulder", "elbow", .067), ("elbow", "wrist", .056),
+                             ("wrist", "hand", .062), ("hip", "knee", .085),
+                             ("knee", "ankle", .064), ("heel", "toe", .055)):
+            parts.append((a+side, b+side, radius))
+    return min(dist(point, closest(body[a], body[b], point))-r for a, b, r in parts)
+
+
+def guard_gap(attacker, defender, beat):
+    """Approximate surface gap for the active strike and the other guard."""
+    suffix = "."+beat.side
+    if beat.move == "slash":
+        strike = [("grip", "tip", .012)]
+    elif beat.move == "kick":
+        strike = [("heel"+suffix, "toe"+suffix, .034)]
+    else:
+        strike = [("elbow"+suffix, "wrist"+suffix, .053),
+                  ("wrist"+suffix, "hand"+suffix, .059)]
+    guard = [("spine", "neck", .13), ("neck", "head", .105), ("pelvis", "spine", .105)]
+    for side in (".L", ".R"):
+        guard.extend([("shoulder"+side, "elbow"+side, .062),
+                      ("elbow"+side, "wrist"+side, .05), ("wrist"+side, "hand"+side, .06)])
+    return min(dist(*nearest_pair(attacker[p], attacker[q], defender[u], defender[v]))-r-s
+               for p, q, r in strike for u, v, s in guard)
+
+
+def step_check(frames, beat, stops, fps):
+    """Measure actual paired steps and the sweep around the marked miss."""
+    n, a = beat.frame, beat.actor
+    index = next(i for i, stop in enumerate(stops) if stop.beat is beat)
+    stance = stops[index]
+    start = max(stops[index-1].tick, stance.tick-15.)
+    first = int((start+1.25)*fps/30.)
+    enter, exit_pose = frames[first][1-a], frames[n][1-a]
+    _, axis = axes(1-a)
+    lateral = rotate(axis, stance.angle)
+    delta = sub(mass_center(exit_pose), mass_center(enter))
+    settled = {}
+    for side in SIDES:
+        planted = n
+        for j in range(n-1, first-1, -1):
+            if any(dist(frames[j][1-a][part+side], exit_pose[part+side]) > .0001
+                   for part in ("toe.", "heel.")):
+                break
+            planted = j
+        settled[side] = planted
+    span = max(1, round(fps*.1))
+    gap, at = min((guard_gap(frames[j][a], frames[j][1-a], beat), j)
+                  for j in range(max(0, n-span), min(len(frames), n+span+1)))
+    return dict(step_start=first, step_side="L" if beat.evasion > 0 else "R", plants=settled,
+                lateral_shift_mm=round(dot(delta, lateral)*1000., 2),
+                path_clearance_mm=round(1000.*gap, 2), clearance_frame=at)
 
 
 def anatomy(weapon):
@@ -1461,7 +1626,18 @@ def evaluate(frames, events, weapon, fps):
                         drift = max(drift, dist(frames[fr][i][key], frames[index][i][key]))
         if (e["error_mm"] or 0) > 12.:
             warnings.append(f'Frame {index}: contact misses the requested mark by {e["error_mm"]:.1f} mm.')
-        if e["clearance_mm"] is not None and e["clearance_mm"] < 20.:
+        elif e["response"] == "hit":
+            gap = hit_body_gap(frames[index][1-e["actor"]], e["actual"])
+            if gap > .045:
+                e["hit_body_gap_mm"] = round(gap*1000., 2)
+                warnings.append(f'Frame {index}: the hit mark is about {gap*1000:.0f} mm off the other '
+                                'fighter. Check the offset or choose a miss.')
+        if e["response"] == "evade":
+            if e["path_clearance_mm"] < 15. or e["clearance_mm"] < 20.:
+                warnings.append(f'Frame {e["clearance_frame"]}: check clearance along the evasive step.')
+            if abs(e["lateral_shift_mm"]) < 100.:
+                warnings.append(f'Frame {index}: little room for lateral movement. Spread the adjacent contacts.')
+        elif e["clearance_mm"] is not None and e["clearance_mm"] < 20.:
             warnings.append(f'Frame {index}: the intended dodge needs more clearance.')
     if drift > .002:
         warnings.append(f"Supporting foot moved {drift*1000:.1f} mm near a contact.")
@@ -1606,4 +1782,7 @@ def solve(plan):
             pose = contact_event(frames[event[0].frame], event)
             events[index].update(pose, move="air_kick")
         events[index].update(data)
+    for beat, event in zip(beats, events):
+        if beat.evasion:
+            event.update(step_check(frames, beat, stops, fps))
     return {"frames": frames, "report": evaluate(frames, events, weapon, fps)}

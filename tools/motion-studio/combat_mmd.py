@@ -7,7 +7,7 @@ writes to the source model. The caller supplies a separate path per slot.
 from collections import defaultdict
 from hashlib import sha256
 import importlib.util
-from math import isfinite, sqrt
+from math import exp, isfinite, sqrt
 from pathlib import Path
 import stat
 import sys
@@ -215,7 +215,7 @@ def _name(name):
     return "".join(c for c in unicodedata.normalize("NFKC", name).casefold() if c.isalnum())
 
 
-def _mapping(rig):
+def _labels(rig):
     labels = defaultdict(set)
     for p in rig.pose.bones:
         data = p.mmd_bone
@@ -223,6 +223,11 @@ def _mapping(rig):
             continue
         for text in (p.name, data.name_j, data.name_e):
             labels[_name(text)].add(p.name)
+    return labels
+
+
+def _mapping(rig):
+    labels = _labels(rig)
     result, missing = {}, []
 
     def find(key, aliases, optional=False):
@@ -531,8 +536,8 @@ class _Rig:
             values[name] = (None if parent else pos, rot)
         return values
 
-    def bake(self, track, weapon, first_frame, fps):
-        curves = defaultdict(list)
+    def bake(self, track, weapon, first_frame, fps, extra=None):
+        curves = defaultdict(list, extra or {})
         previous = {}
         for sample in track:
             for name, (location, q) in self.solve(sample, weapon, fps).items():
@@ -589,7 +594,7 @@ def _sword(index, track, grips, first, fps):
     cast._commit_action(obj, obj.name+" • grip", curves, first)
 
 
-def build_cast(frames, *, models=(None, None), first_frame=1, fps=30):
+def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performance=False):
     """Return (armatures, JSON-compatible report). Never silently substitute a rig.
 
     Error measurements use evaluated ankle origins and finger-base grip
@@ -597,7 +602,12 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30):
     worst hand / ankle / toe / prop errors, indexed from zero. This cannot
     establish mesh-level contact or collision-free clothing.
     Original actors retain the built-in facial performance and accessories.
+    Optional imported performance only keys verified secondary controls.
+    actors[i].performance lists applied channels, not dormant capabilities.
+    Finger curl is pose-driven and does not solve mesh-level grip contacts.
     """
+    if type(performance) is not bool:
+        raise ValueError("Expected a boolean for imported character performance.")
     paths = preflight(models)
     tracks, weapons = cast._prepare(frames, first_frame, fps)
     rigs, solved, reports = [], {}, []
@@ -609,6 +619,7 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30):
     try:
         for i, path in enumerate(paths):
             warnings = []
+            channels = []
             if path is None:
                 rig = cast._build_actor(i, tracks, weapons[i], first_frame, fps)
                 kind, scale = "original", 1.
@@ -616,14 +627,23 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30):
                 try:
                     rig, meshes = _load(path, warnings)
                     solved[i] = _Rig(rig, meshes, tracks[i], warnings)
-                    solved[i].bake(tracks[i], weapons[i], first_frame, fps)
+                    extra = None
+                    if performance:
+                        details = _Performance(solved[i], meshes, warnings)
+                        extra, channels = details.animate(tracks[i], tracks[1-i], weapons[i],
+                                                          first_frame, fps)
+                    solved[i].bake(tracks[i], weapons[i], first_frame, fps, extra)
                     kind, scale = path.suffix[1:].lower(), solved[i].scale
                 except Exception as exc:
                     raise ValueError(f"Actor {i+1}: {exc or 'invalid model or skeleton'}") from exc
-                warnings.append("Face, fingers and accessories retain the model's rest shapes.")
+                if not performance:
+                    warnings.append("Face, fingers and accessories retain the model's rest shapes.")
+                else:
+                    warnings.append("Accessories keep their rest shapes. Performance is pose-driven.")
             reports.append(dict(slot=i+1, kind=kind, name=rig.name, bones=len(rig.pose.bones),
                                 scale=round(scale, 6), max_hand_drift_mm=0., max_foot_drift_mm=0.,
-                                max_toe_drift_mm=0., drift_mm=[], warnings=warnings))
+                                max_toe_drift_mm=0., drift_mm=[], warnings=warnings,
+                                performance=channels))
             rigs.append(rig)
         bpy.context.view_layer.update()
         grips = defaultdict(list)
@@ -678,3 +698,252 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30):
         for obj in selection:
             obj.select_set(True)
         bpy.context.view_layer.objects.active = active
+
+
+# Secondary channels are optional. A label alone is not evidence that a
+# vertex group or a freely rotatable bone actually drives what it names.
+_DIGITS = (("人指", "人差し指", "人差指", "index", "indexfinger"),
+           ("中指", "middle", "middlefinger"),
+           ("薬指", "ring", "ringfinger"),
+           ("小指", "pinky", "pinkie", "little", "littlefinger"))
+
+
+def _shape_curves(keys, channels, first):
+    action = bpy.data.actions.new(keys.name+" • reactions")
+    slot = action.slots.new("KEY", keys.name)
+    layer = action.layers.new("Face")
+    bag = layer.strips.new(type="KEYFRAME").channelbag(slot, ensure=True)
+    for block, values in channels:
+        curve = bag.fcurves.new(block.path_from_id("value"), index=0, group_name="Reaction")
+        points = curve.keyframe_points
+        points.add(len(values))
+        points.foreach_set("co", [x for n, value in enumerate(values) for x in (first+n, value)])
+        for point in points:
+            point.interpolation = "LINEAR"
+        curve.update()
+    animation = keys.animation_data_create()
+    animation.action, animation.action_slot = action, slot
+
+
+class _Performance:
+    def __init__(self, actor, meshes, warnings):
+        self.actor = actor
+        self.meshes = meshes
+        self.warnings = warnings
+        self.extra = defaultdict(list)
+        self.channels = []
+        self.labels = _labels(actor.rig)
+        bones = actor.rig.data.bones
+        self.head = bones[actor.mapping["head"]]
+        self.face_groups = {self.head.name, *(b.name for b in self.head.children_recursive)}
+        # Count direct skin support and bound the region affected by each
+        # candidate. A fingertip with weights on a sleeve must stay at rest.
+        controls = {b.name: (b.head_local.copy(), .6) for b in self.head.children}
+        for side, _ in cast.SIDES:
+            hand = bones[actor.mapping["hand."+side]]
+            controls.update({b.name: (b.head_local.copy(), .2) for b in hand.children_recursive})
+        self.support = defaultdict(lambda: [0, 0., 0.])
+        for mesh in meshes:
+            groups = {g.index: g.name for g in mesh.vertex_groups if g.name in controls}
+            local = actor.to_local @ mesh.matrix_world
+            for vertex in mesh.data.vertices:
+                for weight in vertex.groups:
+                    name = groups.get(weight.group)
+                    if name is None:
+                        continue
+                    origin, threshold = controls[name]
+                    if weight.weight <= threshold:
+                        continue
+                    v = (local @ vertex.co-origin)*actor.scale
+                    support = self.support[name]
+                    support[0] += 1
+                    support[1] = max(support[1], v.length if isfinite(v.length) else float("inf"))
+                    support[2] += v.dot(actor.forward)
+
+    def _control(self, side, names, digit=None):
+        prefixes = ("左", "left", "l") if side == "L" else ("右", "right", "r")
+        matches = set()
+        for label in names:
+            for prefix in prefixes:
+                for suffix in (("",) if digit is None else (str(digit), f"{digit:02}")):
+                    for alias in (prefix+label+suffix, label+suffix+prefix, label+prefix+suffix):
+                        matches.update(self.labels.get(_name(alias), ()))
+        if len(matches) != 1:
+            return None
+        name = next(iter(matches))
+        rig = self.actor.rig
+        b = rig.pose.bones[name]
+        count, radius, _ = self.support[name]
+        if (name in self.actor.chain or count < 3 or radius > .090 or not b.bone.use_deform
+                or any(b.lock_rotation) or any(not c.mute for c in b.constraints)
+                or not b.bone.use_inherit_rotation or b.matrix_basis.to_quaternion().angle > 1.e-4):
+            return None
+        if rig.animation_data and any(d.data_path.startswith(b.path_from_id()+".")
+                                      for d in rig.animation_data.drivers):
+            return None
+        return b.bone
+
+    def _morph(self, category, aliases):
+        root = self.actor.rig.parent
+        if root is None or not hasattr(root, "mmd_root"):
+            return None
+        metadata = root.mmd_root.vertex_morphs
+        matched = {m.name for m in metadata if m.category == category and
+                   (_name(m.name) in aliases or _name(m.name_e) in aliases)}
+        if len(matched) != 1:
+            return None
+        name = next(iter(matched))
+        candidates = [(m, m.data.shape_keys) for m in self.meshes if m.data.shape_keys
+                      and name in m.data.shape_keys.key_blocks]
+        if len(candidates) != 1:
+            return None
+        mesh, keys = candidates[0]
+        block = keys.key_blocks[name]
+        reference = keys.reference_key
+        if (not keys.use_relative or block.relative_key != reference or block.value != 0.
+                or block.mute or block.vertex_group or block.slider_max < 1. or block.slider_min > 0.
+                or keys.animation_data and (keys.animation_data.action or keys.animation_data.drivers)):
+            return None
+        # Require meaningful, bilateral vertex movement localized to the head.
+        groups = {g.index for g in mesh.vertex_groups if g.name in self.face_groups}
+        local = self.actor.to_local @ mesh.matrix_world
+        to_world = mesh.matrix_world.to_3x3()
+        sides = set()
+        for j, point in enumerate(block.data):
+            rest = reference.data[j].co
+            delta = to_world @ (point.co-rest)
+            if delta.length < .00002:
+                continue
+            offset = ((local @ rest)-self.head.head_local)*self.actor.scale
+            verts = mesh.data.vertices[j].groups
+            if (not isfinite(delta.length) or delta.length > .095 or offset.length > .27
+                    or sum(g.weight for g in verts if g.group in groups) < .5):
+                return None
+            lateral = offset.dot(self.actor.left)
+            if abs(lateral) > .006:
+                sides.add(lateral > 0.)
+        return (keys, block) if len(sides) == 2 else None
+
+    def _face(self, signals, first):
+        by_mesh = defaultdict(list)
+        for alias, category, names, values in (
+                ("blink", "EYE", {"まばたき", "瞬き", "blink", "eyeblink", "closeeyes", "eyesclosed"},
+                 [b for b, _, _ in signals]),
+                ("brows", "EYEBROW", {"怒り", "怒る", "angry", "angrybrows", "browsdown", "browdown"},
+                 [.30*t for _, t, _ in signals])):
+            target = self._morph(category, names)
+            if not target:
+                self.warnings.append(f"No unambiguous two-sided {alias} morph. Kept the rest shape.")
+            elif max(values) > .001:
+                keys, block = target
+                by_mesh[keys].append((block, values))
+                self.channels.append(alias)
+        for keys, channels in by_mesh.items():
+            _shape_curves(keys, channels, first)
+
+    def _rotate(self, bone, quaternions):
+        basis = bone.matrix_local.to_quaternion()
+        inverse = basis.inverted()
+        for world in quaternions:
+            q = inverse @ world @ basis
+            for i, value in enumerate(q):
+                self.extra[bone.name, "rotation_quaternion", i].append(value)
+
+    def _eyes(self, signals):
+        eyes = []
+        for side, sign in cast.SIDES:
+            bone = self._control(side, ("目", "eye", "eyeball"))
+            if not bone or bone.parent != self.head:
+                return False
+            offset = (bone.head_local-self.head.head_local)*self.actor.scale
+            if not .010 <= sign*offset.dot(self.actor.left) <= .090 or offset.length > .22:
+                return False
+            # Dedicated weighted eye surface must sit in front of its pivot.
+            count, _, forward_sum = self.support[bone.name]
+            if forward_sum/count < .004:
+                return False
+            eyes.append(bone)
+        if eyes[0] == eyes[1]:
+            return False
+        if max(g.length for _, _, g in signals) < 1.e-6:
+            return True
+        for bone in eyes:
+            self._rotate(bone, (cast.Quaternion(self.actor.up, g.x*34.) @
+                                cast.Quaternion(self.actor.left, -g.y*52.) for _, _, g in signals))
+        self.channels.append("gaze")
+        return True
+
+    def _fingers(self, side, sign, samples, signals, weapon, fps):
+        hand = self.actor.rig.data.bones[self.actor.mapping["hand."+side]]
+        fingers = [[self._control(side, aliases, i) for i in (1, 2, 3)] for aliases in _DIGITS]
+        if not all(all(chain) for chain in fingers):
+            return False
+        span = fingers[0][0].head_local-fingers[-1][0].head_local
+        forward = fingers[1][2].head_local-fingers[1][0].head_local
+        if not .028 < span.length*self.actor.scale < .115 or forward.length*self.actor.scale < .015:
+            return False
+        forward.normalize()
+        if abs(forward.dot(span.normalized())) > .55:
+            return False
+        palm = forward.cross(span).normalized()*sign
+        # Infer handedness from the index-to-pinky row. Keep a posed fist,
+        # reversed rows and partially rigged hands intact rather than
+        # layering a second curl over them.
+        thumb = [self._control(side, ("親指", "thumb"), i) for i in range(3)]
+        if not all(thumb) or len({b.name for chain in fingers+[thumb] for b in chain}) != 15:
+            return False
+        if (thumb[1].head_local-hand.head_local).dot(span) <= 0:
+            return False
+        for chain in fingers+[thumb]:
+            if (chain[0].parent != hand or chain[1].parent != chain[0]
+                    or chain[2].parent != chain[1]
+                    or (chain[0].head_local-hand.head_local).length*self.actor.scale > .16):
+                return False
+            if chain is not thumb and (chain[0].head_local-hand.head_local).dot(forward) <= 0:
+                return False
+            for i, bone in enumerate(chain):
+                tip = chain[i+1].head_local if i < 2 else bone.tail_local
+                v = tip-bone.head_local
+                if (not .005 <= v.length*self.actor.scale <= .065
+                        or (chain is not thumb and v.normalized().dot(forward) < .72)):
+                    return False
+        for i in (1, 2, 3):
+            if (fingers[i-1][0].head_local-fingers[i][0].head_local).dot(span) <= 0:
+                return False
+        # An armed hand remains curled while the free hand tightens during
+        # extension and defensive tension. This is articulation, not grip IK.
+        levels = []
+        for p, (_, tension, _) in zip(samples, signals):
+            upper = p["shoulder."+side]-p["elbow."+side]
+            lower = p["elbow."+side]-p["wrist."+side]
+            reach = (upper+lower).length/max(upper.length+lower.length, 1.e-6)
+            goal = .77+.07*tension if side == weapon else .66+.18*tension+.15*reach
+            levels.append(goal if not levels else goal+(levels[-1]-goal)*exp(-29./fps))
+        for digit, chain in enumerate(fingers):
+            axis = (chain[2].head_local-chain[0].head_local).cross(palm).normalized()
+            for bone, angle in zip(chain, (1.13+.035*digit, 1.47, .82)):
+                self._rotate(bone, (cast.Quaternion(axis, level*angle) for level in levels))
+        # The thumb sweeps across the palm at smaller, independently capped
+        # angles. All axes are converted through actual local rest matrices.
+        target = fingers[0][0].head_local+palm*(.028/self.actor.scale)
+        for i, bone in enumerate(thumb):
+            tip = thumb[i+1].head_local if i < 2 else bone.tail_local
+            v = tip-bone.head_local
+            aim = target-bone.head_local
+            turn = v.cross(aim)
+            if turn.length < 1.e-7:
+                continue
+            angle = min(v.angle(aim), (.40, .59, .42)[i])
+            self._rotate(bone, (cast.Quaternion(turn, level*angle) for level in levels))
+        self.channels.append("curl."+side)
+        return True
+
+    def animate(self, samples, opponents, weapon, first, fps):
+        signals = list(cast._expressions(samples, opponents, fps))
+        self._face(signals, first)
+        if not self._eyes(signals):
+            self.warnings.append("No safe independent pair of weighted eye controls. Gaze unchanged.")
+        for side, sign in cast.SIDES:
+            if not self._fingers(side, sign, samples, signals, weapon, fps):
+                self.warnings.append(f"No complete open {side} hand with free finger chains. Grip unchanged.")
+        return self.extra, self.channels

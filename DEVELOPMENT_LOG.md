@@ -6,6 +6,10 @@ The combined 2f0afb3 build passed 18/18 focused checks. In a paired 19-case opti
 
 For Quality Lab, the 24 to 60 fps cadence fix passed 40 worker guards and eight focused desktop checks. A separate FFmpeg build decoded all 606 test and delivery frames and every audio window, with a maximum RGB mean error of 0.1223/255 on a sample frame. Checked output collisions, the original movie, and cancellation. Continue with reusable finishing presets, Fight Studio integration and full Windows verification.
 
+## Imported rig performance, misses and footwork
+
+Added an opt-in PMX/PMD pass to the Fight Studio Scene tab and a summary of keyed controls. Original PMX and PMD fixtures test actual eye, brow and finger motion after reopen. Unsupported channels remain at rest. The side step now displays the measured direction and path clearance. Two 30-frame H.264 renders showed a flash on the original hook and none after moving the target 20 cm off the opponent. The missed version had zero target error but a 188.77 mm body gap. The first integrated editor build passed 15 focused checks. Next test the combined retarget worker and local direction.
+
 ## Fight Studio integrated editing checkpoint
 
 Added a dedicated two-actor workspace under Studios and MMD Studio. The new fight_canvas and fight_studio sources edit contact timing, role, attack, response, world target and camera choices. The combat workers solve original rigs, frame and draw a staged exchange in external Blender, then check the MP4. Timeline handoff, marker conflicts and undo share the project validation path. Saved plans contain data only. See [Fight Studio](docs/FIGHT_STUDIO.md).
@@ -142,6 +146,8 @@ The native Windows starting revision ran all 63 checks across the offscreen and 
 
 ## Two-actor contact solver · development
 
+- A reachable custom mark can still miss the opponent. The hit report now flags gaps over 45 mm to approximate body surfaces. In 144 target edits it found 32 off-body marks. A two-angle render confirmed a hook reaching the requested point within 5 mm while missing the body by about 280 mm. The warning leaves existing animation untouched.
+- Added [lateral evasion](docs/COMBAT_SOLVER.md#lateral-evasion) for both fighters, with foot plant times and a clearance check across the strike. A fixed two-angle render verified weight transfers and counter contacts. In a compact opening kick the support fix cut peak ankle speed from 39.83 to 7.44 m/s. Of 120 deliberately dense hand, kick and sword edits, 28 still triggered speed warnings and four needed blade review. All three original samples remained byte-identical.
 - The [rush plan and aerial kick](docs/COMBAT_SOLVER.md#running-jump-and-aerial-strike) add a projected mass trajectory, ground-to-air transitions and explicit launch and landing markers. In 80 dense edits the support fix reduced unintended gaps from 13 to zero. Three combinations retain speed warnings. Checked the original cast at contact from three angles and decoded the full 90-frame side view. The earlier hand and sword sample outputs are unchanged.
 - Added the editable [paired combat solver](docs/COMBAT_SOLVER.md) and headless regressions. A stationary Blender check caught the boot stopping 33.19 mm from the guard even with exact landmark agreement. Calibrating the contact proxies reduced the opening to 0.33 mm. Blade centerlines still overlap at a bind.
 - All 180 individual exchanges and both plans at 24/30/60 fps passed. Of 100 deliberately dense test sequences, 78 triggered speed or grip warnings. Review those marks visually. Integration, installation and release testing remain separate.

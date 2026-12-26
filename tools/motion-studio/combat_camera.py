@@ -10,6 +10,13 @@ ASPECT = 16 / 9
 SENSOR = 36.0
 
 
+def confirmed_impact(event, drift_mm=0.):
+    """Suppress glints on misses, off-body targets and unverified rig reach."""
+    error = event.get("error_mm")
+    return (event["response"] in ("hit", "block") and error is not None
+            and "hit_body_gap_mm" not in event and 0 <= drift_mm < 12. - error)
+
+
 def _add(a, b):
     return tuple(x + y for x, y in zip(a, b))
 
