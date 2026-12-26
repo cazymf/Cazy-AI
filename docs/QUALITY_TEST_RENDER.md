@@ -25,3 +25,15 @@ The optional output variable must be an absolute new path. Without it, the test 
 The fixture contains a 24 fps numbered source with a sparse interval, an overlapping dissolve, an edited grade, a title and a synthetic audio tone. The automatic recommendation covered 4.5–8.5 seconds and the 96 edited frames matched their original identifiers. Both marked ranges [620, 1020) and [680, 1030) produced nine frames each, starting on the held source picture. Tests also exercise a manual 60 fps output, cancellation during both stages, an intervening file, a damaged master, retry, and the full 240-frame movie after testing. The selected recipe and the old delivery stay intact.
 
 The independent review checks the red field, visible white title, graded grey tail and active sound before and after the dissolve. All five assertions passed. A sampled visual review without an approved reference still requires inspection. Selected source, result and difference images were checked manually. These generated shots do not establish performance on large real projects or guarantee every model and filter combination.
+
+## Checking delivery cadence
+
+After the run above, keep the output directory intact. Run the following with a second FFmpeg build to compare every delivered picture with its expected source and the corresponding full export picture. The decoder also checks 50 ms windows of the continuous test tone, the old output and a file deliberately placed in the way of a running test.
+
+```powershell
+python -B tests/quality_render_benchmark.py $freshDirectory --ffmpeg $secondFFmpeg --ffprobe $ffprobe
+```
+
+The first marker failure occurred at 60 fps output frame 12 when master picture 5 at 24 fps was displayed a tick early. Rounding 5/24 s to 208333 microseconds moves an exact 12.5-tick tie below the midpoint. Quality Lab now trims complete validated integer-rate Native / Duplicate timeline masters by frame count before cadence conversion, preserving the original clock. Fractional trims, original variable-rate footage, fractional rate input, temporal models and image sequence intermediates keep their existing timing paths.
+
+Both native and portable fixtures decoded 606 pictures correctly including the complete export and five short tests. FFmpeg 7.1 decoding measured at most 0.1223 mean absolute channel error per frame on the 0–255 scale relative to the complete render. All tone windows had RMS above 0.056. This test covers the timeline-master path, not the quality of any AI interpolation model.

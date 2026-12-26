@@ -145,6 +145,64 @@ class RangeTests(unittest.TestCase):
         self.info = worker.engine.MediaInfo(.5, 128, 96, 24, True, "video")
         self.opts = worker.quality.QualitySettings(resolution="Source", fps=60)
 
+    def test_only_complete_native_timeline_masters_keep_the_input_clock(self):
+        self.opts.frame_method = "Native / Duplicate"
+        self.opts.motion_blur_mode = "Temporal mix"
+        self.opts.upscale = "Lanczos"
+        self.opts.restoration_model = "Off"
+        whole = compat.StreamRange(video_end=.5, pictures=12)
+
+        def count(bounds=whole, **options):
+            return compat.export_plan(worker.quality, self.info, self.opts, bounds=bounds,
+                                      timeline_master=True, **options).whole_master_frames
+
+        self.assertEqual(count(), 12)
+        self.assertEqual(count(sample=True), 0)
+        self.assertEqual(compat.export_plan(worker.quality, self.info, self.opts,
+                                            bounds=whole).whole_master_frames, 0)
+        for bounds in (None, compat.StreamRange(video_end=.5, pictures=8),
+                       compat.StreamRange(video_start=.1, video_end=.5, pictures=12),
+                       compat.StreamRange(video_end=.5)):
+            self.assertEqual(count(bounds), 0)
+        with patch.multiple(self.opts, fps=0, motion_blur_mode="Cazy Fluid Motion"):
+            self.assertEqual(count(), 0)
+        for name, value in (("start", .1), ("duration", .25),
+                            ("frame_method", "Optical Flow"), ("frame_method", "RIFE AI")):
+            with self.subTest(field=name, value=value), patch.object(self.opts, name, value):
+                self.assertEqual(count(), 0)
+        self.info.fps = 24000 / 1001
+        self.info.duration = .5005
+        self.assertEqual(count(compat.StreamRange(video_end=.5005, pictures=12)), 0)
+
+    def test_native_duplicate_indices_on_rational_clocks_and_sparse_inputs(self):
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            self.skipTest("FFmpeg not on PATH")
+        # Integral native masters use a frame bound. Direct inputs,
+        # including non-integer rates and VFR gaps, keep their trim path.
+        for src, den, fps, sparse in ((24, 1, 60, False), (24, 1, 30, False),
+                                      (30, 1, 60, False), (60, 1, 24, False),
+                                      (120, 1, 60, False), (24000, 1001, 60, False),
+                                      (30000, 1001, 60, False), (60000, 1001, 60, False),
+                                      (60, 1, 60, True)):
+            with self.subTest(src=src, den=den, target=fps, sparse=sparse):
+                count = (src + den - 1) // den
+                values = list(range(32, 32 + count))
+                raw = b"".join(bytes([v])*1024 + b"\x80"*512 for v in values)
+                drop = "select='not(between(n,7,12))'," if sparse else ""
+                graph = f"{drop}fps={fps},scale=32:32"
+                cmd = [ff, "-v", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                       "-s", "32x32", "-framerate", f"{src}/{den}", "-t", "1", "-i", "-",
+                       "-vf", graph, "-fps_mode", "cfr", "-r", str(fps), "-f", "rawvideo", "-"]
+                whole = count if den == 1 and not sparse else 0
+                bounded = temporal_command(cmd, 1., fps, whole_master_frames=whole)
+                self.assertIn("trim=end_frame=" if whole else "settb=AVTB", bounded[bounded.index("-vf")+1])
+                result = subprocess.run(bounded, input=raw, capture_output=True, check=True, timeout=15)
+                keep = [i for i in range(count) if not sparse or not 7 <= i <= 12]
+                expected = [values[max(i for i in keep if 2 * i * den * fps < (2*n+1) * src)]
+                            for n in range(fps)]
+                self.assertEqual(list(result.stdout[::1536]), expected)
+
     def test_tail_uses_track_end_and_origin_never_average_fps(self):
         video = dict(codec_type="video", start_time="5.0", time_base="1/12288",
                      duration_ts=4096, nb_frames="4")  # VFR, 4 samples over 1/3 second

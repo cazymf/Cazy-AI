@@ -1,5 +1,10 @@
 # Development log
 
+## Quality Lab frame identity · development build
+
+- The old path converted the edited master's rational timestamps to microseconds before frame duplication. At 24 to 60 fps this moved 12 of 180 source changes one output frame early. A new source marker assertion failed on frame 12, where 65 replaced 64. The native delivery path now keeps the original time base for verified whole, constant integer-rate timeline masters. Other input, trim, model and sequence paths retain their existing guards.
+- All ten native and ten portable CTests passed, including the formerly failing marker. A second decoder inspected every output in [the six-file fixture](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence). Both builds passed all 606 pictures and the 50 ms audio windows, with worst short-vs-full frame mean absolute RGB error of 0.1223 on a 255 scale. All 40 Quality Lab guards passed on FFmpeg 8.1 and 7.1, including nonintegral rates and a sparse variable-rate source.
+
 ## Quality Lab short test render · development build
 
 - **Test render…** uses a three- to five-second interval of the selected timeline scope, or its entire length if shorter. The [weighted suggestion](docs/QUALITY_TEST_RENDER.md) reads the edit and prioritizes demanding events. Manual start, playhead and scope start are available. `src/quality_test_range.*`, `src/quality_test_render.cpp`, `src/quality_lab.*`, `src/main.cpp` and the worker reuse the existing master, settings, cancellation and final delivery checks. No launch, installation or project format change.
