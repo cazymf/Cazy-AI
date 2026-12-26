@@ -1,5 +1,27 @@
 # Development log
 
+## Integrate Fight Studio direction with editor playback and updates
+
+Merged the optional direction entry point and the update guard in FightStudio. The stable installer must start before the last recovery copy is retired. Windows Release passed 12 editor and render checks followed by seven startup, workspace, project and updater checks. All 61 local Python checks passed using the installed codecs. Windows packaging now runs the reference and movie checks against the test installation, plus the director and Foley suites.
+
+Next check high guards during armed exchanges, particularly wrist rotation and hilt clearance. Playback and effects testing continues in parallel. This is a development build.
+
+## Protect imported rig performance and head accessories
+
+Combat MMD checks the PMX or PMD attachment and actual skin weights before animating one supported rear hair or ribbon chain. The anchor stays fixed. Ambiguous connections stay at rest and the report lists the channels used. The Blender 5.3 fixtures measured 23 to 34 mm tip motion across separate 24, 30 and 60 fps examples, with body and attachment differences under 0.001 mm. These generated sparse rigs test geometry and data, not costume quality.
+
+The first UI check looked for Scene controls while Exchange was selected. After explicitly opening Scene, two 180-frame, 720p60 jobs passed with cancellation, audio, reopening and timeline handoff. The expressive one reported blink, brows, gaze, both finger curls and hair. Largest sampled contact drift was 2.46 mm or less. Next inspect the full-body weapon trajectories, then run the integrated tests.
+
+## Direct an exchange, judge its impact and deliver sound
+
+Fight Studio now accepts guided choreography and optional local Ollama outlines with reference burst timing. The preview and Blender workers share action marks, typed contact checks, selectable accents, guarded hit stops, motion-responsive framing and original synthetic movement audio. Misses stay silent at the hit and become notes on the timeline. Use [Fight Studio](docs/FIGHT_STUDIO.md) for controls, portable plans, camera and rig limitations.
+
+The Qt integration checked live local inference, a separate timing clip, a 180-frame render, cancellation, file decode, timeline handoff, recovery and undo. The five Python suites passed 61 tests. Blender 5.3 checked accent visibility and cut boundaries across three frame rates. A second 750-frame original exchange included 19 actions, 11 impact sounds and no measured AAC offset against its generated waveform. After inspecting near misses we adjusted automatic angles and protected quick follow-through from compressed body motion. Six moves do not cover arbitrary choreography. Continue with imported rig limits, project markers and combined build checks.
+
+## MMD texture boundaries
+
+Updated the optional Blender importer to check local paths before resolving references, restrict external images to the selected package and reject redirected or invalid sources. The new in-package test loads a 2×2 texture on both formats, rejects outside paths and confirms the original data remains unchanged. Windows Blender 5.3 passed the generated PMX/PMD and expression checks. Next integrate the reference timing reader.
+
 ## Rolling graphs, responsive cancellation and dense selections
 
 VideoExport appends segmented picture and sound graphs to independent review buffers, retains cumulative sample boundaries and skips duplicate title draws. Main cancels superseded work, keeps the meter tap alive and preserves the visible member during group scale changes. TimelineView requests waveform batches without a timer per clip. Release CTest passed 21 of 21 checks, including the new 29 fps review-window test, two-clip canvas keys, cancelled titles, source swaps and waveform replacement. See the [timings and limitations](docs/PLAYBACK_REVIEW.md).
@@ -212,6 +234,7 @@ The native Windows starting revision ran all 63 checks across the offscreen and 
 
 ## Two-actor contact solver · development
 
+- Added [video-only timing suggestions](docs/COMBAT_RHYTHM.md) for local reference intervals. Original lossless fixtures detected both movement peaks and the cut at 24, 30 and 60 fps while excluding the flash, blackout and dissolve. A keyframe seek lost up to 13 frames in an early test, fixed by applying the duration limit to the output. A half-tick correction on millisecond clocks eliminated false cadence repeats. These marks are editorial suggestions and require visual review.
 - A reachable custom mark can still miss the opponent. The hit report now flags gaps over 45 mm to approximate body surfaces. In 144 target edits it found 32 off-body marks. A two-angle render confirmed a hook reaching the requested point within 5 mm while missing the body by about 280 mm. The warning leaves existing animation untouched.
 - Added [lateral evasion](docs/COMBAT_SOLVER.md#lateral-evasion) for both fighters, with foot plant times and a clearance check across the strike. A fixed two-angle render verified weight transfers and counter contacts. In a compact opening kick the support fix cut peak ankle speed from 39.83 to 7.44 m/s. Of 120 deliberately dense hand, kick and sword edits, 28 still triggered speed warnings and four needed blade review. All three original samples remained byte-identical.
 - The [rush plan and aerial kick](docs/COMBAT_SOLVER.md#running-jump-and-aerial-strike) add a projected mass trajectory, ground-to-air transitions and explicit launch and landing markers. In 80 dense edits the support fix reduced unintended gaps from 13 to zero. Three combinations retain speed warnings. Checked the original cast at contact from three angles and decoded the full 90-frame side view. The earlier hand and sword sample outputs are unchanged.

@@ -22,7 +22,8 @@ from combat_solver import default_plan, solve
 
 SIZES = {360: (640, 360), 720: (1280, 720), 1080: (1920, 1080)}
 SAMPLES = (4, 8, 16, 32)
-SETTINGS = {"view": "director", "stage": "terrace", "height": 720, "samples": 8, "accents": 1.0}
+SETTINGS = {"view": "director", "stage": "terrace", "height": 720, "samples": 8, "accents": 1.0,
+            "foley": 0., "impactStyle": "classic", "hitStop": 0}
 BEAT_KEYS = {"frame", "actor", "move", "response", "side", "power", "adjust",
              "pressure", "stance", "windup", "shot"}
 
@@ -59,12 +60,19 @@ def _safe_doc(doc):
             or type(settings["samples"]) is not int or settings["samples"] not in SAMPLES
             or type(settings["accents"]) not in (float, int) or not 0. <= settings["accents"] <= 1.5):
         raise ValueError("Check camera, stage, accents and resolution.")
+    if (type(settings["foley"]) not in (float, int) or not 0. <= settings["foley"] <= 2.
+            or settings["impactStyle"] not in ("classic", "ink", "surge", "off")
+            or type(settings["hitStop"]) is not int or not 0 <= settings["hitStop"] <= 4):
+        raise ValueError("Check the fight sound level, impact style and hit stop.")
     return plan, settings
 
 
 def compute(doc):
     plan, options = _safe_doc(doc)
     data = solve(plan)
+    if options["hitStop"] > 0:
+        from combat_solver import apply_hit_stops
+        apply_hit_stops(plan, data, options["hitStop"])
     locked = options["view"] == "locked"
     framing = frame_shots(plan, data, locked)
     if not locked:
@@ -157,17 +165,80 @@ def _run(command, label, dest, work, alive, total=0, capture=False):
         return log.read_text(encoding="utf-8")
 
 
-def _movie(ffmpeg, probe, dest, work, alive, fps, size, count):
+def _check_audio(data, expected):
+    """The MP4 clock is exact. Only the final raw AAC frame may carry padding."""
+    streams, packets = data.get("streams", []), data.get("frames", [])
+    if len(streams) != 1 or not packets:
+        raise RuntimeError("The movie needs one decoded fight sound track. See Audio.log.")
+    stream = streams[0]
+    if not (stream.get("codec_name") == "aac" and stream.get("sample_rate") == "48000"
+            and stream.get("channels") == 2 and stream.get("time_base") == "1/48000"
+            and stream.get("start_pts") == 0 and stream.get("duration_ts") == expected):
+        raise RuntimeError("The movie's AAC format or clock is incorrect. See Audio.log.")
+    samples = 0
+    for packet in packets:
+        length = packet.get("nb_samples")
+        if (packet.get("best_effort_timestamp") != samples or type(length) is not int
+                or not 0 < length <= 1024 or samples >= expected):
+            raise RuntimeError("The movie's AAC track is discontinuous. See Audio.log.")
+        samples += length
+    if samples < expected:
+        raise RuntimeError("The movie's AAC track is incomplete. See Audio.log.")
+    return dict(stream=stream, samples=expected, trailing_padding=samples-expected)
+
+
+def _sound(path, plan, data, stage, models, level, connected):
+    from combat_foley import write_foley
+    drift = stage.get("cast", {}).get("contact_drift_mm")
+    if any(models) and (not isinstance(drift, list) or len(drift) != plan["frames"]):
+        raise RuntimeError("Missing rig contact measurements for fight sounds.")
+    emit("foley")
+    return write_foley(path, plan, data, drift, level, cancelled=lambda: not connected())
+
+
+def _deliver(outputs, connected):
+    """Publish checked files only, with the movie last. Undo a partial handoff."""
+    for _, target in outputs:
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"A newer {target.name} occupies the destination.")
+    if not connected():
+        raise InterruptedError("Cancelled before saving the take.")
+    published = []
+    try:
+        for source, target in outputs:
+            if os.name == "nt":
+                source.rename(target)  # Windows refuses to replace an existing file.
+            else:
+                os.link(source, target)
+            published.append((source, target))
+    except OSError:
+        for source, target in reversed(published):
+            if os.name == "nt":
+                target.rename(source)
+            else:
+                target.unlink()
+        raise
+
+
+def _movie(ffmpeg, probe, dest, work, alive, fps, size, count, sound=None):
     frames = work/"frames"
     files = sorted(f.name for f in frames.glob("*.png"))
     if files != [f"Fight_{i:04d}.png" for i in range(1, count+1)]:
         raise RuntimeError("The image sequence is incomplete. Check the Blender log and available disk space.")
     base = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-n", "-framerate", fps,
-            "-start_number", 1, "-i", frames/"Fight_%04d.png", "-an", "-frames:v", count,
-            # Convert display-referred RGB code values to limited 709 YUV.
-            # An inherited PNG sRGB tag can override the MP4 'colr' box
-            # despite explicit encoder flags. Normalize the filter output.
-            "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,"
+            "-start_number", 1, "-i", frames/"Fight_%04d.png"]
+    if sound is None:
+        base += ["-an", "-frames:v", count]
+    else:
+        base += ["-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac",
+                 "-ar", 48000, "-ac", 2, "-b:a", "192k"]
+    # The default millisecond clock truncates some short 24/30/60 fps
+    # silent movies. This timescale represents every frame and audio sample.
+    base += ["-movie_timescale", 48000]
+    # Convert display-referred RGB code values to limited 709 YUV.
+    # An inherited PNG sRGB tag can override the MP4 'colr' box
+    # despite explicit encoder flags. Normalize the filter output.
+    base += ["-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,"
             "setparams=colorspace=bt709:range=tv:color_trc=bt709:color_primaries=bt709",
             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-color_range", "tv", "-g", 2*fps, "-movflags", "+faststart",
@@ -203,7 +274,14 @@ def _movie(ffmpeg, probe, dest, work, alive, fps, size, count):
             and all(meta.get(c) == "bt709" for c in ("color_space", "color_transfer", "color_primaries"))
             and abs(float(meta["duration"])-count/fps) < .0001):
         raise RuntimeError("The decoded movie failed its timing, size or color check. See Audit.log.")
-    return partial, dict(encoder=encoder, frames=count, stream=meta, max_clock_error_ms=round(error*1000,5))
+    audit = dict(encoder=encoder, frames=count, stream=meta, max_clock_error_ms=round(error*1000,5))
+    if sound is not None:
+        audio = json.loads(_run([probe, "-v", "error", "-select_streams", "a",
+            "-show_entries", "frame=best_effort_timestamp,nb_samples:stream=codec_name,sample_rate,"
+            "channels,start_pts,duration_ts,time_base", "-of", "json", partial],
+            "Audio", dest, work, alive, capture=True))
+        audit["audio"] = _check_audio(audio, count*(48000//fps))
+    return partial, audit
 
 
 def build(request, scratch):
@@ -235,6 +313,8 @@ def build(request, scratch):
     # Frame files and the movie share a volume. Reserve room for scene data
     # and uncompressed RGB plus overhead so even noisy pictures can complete.
     required = 128*1024**2 + (width*height*count*4 if mode == "render" else 0)
+    if settings["foley"]:
+        required += count*(48000//fps)*4 + 4096
     if shutil.disk_usage(dest).free < required:
         raise RuntimeError(f"Allow {required/1024**3:.2f} GB of free space for the render or try a smaller picture.")
     models = request.get("models", ["", ""])
@@ -270,20 +350,43 @@ def build(request, scratch):
             raise RuntimeError("The saved scene failed the actor, duration or frame-rate check.")
         summary["stage"] = result
         fields = dict(scene=str(scene), directory=str(dest))
+        sound = None
+        outputs = [(work/"Report.json", dest/"Report.json")]
+        if settings["foley"]:
+            sound = work/"Foley.wav"
+            summary["foley"] = _sound(sound, plan, data, result, models, settings["foley"], connected)
+            outputs.append((sound, dest/sound.name))
+            fields["foley"] = str(dest/sound.name)
         if mode == "render":
-            movie, audit = _movie(ffmpeg, probe, dest, work, connected, fps, (width,height), count)
+            movie, audit = _movie(ffmpeg, probe, dest, work, connected, fps, (width,height), count, sound)
             summary["delivery"] = audit
             video = dest/"Fight.mp4"
             fields.update(video=str(video), durationMs=round(count*1000/fps))
+            outputs.append((movie, video))
         summary["seconds"] = round(monotonic()-start, 3)
-        _save(dest/"Report.json", summary)
-        if not connected():
-            raise InterruptedError("Cancelled before saving the movie.")
-        if mode == "render":
-            if video.exists():
-                raise FileExistsError("A newer movie occupies the destination.")
-            movie.rename(video)
+        _save(work/"Report.json", summary)
+        _deliver(outputs, connected)
     emit("ready", seconds=summary["seconds"], **fields)
+
+
+def direct_exchange(request, scratch):
+    from combat_director import propose
+    fps, count = request.get("fps"), request.get("frames")
+    if type(fps) is not int or fps not in (24,30,60) or type(count) is not int or not fps<=count<=30*fps:
+        raise ValueError("Check the exchange length and frame rate.")
+    with _parent_alive() as alive:
+        stopped = lambda: not alive() or (scratch/"cancel").exists()
+        rhythm=None
+        if request.get("reference"):
+            from combat_rhythm import analyze
+            emit("reading")
+            rhythm=analyze(request["reference"], request.get("startMs",0), round(1000*count/fps), fps,
+                           _program(request,"ffmpeg"), _program(request,"ffprobe"), stopped)
+        emit("planning")
+        plan,summary=propose(request.get("recipe"),fps,count,rhythm,stopped)
+        if stopped():
+            raise InterruptedError("Direction cancelled.")
+        emit("proposal",plan=plan,summary=summary)
 
 
 def main():
@@ -293,7 +396,9 @@ def main():
     request = json.loads(packet.decode("utf-8"))
     if not isinstance(request, dict):
         raise ValueError("Provide a Fight Studio request.")
-    if request.get("mode") == "examples":
+    if request.get("mode") == "direction":
+        direct_exchange(request, Path.cwd())
+    elif request.get("mode") == "examples":
         emit("examples", plans={k:default_plan(k) for k in ("hands", "sword", "rush")})
     else:
         build(request, Path.cwd())

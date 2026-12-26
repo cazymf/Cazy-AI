@@ -36,8 +36,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Quality Lab regression tests failed' }
           python -B tests/combat_solver_test.py
           if ($LASTEXITCODE) { throw 'Paired combat solver checks failed' }
-          python -B tests/combat_job_test.py
-          if ($LASTEXITCODE) { throw 'Fight Studio worker and camera checks failed' }
+          python -B tests/combat_director_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio outline checks failed' }
+          python -B tests/combat_foley_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio sound timing checks failed' }
           python -B tests/test_rife_retime.py
           if ($LASTEXITCODE) { throw 'RIFE retiming contract tests failed' }
           ./tests/test_release_download.ps1
@@ -183,6 +185,13 @@ jobs:
           $env:PATH = "$tools;$env:PATH"
           python -B tests/test_quality_lab_guards.py
           if ($LASTEXITCODE) { throw 'Quality Lab checks with the installed media tools failed' }
+          $env:CAI_FFMPEG = Join-Path $tools 'ffmpeg.exe'
+          $env:CAI_FFPROBE = Join-Path $tools 'ffprobe.exe'
+          if (!(Test-Path -LiteralPath $env:CAI_FFPROBE -PathType Leaf)) { throw 'Missing installed FFprobe' }
+          python -B tests/combat_rhythm_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio reference timing checks failed' }
+          python -B tests/combat_job_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio media and camera checks failed' }
           ctest --test-dir build --output-on-failure
           if ($LASTEXITCODE) { throw 'Test failed' }
           & build/CazyCreativeTest.exe --transition-library

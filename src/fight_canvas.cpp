@@ -63,6 +63,240 @@ struct Form {
     QColor ink;
     bool face;
 };
+
+// Same strict threshold as combat_camera.confirmed_impact. Missing or stale
+// rig samples must never upgrade a miss to a connection.
+bool connected(const QJsonObject& mark, const QJsonArray& drift, int count)
+{
+    const int at = mark["frame"].toInt(-1);
+    const auto response = mark["response"].toString();
+    const double error = mark["error_mm"].toDouble(-1.);
+    const auto actual = mark["actual"].toArray();
+    const int actor = mark["actor"].toInt(-1);
+    if (at < 0 || at >= count || actor < 0 || actor > 1 || (response != "hit" && response != "block")
+            || mark.contains("hit_body_gap_mm") || actual.size() != 3 || error < 0.) return false;
+    for (const auto& value : actual) if (!value.isDouble()) return false;
+    const double offset = drift.isEmpty() ? 0. : drift.size()==count ? drift.at(at).toDouble(-1.) : -1.;
+    return offset >= 0. && offset < 12.-error;
+}
+
+QPointF unit(QPointF v, QPointF fallback = {})
+{
+    const double length = std::hypot(v.x(), v.y());
+    return length > 1.e-5 ? v/length : fallback;
+}
+
+// Draw all pressure marks behind the posing guides. The center, contact
+// ring, planted feet and silhouette stay readable even in a close shot.
+void drawImpact(QPainter& p, const Projection& camera, const QJsonArray& poses,
+                const QJsonObject& mark, int frame, int fps, double amount, bool strong,
+                const QString& style, double t)
+{
+    const int n = mark["frame"].toInt(), actor = mark["actor"].toInt();
+    const auto move = mark["move"].toString();
+    const bool blade = move == "slash", block = mark["response"] == "block";
+    const bool leg = move.contains("kick"), surge = style == "surge";
+    const auto hit = vec(mark["actual"]);
+    if (camera.depth(hit) <= .15) return;
+    const auto center = camera.map(hit);
+    const double pixels = camera.scale(hit), width = camera.size.width();
+    const double release = 1.-(1.-t)*(1.-t), fade = std::pow(1.-t, 1.3);
+    const QColor glow(blade ? 0xff8a32 : actor ? 0xff642e : 0x00c9dd);
+    const QColor core(blade ? 0xfff7cc : actor ? 0xfff2ad : 0xdeffee);
+    const QColor rim(blade ? 0x60172d : actor ? 0x2d1233 : 0x081d3b);
+    // A long stroke passing behind an unrelated face can look like a
+    // second connection. End it before that silhouette, even on a hold.
+    const auto pair = poses.at(n).toArray();
+    const auto present = poses.at(frame).toArray();
+    const auto head = [&](int i) { return vec(present.at(i).toObject()["head"]); };
+    const QVector3D heads[] = {head(0),head(1)};
+    auto nib = [&](QPointF a, QPointF b, double radius) {
+        const auto v = unit(b-a);
+        for (const auto& h : heads) {
+            const auto delta = camera.map(h)-a;
+            const double gap = qMin(camera.scale(h)*.134,.12*camera.size.height())+radius;
+            const double along = QPointF::dotProduct(delta,v);
+            const double across = delta.x()*v.y()-delta.y()*v.x();
+            if (along <= 0. || std::abs(across) >= gap || QLineF(camera.map(h),center).length() <= gap) continue;
+            const double edge = along-std::sqrt(gap*gap-across*across);
+            if (edge <= 0.) return;
+            if (edge < QPointF::dotProduct(b-a,v)) b = a+v*edge;
+        }
+        const auto axis = b-a;
+        const auto side = unit({axis.y(), -axis.x()})*radius;
+        const auto shoulder = a+axis*.22;
+        p.setPen(Qt::NoPen);
+        p.setBrush(rim);
+        p.drawConvexPolygon(QPolygonF{a, shoulder+side*1.28, b, shoulder-side*1.1});
+        p.setBrush(glow);
+        p.drawConvexPolygon(QPolygonF{a, shoulder+side, b, shoulder-side*.74});
+        p.setBrush(core);
+        p.drawConvexPolygon(QPolygonF{a, shoulder+side*.51, a+axis*.81, shoulder-side*.2});
+    };
+    p.setOpacity(qMin(1., amount*1.45)*std::pow(1.-t, .42));
+    if (style == "classic") {
+        const double scale = pixels*amount*(blade ? 1. : block ? .546 : .78);
+        // A subtle glint can fit entirely behind a glove or the 14 px
+        // contact guide. Offset short rays while preserving travel and fade.
+        const double pad = qMax(0., qMax(15.,pixels*.12)-scale*.24);
+        for (int i=0; i<10; ++i) {
+            const double wobble = std::sin(n*13.+actor+i*7.);
+            const double a = i*.628319+.21+.096*wobble;
+            const QPointF v(std::cos(a),-std::sin(a));
+            const double reach = scale*(.286+.054*wobble+t*.52)*(i%2 ? .75 : 1.);
+            const double tail = qMax(0., reach - scale*(.318+.039*wobble)*std::pow(1.-t,1.8));
+            const auto drop = QPointF(0.,pixels*.10*t*t);
+            nib(center+v*(tail+pad)+drop, center+v*(reach+pad)+drop, scale*fade*(i%2 ? .015 : .029));
+        }
+        return;
+    }
+
+    const auto rig = pair.at(actor).toObject();
+    const auto suffix = "."+mark["side"].toString();
+    const auto root = leg ? QStringLiteral("pelvis") : "shoulder"+suffix;
+    const auto tip = blade ? QStringLiteral("tip") : (leg ? "toe" : "hand")+suffix;
+    // Flatten along the ray through the actual contact, matching the baked
+    // brush plane even when the mark is off axis in a perspective shot.
+    const auto front = (hit-camera.eye)/float(camera.depth(hit));
+    auto flat = [&](QVector3D v) {
+        v -= front*QVector3D::dotProduct(v,camera.forward);
+        return QPointF(QVector3D::dotProduct(v,camera.right), -QVector3D::dotProduct(v,camera.up));
+    };
+    auto d = flat(hit-vec(rig[root]));
+    d = std::hypot(d.x(),d.y()) > .025 ? unit(d) : QPointF(1-2*actor,0.);
+    const int earlier = qMax(0,n-int(std::nearbyint(fps*.075)));
+    const auto previous = poses.at(earlier).toArray().at(actor).toObject();
+    const auto speed = flat(vec(rig[tip])-vec(previous[tip]));
+    if (std::hypot(speed.x(),speed.y()) > .045 && QPointF::dotProduct(speed,d) >= 0.)
+        d = unit(d+unit(speed)*.67);
+    const auto up = QPointF(d.y(),-d.x())*(1-2*actor);
+    const double size = qMin(.29*width,pixels*qMin(1.30,amount));
+    auto ray = [&](QPointF axis, double reach, double weight) {
+        const auto v = unit(axis);
+        const auto a = center+v*((blade ? .027 : .058)*pixels+size*reach*.88*release);
+        nib(a,a+v*(size*reach*fade),size*weight*fade);
+    };
+    const double scale = surge ? width*.164*qMin(1.22,std::pow(amount,.72))*(strong || blade ? 1. : .78)
+                               : size*.47;
+    const double extent = scale*std::pow(1.-t,1.17);
+    if (blade) {
+        for (int i=0; i<2; ++i) {
+            if (!block && i!=actor) continue;
+            const auto a = pair.at(i).toObject();
+            const auto edge = unit(flat(vec(a["tip"])-vec(a["grip"])),up);
+            ray(edge,.51,.040);
+            ray(-edge,.33,.029);
+            if (surge) for (int sign : {-1,1}) {
+                const auto start = center+edge*(sign*scale*(.05+.74*release));
+                nib(start,start+edge*(sign*extent*1.24),extent*.064);
+            }
+        }
+    } else if (block) {
+        ray(up-d*.54,.31,.024);
+        ray(-up-d*.81,.43,.032);
+        ray(up+d*.11,.22,.016);
+        ray(-up+d*.24,.22,.019);
+    } else {
+        ray(d+up*.37,.51,.045);
+        ray(d-up*.72,.41,.025);
+        ray(-d+up*.84,.34,.029);
+        ray(-d-up*.36,.39,.027);
+    }
+    const int fragments = blade ? 13 : strong ? 9 : 5;
+    for (int i=0; i<fragments; ++i) {
+        const double seed = std::sin(n*.29+i*1.73);
+        const double angle = (i+.47+seed*.24)*6.283185/fragments;
+        const auto axis = d*std::cos(angle)+up*std::sin(angle);
+        const auto a = center+size*(axis*((.21+.47*release)*(1.+.3*seed))+QPointF(0.,.21*t*t));
+        nib(a,a+axis*size*fade*(.063+.029*seed),size*fade*.013);
+    }
+    if (!surge && !strong) return;
+    if (!surge && !blade && !block) {
+        for (double angle : {-.23,-.05,.18}) {
+            const auto v = d*std::cos(angle)+up*std::sin(angle);
+            const auto start = center+v*size*(.14+.68*release);
+            nib(start,start+v*size*fade*.86,fade*size*.023);
+        }
+    }
+    if (surge) {
+        for (int sign : {-1,1}) {
+            if (block && !blade) {
+                const auto axis = unit(up*sign-d*(.73+.31*sign));
+                const auto start = center+axis*scale*(.14+.44*release);
+                nib(start,start+axis*(extent*1.52),extent*.079);
+            }
+            // Short edge strokes converge on the projected contact.
+            for (double angle : {-.45,.17,.74}) {
+                const auto v = d*(sign*std::cos(angle))+up*std::sin(angle);
+                const auto bound = [](double x, double dx, double span) {
+                    return std::abs(dx) < .0001 ? span*100. : ((dx>0. ? span : 0.)-x)/dx;
+                };
+                const auto limit = qMin(bound(center.x(),v.x(),width),
+                                        bound(center.y(),v.y(),camera.size.height()));
+                const auto reach = qMin(limit*.32,scale*.88)*fade*fade;
+                const auto edge = center+v*(limit+3.);
+                if (edge.y() < 24. && (edge.x() < 112. || edge.x() > width-64.)) continue;
+                if (reach > 2.) nib(edge,center+v*(limit-reach),reach*.037);
+            }
+        }
+        if (!block && !blade) for (double angle : {-.57,-.14,.21,.55}) {
+            const auto v = d*std::cos(angle)+up*std::sin(angle);
+            const auto start = center+v*scale*(.21+.72*release);
+            nib(start,start+v*extent*(1.86-std::abs(angle)),.083*extent);
+        }
+    }
+    // Two tapered crescents leave a gap along the line of the strike.
+    for (int sign : {-1,1}) {
+        const auto along = blade ? d*sign : block ? -d : d;
+        const auto lead = center+along*(scale*(.50+.68*release));
+        const auto bend = up*(sign*scale*((blade ? .58 : .81)+.47*release));
+        const auto end = center+bend-d*scale*.15;
+        QPainterPath arc(lead);
+        arc.quadTo(lead+bend*.92,end);
+        arc.quadTo(lead+bend*(.92-.15*fade)-along*(extent*.17),lead);
+        p.fillPath(arc,glow);
+    }
+}
+
+// Only mark a measured air-to-ground change. A pose under review can have
+// an airborne boot, missing support data or a later rig correction.
+void drawLanding(QPainter& p, const Projection& camera, const QJsonArray& poses,
+                 int actor, int touch, double amount, double t, bool surge)
+{
+    const auto body = poses.at(touch).toArray().at(actor).toObject();
+    const auto previous = poses.at(touch-1).toArray().at(actor).toObject();
+    QVector3D anchor(0,0,10);
+    for (const auto& foot : {"heel.L","toe.L","heel.R","toe.R"}) {
+        if (body[foot].toArray().size()!=3 || vec(previous[foot]).z() <= .035f) return;
+        const auto pos = vec(body[foot]);
+        if (pos.z() < anchor.z()) anchor = pos;
+    }
+    if (anchor.z() < .031f || anchor.z() > .035f || camera.depth(anchor) <= .15) return;
+    anchor.setZ(.009f);
+    const double fade = std::pow(1.-t,1.18);
+    const auto x = QVector3D(camera.right.x(),camera.right.y(),0).normalized();
+    const auto y = QVector3D(-x.y(),x.x(),0);
+    const double radius = (.15+.43*t*(2.-t))*qMin(amount,1.25);
+    p.setOpacity(qMin(1.,amount*1.5)*fade);
+    const double weight = qBound(.8,camera.scale(anchor)*.023*amount,4.);
+    p.setPen(QPen(QColor(0xffdf9d),weight,Qt::SolidLine,Qt::RoundCap));
+    for (int part=0; part<4; ++part) {
+        QPolygonF arc;
+        for (int i=0; i<=8; ++i) {
+            const double a = part*1.57+.13+i*.148;
+            arc << camera.map(anchor+x*float(radius*std::cos(a))+y*float(.8*radius*std::sin(a)));
+        }
+        p.drawPolyline(arc);
+    }
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xffb462));
+    for (int sign : {-1,1}) for (int i=0; i<3; ++i) {
+        const auto root = camera.map(anchor+x*float(sign*radius*(.19+.31*i)));
+        const auto span = camera.scale(anchor)*fade*amount*(surge ? .31 : .16);
+        const auto end = root+QPointF(sign*span*(1.+.28*i),-span*(1.-.29*i));
+        p.drawConvexPolygon(QPolygonF{root,root+QPointF(sign*weight,-weight*2.),end});
+    }
+}
 }
 
 FightCanvas::FightCanvas(QWidget* parent) : QWidget(parent)
@@ -78,14 +312,57 @@ void FightCanvas::setMotion(const QJsonObject& solution)
     const auto framing = solution.value("framing").toObject();
     cameras = framing["cameras"].toArray();
     fixed = framing["fixed"].toObject();
-    contacts = solution.value("report").toObject()["contacts"].toArray();
+    shots = framing["shots"].toArray();
+    const auto report = solution["report"].toObject();
+    contacts = report["contacts"].toArray();
+    rigDrift = report["cast"].toObject()["contact_drift_mm"].toArray();
     hint.clear();
     update();
 }
 
+void FightCanvas::setAccents(const QJsonObject& plan, const QJsonObject& settings)
+{
+    accentFps = plan["fps"].toInt();
+    accentBeats = plan["beats"].toArray();
+    impactStyle = settings["impactStyle"].toString("classic");
+    accentLevel = settings["view"].toString("director") == "director" ?
+                  settings["accents"].toDouble(1.) : 0.;
+    update();
+}
+
+void FightCanvas::setRigDrift(const QJsonArray& mm)
+{
+    rigDrift = mm;
+    update();
+}
+
+QJsonArray FightCanvas::timelineBeats() const
+{
+    // Match the same events as the live and rendered accents. Keep a
+    // review note at a missed mark without triggering a timeline effect.
+    QJsonArray out;
+    for (const auto& item : accentBeats) {
+        auto beat = item.toObject();
+        if (beat["response"] == "hit" || beat["response"] == "block") {
+            bool verified = false;
+            for (const auto& v : contacts) {
+                const auto mark = v.toObject();
+                if (mark["frame"] != beat["frame"]) continue;
+                verified = mark["actor"] == beat["actor"] && mark["response"] == beat["response"]
+                    && mark["move"] == beat["move"] && mark["side"].toString() == beat["side"].toString("R")
+                    && connected(mark,rigDrift,int(poses.size()));
+                break;
+            }
+            if (!verified) beat["response"] = "check reach";
+        }
+        out.append(beat);
+    }
+    return out;
+}
+
 void FightCanvas::clear(const QString& message)
 {
-    poses = {}; cameras = {}; contacts = {}; fixed = {};
+    poses = {}; cameras = {}; contacts = {}; shots = {}; rigDrift = {}; fixed = {};
     hint = message;
     update();
 }
@@ -125,6 +402,64 @@ void FightCanvas::paintEvent(QPaintEvent*)
         };
         grid({-.5f*16,row*.5f,0.f},{.5f*16,row*.5f,0.f});
         grid({row*.5f,-8.f,0.f},{row*.5f,8.f,0.f});
+    }
+    // Contact feedback only in the shot camera. Use the artist's exact
+    // durations and half-open cut boundaries from combat_accents.py.
+    if (!view && camera.span == 0. && accentLevel > 0. && accentLevel <= 1.5
+            && (accentFps == 24 || accentFps == 30 || accentFps == 60)
+            && (impactStyle == "ink" || impactStyle == "surge" || impactStyle == "classic")) {
+        for (int i=int(contacts.size())-1; i>=0; --i) {
+            const auto mark = contacts.at(i).toObject();
+            const int n = mark["frame"].toInt(-1);
+            if (n > frame) continue;
+            if (!connected(mark,rigDrift,int(poses.size()))) break;
+            bool inShot = false;
+            for (const auto& item : std::as_const(shots)) {
+                const auto shot = item.toObject();
+                if (shot["first"].toInt() <= n && frame < shot["end"].toInt()) {
+                    inShot = shot["kind"].toString() != "locked";
+                    break;
+                }
+            }
+            if (!inShot) break;
+            double power = 0.;
+            for (const auto& item : std::as_const(accentBeats)) {
+                const auto beat = item.toObject();
+                if (beat["frame"].toInt(-1) == n && beat["actor"] == mark["actor"]
+                        && beat["move"] == mark["move"] && beat["response"] == mark["response"]
+                        && beat["side"].toString("R") == mark["side"].toString()) {
+                    power = beat["power"].toDouble(1.);
+                    break;
+                }
+            }
+            if (power < .5 || power > 1.5) break;
+            const auto move = mark["move"].toString();
+            const bool strong = power >= (move.contains("kick") ? .90 : 1.05);
+            const bool blade = move == "slash";
+            const double duration = (strong || blade ? .211 : .145)+(impactStyle == "surge" ? .042 : 0.);
+            int length = qMax(3,qRound(accentFps*duration));
+            if (impactStyle == "classic") length = qRound(accentFps*(blade ? .17 : .137));
+            else if (i+1 < contacts.size()) length = qMin(length,contacts.at(i+1).toObject()["frame"].toInt()-n);
+            const int touch = mark["landing"].toInt(-1);
+            const int echoFrames = qMax(3,qRound(.24*accentFps));
+            const bool echo = move == "air_kick" && strong && impactStyle != "classic"
+                    && touch > n && frame >= touch && frame < touch+echoFrames;
+            if (frame < n+length || echo) {
+                p.save();
+                p.setClipRegion(QRegion(box.toRect())-QRect(0,0,112,24)-QRect(int(box.width())-64,0,64,24));
+                if (frame < n+length)
+                    drawImpact(p,camera,poses,mark,frame,accentFps,accentLevel*power,
+                               strong,impactStyle,(frame-n)/double(length));
+                if (echo) {
+                    const double offset = rigDrift.isEmpty() ? 0. : rigDrift.at(touch).toDouble(-1.);
+                    if (offset >= 0. && offset < 12.)
+                        drawLanding(p,camera,poses,mark["actor"].toInt(),touch,accentLevel*power,
+                                    (frame-touch)/double(echoFrames),impactStyle == "surge");
+                }
+                p.restore();
+            }
+            break;
+        }
     }
     const auto pair = poses.at(frame).toArray();
     QList<Form> shapes;
@@ -213,8 +548,7 @@ void FightCanvas::paintEvent(QPaintEvent*)
         const auto contact = v.toObject();
         if (contact["frame"].toInt() != frame) continue;
         const auto pos = camera.map(vec(contact["actual"]));
-        const bool dodge = contact["error_mm"].isNull() || contact.contains("hit_body_gap_mm")
-            || contact["error_mm"].toDouble()>=12.;
+        const bool dodge = !connected(contact,rigDrift,int(poses.size()));
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(0xffd480),2.,dodge?Qt::DashLine:Qt::SolidLine));
         p.drawEllipse(pos,14.,14.);

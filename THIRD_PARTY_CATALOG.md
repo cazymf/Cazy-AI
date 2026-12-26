@@ -1,5 +1,11 @@
 # Third-party catalog
 
+## Paired direction and effects
+
+Local prompting uses the already supported [Ollama structured response interface](https://docs.ollama.com/capabilities/structured-outputs). Only the direction text, duration and schema go to a local endpoint. Video stays in the local FFmpeg timing analysis. No model or source media is distributed. Guided mode and editing work without Ollama. Live inference checked one installed 12B model. Model quality, license and memory use depend on the user's local installation.
+
+Original impact drawing and sound use the existing Blender, Qt and Python runtimes. No new engine or music libraries. Verified under Windows with Blender 5.3 and FFmpeg. See [Fight Studio](docs/FIGHT_STUDIO.md) for verification and limits.
+
 ## Animation events and editing cues
 
 [Unreal Engine animation notifies](https://dev.epicgames.com/documentation/unreal-engine/animation-notifies-in-unreal-engine) document placing sound and particle events on an animation timeline. CAI maps its own typed project markers to its existing effect envelopes. Windows tests used the existing Qt and FFmpeg stack. No engine code, effects assets, services or licenses were added.

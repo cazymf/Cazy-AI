@@ -127,6 +127,26 @@ class CombatTests(unittest.TestCase):
                 self.assertLess(report["support_gap_mm"], .01)
                 self.assertLess(report["max_stretch_mm"], .01)
 
+    def test_near_guard_stays_clear_of_ribs_and_incoming_strike(self):
+        # An inward wrist offset can clear the boot but drive the defender's
+        # own forearm through the ribs. Probe the actual posed segments.
+        for actor, move, armed in product((0, 1), ("jab", "kick"), (False, True)):
+            plan = single(frame=12, actor=actor, move=move, side="L", response="dodge")
+            if armed:
+                plan.update(frames=60)
+                plan["beats"].append(dict(frame=26, actor=1-actor, move="slash",
+                                          response="block", side="R"))
+            with self.subTest(actor=actor, move=move, armed=armed):
+                beat = c.parse(plan)[2][0]
+                frames = c.solve(plan)["frames"]
+                for pair in frames[9:16]:
+                    body = pair[1-actor]
+                    self.assertGreater(c.guard_gap(pair[actor], body, beat), .01)
+                    a, b = c.nearest_pair(body["elbow.R"], body["wrist.R"],
+                                          body["pelvis"], body["neck"])
+                    self.assertGreater(dist(a, b), .175)
+                    self.assertGreater(dist(body["hand.R"], body["head"]), .165)
+
     def test_mixed_beats_preserve_weapon_hand_and_json(self):
         p = c.default_plan()
         for b in p["beats"]:
@@ -383,6 +403,166 @@ class CombatTests(unittest.TestCase):
             self.assertLess(event["error_mm"], .01)
             self.assertGreater(event["hit_body_gap_mm"], 140.)
             self.assertTrue(any("hit mark" in w and "mm" in w for w in report["warnings"]))
+
+    def test_hit_stops_keep_marks_and_compress_only_safe_recovery_frames(self):
+        for fps, style in product((24, 30, 60), ("hands", "sword", "rush")):
+            with self.subTest(fps=fps, style=style):
+                plan = plan_at(style, fps)
+                result = c.solve(plan)
+                original = copy.deepcopy(result)
+                c.apply_hit_stops(plan, result, 4)
+                src, out = original["frames"], result["frames"]
+                report = result["report"]
+                self.assertEqual(len(src), len(out))
+                self.assertEqual(src[-1], out[-1])
+                self.assertEqual(report["contacts"], original["report"]["contacts"])
+                self.assertEqual(report["warnings"], [])
+                self.assertEqual(report["fast_intervals"], [])
+                self.assertTrue(report["holds"])
+                marks = {m["frame"]: m for m in report["contacts"]}
+                for n in marks:
+                    self.assertEqual(src[n], out[n])
+                for h in report["holds"]:
+                    n = h["frame"]
+                    self.assertIn(marks[n]["response"], ("hit", "block"))
+                    self.assertNotEqual(marks[n]["move"], "air_kick")
+                    self.assertEqual(marks[n]["actor"], h["actor"])
+                    self.assertTrue(1 <= h["frames"] <= 4)
+                    for i in range(n+1, n+1+h["frames"]):
+                        self.assertEqual(out[i], out[n])
+                        self.assertIsNot(out[i][0]["hand.R"], out[n][0]["hand.R"])
+                # Audit every accelerated jump independently. An already
+                # fast sword tip in the source may be preserved but cannot
+                # jump across an omitted sample at the same speed.
+                clock = 0
+                for prev, now in zip(out, out[1:]):
+                    if now == src[clock]:
+                        continue
+                    if now == src[clock+1]:
+                        clock += 1
+                        continue
+                    clock += 2
+                    self.assertEqual(now, src[clock])
+                    self.assertFalse(c.fast_intervals((prev, now), fps))
+                    self.assertLessEqual(max(dist(a[k], b[k])*fps for a, b in zip(prev, now) for k in a), 18.)
+                self.assertEqual(clock, len(src)-1)
+                elbow = max(dist(a["elbow."+side], b["elbow."+side])*fps
+                            for p, q in zip(out, out[1:]) for a, b in zip(p, q) for side in "LR")
+                self.assertEqual(round(elbow, 3), report["peak_elbow_speed_mps"])
+                if style == "rush":
+                    self.assert_flight(result, fps)
+                else:
+                    self.assert_geometry(out, style == "sword")
+
+    def test_midstep_entry_and_held_recovery_respect_body_speed(self):
+        for actor in (0,1):
+            for side in "LR":
+                take = c.solve(single(frame=5, actor=actor, side=side))
+                self.assertFalse(take["report"]["fast_intervals"])
+                self.assertLess(take["report"]["max_contact_error_mm"], .01)
+        # The generator used to hold a jab through two rapid loading frames
+        # and drop the hips by >10 cm in one frame on release.
+        p = dict(fps=30, frames=130, beats=[
+            dict(frame=107, actor=0, move="jab", response="block", side="L", power=.86),
+            dict(frame=115, actor=0, move="cross", response="dodge", side="R", power=.96)])
+        out = c.solve(p)
+        original = copy.deepcopy(out)
+        c.apply_hit_stops(p, out, 2)
+        for n in (107,115):
+            self.assertEqual(out["frames"][n], original["frames"][n])
+        peak = max(abs(a[i]["pelvis"][2]-b[i]["pelvis"][2])*30 for i in (0,1)
+                   for a,b in zip(out["frames"][107:112],out["frames"][108:113]))
+        self.assertLessEqual(peak, 2.1)
+
+    def test_hit_stops_protect_evasive_steps_and_run_up(self):
+        for fps, jump in product((24, 30, 60), (False, True)):
+            first = round(.3*fps)
+            next_mark = first+((4*fps+4)//5 if jump else round(.45*fps))
+            plan = dict(fps=fps, frames=2*fps, beats=[
+                dict(frame=first, actor=0, move="cross", response="block"),
+                dict(frame=next_mark, actor=1, move="air_kick" if jump else "jab",
+                     response="block" if jump else "evade")])
+            with self.subTest(fps=fps, jump=jump):
+                result = c.solve(plan)
+                original = copy.deepcopy(result)
+                c.apply_hit_stops(plan, result, 4)
+                event = result["report"]["contacts"][1]
+                start = event["approach" if jump else "step_start"]
+                self.assertEqual(result["frames"][start:], original["frames"][start:])
+                self.assertEqual(event, original["report"]["contacts"][1])
+                self.assertTrue(all(h["frame"] == first for h in result["report"]["holds"]))
+                if jump:
+                    self.assert_flight(result, fps)
+                else:
+                    beats = c.parse(plan)[2]
+                    stops = c.choreography(beats, fps, len(result["frames"]))
+                    measured = c.step_check(result["frames"], beats[1], stops, fps)
+                    self.assertEqual({k: event[k] for k in measured}, measured)
+
+    def test_held_parry_releases_inside_the_existing_crossing_window(self):
+        p = plan_at("sword", 60)
+        out = c.solve(p)
+        c.apply_hit_stops(p, out, 4)
+        # The original blade pair at frame 89 is still 10 mm apart. A
+        # three-frame hold at 88 formerly moved that close pair to frame 92.
+        holds = {h["frame"]: h["frames"] for h in out["report"]["holds"]}
+        self.assertTrue(0 < holds[88] <= 2)
+        crosses = [e["frame"] for e in out["report"]["contacts"] if e["response"] == "block"]
+        for n, (a, b) in enumerate(out["frames"]):
+            gap = dist(*c.nearest_pair(a["grip"], a["tip"], b["grip"], b["tip"]))
+            if gap < .015:
+                self.assertLessEqual(min(abs(n-mark) for mark in crosses), 3)
+
+    def test_no_holds_for_misses_bad_contacts_or_the_last_frame(self):
+        for fields in (dict(response="dodge"), dict(response="evade"), dict(adjust=[.4, .2, .3]),
+                       dict(move="hook", response="hit", adjust=[-.2, 0., 0.]), dict(frame=29)):
+            with self.subTest(fields=fields):
+                plan = single(**fields)
+                out = c.solve(plan)
+                original = copy.deepcopy(out)
+                c.apply_hit_stops(plan, out, 4)
+                self.assertEqual(out["frames"], original["frames"])
+                self.assertEqual(out["report"], dict(original["report"], holds=[]))
+        p = single(frame=0)
+        p["beats"].append(dict(frame=29, actor=1, side="L", move="cross", response="hit"))
+        result = c.solve(p)
+        first, last = copy.deepcopy(result["frames"][::29])
+        c.apply_hit_stops(p, result, 1)
+        self.assertEqual(result["report"]["holds"], [dict(frame=0, actor=0, frames=1)])
+        self.assertEqual(result["frames"][1], first)
+        result["frames"][1][0]["hand.R"][0] += .1
+        self.assertEqual(result["frames"][0], first)
+        self.assertEqual(result["frames"][-1], last)
+
+    def test_contact_at_exact_error_limit_warns_and_gets_no_hold(self):
+        # Use actual solved hand positions on both sides of the strict
+        # 12 mm contact threshold shared by timing, highlights and audio.
+        for x, error in ((.042878, 11.999), (.042879, 12.)):
+            plan = single(adjust=[x, 0., 0.])
+            result = c.solve(plan)
+            c.apply_hit_stops(plan, result, 2)
+            report = result["report"]
+            self.assertEqual(report["contacts"][0]["error_mm"], error)
+            self.assertEqual(bool(report["holds"]), error < 12.)
+            self.assertEqual(any("misses" in msg for msg in report["warnings"]), error >= 12.)
+
+    def test_hit_stops_require_a_matching_fresh_solve(self):
+        p = single()
+        out = c.solve(p)
+        before = copy.deepcopy(out)
+        c.apply_hit_stops(p, out, 0)
+        self.assertEqual(before, out)
+        for bad in (-1, 5, 2., True, "2"):
+            with self.assertRaises(ValueError):
+                c.apply_hit_stops(p, out, bad)
+        for change in (dict(frame=16), dict(actor=1), dict(side="L"),
+                       dict(response="evade"), dict(move="slash")):
+            with self.assertRaises(ValueError):
+                c.apply_hit_stops(single(**change), out, 2)
+            self.assertEqual(before, out)
+        c.apply_hit_stops(p, out, 2)
+        with self.assertRaises(ValueError):
+            c.apply_hit_stops(p, out, 2)
 
     def test_bad_input_rejected(self):
         for invalid in (None, True, [], {}, dict(fps=24, frames=24, beats=[]),

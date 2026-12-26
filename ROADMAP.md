@@ -1,5 +1,12 @@
 # Cazy AI roadmap
 
+## Contact, timing and direction
+
+- [x] Propose locally, optionally use motion timing, review and undo an exchange.
+- [x] Preview hit accents, protect recovery, synthesize Foley and leave unverified contact as a review note.
+- [x] Check expressive channels, bounded rear accessories and rig refusal with PMX and PMD test data.
+- [ ] Extend the measured movement vocabulary and monitor costume clearance on imported characters.
+
 ## Timeline cues
 
 - [x] Turn hand-placed or Fight Studio markers into editable impact layers on a selected image or video. Check timing, spacing and undo from the designer.
@@ -15,7 +22,7 @@
 
 ## Fight Studio
 
-Two-actor contact editing, pose previews, fixed and directed Blender output, local PMX/PMD selection and timeline marker handoff are integrated. Continue with faster evasive movement, local director proposals, expressive imported rigs and visual stress tests. Keep all imported assets optional.
+Two-actor contact editing, pose previews, fixed and directed Blender output, local PMX/PMD selection and timeline marker handoff are integrated. Local outlines, timing cues and optional rig expression are in testing. Verify weapon spacing, fast evasive movement and short continuous scenes. Keep all imported assets optional.
 
 ## Highlights and action editing
 

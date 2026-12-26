@@ -545,10 +545,13 @@ def choreography(beats, fps, count):
     if first.tick > 4.:
         compact = beats[0].move == "kick" and first.tick <= 12.
         start_back = 1.46 if beats[0].airborne else .047 if compact else .236
-        approach = tuple(offset(p, a, -start_back if a == beats[0].actor else -.047, -.043)
+        # A short edit can start in the middle of a step. Show only the
+        # remaining approach instead of squeezing the full stride into it.
+        run = 1. if beats[0].move == "kick" else clamp((first.tick-4.)/6.)
+        approach = tuple(offset(p, a, run*(-start_back if a == beats[0].actor else -.047), -.043*run)
                          for a, p in enumerate(first.nominal))
         initial_step = 24. if beats[0].airborne else 13.5 if beats[0].move == "kick" else 11.
-        angle = first.angle-(.028 if beats[0].evasion else .095)
+        angle = first.angle-(.028 if beats[0].evasion else .095)*run
         entry = stop(max(0., first.tick-initial_step), angle, approach, None)
         if compact:
             # A tight opening kick needs its pivot planted from frame zero.
@@ -711,6 +714,14 @@ def gesture(actor, tick, times):
             p.tilt += .3*line
         elif b.response == "dodge":
             slip = pulse(t, -.74, -.06, .10, .87)
+            # Roll under a hand arc and let the fist pass the far cheek before
+            # returning. Pull the chin back rather than crouching straight down.
+            if b.move in ("jab","cross","hook") and b.adjust == ZERO:
+                turn = pulse(t, -.68, -.08, .17, .84)
+                p.lean -= .122*turn
+                p.shift -= .031*turn
+                p.roll += sign*.054*turn
+                p.lift -= .04*turn
             p.lift -= (.07 if b.move == "kick" else .178)*slip
             p.shift -= .113*slip
             p.side += sign*.081*slip
@@ -721,9 +732,11 @@ def gesture(actor, tick, times):
             p.hip += sign*.21*slip
             p.chin += .21*slip
         elif b.response == "hit":
-            recoil = pulse(t, 0., .31, .37, 1.)
-            snap = pulse(t, 0., .2, .28, .76)
+            # Let the shoulders take a quick punch over a slightly longer
+            # interval than the head snap. Keep the blade and leg arcs intact.
             deep = b.move in ("kick", "cross", "slash")
+            recoil = pulse(t, 0., .31, .37, 1.) if deep else pulse(t, 0., .38, .42, 1.)
+            snap = pulse(t, 0., .2, .28, .76)
             p.shift -= .117*recoil*power
             p.yaw += sign*.64*recoil
             p.hip += sign*.28*recoil
@@ -878,8 +891,13 @@ def action_arms(b, dt, mark, direction, body, targets, flare):
         # A hook travels around the guard. The rebound crosses the centreline
         # and the other hand protects the cheek instead of dropping to rest.
         arc = sin(pi*clamp((t+.45)/.45))**2
+        rise = .088 if hook else -.039
+        if b.counter:
+            # The vertical arc accelerates as height / duration squared.
+            # Keep a full hook's rise, but shorten it on a faster counter.
+            rise = .176*min(1., (b.length*b.windup/9.)**2)
         path = offset(path, a, -.044*follow, s*((.215 if hook else .052)*arc - .091*follow),
-                      (.176 if b.counter else .088 if hook else -.039)*arc-.057*follow)
+                      rise*arc-.057*follow)
         targets[a][side] = path
         flare[a][side] = (.92 if hook else .34)*pulse(t, -.88, -.32, .18, .8)
     counter = offset(body[a]["shoulder."+rear], a, .219, -s*.165, -.09) if kick else offset(
@@ -900,6 +918,13 @@ def action_arms(b, dt, mark, direction, body, targets, flare):
                 target = offset(body[d]["shoulder."+key], d, .119, -.014*sign, .202)
                 flare[d][key] = -.127*avoid
             targets[d][key] = mix(targets[d][key], target, avoid)
+    elif b.response == "dodge":
+        # Slip behind the near glove. Draw it toward the ribs in chest
+        # space and turn the elbow out to keep the forearm off the torso.
+        slip = pulse(t, -.73, -.10, .22, .84)
+        inside = offset(body[d]["chest"], d, .212, -s*.238, .021)
+        targets[d][rear] = mix(targets[d][rear], inside, slip)
+        flare[d][rear] = .83*slip
     if b.response == "block":
         guard_side = rear
         brace = pulse(t, -.77, -.105, .05, .78)
@@ -998,6 +1023,16 @@ def swords(b, dt, mark, body, targets, flare, blades, weapon):
     hand = mix(hand, goal, reach)
     trailing_side = .064*s if b.evasion else -.191*s
     hand = offset(hand, a, (.015-.035*rising)*follow, trailing_side*follow, (-.136+.33*rising)*follow)
+    # Leave enough bend for the wrist to wrap around the hilt on release.
+    # At the contact itself follow is zero and the blade still hits its mark.
+    if follow > 0.:
+        shoulder = body[a]["shoulder."+side]
+        ray = sub(hand, shoulder)
+        span = hypot(*ray)
+        excess = span-(UPPER_ARM+LOWER_ARM+.03)
+        if excess > 0.:
+            reserve = excess-.018*(1.-exp(-excess/.018))
+            hand = add(shoulder, mul(ray, 1.-follow*reserve/span))
     targets[a][side] = hand
     flare[a][side] = .6*pulse(t, -.85, -.45, .08, .7)
     up = unit(offset(ZERO, a, -.38+.67*rising, .47*s, 1.-1.76*rising))
@@ -1624,7 +1659,7 @@ def evaluate(frames, events, weapon, fps):
                     key = part + side
                     for fr in range(max(0, index-radius), min(len(frames), index+radius+1)):
                         drift = max(drift, dist(frames[fr][i][key], frames[index][i][key]))
-        if (e["error_mm"] or 0) > 12.:
+        if (e["error_mm"] or 0) >= 12.:
             warnings.append(f'Frame {index}: contact misses the requested mark by {e["error_mm"]:.1f} mm.')
         elif e["response"] == "hit":
             gap = hit_body_gap(frames[index][1-e["actor"]], e["actual"])
@@ -1760,6 +1795,43 @@ def grip_ik(frames, actor, side, fps):
         pair[actor]["wrist."+side] = point(wrist)
 
 
+def _parry_window(fps):
+    return max(1, round(fps*.05))
+
+
+def _blades_close(a, b):
+    return dist(*nearest_pair(a["grip"], a["tip"], b["grip"], b["tip"])) < .015
+
+
+def _review_paths(frames, fps, beats, weapon):
+    """Review missed guards and blade crossings over the approach and release."""
+    count = len(frames)
+    radius=max(1,round(fps*.10))
+    warnings=[]
+    for b in beats:
+        if b.response!="dodge" or b.evasion:
+            continue
+        gap,mark=min((guard_gap(frames[n][b.actor],frames[n][1-b.actor],b),n)
+                     for n in range(max(0,b.frame-radius),min(count,b.frame+radius+1)))
+        if gap<-.015:
+            warnings.append(f"Frame {mark}: check whether the dodge clears the guard.")
+    if weapon:
+        for b in beats:
+            if b.move in ("jab", "cross", "hook") and b.side == weapon[b.actor]:
+                warnings.append(f"Frame {b.frame}: the punching hand holds a blade. Try the other hand.")
+            if b.move != "slash" and b.response == "block" and b.side != weapon[1-b.actor]:
+                warnings.append(f"Frame {b.frame}: the blocking hand holds a blade. Review the grip.")
+        parries=[b.frame for b in beats if b.move=="slash" and b.response=="block"]
+        window = _parry_window(fps)
+        for n, (a, b) in enumerate(frames):
+            if any(abs(n-k) <= window for k in parries):
+                continue
+            if _blades_close(a, b):
+                warnings.append(f"Frame {n}: review blade proximity between exchanges.")
+                break
+    return warnings
+
+
 def solve(plan):
     """Solve synchronized paired world landmarks for each output picture."""
     fps, count, beats, weapon = parse(plan)
@@ -1785,4 +1857,103 @@ def solve(plan):
     for beat, event in zip(beats, events):
         if beat.evasion:
             event.update(step_check(frames, beat, stops, fps))
-    return {"frames": frames, "report": evaluate(frames, events, weapon, fps)}
+    report = evaluate(frames, events, weapon, fps)
+    report["warnings"].extend(_review_paths(frames, fps, beats, weapon))
+    return {"frames": frames, "report": report}
+
+
+def apply_hit_stops(plan, data, frames):
+    """Hold connected grounded poses without moving a single action mark.
+
+    Reclaim time from the lowest-motion parts of the recovery. Only choose
+    existing solved poses, and reject a skip that makes the intervening
+    motion too fast. The next beat, evasive footwork and flights keep their
+    original time. The camera and accent animation remain free to move.
+    """
+    from combat_camera import confirmed_impact
+    if type(frames) is not int or not 0 <= frames <= 4:
+        raise ValueError("Choose a hold of zero to four frames.")
+    if not frames:
+        return
+    fps, count, beats, weapon = parse(plan)
+    motion, report = data["frames"], data["report"]
+    events = report["contacts"]
+    if len(motion) != count or "holds" in report or len(beats) != len(events):
+        raise ValueError("Hold timing requires an original solved take.")
+    for beat, event in zip(beats, events):
+        if (beat.frame != event["frame"] or beat.actor != event["actor"] or beat.side != event["side"]
+                or ("air_kick" if beat.airborne else beat.move) != event["move"]
+                or ("evade" if beat.evasion else beat.response) != event["response"]):
+            raise ValueError("Solve the edited beats again before applying holds.")
+    protected = max(1, round(fps * .10))
+    selected = []
+    mapping = list(range(count))
+    for i, event in enumerate(events):
+        if not confirmed_impact(event) or event["move"] == "air_kick":
+            continue
+        mark = event["frame"]
+        # The first pose of an approach or a side step is also an action
+        # mark. Retiming that pose changes the measured travel and plants.
+        end = min(count - 1, mark + round(fps * .44))
+        if i + 1 < len(events):
+            following = events[i+1]
+            end = min(end, following["frame"] - protected,
+                      following.get("approach", count), following.get("step_start", count))
+        allowance = frames
+        if event["move"] == "slash" and event["response"] == "block":
+            # Count close blade pairs during the original release against
+            # the same parry window as _review_paths. A held parry must
+            # separate on time, even at higher sampling rates.
+            window = _parry_window(fps)
+            allowance = min(allowance, window)
+            for k in range(mark+1, min(count, mark+window+1)):
+                a, b = motion[k]
+                if _blades_close(a, b):
+                    allowance = min(allowance, window-(k-mark))
+            if not allowance:
+                continue
+        candidates = []
+        for k in range(mark + 1, end):
+            # Compare both actors, including toes, sword tips and the
+            # off-hand. An otherwise quiet pelvis can conceal a fast wrist.
+            a, b = motion[k-1], motion[k+1]
+            if fast_intervals((a,b), fps):
+                continue
+            travel = max(dist(body[key], nxt[key]) for body, nxt in zip(a,b) for key in body)
+            if travel * fps > 18.:
+                continue
+            # A quick hand may cover this distance in a single drawing,
+            # but dropping the hips along with it creates a body pop. Never
+            # compress the weight transfer at the start of a second strike.
+            if any(abs(x["pelvis"][2]-y["pelvis"][2])*fps > 2.1
+                   or dist(x["pelvis"],y["pelvis"])*fps > 3.2
+                   or dist(x["head"],y["head"])*fps > 5.4 for x,y in zip(a,b)):
+                continue
+            bend = max(dist(mid[key], mul(add(body[key], nxt[key]),.5))
+                       for body,mid,nxt in zip(a,motion[k],b) for key in body)
+            candidates.append((travel + 2*bend, k))
+        omit = []
+        for _, k in sorted(candidates):
+            if all(abs(k - other) >= 2 for other in omit):
+                omit.append(k)
+            if len(omit) >= allowance:
+                break
+        if not omit:
+            continue
+        # The duration and every subsequent contact remain absolute.
+        mapping[mark+1:end] = [mark] * len(omit) + [k for k in range(mark+1,end) if k not in omit]
+        selected.append(dict(frame=mark, frames=len(omit), actor=event["actor"]))
+    if selected:
+        output = [motion[k] for k in mapping]
+        for hold in selected:
+            # Do not alias the strike or the other held frames. A later
+            # single-frame correction must leave the authored contact alone.
+            n = hold["frame"]
+            for i in range(n+1, n+1+hold["frames"]):
+                output[i] = [{k: xyz[:] for k, xyz in actor.items()} for actor in motion[n]]
+        # Compare final paths, not only the input solve. The existing
+        # position and contact metrics still refer to the same marks.
+        metrics = evaluate(output, events, weapon, fps)
+        metrics["warnings"].extend(_review_paths(output, fps, beats, weapon))
+        data.update(frames=output, report=metrics)
+    data["report"]["holds"] = selected

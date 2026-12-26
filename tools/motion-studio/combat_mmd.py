@@ -7,8 +7,10 @@ writes to the source model. The caller supplies a separate path per slot.
 from collections import defaultdict
 from hashlib import sha256
 import importlib.util
-from math import exp, isfinite, sqrt
+from math import ceil, exp, isfinite, sqrt
+import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tomllib
@@ -16,6 +18,7 @@ import unicodedata
 
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.kdtree import KDTree
 
 import combat_cast as cast
 
@@ -40,12 +43,49 @@ def _redirected(path):
 
 def _local(value, label):
     path = Path(value)
-    if not path.is_absolute() or path.drive.startswith(("\\", "/")) or ":" in str(path)[2:]:
+    if (not path.is_absolute() or path.drive.startswith(("\\", "/")) or ":" in str(path)[2:]
+            or any(p.endswith((" ", ".")) or any(ord(c) < 32 for c in p) for p in path.parts[1:])):
         raise ValueError(f"{label} must be an absolute path on a local drive.")
+    if os.name == "nt":
+        # Reject network drive letters before probing any path components.
+        from ctypes import windll
+        reserved = (os.path.isreserved(path) if hasattr(os.path, "isreserved")
+                    else any(Path(p).is_reserved() for p in path.parts[1:]))
+        if reserved or windll.kernel32.GetDriveTypeW(path.anchor) not in (2, 3, 6):
+            raise ValueError(f"{label} must be on a local disk.")
     for item in (*reversed(path.parents), path):
         if _redirected(item):
             raise ValueError(f"{label} must be a local file or folder without redirected links.")
     return path.resolve()
+
+
+_TEXTURE_TYPES = {".png", ".bmp", ".sph", ".spa", ".jpg", ".jpeg", ".tga", ".dds",
+                  ".webp", ".tif", ".tiff", ".exr", ".hdr"}
+
+
+def _texture_path(folder, reference):
+    """Only probe image files within the already validated model directory."""
+    candidate = Path(reference)
+    if (not candidate.is_relative_to(folder) or ".." in candidate.parts
+            or candidate.suffix.casefold() not in _TEXTURE_TYPES):
+        raise ValueError("Use image textures inside the selected model's folder.")
+    image = _local(candidate, "MMD texture")
+    if not image.is_relative_to(folder):
+        raise ValueError("Keep all textures inside the selected model's folder.")
+    try:
+        info = image.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("MMD textures must be regular image files without links.")
+    # Do not hand an obvious archive with an image suffix to the decoder.
+    # Some MMD sphere maps carry an ordinary BMP/PNG under .sph or .spa,
+    # so check the actual decoded image as well, not a suffix/signature pair.
+    with image.open("rb") as stream:
+        if stream.read(8).startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08",
+                                     b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07")):
+            raise ValueError("An MMD texture is an archive. Extract the model's image files first.")
+    return image
 
 
 def register(addon_folder):
@@ -60,9 +100,10 @@ def register(addon_folder):
         if root != _registered:
             raise ValueError("MMD Tools is already loaded from a different installation.")
         return
-    if root.name != _ADDON or not (root / "ready").is_file():
+    marker = _local(root / "ready", "MMD Tools marker")
+    if root.name != _ADDON or not marker.is_file():
         raise ValueError("Install the pinned MMD Tools 4.5.14 in CAI MMD Studio first.")
-    if (root / "ready").read_text("ascii").strip() != _ARCHIVE:
+    if marker.read_text("ascii").strip() != _ARCHIVE:
         raise ValueError("The MMD Tools package does not match CAI's pinned release.")
     files = []
     for name in _PACKAGES:
@@ -150,14 +191,16 @@ def _load(path, warnings):
         if not material.is_shared_toon_texture:
             used.add(material.toon_texture)
     for index, texture in enumerate(model.textures):
-        if not texture.path:
-            missing += index in used
+        if index not in used:
+            # The pinned importer resolves even unused entries. Never
+            # pass an arbitrary unused path to its texture table.
+            texture.path = str(path.parent)
             continue
-        image = _local(texture.path, "MMD texture")
-        if not image.is_relative_to(path.parent):
-            raise ValueError("Keep all textures inside the selected model's folder.")
-        if index in used and not image.is_file():
+        image = _texture_path(path.parent, texture.path) if texture.path else None
+        if image is None:
             missing += 1
+        else:
+            texture.path = str(image)
     if missing:
         raise ValueError(f"Extract the complete model folder. Missing texture files: {missing}.")
     if model.rigids or model.joints:
@@ -185,6 +228,14 @@ def _load(path, warnings):
     meshes = [obj for obj in created if obj.type == "MESH" and obj.mmd_type == "NONE"]
     if len(rigs) != 1 or not any(len(m.data.polygons) for m in meshes):
         raise ValueError("MMD Tools did not produce one rig with a visible body.")
+    # MMD Tools can return a FILE image with a zero-size buffer if Blender
+    # could not decode it. Inspect only nodes on this actor and keep the
+    # importer's alpha/color handling. build_cast rolls back a failed import.
+    images = {node.image for mesh in meshes for mat in mesh.data.materials
+              if mat and mat.node_tree for node in mat.node_tree.nodes
+              if node.type == "TEX_IMAGE" and node.image is not None}
+    if any(image.source != "FILE" or min(image.size) < 1 or not image.has_data for image in images):
+        raise ValueError("An MMD texture could not be decoded. Check its image format and contents.")
     bpy.context.view_layer.update()
     return rigs[0], meshes
 
@@ -434,7 +485,7 @@ class _Rig:
         self.previous[key] = target
         return _delta(_basis_rotation(rest, rest_pole), _basis_rotation(target.axis, target.normal))
 
-    def solve(self, sample, weapon, fps):
+    def solve(self, sample, weapon, fps, tail=None):
         rest, m = self.rest, self.mapping
         p = {key: self.to_local @ value for key, value in sample.items()}
         hips, lateral, up = cast._basis(p, "hip")
@@ -534,13 +585,15 @@ class _Rig:
             if parent and pos.length > .0001:
                 raise ValueError(f"Rig helper '{name}' would require a nonphysical translation.")
             values[name] = (None if parent else pos, rot)
+        if tail is not None:
+            tail.pose(transforms[m["head"]])
         return values
 
-    def bake(self, track, weapon, first_frame, fps, extra=None):
+    def bake(self, track, weapon, first_frame, fps, extra=None, tail=None):
         curves = defaultdict(list, extra or {})
         previous = {}
         for sample in track:
-            for name, (location, q) in self.solve(sample, weapon, fps).items():
+            for name, (location, q) in self.solve(sample, weapon, fps, tail).items():
                 if name in previous and previous[name].dot(q) < 0:
                     q.negate()
                 previous[name] = q
@@ -549,6 +602,8 @@ class _Rig:
                         curves[name, "location", j].append(v)
                 for j, v in enumerate(q):
                     curves[name, "rotation_quaternion", j].append(v)
+        if tail is not None:
+            tail.finish(curves)
         cast._commit_action(self.rig, self.rig.name+" • combat", curves, first_frame)
 
     def measure(self, posed, sample):
@@ -605,6 +660,8 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
     Optional imported performance only keys verified secondary controls.
     actors[i].performance lists applied channels, not dormant capabilities.
     Finger curl is pose-driven and does not solve mesh-level grip contacts.
+    A compatible rear hair or ribbon chain may receive bounded FK follow-
+    through. This does not enable the source rig's physics simulation.
     """
     if type(performance) is not bool:
         raise ValueError("Expected a boolean for imported character performance.")
@@ -614,6 +671,7 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
     scene = bpy.context.scene
     original_frame, subframe = scene.frame_current, scene.frame_subframe
     before = set(bpy.data.objects)
+    prior_images = set(bpy.data.images)
     selection = tuple(bpy.context.selected_objects)
     active = bpy.context.view_layer.objects.active
     try:
@@ -627,19 +685,20 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
                 try:
                     rig, meshes = _load(path, warnings)
                     solved[i] = _Rig(rig, meshes, tracks[i], warnings)
-                    extra = None
+                    extra = tail = None
                     if performance:
                         details = _Performance(solved[i], meshes, warnings)
                         extra, channels = details.animate(tracks[i], tracks[1-i], weapons[i],
                                                           first_frame, fps)
-                    solved[i].bake(tracks[i], weapons[i], first_frame, fps, extra)
+                        tail = _Tail.select(details, fps)
+                    solved[i].bake(tracks[i], weapons[i], first_frame, fps, extra, tail)
                     kind, scale = path.suffix[1:].lower(), solved[i].scale
                 except Exception as exc:
                     raise ValueError(f"Actor {i+1}: {exc or 'invalid model or skeleton'}") from exc
                 if not performance:
                     warnings.append("Face, fingers and accessories retain the model's rest shapes.")
                 else:
-                    warnings.append("Accessories keep their rest shapes. Performance is pose-driven.")
+                    warnings.append("Performance is pose-driven. Other accessories retain their rest shapes.")
             reports.append(dict(slot=i+1, kind=kind, name=rig.name, bones=len(rig.pose.bones),
                                 scale=round(scale, 6), max_hand_drift_mm=0., max_foot_drift_mm=0.,
                                 max_toe_drift_mm=0., drift_mm=[], warnings=warnings,
@@ -690,6 +749,10 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
             bpy.ops.object.mode_set(mode="OBJECT")
         for obj in set(bpy.data.objects)-before:
             bpy.data.objects.remove(obj, do_unlink=True)
+        # MMD Tools reuses an image by file path, including failed decodes.
+        # Do not let those buffers poison a corrected import in this worker.
+        for image in set(bpy.data.images)-prior_images:
+            bpy.data.images.remove(image, do_unlink=True)
         raise
     finally:
         scene.frame_set(original_frame, subframe=subframe)
@@ -732,6 +795,7 @@ class _Performance:
         self.warnings = warnings
         self.extra = defaultdict(list)
         self.channels = []
+        self.morphed = {}
         self.labels = _labels(actor.rig)
         bones = actor.rig.data.bones
         self.head = bones[actor.mapping["head"]]
@@ -774,14 +838,19 @@ class _Performance:
         rig = self.actor.rig
         b = rig.pose.bones[name]
         count, radius, _ = self.support[name]
-        if (name in self.actor.chain or count < 3 or radius > .090 or not b.bone.use_deform
-                or any(b.lock_rotation) or any(not c.mute for c in b.constraints)
-                or not b.bone.use_inherit_rotation or b.matrix_basis.to_quaternion().angle > 1.e-4):
-            return None
-        if rig.animation_data and any(d.data_path.startswith(b.path_from_id()+".")
-                                      for d in rig.animation_data.drivers):
+        if count < 3 or radius > .090 or not self._free(b):
             return None
         return b.bone
+
+    def _free(self, b):
+        rig = self.actor.rig
+        mmd = b.mmd_bone
+        return not (b.name in self.actor.chain or b.is_mmd_shadow_bone or not b.bone.use_deform
+                    or any(b.lock_rotation) or any(not c.mute for c in b.constraints)
+                    or mmd.enabled_fixed_axis or mmd.has_additional_rotation or mmd.has_additional_location
+                    or not b.bone.use_inherit_rotation or b.matrix_basis.to_quaternion().angle > 1.e-4
+                    or rig.animation_data and any(d.data_path.startswith(b.path_from_id()+".")
+                                                  for d in rig.animation_data.drivers))
 
     def _morph(self, category, aliases):
         root = self.actor.rig.parent
@@ -807,16 +876,21 @@ class _Performance:
         # Require meaningful, bilateral vertex movement localized to the head.
         groups = {g.index for g in mesh.vertex_groups if g.name in self.face_groups}
         local = self.actor.to_local @ mesh.matrix_world
-        to_world = mesh.matrix_world.to_3x3()
+        to_head = local.to_3x3()
         sides = set()
         for j, point in enumerate(block.data):
             rest = reference.data[j].co
-            delta = to_world @ (point.co-rest)
+            delta = (to_head @ (point.co-rest))*self.actor.scale
             if delta.length < .00002:
                 continue
             offset = ((local @ rest)-self.head.head_local)*self.actor.scale
             verts = mesh.data.vertices[j].groups
-            if (not isfinite(delta.length) or delta.length > .095 or offset.length > .27
+            # Some morphs named Blink or Angry also move a rear tie/lock.
+            # Skipping the FK pass would not undo a keyed shape. Require
+            # both endpoints to stay on the facial side of the head pivot.
+            if (not isfinite(delta.length) or delta.length > .095
+                    or not isfinite(offset.length) or offset.length > .27
+                    or min(offset.dot(self.actor.forward), (offset+delta).dot(self.actor.forward)) < -.01
                     or sum(g.weight for g in verts if g.group in groups) < .5):
                 return None
             lateral = offset.dot(self.actor.left)
@@ -833,12 +907,13 @@ class _Performance:
                  [.30*t for _, t, _ in signals])):
             target = self._morph(category, names)
             if not target:
-                self.warnings.append(f"No unambiguous two-sided {alias} morph. Kept the rest shape.")
+                self.warnings.append(f"No safe, isolated two-sided {alias} morph. Kept the rest shape.")
             elif max(values) > .001:
                 keys, block = target
                 by_mesh[keys].append((block, values))
                 self.channels.append(alias)
         for keys, channels in by_mesh.items():
+            self.morphed[keys] = [block for block, _ in channels]
             _shape_curves(keys, channels, first)
 
     def _rotate(self, bone, quaternions):
@@ -947,3 +1022,232 @@ class _Performance:
             if not self._fingers(side, sign, samples, signals, weapon, fps):
                 self.warnings.append(f"No complete open {side} hand with free finger chains. Grip unchanged.")
         return self.extra, self.channels
+
+
+# Only a single, unbranched, numbered rear lock or ribbon is eligible.
+# A side lock or fringe cannot be cleared by a plane behind the head.
+_HAIR = ("ponytail", "backhair", "hairback", "後髪", "後ろ髪", "ポニーテール")
+_RIBBON = ("headribbon", "backribbon", "ribbon", "リボン", "髪リボン")
+
+
+def _strand_id(pose):
+    identifiers = set()
+    for text in (pose.name, pose.mmd_bone.name_j, pose.mmd_bone.name_e):
+        match = re.fullmatch(r"([^\d]+)(\d{1,3})", _name(text))
+        if not match:
+            continue
+        prefix, number = match.groups()
+        if prefix in _HAIR or prefix in _RIBBON:
+            identifiers.add(("hair" if prefix in _HAIR else "ribbon", int(number)))
+    return next(iter(identifiers)) if len(identifiers) == 1 else None
+
+
+class _Tail:
+    """Head-mounted accessory bake. The seam and first link always follow the head."""
+
+    @classmethod
+    def select(cls, details, fps):
+        if not 1. <= fps <= 480.:
+            details.warnings.append("Unsupported frame rate for accessory follow-through.")
+            return None
+        bones = details.actor.rig.pose.bones
+        candidates = [b for b in details.head.children if _strand_id(bones[b.name])]
+        if len(candidates) != 1:
+            details.warnings.append("No unique rear hair or ribbon chain. Accessories unchanged.")
+            return None
+        try:
+            return cls(details, candidates[0], fps)
+        except ValueError as exc:
+            details.warnings.append(f"Kept the head accessory at rest. {exc}")
+            return None
+
+    def __init__(self, details, root, fps):
+        actor, head = details.actor, details.head
+        pose = actor.rig.pose.bones
+        self.kind, start = _strand_id(pose[root.name])
+        self.bones = chain = []
+        marker = None
+        bone = root
+        while True:
+            if (len(chain) >= 8 or start not in (0, 1) or not details._free(pose[bone.name])
+                    or _strand_id(pose[bone.name]) != (self.kind, start+len(chain))):
+                raise ValueError("Expected sequential free deform bones.")
+            chain.append(bone)
+            children = list(bone.children)
+            if not children:
+                break
+            if len(children) != 1:
+                raise ValueError("Branched chains require manual rigging.")
+            bone = children[0]
+            if (not bone.children and _name(bone.name).endswith(("先", "end", "tip"))
+                    and (bone.head_local-chain[-1].tail_local).length*actor.scale < .001):
+                marker = bone.name
+                break  # optional display tail, only if unweighted
+        if len(chain) < 3:
+            raise ValueError("The chain needs an anchor and at least two follow-through links.")
+        self.head_rest = head.matrix_local.inverted()
+        self.head_center = head.head_local.copy()
+        self.actor = actor
+        self.channels = details.channels
+        self.fps = fps
+        self.points = points = [(v-self.head_center)*actor.scale for v in
+                                [b.head_local for b in chain]+[chain[-1].tail_local]]
+        self.segments = [v-u for u, v in zip(points, points[1:])]
+        if (points[0].length > .185 or points[0].dot(actor.forward) > .01
+                or any(not .018 <= d.length <= .24 for d in self.segments)
+                or sum(d.length for d in self.segments) > .88):
+            raise ValueError("Unexpected attachment or segment dimensions.")
+        self.limits = self._clearance(details, marker)
+        self.keys = [[] for _ in chain]
+        self.turns = [Vector() for _ in chain]
+        self.lag = [Vector() for _ in chain]
+        self.previous = None
+        self.older = self.tips = None
+
+    def _clearance(self, details, marker):
+        # Work in meters in the unrotated head frame. A weighted vertex
+        # must be supported exclusively by neighboring links. For each
+        # influence, bound the displacement caused by every upstream turn
+        # by arc length. The same bounds then hold for linear skin blends.
+        actor, chain = self.actor, self.bones
+        index = {b.name: i for i, b in enumerate(chain)}
+        face = details.face_groups-set(index)
+        neck = actor.mapping["neck"]
+        rear = -actor.forward
+        near = [float("inf")]*len(chain)
+        count = [0]*len(chain)
+        radius = [0.]*len(chain)
+        guard = .075
+        scalp, anchor = [], []
+        for mesh in details.meshes:
+            local = actor.to_local @ mesh.matrix_world
+            shapes = details.morphed.get(mesh.data.shape_keys, ())
+            groups = {g.index: g.name for g in mesh.vertex_groups if g.name in actor.rig.data.bones}
+            arm = [m for m in mesh.modifiers if m.type == "ARMATURE" and m.object == actor.rig]
+            if len(arm) != 1 or arm[0].use_deform_preserve_volume:
+                raise ValueError("The skin must use linear armature deformation.")
+            for v in mesh.data.vertices:
+                weights = [(groups[g.group], g.weight) for g in v.groups
+                           if g.weight > 0. and g.group in groups]
+                active = [(index[n], w) for n, w in weights if n in index]
+                landmark = any(n in face or n == neck for n, _ in weights)
+                if not active and not landmark:
+                    continue
+                # The display tip inherits every turn, but its vertices
+                # are outside the measured chain's displacement bounds.
+                if marker and any(n == marker for n, _ in weights):
+                    raise ValueError("The display tip has skin weights and needs manual rigging.")
+                point = (local @ v.co-self.head_center)*actor.scale
+                if not isfinite(point.length):
+                    raise ValueError("Invalid accessory weights or coordinates.")
+                if landmark:
+                    # The neck may rotate independently around the head
+                    # pivot. Its full radius bounds any such motion.
+                    guard = max(guard, point.length if any(n == neck for n, _ in weights)
+                                else point.dot(rear))
+                    if any(n in face and w > .25 for n, w in weights):
+                        scalp.append(point)
+                if not active:
+                    continue
+                if any((b.data[v.index].co-v.co).length*actor.scale > .00001 for b in shapes):
+                    raise ValueError("A face morph also drives the accessory.")
+                if (len(active) != len(weights) or abs(sum(w for _, w in active)-1.) > .005
+                        or max(i for i, _ in active)-min(i for i, _ in active) > 1):
+                    raise ValueError("The accessory shares weights with unrelated controls.")
+                for i, weight in active:
+                    distance = (point-self.points[i]).length
+                    radius[i] = max(radius[i], distance)
+                    near[i] = min(near[i], point.dot(rear))
+                    count[i] += weight > .20
+                    if i == 0 and weight > .25 and distance < .065:
+                        anchor.append(point)
+        if (not scalp or not anchor or min(count) < 3 or
+                any(r > v.length+.135 for r, v in zip(radius, self.segments))):
+            raise ValueError("The skin is loose, unweighted or detached from its chain.")
+        tree = KDTree(len(scalp))
+        for i, point in enumerate(scalp):
+            tree.insert(point, i)
+        tree.balance()
+        if min(tree.find(point)[2] for point in anchor) > .025:
+            raise ValueError("The anchor skin does not meet the head.")
+        # An initial overlapping hair tie stays rigid. Reserve 5 mm
+        # beyond the measured head and neck, including during subframes.
+        spare = [d-guard-.005 for d in near]
+        limits = [0.]*len(chain)
+        for i in range(1, len(chain)):
+            levers = [radius[j]+(self.points[j]-self.points[i]).length
+                      for j in range(i, len(chain))]
+            budget = min(gap/max(arm, .001) for gap, arm in zip(spare[i:], levers))
+            if budget < .035:
+                continue
+            limits[i] = min(.22, budget*.84)
+            for j, arm in enumerate(levers, i):
+                spare[j] -= limits[i]*arm
+        if not any(limits):
+            raise ValueError("Insufficient measured head or neck clearance.")
+        return limits
+
+    def pose(self, head):
+        matrix = self.actor.world @ head @ self.head_rest
+        center, facing = matrix @ self.head_center, matrix.to_quaternion()
+        steps = max(1, ceil(90./self.fps))
+        dt = 1./(steps*self.fps)
+        if self.previous is None:
+            # A stationary warm start removes the arbitrary impulse from
+            # the first frame, even on a take starting away from origin.
+            self.previous = center.copy(), facing.copy()
+            self.tips = [center+facing @ p for p in self.points[1:]]
+            self.older = [p.copy() for p in self.tips]
+            for _ in range(steps*3):
+                self._step(center, facing, dt)
+        prior, rotation = self.previous
+        for n in range(steps):
+            t = (n+1)/steps
+            self._step(prior.lerp(center, t), rotation.slerp(facing, t), dt)
+        self.previous = center, facing
+        for keys, turn in zip(self.keys, self.lag):
+            keys.append(cast.Quaternion(turn, turn.length) if turn.length > 1.e-6
+                        else cast.Quaternion())
+
+    def _step(self, center, facing, dt):
+        origin = center+facing @ self.points[0]
+        tips = []
+        for i, segment in enumerate(self.segments):
+            if self.limits[i]:
+                velocity = (self.tips[i]-self.older[i])*exp(-14.*dt)
+                projected = facing.inverted() @ (self.tips[i]+velocity-origin)
+                # Only perpendicular inertia produces a turn. A short
+                # upstream link cannot flip when the head changes direction.
+                goal = segment.cross(projected)*(exp(-16.*dt)/segment.length_squared)
+                if goal.length > self.limits[i]:
+                    goal.length = self.limits[i]
+                change = goal-self.turns[i]
+                if change.length > 3.8*dt:
+                    change.length = 3.8*dt
+                self.turns[i] += change
+                turn = self.turns[i]
+                # Small secondary bones on a fast head turn should trail
+                # the source without shivering at the input frame rate.
+                step = (turn-self.lag[i])*(1.-exp(-21.*dt))
+                if step.length > 2.2*dt:
+                    step.length = 2.2*dt
+                self.lag[i] += step
+                if turn.length > 1.e-6:
+                    facing = facing @ cast.Quaternion(turn, turn.length)
+            origin = origin+facing @ segment
+            tips.append(origin)
+        self.older, self.tips = self.tips, tips
+
+    def finish(self, curves):
+        moved = False
+        for bone, keys, cap in zip(self.bones, self.keys, self.limits):
+            if not cap or not any(q.angle > .001 for q in keys):
+                continue
+            basis = bone.matrix_local.to_quaternion()
+            inverse = basis.inverted()
+            for turn in keys:
+                for i, value in enumerate(inverse @ turn @ basis):
+                    curves[bone.name, "rotation_quaternion", i].append(value)
+            moved = True
+        if moved:
+            self.channels.append(self.kind)
