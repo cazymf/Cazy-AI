@@ -94,15 +94,31 @@ def compare(args, case):
     count = indices[-1] + 1
     a, b = [decode(args, folder, fps, count) for folder in folders]
     require(a == b, f"Different delivered pixels in {name}")
+    repairs = []
     for stage in ("first", "final"):
         old, new = [preview(args, folder, indices, stage) for folder in folders]
         if old != new:
             mismatches = [i for n, i in enumerate(indices)
                           if old[n*STRIDE:(n+1)*STRIDE] != new[n*STRIDE:(n+1)*STRIDE]]
-            raise RuntimeError(f"{name} {stage} changed at {mismatches}")
+            # The original .10x path lost its held predictor at the
+            # midpoint of this sparse trim and one near-end sample.
+            # Permit only strictly closer settled pictures there, never
+            # a different first picture, changed timing or changed movie.
+            require(stage == "final" and action == "late" and set(mismatches) <= {count // 2, count - 3},
+                    f"{name} {stage} changed at {mismatches}")
+            for i in mismatches:
+                n = indices.index(i)
+                reference = b[i*STRIDE:(i+1)*STRIDE]
+                prior = error(old[n*STRIDE:(n+1)*STRIDE], reference)
+                after = error(new[n*STRIDE:(n+1)*STRIDE], reference)
+                require(after < prior and (i != count // 2 or prior > 4.),
+                        f"Unexpected hold change in {name} at {i}: {prior} to {after}")
+                repairs.append(i)
     # Encoding is lossy. Report the settled-to-delivery distance separately.
     mae = {i: error(new[n*STRIDE:(n+1)*STRIDE], b[i*STRIDE:(i+1)*STRIDE])
            for n, i in enumerate(indices)}
+    if action == "late":
+        require(max(mae.values()) < 2., f"Lost held predictor in {name}: {mae}")
     if action == "cut":
         # The top left patch inverts from black to white at 1 s, before
         # applying half speed. Nearest-neighbour cuts switch within half
@@ -115,7 +131,7 @@ def compare(args, case):
             require(abs(new[n*STRIDE + offset] - cut[i]) < 24, f"Wrong cut side at {i}")
     times = [{kind: [row[kind] for row in trace] for kind in ("firstUs", "finalUs")} for trace in traces]
     return {"case": name, "fps": fps, "action": action, "indices": indices, "frames": count,
-            "deliveryRgbMae": mae,
+            "deliveryRgbMae": mae, "repairs": repairs,
             "control": times[0], "optimized": times[1]}
 
 
@@ -125,7 +141,9 @@ def summarize(rows):
     use = [row for row in rows if row["action"] != "shutter"]
     frames = sum(r["frames"] for r in rows)
     positions = sum(len(r["indices"]) for r in rows)
-    print(f"Matched {positions} first pictures, {positions} settled pictures and {frames} movie frames per build.")
+    repairs = sum(len(r["repairs"]) for r in rows)
+    print(f"Matched {positions} first pictures, {positions - repairs} settled pictures and "
+          f"{frames} movie frames per build. Repaired {repairs} sparse holds.")
     for label in ("control", "optimized"):
         for kind in ("firstUs", "finalUs"):
             times = [t / 1000 for row in use for i, t in zip(row["indices"], row[label][kind])

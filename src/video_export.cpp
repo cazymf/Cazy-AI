@@ -209,12 +209,12 @@ QString mediaSeconds(double seconds)
 }
 
 QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
-    const QSize& processingSize, bool pausedHalfSecond = false)
+    const QSize& processingSize, bool pausedHalfSecond = false, double extraHistory = 0.)
 {
     // A slow ramp can hold the same source sample for many output frames.
     // Keep the preceding frame that -noaccurate_seek returns inside this
     // trim. Dropping it at zero advanced scrubs and blanked one-frame seeks.
-    const double history = clip.velocity.isEmpty() ? 0.0 : qMax(-.25, (clip.startMs - startMs) / 1000.);
+    const double history = clip.velocity.isEmpty() ? -extraHistory : qMax(-.25, (clip.startMs - startMs) / 1000.);
     QStringList filters{QString("trim=start=%1:end=%2").arg(mediaSeconds(history), mediaSeconds(sourceLength)),
         "settb=AVTB",
         clip.velocity.isEmpty() ? QString("setpts=PTS/%1").arg(number(clip.speed))
@@ -1375,7 +1375,7 @@ void VideoExport::probeNext()
             }
             launch(Step::Probe, ffprobe, {"-v", "error", "-protocol_whitelist", "file",
                 "-show_entries", "stream=index,codec_type,width,height,sample_aspect_ratio,channels,time_base,"
-                "has_b_frames,pix_fmt,color_space,color_transfer,"
+                "has_b_frames,r_frame_rate,avg_frame_rate,pix_fmt,color_space,color_transfer,"
                 "color_primaries,color_range,codec_tag_string:stream_side_data=side_data_type:stream_disposition=attached_pic:format=format_name",
                 "-of", "json", "-i", clip.path});
             return;
@@ -1955,6 +1955,10 @@ void VideoExport::render(qsizetype firstVideoLayer)
         double sourceLength = 0.0;
         double startMs = clip.startMs;
         double seekRemainder = 0;
+        double extraHistory = 0.;
+        const bool pausedHalfSecond = paused && layer.frames == 1 && layer.prerollFrames * 2 == settings.fps
+            && clip.motionInterpolation && !clip.rifeInterpolation && layer.motionPath.isEmpty()
+            && clip.motionBlurFrames == 1 && !clip.velocityShutter && clip.transitionStyle.isEmpty();
         if (fromReader) {
             sourceLength = 1.;
         } else if (titleSequence) {
@@ -1989,7 +1993,13 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 // A reordered keyframe can have DTS before the target and
                 // PTS after it. Decode enough history for the previous VFR
                 // hold, keeping the same presentation time and export path.
-                const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : 0.));
+                // At 0.10x the usual half-second of history spans just
+                // 50 ms of source time. A sparse recording can hold one
+                // sample for longer. Keep the preceding predictor inside
+                // the clip, without changing the target clock or movies.
+                if (pausedHalfSecond && streams.constantFps * clip.speed < 4.)
+                    extraHistory = qBound(0., (startMs - clip.startMs) / 1000., .25);
+                const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : extraHistory * 1000.));
                 seekRemainder = (startMs - std::floor(anchor / seekStep) * seekStep) / 1000.;
             } else {
                 seekRemainder = rampSeekRemainder(clip, startMs, streams.videoSeekGridMs);
@@ -2022,11 +2032,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
             const bool subframes = !settings.preview && !hasMotion && !blurTransform && clip.motionInterpolation
                 && clip.motionBlurFrames > 1 && settings.fps <= 60;
             if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
-                const bool pausedHalfSecond = paused && layer.frames == 1 && layer.prerollFrames * 2 == settings.fps
-                    && clip.motionInterpolation && !clip.rifeInterpolation && !hasMotion
-                    && clip.motionBlurFrames == 1 && !clip.velocityShutter && clip.transitionStyle.isEmpty();
                 filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps * (subframes ? 2 : 1),
-                    motionProcessingSize(streams.width, streams.height, settings), pausedHalfSecond);
+                    motionProcessingSize(streams.width, streams.height, settings), pausedHalfSecond, extraHistory);
             } else if (!streams.still) {
                 filters = nativeVideoFilters(clip, sourceLength, settings.fps);
             } else {
@@ -2863,6 +2870,12 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 && stream.value("disposition").toObject().value("attached_pic").toInt() == 0) {
                 streams.video = stream.value("index").toInt(-1);
                 streams.reorderedVideo = stream.value("has_b_frames").toInt() > 0;
+                // Differing rates or unknown cadence can hide long holds.
+                const auto rate = stream.value("r_frame_rate").toString();
+                if (rate == stream.value("avg_frame_rate").toString()) {
+                    const auto denominator = rate.section('/', 1).toInt();
+                    if (denominator > 0) streams.constantFps = rate.section('/', 0, 0).toInt() / double(denominator);
+                }
                 streams.squareUnrotated = stream.value("sample_aspect_ratio").toString() == "1:1";
                 for (const auto& side : stream.value("side_data_list").toArray())
                     if (side.toObject().value("side_data_type").toString().contains("Display Matrix", Qt::CaseInsensitive))

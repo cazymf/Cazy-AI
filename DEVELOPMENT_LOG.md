@@ -1,5 +1,11 @@
 # Development log
 
+## Slow optical flow on sparse footage · development build
+
+- The half-second pause buffer at 0.10× misses a preceding source picture during a 116.7 ms hold. For irregular, unknown and low cadence input, eligible pauses in `src/video_export.*` now keep up to 250 ms of additional source history inside the trim. Movie sampling, the first available picture and the delayed-start phase guard are unchanged.
+- Repeated the [19-project comparison](docs/PAUSED_SEEK.md#sparse-holds-at-010) against the immediately preceding build. The two worst errors dropped from 6.758 and 6.756 to 1.119 and 1.110 on a 255-point RGB scale. A near-end probe also improved. All three match a full raw YUV reference. All 221 drafts, 218 remaining previews and 3,757 movie pictures per build matched byte-for-byte. Median settle time on 130 later samples rose from 283.92 to 290.13 ms during a shared-machine run.
+- `tests/paused_flow_benchmark.py` now rejects sparse 0.10× movie comparison errors of 2 or higher. All 16 focused editor regressions passed in native and portable builds in 56.75 and 55.92 seconds. The field test cannot guarantee coverage of long, incorrectly tagged holds. The next step is testing a wider range of low-cadence sources and animated scaling.
+
 ## Quality Lab frame identity · development build
 
 - The old path converted the edited master's rational timestamps to microseconds before frame duplication. At 24 to 60 fps this moved 12 of 180 source changes one output frame early. A new source marker assertion failed on frame 12, where 65 replaced 64. The native delivery path now keeps the original time base for verified whole, constant integer-rate timeline masters. Other input, trim, model and sequence paths retain their existing guards.
