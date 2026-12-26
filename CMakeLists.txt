@@ -123,7 +123,7 @@ set_target_properties(CazyAIStorageTest PROPERTIES
 add_test(NAME relocated-storage COMMAND CazyAIStorageTest)
 add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tools.cpp
   ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp tests/interactive_frames_test.cpp tests/cold_seek_test.cpp
-  tests/timeline_focus_test.cpp tests/timeline_filmstrip_test.cpp src/timeline_view.cpp src/timeline_view.h
+  tests/timeline_focus_test.cpp tests/timeline_filmstrip_test.cpp tests/frame_precision_test.cpp src/timeline_view.cpp src/timeline_view.h
   src/timeline_filmstrip.cpp src/timeline_filmstrip.h
   tests/quality_preset_test.cpp src/quality_lab.cpp src/quality_lab.h src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
@@ -164,6 +164,8 @@ target_link_libraries(CazyInspectorTest PRIVATE Qt6::Widgets)
 add_test(NAME inspector-retiming COMMAND CazyInspectorTest)
 add_test(NAME preview-safety COMMAND CazyCreativeTest --preview-safety-regression)
 add_test(NAME timeline-focus COMMAND CazyCreativeTest --timeline-focus-regression)
+add_test(NAME frame-precision COMMAND CazyCreativeTest --frame-precision-regression)
+set_tests_properties(frame-precision PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME timeline-filmstrip COMMAND CazyCreativeTest --timeline-filmstrip-regression)
 set_tests_properties(timeline-filmstrip PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME quality-preset-lookup COMMAND CazyCreativeTest --quality-preset-regression)

@@ -235,6 +235,9 @@ struct EditClip {
         return velocity.isEmpty() ? (to - from) / speed
             : velocityPosition(velocity, speed, to) - velocityPosition(velocity, speed, from);
     }
+    bool visibleTrim(qint64 in, qint64 out, qint64 at, int fps) const {
+        return out > in && EditFrameGrid{fps}.containsFrame(at, at + qRound64(sourceSpan(in, out)));
+    }
     double localTimeForSource(double sourceMs) const { return sourceSpan(startMs, sourceMs); }
     double sourceForLocalTime(double localMs) const {
         return velocity.isEmpty() ? startMs + localMs * speed

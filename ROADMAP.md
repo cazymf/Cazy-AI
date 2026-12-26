@@ -2,7 +2,7 @@
 
 ## Timeline source previews
 
-Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Test one-frame edits across project rates, including linked media, and audit saved projects against independently decoded renders. Complete merged Quality Lab, audio and preview regression checks before a stable build.
+Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. Resolve the live preview software-decoder discrepancy and repeat the full Windows checks. Complete merged Quality Lab, audio and preview regression checks before a stable build.
 
 ## Timeline command and file browser checks
 

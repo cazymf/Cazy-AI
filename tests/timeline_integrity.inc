@@ -157,6 +157,62 @@ bool Studio::verifyTimelineIntegrity(const QDir& scratch)
             && relinkGameplayAudio(adjusted, 1) == -1 && adjusted == original, "unsafe audio merge");
     }
 
+    for (int hz : {24, 30, 60, 120}) {
+        auto precise = pair;
+        precise.canvas.fps = hz;
+        open(precise, {});
+        selectClip(0);
+        const auto step = qRound64(1000. / hz);
+        trimSelection(0, 0, step, 0);
+        check(project.clips[0].endMs == step && project.clips[1].endMs == step, "linked one-frame trim");
+        history.undo();
+        check(project == precise, "linked one-frame trim undo");
+        trimSelection(0, 0, 1, 0);
+        check(project == precise, "empty output interval was accepted");
+        selectClip(0);
+        for (int k = 0; k < hz; ++k) timeline->keyboardNavigation(Qt::Key_Right, Qt::AltModifier);
+        check(project.clips[0].timelineStartMs == 1000 && project.clips[1].timelineStartMs == 1000,
+              "actual linked keyboard nudges drifted");
+    }
+
+    const auto dial = [this](void (Studio::*command)(), int offset) {
+        QObject guard;
+        bool accepted = false;
+        QTimer::singleShot(0, &guard, [&] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->setIntValue(offset);
+            accepted = dialog->intValue() == offset;
+            dialog->accept();
+        });
+        (this->*command)();
+        return accepted;
+    };
+    auto run = separate;
+    run.canvas.fps = 120;
+    EditClip tail = video;
+    tail.timelineStartMs = 4000;
+    run.clips.append(tail);
+    for (auto command : {&Studio::rippleTrimEnd, &Studio::slideClip, &Studio::slipClipSource}) {
+        open(run, {});
+        selectClip(1);
+        bool moved = true;
+        for (int i = 0; i < 12; ++i) moved &= dial(command, 1);
+        const auto& middle = project.clips.at(1);
+        const auto& next = project.clips.at(2);
+        check(moved, "frame dialog omitted a legal step");
+        if (command == &Studio::rippleTrimEnd)
+            check(middle.endMs == 2100 && next.timelineStartMs == 4100, "ripple lost frame precision");
+        if (command == &Studio::slideClip)
+            check(middle.timelineStartMs == 2100 && next.startMs == 100
+                && next.timelineStartMs == 4100, "slide lost frame precision");
+        if (command == &Studio::slipClipSource)
+            check(middle.startMs == 100 && middle.endMs == 2100
+                && next.timelineStartMs == 4000, "slip lost frame precision");
+        for (int i = 0; i < 12; ++i) moved &= dial(command, -1);
+        check(moved && project == run, "frame dialog failed round trip");
+    }
+
     if (qEnvironmentVariableIsSet("CAZY_TIME_GROUP_SPLIT")) {
         EditProject dense;
         dense.media = single.media;

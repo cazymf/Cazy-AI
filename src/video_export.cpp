@@ -170,21 +170,20 @@ bool joinUnchangedSplit(EditClip& left, const EditClip& right)
             whole.keyframes.append(key);
         }
     }
-    EditProject check;
-    check.clips = {whole};
-    if (!splitClip(check, 0, right.timelineStartMs))
+    EditClip firstPart, secondPart;
+    if (!splitParts(whole, right.timelineStartMs, firstPart, secondPart))
         return false;
     // Older projects have no stored phase on either side. Reproduce the
     // old split in that case, retaining every authored property check.
     if (!left.sampleOffsetMs && !right.sampleOffsetMs)
-        check.clips[1].sampleOffsetMs = 0;
+        secondPart.sampleOffsetMs = 0;
     // Studio gives a split's right-hand A/V pair a fresh ID so it can be
     // edited independently. Its value has no effect on playback. Never
     // normalize an attached/detached boundary or an unlinked event.
     if (!left.audioLink.isEmpty() && !right.audioLink.isEmpty()
         && !left.audioUnlinked && !right.audioUnlinked)
-        check.clips[1].audioLink = right.audioLink;
-    if (!reproducesSplit(check.clips.at(0), left) || !reproducesSplit(check.clips.at(1), right))
+        secondPart.audioLink = right.audioLink;
+    if (!reproducesSplit(firstPart, left) || !reproducesSplit(secondPart, right))
         return false;
     left = std::move(whole);
     return true;
@@ -980,7 +979,7 @@ void VideoExport::start(const QList<EditClip>& input, const QString& target, boo
 
 qint64 VideoExport::frameAt(qint64 milliseconds) const
 {
-    return qRound64(milliseconds * (settings.fps / 1000.0));
+    return EditFrameGrid{settings.fps}.index(milliseconds);
 }
 
 void VideoExport::start(const QList<EditClip>& input, const QString& target, const ExportSettings& options)

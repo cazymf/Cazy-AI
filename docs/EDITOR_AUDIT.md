@@ -43,3 +43,13 @@ Set CAZY_TIME_GROUP_SPLIT=1 to include a benchmark. The old source with only the
 The filmstrip applies the original rate curve to each cell. At wide zoom a sync sample can come from up to 24% of a cell before its midpoint, capped at 2.5 s. If that interval is less than 0.5 s the native reader selects the sample covering the center. The default compact mode uses the original in-point poster. Display changes are outside project history.
 
 In a 1,198 × 248 offscreen widget, 13 visible cells from a 147.816-second 2560 × 1440 120 fps recording each matched the corresponding part of the original. The check compared a crop inside every tile against pictures independently decoded from the source with an allowance for raster alignment. The coarsest overview differed from exact centers by up to 2.04 s. This timing tolerance never applies to the playhead, edits, renders or exports. Timings in the development log include UI scheduling and the first file lookup, measured on one Windows machine.
+
+## E12–E14 · Project frames and source handles
+
+| Case | Before | After |
+| --- | --- | --- |
+| E12 | One second of repeated Alt-arrow nudges moved by 1,008, 990, 1,020 or 960 ms at 24, 30, 60 or 120 fps respectively. | From each of nine origins at each rate, every nudge landed in the target bucket. Moving one second and stepping back restored the starting position. |
+| E13 | A fixed 40 ms exclusion prevented single-frame cuts at 30, 60 and 120 fps and disagreed with speed changes. | Split linked tracks and test both edge drags at 0.2×, 1× and 2×. Check trim, split, Director commands, undo and saved projects. |
+| E14 | Twelve +1 steps in Ripple trim, Slide or Slip at 120 fps failed to move by 100 ms. | All three dialogs advance 100 ms and return to their original state after twelve negative steps. Check every source limit between −1,000 and +1,000 ms for each starting point and rate. |
+
+Run frame-precision and timeline-integrity. For each rate, export a half-second moving checkerboard before and after isolating the first, middle and last output frames, setting only those pieces to zero opacity and reopening the project. Compare each intended blank to black and the other pictures to the uncut render. On Windows the largest per-picture mean absolute gray error across the 117 pairs was 0.727 on a scale of 0–255. An additional visual check of frames 0, 1, 29, 30, 31 and 59 at 120 fps confirmed the three isolated blanks. This checks the native timeline clock and excludes interpolation quality.

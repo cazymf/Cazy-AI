@@ -6,6 +6,9 @@
 ClipTransform transformAt(const EditClip& clip, qint64 timeMs);
 void preserveClipFades(const EditClip& previous, EditClip& edited);
 void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 startMs);
+// Reconstruct existing event boundaries for playback at any delivery rate.
+// New edits additionally require a visible project frame on each side.
+bool splitParts(const EditClip& original, qint64 positionMs, EditClip& left, EditClip& right);
 bool splitClip(EditProject& project, int index, qint64 positionMs);
 bool duplicateClip(EditProject& project, int index);
 bool validAudioLink(const QString& link);

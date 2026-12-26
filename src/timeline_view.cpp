@@ -37,7 +37,6 @@ constexpr int rulerHeight = 29;
 constexpr int laneHeight = 43;
 constexpr int lanePadding = 5;
 constexpr int edgeMargin = 25;
-constexpr qint64 minimumSourceLength = 40;
 constexpr double defaultScale = 0.055;
 constexpr double maxScale = 0.8;
 constexpr int minPosterWidth = 145;
@@ -219,6 +218,7 @@ void TimelineView::setEditRange(qint64 start, qint64 end)
 
 void TimelineView::setFrameRate(int fps)
 {
+    if (frameRate != fps) nudge = {};
     frameRate = qMax(1, fps);
     viewport()->update(0, 0, gutterWidth, rulerHeight);
 }
@@ -250,6 +250,7 @@ void TimelineView::setSelectedClip(int index)
     const auto next = index >= 0 && index < blocks.size() ? index : -1;
     if (selected == next)
         return;
+    nudge = {};
     selected = next;
     if (selected >= 0 && gesture == Gesture::None) {
         const auto& block = blocks.at(selected);
@@ -1571,8 +1572,12 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
         qint64 start = std::max(0LL, block.start + shift);
         if (snap)
             start = std::max(0LL, start + snapDelta(start, std::nullopt, pressedClip));
-        const auto shortest = qMin(minimumSourceLength, block.out - block.in);
         const auto origin = velocityPosition(block.velocity, block.speed, block.in);
+        // Resolve a project frame through the source-time speed curve.
+        const auto right = velocityPosition(block.velocity, block.speed, block.out);
+        const auto minLength = block.end - EditFrameGrid{frameRate}.moved(block.end, -1);
+        const auto shortest = qBound(1LL, block.out - qRound64(velocitySource(block.velocity,
+            block.speed, right - minLength)), qMax(1LL, block.out - block.in));
         const auto earliestIn = qMax(0LL, qRound64(velocitySource(block.velocity, block.speed, origin - block.start)));
         proposed.in = std::clamp(qRound64(velocitySource(block.velocity, block.speed, origin + start - block.start)),
             earliestIn, block.out - shortest);
@@ -1583,12 +1588,15 @@ void TimelineView::updateDrag(const QPoint& position, Qt::KeyboardModifiers modi
         qint64 end = std::clamp(block.end + shift, block.start, maxTime);
         if (snap)
             end = std::clamp(end + snapDelta(end, std::nullopt, pressedClip), block.start, maxTime);
-        const auto shortest = qMin(minimumSourceLength, block.out - block.in);
         const auto latest = block.title ? std::min(EditProject::maxMediaMs,
             block.in + qRound64((maxTime - block.start) * block.speed))
             : std::max(block.out, block.sourceDuration);
         const auto origin = velocityPosition(block.velocity, block.speed, block.in);
-        proposed.out = std::clamp(qRound64(velocitySource(block.velocity, block.speed, origin + end - block.start)), block.in + shortest, latest);
+        const auto minLength = EditFrameGrid{frameRate}.moved(block.start, 1) - block.start;
+        const auto shortest = qBound(1LL, qRound64(velocitySource(block.velocity, block.speed,
+            origin + minLength)) - block.in, qMax(1LL, block.out - block.in));
+        proposed.out = std::clamp(qRound64(velocitySource(block.velocity, block.speed, origin + end - block.start)),
+                                  block.in + shortest, qMax(latest, block.in + shortest));
         proposed.end = block.start + qRound64(velocityPosition(block.velocity, block.speed, proposed.out) - origin);
         viewport()->setCursor(Qt::SizeHorCursor);
     }
@@ -1856,7 +1864,8 @@ void TimelineView::keyPressEvent(QKeyEvent* event)
 void TimelineView::keyboardNavigation(int key, Qt::KeyboardModifiers modifiers)
 {
     const bool alt = modifiers.testFlag(Qt::AltModifier);
-    const auto step = modifiers.testFlag(Qt::ShiftModifier) ? 1000LL : qRound64(1000.0 / frameRate);
+    const bool second = modifiers.testFlag(Qt::ShiftModifier);
+    const EditFrameGrid grid{frameRate};
     if (key == Qt::Key_F && modifiers == Qt::NoModifier) {
         requestedScale = fitScale();
         updateScrollRanges();
@@ -1869,12 +1878,18 @@ void TimelineView::keyboardNavigation(int key, Qt::KeyboardModifiers modifiers)
         if (alt && selected >= 0) {
             const auto& block = blocks[selected];
             const auto maxStart = std::max(0LL, std::max(EditProject::maxTimelineMs, duration) - (block.end - block.start));
-            const auto start = std::clamp(block.start + direction * step, 0LL, maxStart);
+            if (nudge.clip != selected || nudge.last != block.start || second)
+                nudge = {selected, block.start, block.start, 0};
+            nudge.steps += direction;
+            const auto proposed = second ? block.start + direction * 1000LL : grid.moved(nudge.origin, nudge.steps);
+            const auto start = std::clamp(proposed, 0LL, maxStart);
+            nudge.last = start;
+            if (proposed != start || second) nudge = {};
             if (start != block.start)
                 emit clipPlacementRequested(selected, block.track, start);
         } else if (!alt) {
-            const auto position = modifiers.testFlag(Qt::ShiftModifier) ? playheadMs + direction * step
-                : qRound64((qRound64(playheadMs * frameRate / 1000.0) + direction) * 1000.0 / frameRate);
+            const auto position = second ? playheadMs + direction * 1000LL
+                : grid.time(grid.index(playheadMs) + direction);
             seek(std::clamp(position, 0LL, duration));
         }
     } else if (key == Qt::Key_Up || key == Qt::Key_Down) {

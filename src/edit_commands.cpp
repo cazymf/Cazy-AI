@@ -115,21 +115,28 @@ void trimClip(EditClip& clip, qint64 sourceInMs, qint64 sourceOutMs, qint64 star
     clip.timelineStartMs = startMs;
 }
 
-bool splitClip(EditProject& project, int index, qint64 positionMs)
+bool splitParts(const EditClip& original, qint64 positionMs, EditClip& left, EditClip& right)
 {
-    if (index < 0 || index >= project.clips.size())
-        return false;
-    auto left = project.clips[index];
+    left = original;
     const auto local = positionMs - left.timelineStartMs;
     if (local <= 0 || local >= left.durationMs())
         return false;
     const auto source = qRound64(left.sourceForLocalTime(local));
-    if (source - left.startMs < 40 || left.endMs - source < 40)
-        return false;
-    auto right = left;
+    if (source <= left.startMs || source >= left.endMs) return false;
+    right = left;
     trimClip(left, left.startMs, source, left.timelineStartMs);
     trimClip(right, source, right.endMs, left.timelineEndMs());
-    if (right.timelineEndMs() > EditProject::maxTimelineMs) return false;
+    return left.durationMs() > 0 && right.durationMs() > 0 && right.timelineEndMs() <= EditProject::maxTimelineMs;
+}
+
+bool splitClip(EditProject& project, int index, qint64 positionMs)
+{
+    if (index < 0 || index >= project.clips.size()) return false;
+    EditClip left, right;
+    const EditFrameGrid grid{project.canvas.fps};
+    if (!splitParts(project.clips.at(index), positionMs, left, right)
+        || !grid.containsFrame(left.timelineStartMs, left.timelineEndMs())
+        || !grid.containsFrame(right.timelineStartMs, right.timelineEndMs())) return false;
     project.clips[index] = std::move(left);
     project.clips.insert(index + 1, std::move(right));
     return true;
@@ -155,6 +162,7 @@ int splitTimelineSelection(EditProject& project, const QList<int>& selection, qi
         const auto newLink = !event.audioLink.isEmpty() && !event.audioUnlinked
             ? QUuid::createUuid().toString(QUuid::Id128) : QString();
         EditProject pair;
+        pair.canvas = project.canvas;
         QList<QPair<EditClip,EditClip>> split;
         for (const int item : group) {
             considered.insert(item);

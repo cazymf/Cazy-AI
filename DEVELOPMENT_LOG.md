@@ -1,5 +1,11 @@
 # Development log
 
+## Frame-accurate edits and shorter cuts
+
+The timeline, edit commands, Director and exporter now use the same project frame grid. Repeated Alt nudges and numeric Ripple, Slide and Slip offsets follow the actual edit position. Edge drags respect speed and remaining source handles. Split validation checks both rendered halves and the retained linked group.
+
+The first Windows run reproduced 18 failures, then a separate dialog check reproduced drift in three commands. Both tests now pass. A 29-test focused pass preceded the final dialog fix. The updated timeline-integrity and frame-precision checks passed after it. See [editor audit](docs/EDITOR_AUDIT.md) for fixture details and [precision editing](docs/PRECISION_EDITING.md) for limits. The previous development build failed preview-safety on a hosted runner. Reproduce and resolve its software-decoder discrepancy, then retest integrated preview, audio, save and export work before release.
+
 ## Timeline pictures and decoder isolation
 
 TimelineView and the new TimelineFilmstrip use a visible-cell queue and a two-thread background FrameReader. The first visible cell is returned separately, followed by batches of up to six. Up to 240 visible requests share a 384-picture cache of images bounded to 128 × 72. File replacement, changing the view and switching modes cancel obsolete work. The main window unregisters its global key handler before child teardown. See [visual editing](docs/VISUAL_EDITING.md).

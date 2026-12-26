@@ -194,6 +194,10 @@ private:
     int selected = -1;
     QSet<int> selection;
     int frameRate = 30;
+    struct Nudge {
+        int clip = -1;
+        qint64 origin = 0, last = 0, steps = 0;
+    } nudge;
     QHash<int, int> trackLaneSizes;
     QHash<int, int> filmstripLaneSizes;
     TimelineFilmstrip* filmstrip = nullptr;

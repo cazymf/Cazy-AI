@@ -1,5 +1,11 @@
 # Precision editing
 
+## Single-frame cuts and precise moves
+
+Choose the project's frame rate before trimming a fast burst. Move the playhead with the left and right arrows. Hold Alt to nudge the selected event by a project frame, or Alt+Shift for a second. Ripple trim moves the following events on affected tracks. Slide moves the event between touching neighbors. Slip moves the source window within its unused footage.
+
+A cut must leave an output frame on both sides. This permits a single frame at 120 fps. Project files store whole milliseconds, so some extreme rates or uneven speed curves can skip an otherwise desired source instant. Splitting cannot recover detail that the camera never recorded. Check delivery at its intended frame rate, especially when exporting at a lower rate than the project.
+
 ## Exporting HDR sources to SDR
 
 Manual and automatic playback proxies use the same conversion as timeline exports. HDR conversion happens before downscaling. Hardware proxy encoding can still use NVENC. Unsupported sources are skipped by the automatic proxy queue. Manual creation explains the problem. Direct playback of original footage can depend on the decoder and screen.

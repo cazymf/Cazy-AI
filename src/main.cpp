@@ -7026,7 +7026,7 @@ private:
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
     {
         if (!finishInspectorEdit()) return;
-        if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut - sourceIn < 40
+        if (index < 0 || index >= project.clips.size() || sourceIn < 0 || sourceOut <= sourceIn
             || sourceOut > EditProject::maxMediaMs || position < 0)
             return;
         auto next = project;
@@ -7034,8 +7034,15 @@ private:
         if ((clip.sourceDurationMs && sourceOut > clip.sourceDurationMs)
             || position > EditProject::maxTimelineMs - qRound64(clip.sourceSpan(sourceIn, sourceOut)))
             return;
-        for (const auto item : linkedEvents(index))
-            trimClip(next.clips[item], sourceIn, sourceOut, position);
+        for (const auto item : linkedEvents(index)) {
+            auto& member = next.clips[item];
+            if (!member.visibleTrim(sourceIn, sourceOut, position, project.canvas.fps)
+                || (member.sourceDurationMs && sourceOut > member.sourceDurationMs)) {
+                statusBar()->showMessage(tr("Leave at least one project frame within the linked sources."), 5000);
+                return;
+            }
+            trimClip(member, sourceIn, sourceOut, position);
+        }
         commit("Trim clip", std::move(next), index, {}, position);
     }
 
@@ -10104,7 +10111,8 @@ private:
                 return;
             }
             rippleTracks.insert(clip.track);
-            minimum = qMax(minimum, 40 - clip.durationMs());
+            const EditFrameGrid grid{project.canvas.fps};
+            minimum = qMax(minimum, grid.moved(clip.timelineStartMs, 1) - clip.timelineEndMs());
             maximum = qMin(maximum, clip.sourceDurationMs - clip.endMs);
         }
         for (int i = 0; i < project.clips.size(); ++i) {
@@ -10124,9 +10132,10 @@ private:
                     reject();
                     return;
                 }
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = boundary;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
             statusBar()->showMessage("There is no room to ripple trim this clip.", 5000);
             return;
@@ -10136,7 +10145,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Ripple trim clip end",
             "Trim offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || original != project) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (int item : group) {
             auto& clip = next.clips[item];
@@ -10195,8 +10204,10 @@ private:
                     return;
                 }
             }
-            minimum = qMax(minimum, qMax(40 - a.durationMs(), -b.startMs));
-            maximum = qMin(maximum, qMin(a.sourceDurationMs - a.endMs, b.durationMs() - 40));
+            const EditFrameGrid grid{project.canvas.fps};
+            minimum = qMax(minimum, qMax(grid.moved(a.timelineStartMs, 1) - a.timelineEndMs(), -b.startMs));
+            maximum = qMin(maximum, qMin(a.sourceDurationMs - a.endMs,
+                grid.moved(b.timelineEndMs(), -1) - b.timelineStartMs));
             neighbors.append({left, right});
             adjusted.insert(left);
             adjusted.insert(right);
@@ -10207,9 +10218,10 @@ private:
                     reject();
                     return;
                 }
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = project.clips.at(index).timelineStartMs;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame > lastFrame || (firstFrame == 0 && lastFrame == 0)) {
             statusBar()->showMessage("The adjacent source clips have no room to slide.", 5000);
             return;
@@ -10219,7 +10231,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Slide clip", "Timeline offset (project frames)",
             0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || original != project) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (int i = 0; i < group.size(); ++i) {
             auto& left = next.clips[neighbors[i].first];
@@ -10255,9 +10267,10 @@ private:
             return;
         }
         const auto openedProject = project;
-        const auto fps = project.canvas.fps;
-        const auto firstFrame = int(std::ceil(minimum * fps / 1000.0));
-        const auto lastFrame = int(std::floor(maximum * fps / 1000.0));
+        const EditFrameGrid frameGrid{project.canvas.fps};
+        const auto anchor = project.clips.at(index).startMs;
+        const auto firstFrame = frameGrid.firstOffset(anchor, minimum);
+        const auto lastFrame = frameGrid.lastOffset(anchor, maximum);
         if (firstFrame == 0 && lastFrame == 0) {
             statusBar()->showMessage("There is less than one frame of unused source footage.", 5000);
             return;
@@ -10266,7 +10279,7 @@ private:
         const auto frames = QInputDialog::getInt(this, "Slip clip source",
             "Source offset (project frames)", 0, firstFrame, lastFrame, 1, &accepted);
         if (!accepted || frames == 0 || project != openedProject) return;
-        const auto offset = qRound64(frames * 1000.0 / fps);
+        const auto offset = frameGrid.moved(anchor, frames) - anchor;
         auto next = project;
         for (const int item : linked) {
             auto& clip = next.clips[item];
