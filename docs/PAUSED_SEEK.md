@@ -159,4 +159,16 @@ python -B tests/paused_flow_benchmark.py --baseline "$control\CazyCreativeTest.e
 
 The Windows Release run alternated the order of the two builds across 19 projects. It covered 24/30/60/120 fps outputs, 1440p120 input, speed curves, preserved trim phase, a cut with a black-to-white patch, shutter, and VFR intervals retaining only every seventh frame. Reopened projects included early, middle and final samples. All 221 first pictures, 221 settled pictures and all 3,757 decoded movie frames per build matched the other build byte-for-byte in RGB. The patch switched without blending. The 130 sampled positions at least half a second into the local edit, excluding the shutter, had median first-picture times of 3.50 and 3.90 ms. Median settled times at 192 × 108 went from 435.58 to 324.08 ms. In a separate 640 × 360 half-speed run of `paused_edits_benchmark.py --check-spatial`, first synthesis settled in 1294.43 and 360.74 ms. Returning to the cached edit took under 0.2 ms in both. The machine also ran regression tests during part of the paired run. Treat these as observations on this host.
 
-The report separately compares each settled preview with the corresponding lossy movie frame. One mid-clip position in both 0.10× sparse VFR tests has a mean absolute RGB error near 6.76 on the 0–255 scale. At 60 fps this is frame 106, at 120 fps frame 212. The existing half-second history can omit the preceding held source frame. Both revisions give the same preview there. Inspect these cases before extending the history policy. The other positions have an error under 1.84. This benchmark establishes change parity, not the quality of every reconstructed frame.
+### Sparse holds at 0.10×
+
+An independent comparison with the lossy movie found a defect shared by both earlier revisions. Half a second of preview history at 0.10× spans just 50 ms of source time. The synthetic VFR recording has 116.7 ms gaps, so a seek could drop the preceding input and predict from a later one. Paused constant-speed optical flow now keeps up to 250 ms of extra source history when the reported rates differ, are missing, or fewer than two pictures fit within that half second. The edit boundary still applies. Trimmed starts where the first usable sample arrives late retain the phase guard. The extra history never reaches movie or playback settings.
+
+Repeating the same paired run against the preceding build matched all 221 drafts, 218 settled previews and all 3,757 movie pictures per build. The remaining three settled previews came closer to the corresponding encoded picture, measured as mean absolute RGB error per channel on the 0–255 scale.
+
+| Output fps | Frame | Previous | Current |
+| --- | --- | --- | --- |
+| 60 | 106 | 6.758 | 1.119 |
+| 60 | 209 | 1.284 | 1.227 |
+| 120 | 212 | 6.756 | 1.110 |
+
+An independent raw YUV filter check matched the full edit at all three. The worst error across all 221 delivered comparisons was 1.838. The 130 seek medians were 2.18 and 2.10 ms for draft pictures, then 283.92 and 290.13 ms for the settled pictures. These timings include shared-machine load. The benchmark requires all sparse 0.10× comparisons to stay under 2.0 and permits changes only at the midpoint and near-end probe when the revised frame is strictly closer. Extremely long holds and variable-rate footage tagged as constant can still need more history.

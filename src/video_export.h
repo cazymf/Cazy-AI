@@ -99,6 +99,7 @@ private:
         QString displayFilter;
         QString displayError;
         int videoSeekGridMs = 1;
+        double constantFps = 0.;
         bool reorderedVideo = false;
         bool squareUnrotated = false;
         bool limited709 = false;
