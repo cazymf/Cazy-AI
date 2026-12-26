@@ -1,5 +1,11 @@
 # Development log
 
+## Fight Studio integrated editing checkpoint
+
+Added a dedicated two-actor workspace under Studios and MMD Studio. The new fight_canvas and fight_studio sources edit contact timing, role, attack, response, world target and camera choices. The combat workers solve original rigs, frame and draw a staged exchange in external Blender, then check the MP4. Timeline handoff, marker conflicts and undo share the project validation path. Saved plans contain data only. See [Fight Studio](docs/FIGHT_STUDIO.md).
+
+Windows Release passed the Qt controls and job tests, with separate live cancellation, end-of-movie playback, combined history, reopening and collision checks. An inspected 720p60 NVENC aerial take delivered 180 of 180 pictures in 21.82 seconds in the worker with five contact marks. The two imported original PMX fixtures kept combined worst endpoint drift below 3.1 mm on the sword sequence. Blender 5.3 reloaded PMX, PMD and original combinations in isolation. Twelve solver and five camera and worker tests passed. The 4.5 runtime, arbitrary imported rigs, facial transfer and physics remain unverified. Next test broader evasive movement and director planning, then the full editor release.
+
 ## Integrated marker, trim and sample delivery checks
 
 Windows Release at ed60520 passed all 18 focused checks including quality-test-render, timeline-highlights, ripple-playhead, hdr-delivery, preview-safety, velocity-seek and project-safety. No skips. The earlier marker build passed six checks at each of four display scales from 100 to 200 percent. In a live playback check the playhead advanced from 333 to 633 ms without a revision change when M was pressed.

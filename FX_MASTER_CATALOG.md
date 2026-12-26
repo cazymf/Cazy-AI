@@ -1,5 +1,9 @@
 # Creative engine master catalog
 
+## Directed paired movement
+
+[Anime rendering and pose design](https://media.gdcvault.com/gdc2015/presentations/Motomura_Junya_GuiltyGearXrd.pdf) informed the emphasis on readable silhouettes. Fight Studio draws arcs from actual sampled hand, foot and blade trajectories. Impact glints are limited to qualifying contact marks. Dust uses the ground support, takeoff or landing frame. The terrace, neutral stage and two rigged actors are original geometry. Camera cuts, trajectories and scene accents are editable in Blender. The fixed side view disables accents and shares exactly the same poses. Blender 5.3, H.264 NVENC and a 180-frame 60 fps delivery were checked on Windows. Estimated joint reach and screen bounds cannot guarantee complete mesh visibility or prevent all intersections.
+
 ## Timeline source pictures
 
 Filmstrips are optional navigation aids. They use source coordinates after the trim and speed map. The compositor and exported output never consume cached thumbnail pixels. The timeline-filmstrip test covers source replacement, constant and variable speed, offscreen scrolling, detached sound, short cuts and a portrait still.

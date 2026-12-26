@@ -24,6 +24,7 @@ public:
     void completed(bool ok, const QString& message);
 
 signals:
+    void fightRequested();
     void runRequested(QJsonObject request);
     void cancelRequested();
     void qualityRequested(QString path);

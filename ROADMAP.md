@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Fight Studio
+
+Two-actor contact editing, pose previews, fixed and directed Blender output, local PMX/PMD selection and timeline marker handoff are integrated. Continue with faster evasive movement, local director proposals, expressive imported rigs and visual stress tests. Keep all imported assets optional.
+
 ## Highlights and action editing
 
 The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. Complete reusable finishing settings for grade, mix and delivery. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.

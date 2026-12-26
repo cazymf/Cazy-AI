@@ -1,0 +1,38 @@
+# Fight Studio
+
+Choose **Studios → Fight Studio** or open **Fight Studio** from MMD Studio. The first exchange loads with two original rigged characters. You can also choose an extracted, trusted local PMX or PMD separately for A and B. The pose preview is a fast skeleton view. Building the scene applies character proportions, materials and retargeting in Blender.
+
+## Try a shot
+
+1. Under **New**, choose **Air kick and counter**. Press Space or scrub below the pose preview. Try **Fixed side**, **Overhead**, quarter speed and **Paths** to see the reach and return.
+2. Click the first diamond. At 30 fps the block is frame 26. The **Checks** tab reports takeoff at 19 and landing at 33. Drag the diamond or change **Frame** to move the whole maneuver. Use Left and Right to step the preview.
+3. Under **Exchange**, change the attacking side, move, response, intensity or shot. **Timing and contact** changes stance, advance, wind-up and the shared target in centimetres. Watch the error readout after a large move. Ctrl+Z and Ctrl+Y undo and redo choreography and scene controls.
+4. Use **Scene** to set the clock, duration, actors, camera, background, resolution and samples. A fixed camera turns off effects. **Use clean review settings** gives a steady side view and a neutral grid. **Build scene** writes the editable Blender file. **Render MP4** also draws the pictures and verifies a silent H.264 movie. You can cancel a job. Previous deliveries keep their own folders.
+5. **Send to timeline** places the movie at the edit playhead. Leave **Markers** checked for points at the nearest project frames. The editor keeps any existing markers. If two marks would coincide, move the playhead or turn off Markers. The movie and points undo together. Save the CAI project as usual.
+
+## Where the work lives
+
+**Save plan** writes a portable `.cazyfight` timing and scene document. It stores no external paths or commands. Reselect any local MMD files on reopen. Model choices and the current preview angle are session controls and stay outside choreography undo. Recovery keeps unsaved plans separate across editor windows. **Recover draft** lists available copies after an interruption.
+
+**Files** opens the latest attempt under **Projects / Fight Studio** on your configured CAI storage. A successful render includes `Fight.cazyfight`, `Fight.blend`, `Report.json` and `Fight.mp4`. Individual logs are in the same folder. Failed and cancelled attempts can leave a plan, Blender scene and diagnostic files. Keep imported texture folders accessible. The movie is baked. Change the plan and render a new take to revise it. Later work inside Blender stays in that Blender file.
+
+## Requirements and limits
+
+- The pose solver uses standard Python. CAI looks for its 3D Studio runtime, Blender's bundled Python or a local interpreter. Use **Locate Blender** in Scene if it isn't detected. The renderer checks for Blender 4.5 or newer. Windows Blender 5.3 with EEVEE is the tested configuration. No new third-party runtime is shipped.
+- Optional MMD actors require CAI's verified MMD Tools 4.5.14 installation. The loader checks the package, the local model and required bones. Incompatible skeletons and missing texture files can stop the job. Never import an untrusted model. Use original actors or check the rig in MMD Studio when a mapping fails.
+- An exchange lasts 1–30 seconds at 24, 30 or 60 fps. A slash equips blades for that take. Each fighter keeps the sword in one hand. Keep at least 1/6 of a second between ordinary contacts. Give an aerial strike at least 0.8 seconds before and 0.6 seconds after. Rapid or anatomically difficult combinations may need manual adjustment.
+- The solver uses arm, foot and blade landmarks. **Checks** reports misses and drift. A small landmark error cannot guarantee collision-free skin, hair or clothes. Local retargeting checks use actual evaluated grips and feet. Restricted reach can suppress a contact flash. Imported physics are disabled. Inspect close shots and adjust the Blender action before final production.
+- Blender's first frame is 1. CAI uses frame 0. Each camera is separate and has an explicit cut. The fixed diagnostic camera remains in the saved scene. The optional accent collection can be hidden independently.
+- Encoding tries NVENC first, then the local FFmpeg OpenH264 encoder. An independent decode checks count, timestamps, dimensions and video signal tags before the movie is offered to the editor. Rendering needs scratch space on the chosen drive. Full resolution long takes can need multiple gigabytes.
+
+## Verification
+
+Run the CMake test named `fight-studio` with the offscreen Qt platform. The test uses separate settings and temporary storage. Set `CAZY_TEST_FIGHT_OUTPUT` to an absent absolute directory to retain screenshots and project files. Add `CAZY_TEST_FIGHT_RENDER=1` for live cancellation, Blender, FFmpeg, playback, timeline placement, marker conflicts, save/reopen and undo/redo. `CAZY_TEST_FIGHT_SIZE` accepts 360, 720 or 1080. `CAZY_TEST_FIGHT_60=1` selects 60 fps.
+
+```powershell
+python -B tests/combat_solver_test.py
+python -B tests/combat_job_test.py
+ctest --test-dir build --output-on-failure -R '^fight-studio$'
+```
+
+The optional Blender test in [combat_mmd_test.py](../tests/combat_mmd_test.py) builds its own skinned fixtures and checks original, repeated, mixed and unsupported rigs after saving and reopening. [Paired fight motion](COMBAT_SOLVER.md) describes the body model, timing limits and geometric checks. No user reference, commercial character, animation library or third-party model weights are in these tests.
