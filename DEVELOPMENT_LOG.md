@@ -8,6 +8,11 @@
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
 
+## Two-actor contact solver · development
+
+- Added the editable [paired combat solver](docs/COMBAT_SOLVER.md) and headless regressions. A stationary Blender check caught the boot stopping 33.19 mm from the guard even with exact landmark agreement. Calibrating the contact proxies reduced the opening to 0.33 mm. Blade centerlines still overlap at a bind.
+- All 180 individual exchanges and both plans at 24/30/60 fps passed. Of 100 deliberately dense test sequences, 78 triggered speed or grip warnings. Review those marks visually. Integration, installation and release testing remain separate.
+
 ## Studio HQ color delivery · development
 
 - Fixed missing BT.709 primaries and transfer in NVENC H.264 and missing color information in the Media Foundation fallback. In `src/video_export.cpp`, Studio HQ and HDR-to-SDR delivery request limited-range BT.709 and write the same signal into the H.264 sequence header. Native SDR keeps its existing matrix and range policy.

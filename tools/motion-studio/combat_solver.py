@@ -1,0 +1,1226 @@
+"""Two-actor timing, contact choreography and articulated landmarks.
+
+The public input and output are JSON values, in Blender's world axes and metres.
+There is no scene or file access here. The renderer owns the actor geometry.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from math import acos, cos, dist, exp, hypot, isfinite, pi, sin, sqrt
+
+Z = (0., 0., 1.)
+ZERO = (0., 0., 0.)
+SIDES = {"L": 1, "R": -1}
+UPPER_ARM, LOWER_ARM, FIST = .306, .263, .081
+THIGH, SHIN = .426, .418
+ANKLE_HEIGHT, SHOE = .089, .034
+BLADE = .82
+GLOVE = .062
+GUARD = .058  # Compact glove front in a closed guard.
+
+_HANDS = (
+    (11, 0, "jab", "block", "L", .85),
+    (18, 0, "cross", "dodge", "R", 1.1),
+    (27, 1, "hook", "block", "L", 1.05),
+    (37, 1, "cross", "hit", "R", 1.1),
+    (53, 0, "kick", "block", "R", 1.25),
+    (64, 1, "jab", "dodge", "L", .9),
+    (75, 0, "hook", "hit", "R", 1.35),
+)
+_SWORD = (
+    (12, 0, "slash", "block", "R", .88),
+    (27, 1, "slash", "dodge", "R", 1.05),
+    (44, 1, "slash", "block", "R", 1.15),
+    (59, 0, "slash", "block", "R", 1.2),
+    (76, 1, "slash", "hit", "R", 1.3),
+)
+
+
+def default_plan(style="hands"):
+    """Return a fresh three-second editable exchange at 30 fps."""
+    if style not in ("hands", "sword"):
+        raise ValueError("Expected hands or sword.")
+    rows = _SWORD if style == "sword" else _HANDS
+    return {"fps": 30, "frames": 90, "beats": [
+        dict(frame=f, actor=a, move=m, response=r, side=s, power=p)
+        for f, a, m, r, s, p in rows]}
+
+
+def add(a, b):
+    return a[0]+b[0], a[1]+b[1], a[2]+b[2]
+
+
+def sub(a, b):
+    return a[0]-b[0], a[1]-b[1], a[2]-b[2]
+
+
+def mul(a, k):
+    return a[0]*k, a[1]*k, a[2]*k
+
+
+def dot(a, b):
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
+
+
+def cross(a, b):
+    return a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]
+
+
+def unit(a, fallback=Z):
+    n = hypot(*a)
+    return mul(a, 1./n) if n > 1.e-9 else fallback
+
+
+def mix(a, b, t):
+    return add(a, mul(sub(b, a), t))
+
+
+def rotate(p, angle):
+    c, s = cos(angle), sin(angle)
+    return p[0]*c-p[1]*s, p[0]*s+p[1]*c, p[2]
+
+
+def swing(start, end, amount):
+    # Constant arc speed, including the recovery from a low to a high guard.
+    u, v = unit(start), unit(end)
+    angle = acos(clamp(dot(u, v), -1., 1.))
+    if angle < 1.e-4:
+        return unit(mix(u, v, amount))
+    axis = unit(sub(v, mul(u, cos(angle))), unit(cross(u, Z)))
+    return unit(add(mul(u, cos(angle*amount)), mul(axis, sin(angle*amount))))
+
+
+def clamp(x, lo=0., hi=1.):
+    return min(max(x, lo), hi)
+
+
+def ease(x):
+    p = clamp(x)
+    return p*p*(3-2*p)
+
+
+def pulse(t, a, b, c, d):
+    return ease((t-a)/(b-a)) * ease((d-t)/(d-c))
+
+
+def axes(actor):
+    f = (1.-2.*actor, 0., 0.)
+    return f, cross(Z, f)
+
+
+def offset(point, actor, forward=0., left=0., up=0.):
+    sign = 1.-2.*actor
+    return point[0]+sign*forward, point[1]+sign*left, point[2]+up
+
+
+def heading(actor, yaw):
+    return offset(ZERO, actor, cos(yaw), sin(yaw))
+
+
+def joint(root, goal, pole, upper, lower):
+    """Two circles in a bend plane, with fixed links and a small flex reserve."""
+    ray = sub(goal, root)
+    length = clamp(hypot(*ray), abs(upper-lower)+.012, upper+lower-.002)
+    along = unit(ray)
+    radial = sub(pole, mul(along, dot(pole, along)))
+    if dot(radial, radial) < 1.e-10:
+        radial = cross(along, Z if abs(along[2]) < .95 else (1., 0., 0.))
+    d = (upper*upper - lower*lower + length*length) / (2*length)
+    elbow = add(add(root, mul(along, d)), mul(unit(radial), sqrt(max(0., upper*upper-d*d))))
+    return elbow, add(root, mul(along, length))
+
+
+def nearest_pair(a, b, c, d):
+    """Closest points on two closed, possibly parallel segments."""
+    u, v, w = sub(b, a), sub(d, c), sub(a, c)
+    uu, vv, uw, vw, uv = dot(u, u), dot(v, v), dot(u, w), dot(v, w), dot(u, v)
+    t = clamp((uv*vw-vv*uw)/max(1.e-12, uu*vv-uv*uv))
+    s = clamp((uv*t+vw)/max(1.e-12, vv))
+    t = clamp((uv*s-uw)/max(1.e-12, uu))
+    return mix(a, b, t), mix(c, d, s)
+
+
+def torso_capsules(body):
+    return ((body["pelvis"], body["spine"], .109), (body["spine"], body["neck"], .114),
+            (body["neck"], body["head"], .086))
+
+
+def swivel(body, shoulder, elbow, hand):
+    # Preserve the reach and the bend angle. The elbow can still travel
+    # around their common circle to clear the chest during a recovery.
+    axis = unit(sub(hand, shoulder))
+    centre = add(shoulder, mul(axis, dot(axis, sub(elbow, shoulder))))
+    radius = dist(elbow, centre)
+    for _ in range(4):
+        depth, obstacle, surface = .00025, None, None
+        for lo, hi, thickness in torso_capsules(body):
+            a, b = nearest_pair(elbow, hand, lo, hi)
+            overlap = thickness+.049-dist(a, b)
+            if overlap > depth:
+                depth, obstacle, surface = overlap, a, b
+        if obstacle is None:
+            break
+        radial = unit(sub(elbow, centre))
+        tangent = cross(axis, radial)
+        rate = dot(tangent, unit(sub(obstacle, surface)))
+        lever = radius*dist(hand, obstacle)/(LOWER_ARM+FIST)
+        if abs(rate)*lever < .004:
+            break
+        angle = clamp(depth / (rate*lever), -.247, .247)
+        elbow = add(centre, mul(add(mul(radial, cos(angle)), mul(tangent, sin(angle))), radius))
+    return elbow
+
+
+def arm(body, actor, side, goal, flare=0.):
+    f, l = axes(actor)
+    shoulder = body["shoulder."+side]
+    for lo, hi, thickness in torso_capsules(body):
+        axis = closest(lo, hi, goal)
+        if dist(axis, goal) < thickness+GLOVE:
+            goal = add(axis, mul(unit(sub(goal, axis), f), thickness+GLOVE))
+    reach = sub(goal, shoulder)
+    # Do not fold a wrist through its shoulder as a hand returns to guard.
+    # Move the pole with the reach ray so a descending arm still bends
+    # backwards at the elbow rather than flipping through a fixed pole.
+    radius = hypot(*reach)
+    if radius < .183:
+        reach = mul(unit(add(reach, mul(f, .183-radius)), f), .183)
+        goal = add(shoulder, reach)
+    direction = unit(reach)
+    sweep = add(cross(l, direction), mul(l, SIDES[side]*(.29+1.71*flare)))
+    pole = add(sweep, mul(Z, -.32))
+    elbow, hand = joint(shoulder, goal, pole, UPPER_ARM, LOWER_ARM+FIST)
+    elbow = swivel(body, shoulder, elbow, hand)
+    body["elbow."+side] = elbow
+    body["wrist."+side] = mix(elbow, hand, LOWER_ARM/(LOWER_ARM+FIST))
+    body["hand."+side] = hand
+
+
+def shoe_offset(actor, yaw, pitch, along):
+    forward = heading(actor, yaw)
+    extension = along*cos(pitch) + (ANKLE_HEIGHT-SHOE)*sin(pitch)
+    rise = along*sin(pitch) - (ANKLE_HEIGHT-SHOE)*cos(pitch)
+    return add(mul(forward, extension), mul(Z, rise))
+
+
+def leg(body, actor, side, ankle, yaw, pitch):
+    _, l = axes(actor)
+    hip = body["hip."+side]
+    ray = unit(sub(ankle, hip))
+    pole = add(cross(ray, l), mul(l, SIDES[side]*.28))
+    knee, ankle = joint(hip, ankle, pole, THIGH, SHIN)
+    body["knee."+side] = knee
+    body["ankle."+side] = ankle
+    body["toe."+side] = add(ankle, shoe_offset(actor, yaw, pitch, .158))
+    body["heel."+side] = add(ankle, shoe_offset(actor, yaw, pitch, -.057))
+
+
+@dataclass
+class Action:
+    shift: float = 0.
+    side: float = 0.
+    lift: float = 0.
+    lean: float = .13
+    roll: float = 0.
+    yaw: float = -.27
+    hip: float = -.2
+    tilt: float = 0.
+    chin: float = -.12
+    turn: float = 0.
+
+
+def torso(actor, anchor, feet, act):
+    position = offset(anchor, actor, act.shift, act.side)
+    lower = cross(Z, heading(actor, act.hip))
+    # A short edited step between very different ranges can place the
+    # interpolated pelvis too far from a planted ankle. Shift towards the
+    # supporting leg before lowering the pelvis. This keeps a useful minimum
+    # crouch height through rapid changes of range.
+    for _ in range(3):
+        needs_shift = False
+        for key, (ankle, _, _) in feet.items():
+            hip = add(position, mul(lower, .10*SIDES[key]))
+            delta = hip[0]-ankle[0], hip[1]-ankle[1], 0.
+            radius = sqrt(max(.01, (THIGH+SHIN-.006)**2-(.58-ankle[2])**2))
+            reach = hypot(*delta)
+            if reach > radius:
+                position = add(position, mul(delta, (radius-reach)/reach))
+                needs_shift = True
+        if not needs_shift:
+            break
+    height = .824 + act.lift
+    if height < .644:
+        height = .582 + .062*exp((height-.644)/.062)
+    # Both supporting legs must reach the ground. A kicking leg stays free.
+    for label, sign in SIDES.items():
+        if label not in feet:
+            continue
+        pos = add(position, mul(lower, .10*sign))
+        ankle = feet[label][0]
+        xy = (pos[0]-ankle[0])**2 + (pos[1]-ankle[1])**2
+        height = min(height, ankle[2]+sqrt(max(.001, (THIGH+SHIN-.006)**2-xy)))
+    pelvis = add(position, mul(Z, height))
+    rise = offset(ZERO, actor, sin(act.lean), sin(act.roll), cos(act.lean)*cos(act.roll))
+    rise = unit(rise)
+    back = add(pelvis, mul(unit(mix(Z, rise, .62)), .180))
+    chest = add(back, mul(rise, .20))
+    neck = add(chest, mul(rise, .16))
+    gaze = heading(actor, act.turn)
+    head = add(neck, mul(unit(add(mix(Z, rise, .53), mul(gaze, .18+sin(-act.chin)*.3))), .155))
+    nose = add(head, mul(add(mul(gaze, cos(act.chin)), mul(Z, sin(act.chin))), .106))
+    body = dict(pelvis=pelvis, spine=back, chest=chest, neck=neck, head=head, nose=nose)
+    lateral = unit(add(cross(rise, heading(actor, act.yaw)), mul(rise, act.tilt)))
+    shoulders = add(chest, mul(rise, .106))
+    for key, sign in SIDES.items():
+        body["hip."+key] = add(pelvis, mul(lower, .10*sign))
+        body["shoulder."+key] = add(shoulders, mul(lateral, sign*.187))
+    return body
+
+
+def guard(body, actor, side):
+    lead = side == ("L" if actor == 0 else "R")
+    return offset(body["neck"], actor, .323 if lead else .175, SIDES[side]*.145, -.049 if lead else .049)
+
+
+
+
+@dataclass(frozen=True)
+class Beat:
+    frame: int
+    actor: int
+    move: str
+    response: str
+    side: str
+    power: float
+    adjust: tuple
+    pressure: float = 0.
+    stance: float = 1.
+    windup: float = 1.
+    counter: bool = False
+
+    @property
+    def sign(self):
+        return SIDES[self.side]
+
+    @property
+    def radius(self):
+        # With the boot pitched up for a front kick, the sole tip extends
+        # only a short way in front of the toe marker.
+        if self.move == "kick":
+            return .019
+        return GUARD if self.response == "block" else GLOVE
+
+    @property
+    def length(self):
+        return {"jab": 7., "cross": 8., "hook": 9., "kick": 12., "slash": 13.}[self.move]
+
+
+def number(x):
+    return type(x) in (int, float) and -1.e6 < x < 1.e6 and isfinite(x)
+
+
+def parse(plan):
+    if not isinstance(plan, dict):
+        raise ValueError("Expected a combat plan.")
+    fps = plan.get("fps")
+    count = plan.get("frames")
+    rows = plan.get("beats")
+    if type(fps) is not int or fps not in (24, 30, 60):
+        raise ValueError("Choose 24, 30 or 60 fps.")
+    if type(count) is not int or not fps <= count <= 30*fps:
+        raise ValueError("Duration must be 1–30 seconds.")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 181:
+        raise ValueError("Add one or more contact beats (up to 181).")
+    beats, weapon = [], {}
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"Beat {i+1} must be an object.")
+        frame, actor = row.get("frame"), row.get("actor")
+        move, response = row.get("move"), row.get("response")
+        side, power, adjust = row.get("side", "R"), row.get("power", 1.), row.get("adjust", ZERO)
+        if type(frame) is not int or not 0 <= frame < count:
+            raise ValueError(f"Beat {i+1} falls outside this sequence.")
+        if type(actor) is not int or actor not in (0, 1):
+            raise ValueError(f"Beat {i+1} needs an actor, 0 or 1.")
+        if move not in ("jab", "cross", "hook", "kick", "slash"):
+            raise ValueError(f"Beat {i+1} has an unknown move.")
+        if response not in ("block", "dodge", "hit") or side not in ("L", "R"):
+            raise ValueError(f"Beat {i+1} has an unknown response or side.")
+        if not number(power) or not .5 <= power <= 1.5:
+            raise ValueError(f"Beat {i+1} needs power from 0.5 to 1.5.")
+        if not isinstance(adjust, (tuple, list)) or len(adjust) != 3 or any(
+                not number(v) or abs(v) > .4 for v in adjust):
+            raise ValueError(f"Beat {i+1} needs three offsets within ±0.4 metres.")
+        if move == "slash" and weapon.setdefault(actor, side) != side:
+            raise ValueError("Keep each blade in one hand for the sequence.")
+        pressure, stance, windup = row.get("pressure", 0.), row.get("stance", 1.), row.get("windup", 1.)
+        for name, value, low, high in (("pressure", pressure, -1., 1.), ("stance", stance, .8, 1.2),
+                                      ("windup", windup, .75, 1.25)):
+            if not number(value) or not low <= value <= high:
+                raise ValueError(f"Beat {i+1} needs {name} from {low:g} to {high:g}.")
+        beats.append(Beat(frame, actor, move, response, side, power, tuple(adjust), pressure, stance, windup))
+    beats.sort(key=lambda b: b.frame)
+    for prev, cur in zip(beats, beats[1:]):
+        if 6*(cur.frame - prev.frame) < fps:
+            raise ValueError(f"Contacts at {prev.frame} and {cur.frame} need at least 1/6 second apart.")
+    if weapon:
+        for actor in (0, 1):
+            weapon.setdefault(actor, "R")
+    for i in range(1, len(beats)):
+        b, previous = beats[i], beats[i-1]
+        if previous.response == "dodge" and previous.actor != b.actor and (b.frame-previous.frame)*30 < 17*fps:
+            beats[i] = replace(b, counter=True)
+    return fps, count, beats, weapon
+
+
+@dataclass
+class Stance:
+    tick: float
+    angle: float
+    anchors: tuple
+    plants: tuple
+    beat: Beat | None
+
+
+def stop(tick, angle, anchors, beat, closing=False):
+    # Cache plants in WORLD space. Rotating a stance in the fighters' basis
+    # after solving a lock makes the supporting foot orbit the origin.
+    plants = []
+    for i, center in enumerate(anchors):
+        feet = {}
+        attack = beat and i == beat.actor
+        strong = beat and beat.move in ("kick", "slash", "cross")
+        lead = 1 if i == 0 else -1
+        reach = .214 if not attack else .252 if strong else .226
+        if attack:
+            reach *= beat.stance
+        if closing:
+            reach = .284 if not attack else .195
+        for side, sign in SIDES.items():
+            front = lead*sign
+            spread = .149 if not attack else .183*beat.stance
+            if closing and not attack:
+                spread = .224
+            yaw = (.088 if front > 0 else .61)*sign
+            if beat and beat.move == "kick" and attack and beat.side != side:
+                yaw = sign*.78
+            foot = offset(center, i, front*reach, sign*spread, ANKLE_HEIGHT)
+            feet[side] = (rotate(foot, angle), yaw+angle)
+        plants.append(feet)
+    return Stance(tick, angle, anchors, tuple(plants), None if closing else beat)
+
+
+def strike_distance(b, tick, angle):
+    """Solve centre spacing from the pose and the working radius of the limb.
+
+    At an authored contact the support position and the skeleton are local to
+    each fighter. Translating the two centres only changes the longitudinal
+    reach. An artist's additional world offset stays independent of spacing.
+    """
+    if b.move == "slash" and b.response == "block":
+        return 2.03
+    base = 1.76 if b.move == "slash" else 1.2
+    actors = tuple(offset(ZERO, i, -.5*base) for i in (0, 1))
+    s = stop(tick, angle, actors, b)
+    body = []
+    for actor in (0, 1):
+        anchor, feet = support((s, s, 0., angle), actor)
+        if b.move == "kick" and b.actor == actor:
+            feet.pop(b.side)
+        body.append(torso(actor, anchor, feet, gesture(actor, tick, [(b, 0.)])))
+    mark, direction = mark_for(b, body, actors, angle)
+    mark = sub(mark, rotate(b.adjust, -angle))
+    arm_base = body[b.actor]["shoulder."+b.side]
+    if b.move == "kick":
+        root = body[b.actor]["hip."+b.side]
+        target = sub(sub(mark, mul(direction, b.radius)), strike_toe(b.actor))
+        reach = (THIGH+SHIN)*.956
+    elif b.move == "slash":
+        root = arm_base
+        target = sub(mark, mul(cut_direction(b), BLADE))
+        reach = (UPPER_ARM+LOWER_ARM+FIST)*.78
+    else:
+        root = arm_base
+        target = add(mark, mul(direction, -b.radius))
+        if b.response == "dodge":
+            target = offset(target, b.actor, .058, -b.sign*.073)
+        fraction = .95 if b.move != "hook" else .73
+        reach = (UPPER_ARM+LOWER_ARM+FIST)*fraction
+    x, y, z = sub(target, root)
+    goal = sqrt(max(0., reach**2-y*y-z*z))
+    return clamp(base+goal-(1-2*b.actor)*x, 1.00, 2.16)
+
+
+def choreography(beats, fps, count):
+    """Set the line of action, the distance for each strike and the step order."""
+    stops = []
+    centre = ZERO
+    turn = -.186
+    for i, event in enumerate(beats):
+        if i:
+            last = beats[i-1]
+            gap = (event.frame-last.frame)*30./fps
+            # Advance behind a combination. An answered strike yields space
+            # to the counter instead of forcing both roots back to centre.
+            chain = last.actor == event.actor
+            carry = .184 if last.response == "hit" else .126 if chain else .064
+            drive = min(1., gap/10.)
+            centre = offset(centre, last.actor, carry*drive*last.power, .026*last.sign)
+            centre = clamp(centre[0], -.72, .72), clamp(centre[1], -.23, .23), 0.
+            turn += clamp(.221*sin(i*1.15-1.1)-turn, -.21*drive, .21*drive)
+        space = strike_distance(event, event.frame*30./fps, turn)
+        axis = offset(centre, event.actor, .14*event.pressure)
+        anchors = tuple(offset(axis, a, -.5*space) for a in (0, 1))
+        stops.append(stop(event.frame*30./fps, turn, anchors, event))
+    first = stops[0]
+    if first.tick > 4.:
+        approach = tuple(offset(p, a, -.236 if a == beats[0].actor else -.047, -.043)
+                         for a, p in enumerate(first.anchors))
+        initial_step = 13.5 if beats[0].move == "kick" else 11.
+        stops.insert(0, stop(max(0., first.tick-initial_step), first.angle-.095, approach, None))
+    last = stops[-1]
+    tail = (count-1)*30./fps
+    if tail - last.tick > 6.:
+        step = .335 if beats[-1].response == "hit" else .128
+        end = tuple(offset(p, a, .019 if a == beats[-1].actor else -step, .061)
+                    for a, p in enumerate(last.anchors))
+        stops.append(stop(min(tail, last.tick+14.), last.angle+.138, end, beats[-1], True))
+    return stops
+
+
+def step_at(stops, tick):
+    land = stops[-1]
+    if tick <= stops[0].tick:
+        return stops[0], stops[0], 0., stops[0].angle
+    for i in range(1, len(stops)):
+        land = stops[i]
+        if tick <= land.tick:
+            push = stops[i-1]
+            start = max(push.tick, land.tick-15.)
+            u = clamp((tick-start-1.25)/(land.tick-start-2.50))
+            angle = push.angle+(land.angle-push.angle)*ease(u)
+            return push, land, u, angle
+    return land, land, 0., land.angle
+
+
+def support(stage, actor):
+    a, b, t, angle = stage
+    origin, destination = a.anchors[actor], b.anchors[actor]
+    advancing = (destination[0]-origin[0])*(1-2*actor) >= 0
+    lead = "L" if (actor == 0) == advancing else "R"
+    before = a.beat if a.beat and a.beat.actor == actor and a.beat.move == "kick" else None
+    after = b.beat if b.beat and b.beat.actor == actor and b.beat.move == "kick" else None
+    # The standing leg lands before chamber and only releases on the way out.
+    if before:
+        lead = before.side
+    elif after:
+        lead = "L" if after.side == "R" else "R"
+    root = mix(origin, destination, ease(t))
+    feet = {}
+    for side in SIDES:
+        first = side == lead
+        if before and after and before.side == after.side:
+            # Plant the returning leg in time for the other foot to shift
+            # between same-side kicks. Only then lift the kicking leg again.
+            u = clamp(t/.31 if first else (t-.31)/.38)
+        elif before and after:
+            u = clamp(t/.5 if first else (t-.5)/.5)
+        else:
+            split_in = .406 if after else .5
+            split_out = .594 if before else .5
+            u = clamp(t/split_in if first else (t-split_out)/(1.-split_out))
+        start, from_yaw = a.plants[actor][side]
+        end, to_yaw = b.plants[actor][side]
+        step = dist(start, end)
+        arc = sin(pi*u)**2
+        lift = arc * min(.087, step*.42)
+        # On a shuffle, transfer via the ball of the foot, then swing the toe
+        # up for landing. Avoid pitching an elevated toe below the ground.
+        pitch = clamp((u-.514)*2., -1., 1.)*lift*4.7
+        foot = add(mix(start, end, ease(u)), mul(Z, lift))
+        yaw = from_yaw + (to_yaw-from_yaw)*ease(u)
+        if not first and u == 0. and not before and not after:
+            # Peel the heel during push-off. The toe stays planted in world
+            # space until the ankle actually swings into the next stance.
+            pitch = -.292*pulse(t, .0, .189, .264, .475)
+            toe = add(foot, shoe_offset(actor, yaw, 0., .158))
+            foot = sub(toe, shoe_offset(actor, yaw, pitch, .158))
+        feet[side] = rotate(foot, -angle), yaw-angle, pitch
+        if step > .06:
+            # Counterbalance the swinging side on the planted leg.
+            root = offset(root, actor, 0., -SIDES[side]*arc*min(.044, step*.206))
+    return root, feet
+
+
+def phases(beats, frame, fps):
+    # Local time is in thirtieths of a second at every output cadence.
+    times = []
+    for i, b in enumerate(beats):
+        dt = (frame-b.frame)*30./fps
+        duration = b.length*(b.windup if dt < 0 else 1.)
+        if abs(dt) > duration:
+            continue
+        adjacent = i-1 if dt < 0 else i+1
+        if 0 <= adjacent < len(beats):
+            gap = abs(beats[adjacent].frame-b.frame)*30./fps
+            duration = min(duration, gap)
+        dt = dt*b.length/duration
+        if abs(dt) < b.length:
+            times.append((b, dt))
+    return times
+
+
+def gesture(actor, tick, times):
+    phase = tick*.37 + actor*2.3
+    p = Action(shift=.019*sin(phase), side=.012*sin(phase*.7),
+               lift=.014*cos(phase*1.16), lean=.142+.018*sin(phase),
+               yaw=-.24+.069*sin(phase*.77), hip=-.18+.045*sin(phase*.84),
+               chin=-.105+.022*sin(phase*.63))
+    if actor:
+        p.yaw += .346
+        p.hip += .388
+        p.lift -= .028
+        p.lean += .049
+        p.roll += .072
+    p.tilt += .096*sin(.43*tick+1.32*actor)
+    for b, dt in times:
+        t = dt/b.length
+        coil = pulse(t, -1., -.62, -.53, -.1)
+        press = pulse(t, -.66, -.113, .086, .88)
+        follow = pulse(t, -.13, .23, .29, .96)
+        sign, power = b.sign, b.power
+        if b.actor == actor:
+            jab, hook = b.move == "jab", b.move == "hook"
+            kick, slash = b.move == "kick", b.move == "slash"
+            effort = .72+.28*power
+            p.shift += (-.067*coil + (.159 if kick else .11)*press + .035*follow)*effort
+            p.lift += -.060*coil + (.028 if kick else .011)*press - .034*follow
+            if actor:
+                p.yaw -= .346*press
+                p.hip -= .388*press
+            p.yaw += sign*(.406*coil - (.54 if jab else .84)*press - .31*follow)*effort
+            p.hip += sign*(.28*coil - (.56 if kick else .28)*press - .16*follow)
+            p.lean += .017*coil + (-.39 if kick else .165 if not hook else .089)*press
+            p.side += sign*(.045*coil - (.128 if kick else .02)*press)
+            p.roll += sign*(.053*coil - (.18 if kick else .042)*press -.09*follow)
+            p.tilt += sign*(.15*press + (.14 if slash else -.065)*coil)
+            p.turn += sign*(.125*coil - .089*press - .211*follow)
+            p.chin -= .07*press + .127*coil - .094*follow
+            if b.counter:
+                p.lift -= .08*coil
+                p.roll += sign*(.126*coil - .102*press)
+                p.lean += .096*press
+                p.tilt -= sign*.224*press
+                p.chin += .096*coil
+        elif b.response == "dodge":
+            slip = pulse(t, -.74, -.06, .10, .87)
+            p.lift -= (.07 if b.move == "kick" else .178)*slip
+            p.shift -= .113*slip
+            p.side += sign*.081*slip
+            p.lean += (-.29 if b.move == "kick" else .185)*slip
+            p.roll += sign*.31*slip
+            p.turn -= sign*.27*slip
+            p.yaw += sign*.48*slip
+            p.hip += sign*.21*slip
+            p.chin += .21*slip
+        elif b.response == "hit":
+            recoil = pulse(t, 0., .31, .37, 1.)
+            snap = pulse(t, 0., .2, .28, .76)
+            deep = b.move in ("kick", "cross", "slash")
+            p.shift -= .117*recoil*power
+            p.yaw += sign*.64*recoil
+            p.hip += sign*.28*recoil
+            p.lift -= .085*recoil
+            p.lean += (.21 if deep else -.33)*recoil
+            p.roll += sign*.15*recoil
+            p.turn += sign*(.47 if deep else .89)*snap
+            p.chin += (-.36 if deep else .4)*snap
+        else:
+            brace = pulse(t, -.68, -.12, .07, .79)
+            recoil = pulse(t, 0., .23, .27, .87)
+            p.shift -= .024*brace + .052*recoil*power
+            p.lift -= .046*brace + .033*recoil
+            p.yaw += sign*(.27*brace+.20*recoil)
+            p.roll += sign*.08*brace
+            p.lean += .07*brace-.17*recoil
+            p.chin -= .08*brace
+    return p
+
+
+def recovery(beats, frame, fps):
+    """Carry momentum through the space between contacts, including the exit."""
+    for i in range(len(beats)-1, -1, -1):
+        previous = beats[i]
+        if previous.frame > frame:
+            continue
+        t = (frame-previous.frame)*30./fps
+        if i+1 == len(beats):
+            return previous, pulse(t, .5, 5., 16., 27.), True
+        end = min((beats[i+1].frame-previous.frame)*30./fps, 17.)
+        return previous, pulse(t, .2, .36*end, .56*end, end), False
+    return None, 0., False
+
+
+def momentum(p, actor, carry):
+    b, weight, ending = carry
+    if not weight:
+        return
+    sign = b.sign
+    if b.actor == actor:
+        p.roll -= sign*.074*weight
+        p.hip -= sign*.166*weight
+        p.yaw -= sign*.234*weight
+        p.shift += (.043 if ending else .011)*weight
+        p.lift -= .034*weight
+        p.chin -= .117*weight
+        p.tilt -= sign*.12*weight
+    elif b.response == "hit":
+        p.lift -= (.141 if ending else .079)*weight
+        p.shift -= (.073 if ending else .021)*weight
+        p.roll += sign*.178*weight
+        p.lean += (.342 if ending else .188)*weight
+        p.chin -= (.34 if ending else .175)*weight
+        p.turn += sign*.283*weight
+        p.yaw += sign*.628*weight
+        p.hip += sign*.243*weight
+        p.tilt += sign*.19*weight
+    elif b.response == "dodge":
+        p.lift -= .083*weight
+        p.side += sign*.043*weight
+        p.roll += sign*.145*weight
+        p.lean += .086*weight
+        p.chin += .093*weight
+    else:
+        p.yaw += sign*.24*weight
+        p.roll -= sign*.11*weight
+        p.chin -= .14*weight
+
+
+def trailing_guard(pose, actor, carry, tick):
+    targets = {}
+    b, mix_in, ending = carry
+    for side, sign in SIDES.items():
+        rhythm = .37*tick + .6*sign + actor*pi
+        hand = offset(guard(pose, actor, side), actor, .033*sin(rhythm), sign*.027*cos(rhythm*.628),
+                      .065*sin(.8*rhythm+.53*actor))
+        if b is not None and mix_in:
+            shoulder = pose["shoulder."+side]
+            if b.actor == actor:
+                if side == b.side:
+                    follow = offset(shoulder, actor, .342, sign*.112, -.119)
+                else:
+                    follow = offset(shoulder, actor, .198, sign*.015, .081)
+            elif b.response == "hit":
+                reach = .369 if sign == b.sign else .147
+                follow = offset(shoulder, actor, reach, .21*sign, -.283 if ending else -.18)
+            elif b.response == "dodge":
+                follow = offset(shoulder, actor, .229, .192*sign, -.231 if sign != b.sign else .078)
+            else:
+                follow = offset(shoulder, actor, .19, .164*sign, -.139 if sign == b.sign else .127)
+            hand = mix(hand, follow, mix_in)
+        targets[side] = hand
+    return targets
+
+
+def mark_for(b, body, anchors, angle):
+    """Plan the two contact surfaces in one space before solving either arm."""
+    a, s = b.actor, b.sign
+    defender = body[1-a]
+    sword = b.move == "slash"
+    kick = b.move == "kick"
+    hook = b.move == "hook"
+    direction = unit(offset(ZERO, a, 1., -s*(.9 if hook else .12), .08 if kick else 0.))
+    if b.response == "dodge":
+        # Commit to the pre-slip position rather than homing onto the head.
+        mark = offset(anchors[1-a], a, -.19, -.014*s, 1.2 if kick else 1.433)
+    elif b.response == "block":
+        if sword:
+            mark = add(mix(body[a]["neck"], defender["neck"], .57), offset(ZERO, a, 0., -.055*s, .128))
+        else:
+            mark = offset(defender["chest"], a, -.359 if not kick else -.26,
+                          s*(.103 if hook else .074), -.078 if kick else .055 if b.counter else .153)
+    elif b.move in ("cross", "kick", "slash"):
+        mark = offset(defender["chest"], a, -.135 if sword else -.126, s*.021, -.048 if kick else .01)
+    else:
+        mark = add(defender["head"], mul(direction, -.103))
+        mark = add(mark, mul(Z, -.033))
+    return add(mark, rotate(b.adjust, -angle)), direction
+
+
+def attack(t, start, hold, end):
+    # Maintain speed into the downbeat. Ease out only during recovery.
+    if t < 0.:
+        u = clamp((t-start)/-start)
+        return u*u*(1.7-.7*u)
+    return ease((end-t)/(end-hold))
+
+
+def action_arms(b, dt, mark, direction, body, targets, flare):
+    a, s, side = b.actor, b.sign, b.side
+    d = 1-a
+    t = dt/b.length
+    hook = b.move == "hook"
+    kick = b.move == "kick"
+    coil = pulse(t, -.965, -.52, -.40, 0.)
+    press = attack(t, -.57 if hook else -.50, .033, .65)
+    follow = pulse(t, 0., .19, .25, .75)
+    rear = "L" if side == "R" else "R"
+    if not kick:
+        prep = offset(body[a]["neck"], a, .08, s*(.33 if hook else .218), -.12 if hook else -.064)
+        path = mix(targets[a][side], prep, coil)
+        goal = add(mark, mul(direction, -b.radius))
+        if b.response == "dodge":
+            goal = offset(goal, a, .058, -s*.073, 0.)
+        path = mix(path, goal, press)
+        # A hook travels around the guard. The rebound crosses the centreline
+        # and the other hand protects the cheek instead of dropping to rest.
+        arc = sin(pi*clamp((t+.45)/.45))**2
+        path = offset(path, a, -.044*follow, s*((.215 if hook else .052)*arc - .091*follow),
+                      (.176 if b.counter else .088 if hook else -.039)*arc-.057*follow)
+        targets[a][side] = path
+        flare[a][side] = (.92 if hook else .34)*pulse(t, -.88, -.32, .18, .8)
+    counter = offset(body[a]["shoulder."+rear], a, .219, -s*.165, -.09) if kick else offset(
+        body[a]["neck"], a, .103, -s*.149, .036)
+    targets[a][rear] = mix(targets[a][rear], counter, pulse(t, -.62, -.04, .15, .94))
+    if kick:
+        targets[a][side] = mix(targets[a][side], offset(body[a]["shoulder."+side], a, .052, s*.337, -.302),
+                               pulse(t, -.53, -.08, .14, .84))
+    if b.response == "block":
+        guard_side = rear
+        brace = pulse(t, -.77, -.105, .05, .78)
+        guard_target = add(mark, mul(direction, GUARD))
+        targets[d][guard_side] = mix(targets[d][guard_side], guard_target, brace)
+        flare[d][guard_side] = .47*brace
+    if b.response == "hit":
+        opening = pulse(t, -.58, -.077, .04, .53)
+        if hook or b.move == "cross":
+            broken = offset(body[d]["shoulder."+rear], d, .218, -s*.219, -.173)
+            targets[d][rear] = mix(targets[d][rear], broken, opening)
+        recoil = pulse(t, 0., .36, .41, 1.)
+        for key, sign in SIDES.items():
+            response = offset(body[d]["shoulder."+key], d, .199, sign*(.171+.085*b.power), -.148)
+            targets[d][key] = mix(targets[d][key], response, recoil)
+
+
+def strike_toe(actor):
+    return shoe_offset(actor, 0., .63, .158)
+
+
+def cut_direction(b):
+    if b.response == "dodge":
+        return heading(b.actor, 0.)
+    return unit(offset(ZERO, b.actor, .984, -b.sign*.113, .213))
+
+
+def kick_window(b, stage):
+    # A chamber never lifts against an airborne supporting foot. The
+    # synchronized step reaches its support mark first, even at edited tempos.
+    push, land, u, _ = stage
+    if push is not land:
+        if all(s.beat and s.beat.move == "kick" and s.beat.actor == b.actor for s in (land, push)):
+            limit = .31 if push.beat.side == land.beat.side else .5
+            position = u if push.beat is b else 1.-u
+            return ease((limit-position)/(limit*.85))
+        if land.beat is b:
+            weight = ease((u-.406)/.405)
+        elif push.beat is b:
+            weight = ease((.594-u)/.563)
+        else:
+            weight = 1.
+        return weight
+    return 1.
+
+
+def leg_arc(hip, source, goal, amount):
+    """Swing around the hip, avoiding an over-folded knee near the groin."""
+    a, b = sub(source, hip), sub(goal, hip)
+    radius = (1.-amount)*hypot(*a) + amount*hypot(*b)
+    return add(hip, mul(swing(a, b, amount), radius))
+
+
+def kicking_foot(b, dt, mark, direction, body, planted, stage):
+    t = dt/b.length
+    a, s = b.actor, b.sign
+    ankle, yaw, pitch = planted
+    raise_leg = pulse(t, -.81, -.418, .253, .81)
+    thrust = attack(t, -.41, .013, .367)
+    weight = kick_window(b, stage)
+    raise_leg = min(raise_leg, weight)
+    thrust = min(thrust, weight)
+    hip = body[a]["hip."+b.side]
+    gather = offset(hip, a, .342+.043*t, s*(.13-.067*t), -.176-.164*max(0.,t))
+    ankle = leg_arc(hip, ankle, gather, raise_leg)
+    yaw *= 1.-raise_leg
+    pitch = pitch*(1.-raise_leg)-.20*raise_leg
+    # The front of the shoe (near the toe) is a rigid offset from the ankle.
+    point = add(mark, mul(direction, -b.radius))
+    ankle = leg_arc(hip, ankle, sub(point, strike_toe(a)), thrust)
+    pitch += thrust*(.63-pitch)
+    floor = SHOE-min(shoe_offset(a, yaw, pitch, k)[2] for k in (-.057, .158))
+    floor += .013*sin(pi*raise_leg)**2
+    ankle = ankle[0], ankle[1], max(floor, ankle[2])
+    return ankle, yaw, pitch
+
+
+def swords(b, dt, mark, body, targets, flare, blades, weapon):
+    t = dt/b.length
+    a, d = b.actor, 1-b.actor
+    s, side = b.sign, b.side
+    coil = pulse(t, -.94, -.57, -.435, -.028)
+    reach = attack(t, -.46, .018, .72)
+    follow = pulse(t, 0., .22, .29, .68)
+    # A light rising cut and a heavy overhead cut share one measured
+    # crossing but have different paths in and through the bind.
+    rising = ease((1.15-b.power)/.29)
+    prep = offset(body[a]["neck"], a, .058+.19*rising, (.328+.08*rising)*s, .243-.51*rising)
+    hand = mix(targets[a][side], prep, coil)
+    if b.response == "block":
+        goal = offset(body[a]["chest"], a, .544-.085*rising, s*(.198-.068*rising), .018+.194*rising)
+    else:
+        goal = sub(mark, mul(cut_direction(b), BLADE))
+    hand = mix(hand, goal, reach)
+    hand = offset(hand, a, (.015-.035*rising)*follow, -.191*s*follow, (-.136+.33*rising)*follow)
+    targets[a][side] = hand
+    flare[a][side] = .6*pulse(t, -.85, -.45, .08, .7)
+    up = unit(offset(ZERO, a, -.38+.67*rising, .47*s, 1.-1.76*rising))
+    line = swing(blades[a], up, coil)
+    line = swing(line, sub(mark, hand), reach)
+    if b.response == "block":
+        bevel = pulse(t, -.33, -.176, -.109, 0.)
+        line = unit(offset(line, a, 0., s*.196*bevel, 0.))
+    finish = unit(offset(ZERO, a, .86, -.58*s, -.26+.96*rising))
+    blades[a] = swing(line, finish, follow)
+    if b.response != "block":
+        duck = pulse(t, -.76, -.20, .42, .99)
+        lower = unit(offset(ZERO, d, .064, SIDES[weapon[d]]*.79, -.53))
+        blades[d] = swing(blades[d], lower, duck)
+    if b.response == "block":
+        key = weapon[d]
+        guard = pulse(t, -.66, -.044, .078, .73)
+        grip = offset(body[d]["chest"], d, .413, .226*SIDES[key], .074)
+        targets[d][key] = mix(targets[d][key], grip, guard)
+        blades[d] = swing(blades[d], sub(mark, grip), guard)
+        flare[d][key] = .56*guard
+
+
+def blade_guard(beats, frame):
+    """Keep weapons in the same hands, angled out on unarmed beats."""
+    prev = None
+    for b in beats:
+        if frame < b.frame:
+            left = float((prev or b).move != "slash")
+            right = float(b.move != "slash")
+            if prev is None or left == right:
+                return right
+            along = (frame-prev.frame)/(b.frame-prev.frame)
+            # Begin clearing early for a punch. Recover an armed guard well
+            # before the next attack starts.
+            u = ease((along-.27)/.49)
+            return (1-u)*left+u*right
+        prev = b
+    return float(prev.move != "slash")
+
+
+def sample(frame, fps, beats, stops, weapon):
+    tick = frame*30./fps
+    times = phases(beats, frame, fps)
+    carry = recovery(beats, frame, fps)
+    stage = step_at(stops, tick)
+    angle = stage[-1]
+    body, feet, anchors = [], [], []
+    stow = blade_guard(beats, frame) if weapon else 0.
+    targets, flare, blades = [], [], []
+    for actor in (0, 1):
+        anchor, plant = support(stage, actor)
+        free = {b.side for b, dt in times if b.actor == actor and b.move == "kick" and abs(dt/b.length) < .81 and kick_window(b, stage) > 0.}
+        act = gesture(actor, tick, times)
+        momentum(act, actor, carry)
+        pose = torso(actor, anchor, {k: v for k, v in plant.items() if k not in free}, act)
+        body.append(pose)
+        feet.append(plant)
+        anchors.append(anchor)
+        targets.append(trailing_guard(pose, actor, carry, tick))
+        flare.append({s: 0. for s in SIDES})
+        if weapon:
+            key = weapon[actor]
+            sign = SIDES[key]
+            targets[actor][key] = offset(pose["chest"], actor, .326, .172*sign, -.024)
+            upright = offset(ZERO, actor, .72, -.112*sign, .69)
+            folded = offset(ZERO, actor, -.083, .925*sign, -.387)
+            blades.append(swing(upright, folded, stow))
+    contact = None
+    for b, dt in times:
+        mark, direction = mark_for(b, body, anchors, angle)
+        if b.frame == frame:
+            contact = b, rotate(mark, angle), rotate(direction, angle)
+        if b.move == "slash":
+            swords(b, dt, mark, body, targets, flare, blades, weapon)
+        else:
+            action_arms(b, dt, mark, direction, body, targets, flare)
+            if b.move == "kick":
+                a, side = b.actor, b.side
+                feet[a][side] = kicking_foot(b, dt, mark, direction, body, feet[a][side], stage)
+    for i in (0, 1):
+        for side in SIDES:
+            arm(body[i], i, side, targets[i][side], flare[i][side])
+            leg(body[i], i, side, *feet[i][side])
+        if weapon:
+            h = body[i]["hand."+weapon[i]]
+            body[i]["grip"] = h
+            body[i]["tip"] = add(h, mul(blades[i], BLADE))
+        body[i] = {k: rotate(v, angle) for k, v in body[i].items()}
+    return body, contact
+
+
+def closest(start, end, point):
+    d = sub(end, start)
+    return add(start, mul(d, clamp(dot(sub(point, start), d)/max(1.e-12, dot(d, d)))))
+
+
+def point(p):
+    return [round(v, 7) for v in p]
+
+
+def contact_event(body, contact):
+    b, target, direction = contact
+    actor, enemy = body[b.actor], body[1-b.actor]
+    response_point = target
+    if b.move == "slash":
+        actual = closest(actor["grip"], actor["tip"], target)
+        if b.response == "block":
+            response_point = closest(enemy["grip"], enemy["tip"], target)
+        nearest = closest(actor["grip"], actor["tip"], enemy["head"])
+        miss = dist(nearest, enemy["head"])-.122
+    else:
+        joint_name = ("toe." if b.move == "kick" else "hand.")+b.side
+        center = actor[joint_name]
+        actual = add(center, mul(direction, b.radius))
+        if b.response == "block":
+            guard_name = "hand."+("R" if b.side == "L" else "L")
+            response_point = sub(enemy[guard_name], mul(direction, GUARD))
+        miss = min(dist(center, enemy["head"])-.112,
+                   dist(center, closest(enemy["pelvis"], enemy["neck"], center))-.13)-b.radius
+    error = max(dist(actual, target), dist(response_point, target), dist(actual, response_point))
+    return dict(frame=b.frame, actor=b.actor, move=b.move, response=b.response, side=b.side,
+                target=point(target), actual=point(actual), guard=point(response_point) if b.response == "block" else None,
+                error_mm=round(error*1000., 3) if b.response != "dodge" else None,
+                clearance_mm=round(miss*1000., 3) if b.response == "dodge" else None)
+
+
+def anatomy(weapon):
+    links = [("pelvis", "spine", .18), ("spine", "chest", .20),
+             ("chest", "neck", .16), ("neck", "head", .155), ("head", "nose", .106),
+             ("shoulder.L", "shoulder.R", .374), ("hip.L", "hip.R", .2)]
+    for s in (".L", ".R"):
+        links += [(a+s, b+s, length) for a, b, length in (
+            ("shoulder", "elbow", UPPER_ARM), ("elbow", "wrist", LOWER_ARM),
+            ("wrist", "hand", FIST), ("hip", "knee", THIGH), ("knee", "ankle", SHIN),
+            ("heel", "toe", .215))]
+    if weapon:
+        links.append(("grip", "tip", BLADE))
+    return links
+
+
+def fast_intervals(frames, fps):
+    """Mark sustained or isolated speed spikes without resampling the take.
+
+    Editorial review cutoffs in metres/second, not biomechanical limits.
+    Report the largest relative outlier per contiguous interval and actor.
+    """
+    limits = {"pelvis": 6.5, "elbow.L": 14., "elbow.R": 14.,
+              "ankle.L": 15., "ankle.R": 15., "hand.L": 16., "hand.R": 16.}
+    intervals = []
+    for actor in (0, 1):
+        active = None
+        peak = 0.
+        for i in range(1, len(frames)):
+            prev = frames[i-1][actor]
+            pose = frames[i][actor]
+            ratio, bone = max((dist(prev[name], pose[name])*fps/limit, name)
+                              for name, limit in limits.items())
+            if ratio <= 1.:
+                active = None
+                continue
+            if active is None:
+                active = {"actor": actor, "start": i-1}
+                intervals.append(active)
+                peak = 0.
+            active["end"] = i
+            if ratio > peak:
+                peak = ratio
+                active.update(frame=i, joint=bone, speed_mps=round(peak*limits[bone], 2))
+    return sorted(intervals, key=lambda r: r["start"])
+
+
+def evaluate(frames, events, weapon, fps):
+    stretch, drift, floor, peak = 0., 0., 0., 0.
+    links = anatomy(weapon)
+    warnings = []
+    floating = 0.
+    grip_exceptions = []
+    for n, pair in enumerate(frames):
+        for i, body in enumerate(pair):
+            stretch = max(stretch, max(abs(dist(body[a], body[b])-length) for a, b, length in links))
+            low = min(body[tag][2] for tag in ("heel.L", "heel.R", "toe.L", "toe.R"))
+            floor = max(floor, SHOE-low)
+            floating = max(floating, low-SHOE)
+            if i in weapon:
+                side = weapon[i]
+                shaft = unit(sub(body["tip"], body["grip"]))
+                wrist = body["wrist."+side]
+                palm = unit(sub(body["grip"], wrist))
+                fore = unit(sub(wrist, body["elbow."+side]))
+                if not (-.31 <= dot(palm, shaft) <= .574 and -.5 <= dot(fore, shaft) <= .8192):
+                    grip_exceptions.append({"actor": i, "frame": n})
+            if n:
+                previous = frames[n-1][i]
+                peak = max(peak, max(dist(body["elbow."+s], previous["elbow."+s])*fps for s in SIDES))
+    for e in events:
+        index = e["frame"]
+        radius = max(1, fps//30)
+        for i in (0, 1):
+            for side in SIDES:
+                if i == e["actor"] and e["move"] == "kick" and e["side"] == side:
+                    continue
+                for part in ("heel.", "toe."):
+                    key = part + side
+                    for fr in range(max(0, index-radius), min(len(frames), index+radius+1)):
+                        drift = max(drift, dist(frames[fr][i][key], frames[index][i][key]))
+        if (e["error_mm"] or 0) > 12.:
+            warnings.append(f'Frame {index}: contact misses the requested mark by {e["error_mm"]:.1f} mm.')
+        if e["clearance_mm"] is not None and e["clearance_mm"] < 20.:
+            warnings.append(f'Frame {index}: the intended dodge needs more clearance.')
+    if drift > .002:
+        warnings.append(f"Supporting foot moved {drift*1000:.1f} mm near a contact.")
+    if floating > .002:
+        warnings.append(f"Support gap of {floating*1000:.1f} mm. Give adjacent contacts more time.")
+    if floor > .001:
+        warnings.append(f"Foot below floor by {floor*1000:.1f} mm.")
+    fast = fast_intervals(frames, fps)
+    if fast:
+        best = max(fast, key=lambda r: r["speed_mps"])
+        warnings.append(f'Frame {best["frame"]}: actor {best["actor"]} moves {best["joint"]} at '
+                        f'{best["speed_mps"]:.1f} m/s. Review spacing near the {len(fast)} fast interval(s).')
+    if grip_exceptions:
+        first = grip_exceptions[0]
+        warnings.append(f'Check blade clearance at frame {first["frame"]} for actor {first["actor"]}.')
+    return dict(contacts=events, warnings=warnings, fast_intervals=fast, grip_exceptions=grip_exceptions,
+                max_contact_error_mm=max(e["error_mm"] or 0. for e in events),
+                max_plant_drift_mm=round(drift*1000., 3), max_stretch_mm=round(stretch*1000., 4),
+                support_gap_mm=round(floating*1000., 3), ground_penetration_mm=round(floor*1000., 3), peak_elbow_speed_mps=round(peak, 3))
+
+
+def grip_candidates(body, side):
+    """Resolve the remaining wrist DOF while preserving grip and blade targets.
+
+    The wrist lies on a small cone about the shaft. For each orientation the
+    elbow is on the circle shared by the upper-arm and forearm spheres. A
+    bounded swivel clears the pommel without teleporting the fighter's fist.
+    """
+    shoulder = body["shoulder."+side]
+    hand = body["grip"]
+    original = body["elbow."+side]
+    blade = unit(sub(body["tip"], hand))
+    fore = unit(sub(hand, original))
+    up = unit(cross(blade, Z), (1., 0., 0.))
+    normal = unit(sub(fore, mul(blade, dot(fore, blade))), up)
+    tangent = cross(blade, normal)
+    candidates = []
+    for sample in range(14):
+        spin = 2*pi*sample/14.
+        across = add(mul(normal, cos(spin)), mul(tangent, sin(spin)))
+        best = {}
+        for along in (.529, .185, -.244):
+            palm = add(mul(blade, along), mul(across, sqrt(1.-along*along)))
+            wrist = sub(hand, mul(palm, FIST))
+            ray = sub(wrist, shoulder)
+            reach = hypot(*ray)
+            if not abs(UPPER_ARM-LOWER_ARM)+.006 < reach < UPPER_ARM+LOWER_ARM-.001:
+                continue
+            axis = mul(ray, 1./reach)
+            distance = (UPPER_ARM**2-LOWER_ARM**2+reach**2)/(2.*reach)
+            center = add(shoulder, mul(axis, distance))
+            radius = sqrt(max(0., UPPER_ARM**2-distance**2))
+            ideal = sub(wrist, mul(palm, LOWER_ARM))
+            desired = sub(mix(original, ideal, .42), center)
+            radial = unit(sub(desired, mul(axis, dot(desired, axis))), unit(cross(axis, Z)))
+            lateral = sub(blade, mul(axis, dot(blade, axis)))
+            scale = hypot(*lateral)
+            radial_choices = [radial]
+            if scale > .0001:
+                # Clamp only the elbow swivel, without changing either link.
+                side_dir = mul(lateral, 1./scale)
+                other = cross(axis, side_dir)
+                projected = dot(blade, sub(wrist, center))
+                low = (projected-.80*LOWER_ARM)/(radius*scale)
+                high = (projected+.465*LOWER_ARM)/(radius*scale)
+                phase = clamp(clamp(dot(radial, side_dir), low, high), -1., 1.)
+                if abs(phase-dot(radial, side_dir)) > .0001:
+                    radial_choices += [add(mul(side_dir, phase), mul(other, k*sqrt(max(0., 1.-phase*phase))))
+                                       for k in (1., -1.)]
+            for choice, radial in enumerate(radial_choices):
+                elbow = add(center, mul(radial, radius))
+                forearm = unit(sub(wrist, elbow))
+                shaft_cos = dot(forearm, blade)
+                bend = dot(forearm, palm)
+                cost = (.70*dist(original, elbow)**2 + .132*(1.-bend)
+                        + 1.8*max(0., .755-bend)**2 + 138.*max(0., shaft_cos-.808, -.49-shaft_cos)**2)
+                if cost >= best.get(choice, (float("inf"),))[0]:
+                    continue
+                for a, b, section in torso_capsules(body):
+                    depth = section+.05-dist(*nearest_pair(elbow, wrist, a, b))
+                    if depth > 0:
+                        cost += 47.*depth*depth
+                if cost < best.get(choice, (float("inf"),))[0]:
+                    best[choice] = cost, elbow, wrist, palm
+        candidates.extend(best.values())
+    # Reach singularities may leave a single orientation outside the preferred
+    # cone. Preserve the original arm lengths and flag the pose for review.
+    if not candidates:
+        return [(0., original, body["wrist."+side], fore)]
+    feasible = [c for c in candidates if -.499 <= dot(unit(sub(c[2], c[1])), blade) <= .819]
+    return sorted(feasible or candidates)[:20]
+
+
+def grip_ik(frames, actor, side, fps):
+    """Find the least disruptive continuous path through both elbow branches."""
+    history = []
+    prior = []
+    tempo = fps/30.
+    for pair in frames:
+        choices = grip_candidates(pair[actor], side)
+        current = []
+        for local, elbow, wrist, palm in choices:
+            total, predecessor = float("inf"), -1
+            fore = unit(sub(wrist, elbow))
+            for i, (cost, prev, _, last, past, _) in enumerate(prior):
+                step = dist(prev, elbow)*tempo
+                spin = dist(last, palm)*tempo
+                tilt = dist(fore, past)*tempo
+                path = (cost + 1.9*step*step + .085*spin*spin + .28*tilt*tilt +
+                        17.*max(0., step-.169)**2 + .22*max(0., spin-.78)**2)
+                if path < total:
+                    total, predecessor = path, i
+            current.append((local+(total if prior else 0.), elbow, wrist, palm, fore, predecessor))
+        prior = current
+        history.append(current)
+    chosen = min(range(len(prior)), key=lambda i: prior[i][0])
+    for pair, candidates in zip(reversed(frames), reversed(history)):
+        _, elbow, wrist, _, _, chosen = candidates[chosen]
+        pair[actor]["elbow."+side] = point(elbow)
+        pair[actor]["wrist."+side] = point(wrist)
+
+
+def solve(plan):
+    """Solve synchronized paired world landmarks for each output picture."""
+    fps, count, beats, weapon = parse(plan)
+    stops = choreography(beats, fps, count)
+    frames, events = [], []
+    for frame in range(count):
+        poses, event = sample(frame, fps, beats, stops, weapon)
+        if event:
+            events.append(contact_event(poses, event))
+        frames.append([{k: point(v) for k, v in pose.items()} for pose in poses])
+    for actor, side in weapon.items():
+        grip_ik(frames, actor, side, fps)
+    return {"frames": frames, "report": evaluate(frames, events, weapon, fps)}
