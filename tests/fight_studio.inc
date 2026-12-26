@@ -157,7 +157,11 @@ bool FightStudio::verify(const QDir& scratch)
             const auto key=QString("Air-%1-%2").arg(tab).arg(size.width());
             if (!check(snapshot(key),"could not inspect controls")) return false;
             auto* panel=qobject_cast<QScrollArea*>(inspector->currentWidget());
-            if (!check(!panel || panel->horizontalScrollBar()->maximum()==0,"horizontal clipping on inspector")) return false;
+            if (panel && panel->horizontalScrollBar()->maximum()>0) {
+                std::fprintf(stderr,"Panel %d uses %d px in a %d px viewport, target %d x %d\n",
+                    tab,panel->widget()->minimumSizeHint().width(),panel->viewport()->width(),size.width(),size.height());
+                return check(false,"horizontal clipping on inspector");
+            }
         }
     }
     inspector->setCurrentIndex(1);

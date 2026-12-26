@@ -307,7 +307,7 @@ void FightStudio::createLayout()
     split->addWidget(left);
     inspector=new QTabWidget;
     inspector->setObjectName("fightTabs");
-    inspector->setMinimumWidth(284);
+    inspector->setMinimumWidth(qBound(284,fontMetrics().horizontalAdvance(tr("Face, gaze and grip"))+72,376));
     inspector->addTab(pane(createBeatPanel()),tr("Exchange"));
     inspector->addTab(pane(createProductionPanel()),tr("Scene"));
     inspector->addTab(createReviewPanel(),tr("Checks"));
@@ -424,7 +424,7 @@ QWidget* FightStudio::createBeatPanel()
     f->addRow(tr("Side"),side);
     f->addRow(tr("Power"),power);
     f->addRow(tr("Shot"),shot);
-    auto* more=button("fightFine",tr("Timing and contact    +"));
+    auto* more=button("fightFine",tr("Adjust contact +"));
     more->setCheckable(true);
     box->addWidget(more);
     auto* fine=new QWidget;
@@ -443,14 +443,14 @@ QWidget* FightStudio::createBeatPanel()
         extra->addRow(tr("Target %1").arg(QChar(char('X'+i))),adjust[i]);
     }
     panel->addWidget(info(tr("Move the shared contact in world space. X goes right, Y away from the fixed camera and Z up. Check reach after an adjustment.")));
-    auto* reset=button("fightFineReset",tr("Reset fine adjustments"));
+    auto* reset=button("fightFineReset",tr("Reset adjustments"));
     panel->addWidget(reset);
     fine->hide();
     box->addWidget(fine);
     box->addWidget(info(tr("Click a diamond to see the contact. Give larger moves more time. A slash equips blades for the exchange.")));
     box->addStretch();
     connect(more,&QPushButton::toggled,fine,&QWidget::setVisible);
-    connect(more,&QPushButton::toggled,this,[more](bool on){more->setText(on?tr("Timing and contact    −"):tr("Timing and contact    +"));});
+    connect(more,&QPushButton::toggled,this,[more](bool on){more->setText(on?tr("Adjust contact −"):tr("Adjust contact +"));});
     connect(reset,&QPushButton::clicked,this,[this] {
         loading=true;
         windup->setValue(1.); stance->setValue(1.); pressure->setValue(0.);
@@ -535,7 +535,8 @@ QWidget* FightStudio::createProductionPanel()
     production->addRow(tr("EEVEE"),samples);
     production->addRow(tr("Accents"),accents);
     box->addWidget(info(tr("Render with Fixed side and Neutral grid to check motion without cuts or accents.")));
-    auto* simple=button("fightDiagnostic",tr("Use clean review settings"));
+    auto* simple=button("fightDiagnostic",tr("Clean review"));
+    simple->setToolTip(tr("Use the fixed camera and neutral stage without accents."));
     box->addWidget(simple);
     connect(simple,&QPushButton::clicked,this,[this]{
         loading=true;

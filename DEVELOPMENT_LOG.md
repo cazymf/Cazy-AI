@@ -1,5 +1,9 @@
 # Development log
 
+## Fight Studio panel sizing
+
+The GitHub Windows build at 889eaca reproduced horizontal clipping in the fine-contact panel with Qt's glyph fallback. A local replay without the test font directory also failed. Shorter action names and a text-aware minimum panel width now fit the same test sizes. The test still checks for horizontal overflow at both widths. Continue the combined build with the independent normal-font check.
+
 ## AI Director model list
 
 An embedding-only local installation could be offered for chat and win the smallest-model fallback. The local picker and edit planner now share an eligibility check, preserve an explicit supported choice and honor completion metadata when supplied. Repaired two garbled progress messages. The installed all-minilm entry identified itself as embedding only. Windows studio-defaults passed the combined remote, embedding, OCR, explicit and automatic choice test. Continue controlled local action drafting without transferring files or installing models.
