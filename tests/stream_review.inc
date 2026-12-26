@@ -293,6 +293,75 @@ bool Studio::verifyStreamReview(const QDir& root)
         LIVE_CHECK(wait([&]{return failed;}) && !adaptive.busy());
     }
 
+    // An expensive 60 fps shot precedes offline media that contributes
+    // no sound. Prepare the first picture without touching the later
+    // source, then confirm that a direct seek there reports an error.
+    {
+        ReviewTransport edge;
+        edge.setMuted(true);
+        auto opening = a;
+        opening.endMs = 1800;
+        opening.speed = .5;
+        opening.audioLink = "detached";
+        opening.effect = ClipEffect::EdgeGlow;
+        auto later = opening;
+        later.timelineStartMs = opening.timelineEndMs();
+        later.path = root.filePath("later-offline.mov");
+        later.effect = ClipEffect::None;
+        later.endMs = later.sourceDurationMs = 4800;
+        later.speed = 1.;
+        const QList<EditClip> shots{opening, later};
+        ExportSettings settings{1280, 720, 60, 17, false};
+        settings.canvas = {1920, 1080, 60};
+        bool failed = false;
+        QSize openingSize;
+        connect(&edge, &ReviewTransport::unavailable, &edge, [&](const QString&) { failed = true; });
+        connect(&edge, &ReviewTransport::picture, &edge,
+                [&](const QImage& image, qint64, int) { openingSize = image.size(); });
+        LIVE_CHECK(edge.cue(shots, settings, {}, 0, later.timelineEndMs(), false));
+        LIVE_CHECK(wait([&]{ return failed || openingSize.isValid(); }) && !failed && openingSize == QSize(640,360));
+        edge.clear();
+        LIVE_CHECK(edge.cue(shots, settings, {}, later.timelineStartMs, later.timelineEndMs(), false));
+        LIVE_CHECK(wait([&]{ return failed; }) && !edge.busy());
+    }
+
+    // Give the opening pitch stretch a head start, then retain the
+    // whole mix. A paused seek across the original seam must hit it.
+    {
+        ReviewTransport rapid;
+        rapid.setMuted(true);
+        auto left = sound;
+        left.endMs = 1400;
+        left.speed = .4;
+        auto right = left;
+        right.timelineStartMs = left.timelineEndMs();
+        right.startMs = left.endMs;
+        right.endMs = 2800;
+        right.speed = .35;
+        auto backing = sound;
+        backing.track = -2;
+        backing.timelineStartMs = 2400;
+        auto cover = a;
+        cover.endMs = 1900;
+        cover.speed = .25;
+        cover.audioLink = "detached";
+        const QList<EditClip> clips{left,right,backing,cover};
+        ExportSettings options{320,180,30,17,false};
+        options.canvas = {320,180,30};
+        const auto duration = right.timelineEndMs();
+        bool failed = false;
+        connect(&rapid, &ReviewTransport::unavailable, &rapid, [&](const QString&) { failed = true; });
+        LIVE_CHECK(rapid.cue(clips, options, {}, 0, duration, false));
+        LIVE_CHECK(wait([&]{return failed || (rapid.stats.audioStarts == 2
+                       && rapid.bufferedRange().second == duration);}) && !failed);
+        rapid.pause();
+        const auto marker = right.timelineStartMs - 33;
+        LIVE_CHECK(rapid.cue(clips, options, {}, marker, duration, false) && rapid.stats.hits == 1);
+        LIVE_CHECK(wait([&]{return failed || rapid.heldPosition() >= marker + 150;}) && !failed);
+        LIVE_CHECK(rapid.stats.audioStarts == 2 && !rapid.stats.underruns);
+        rapid.clear();
+    }
+
     // Force non-integral millisecond seeks through five rolling windows.
     // Every other source picture is blue. A one-sample error in demux
     // preroll changes an entire section from red to blue.

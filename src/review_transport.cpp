@@ -134,7 +134,12 @@ QPair<qint64, qint64> ReviewTransport::bufferedRange() const
         const auto& last = lane.blocks.back();
         const auto bytes = last.buffer->data.size();
         const auto have = lane.audio ? bytes * fps / (stereoBytes * clockRate) : bytes / last.pictureBytes();
-        return last.complete ? last.end() : last.first + qMin(last.count, qint64(have));
+        const auto ready = last.complete ? last.end() : last.first + qMin(last.count, qint64(have));
+        // While a complete mix is replacing its opening, the prepared
+        // samples in the opening remain playable.
+        if (lane.audio && lane.blocks.size() == 2 && last.first == 0)
+            return qMax(ready, lane.blocks.front().end());
+        return ready;
     };
     const auto end = qMin(endOfLane(video), endOfLane(audio));
     if (end <= begin) return {};
@@ -273,8 +278,9 @@ QSize ReviewTransport::pictureSize(qint64 start, qint64 stop) const
         const auto to = qMin(stop, grid.index(clip.timelineEndMs()));
         if (to <= from) continue;
         // Edge glow splits the matte and runs the Canny detector on
-        // the colour planes. It can saturate a full-size shot on its own.
-        const int cost = clip.effect == ClipEffect::EdgeGlow ? 2 : 1;
+        // three colour planes. On detailed material the serial filter at
+        // 540p60 can drain its queue even without any other visible layer.
+        const int cost = clip.effect == ClipEffect::EdgeGlow ? 4 : 1;
         changes[from - start] += cost;
         changes[to - start] -= cost;
     }
@@ -317,6 +323,41 @@ qint64 ReviewTransport::pictureCapacity(QSize size) const
     return qMin<qint64>(seconds * fps, pictureBudget / (3 * bytes));
 }
 
+// Keep a short contiguous lead at a real cut. Opening the next source,
+// and especially preparing a second pitch stretch, can cost more than
+// decoding the first pictures. Do not fragment a stack or a short tail.
+qint64 ReviewTransport::firstSectionEnd(const Lane& lane, qint64 start, qint64 end) const
+{
+    if (warming || end - start < 4 * fps) return end;
+    if (lane.audio && (first != 0 || until > 12 * fps || !options.trackAudioEffects.isEmpty()
+                       || lane.worker.reviewCacheBytes())) return end;
+    const EditFrameGrid grid{fps};
+    const auto endMs = grid.time(end);
+    qint64 firstEnd = start, following = end;
+    bool active = false;
+    for (const auto& clip : edit) {
+        if (clip.timelineStartMs >= endMs) continue;
+        if (lane.audio) {
+            // Only pitch-stretched clips justify a second mix. A normal
+            // music bed spanning the cut stays on the same sample clock.
+            if (!options.reviewUsesSound(clip) || (clip.velocity.isEmpty() && clip.speed >= .5))
+                continue;
+        } else if (clip.track < 0) {
+            continue;
+        }
+        const auto from = grid.index(clip.timelineStartMs);
+        if (from > start) {
+            following = qMin(following, from);
+        } else if (const auto to = grid.index(clip.timelineEndMs()); to > start) {
+            if (active) return end;
+            active = true;
+            firstEnd = to;
+        }
+    }
+    return firstEnd == following && following - start >= 3 * fps && end - following >= fps
+        ? following : end;
+}
+
 void ReviewTransport::schedule(Lane& lane, qint64 target)
 {
     if (lane.worker.isRunning() || target >= until || (!wantPlay && !warming)) return;
@@ -325,9 +366,14 @@ void ReviewTransport::schedule(Lane& lane, qint64 target)
     if (current && (!current->complete || warming || current->end() >= until)) return;
     // A short soundtrack is cheap to keep in full. Re-using it also
     // avoids a new stretch when seeking back across the most recent edit.
-    const qint64 start = current ? current->end() :
+    const qint64 next = current ? current->end() :
         lane.audio && until <= 12 * fps ? 0 : target;
-    if (lane.at(start)) return;
+    if (lane.at(next)) return;
+    // Rebuild a short mix from zero with the first stretch cached.
+    // Cutting the underlying music into independent decoder sessions
+    // would lose filter history. The sink offset stays in absolute samples.
+    const bool replaceLead = current && lane.audio && until <= 12 * fps && current->first == 0;
+    const qint64 start = replaceLead ? 0 : next;
     if (current && lane.audio && start - target > 4 * fps) return;
     // Every rotating block owns at most one third of the picture
     // budget, even if neighbours use a different resolution. Short
@@ -341,7 +387,8 @@ void ReviewTransport::schedule(Lane& lane, qint64 target)
         out.height = raster.height();
         unit = pictureCapacity(raster);
     }
-    const auto count = qMin(unit, until - start);
+    const auto end = qMin(until, start + unit);
+    const auto count = (current ? end : firstSectionEnd(lane, start, end)) - start;
     if (count <= 0) return;
     if (!current) lane.blocks.clear();
     while (lane.blocks.size() >= (lane.audio ? 2u : 3u)) {
@@ -378,6 +425,8 @@ void ReviewTransport::complete(Lane& lane, bool ok, const QString& reason)
     }
     auto& block = lane.blocks.back();
     block.complete = true;
+    if (lane.audio && block.first == 0 && lane.blocks.size() == 2)
+        lane.blocks.pop_front();
     if (!lane.audio && advancing && block.end() < until && block.count >= fps) {
         // A draining queue needs help before a missing picture. Do
         // not change the already playing section or move the audio clock.

@@ -1,5 +1,11 @@
 # Development log
 
+## Start from the opening cut and protect detailed effects
+
+ReviewTransport can decode the opening shot and a first pitch stretch without waiting for the next shot. Replacing the short lead with the uninterrupted mix kept filter history intact. Detailed Edge Glow now gets a larger work estimate. Fixed resolutions and delivery output keep their chosen settings. Added stream-review cases for an offline following shot and a cached seek through two stretches. See docs/PLAYBACK_REVIEW.md for setup and limits.
+
+Before this change the previous candidate passed 74 offscreen and eight native checks. The updated build passed ten focused checks. On a private edit the cold Qt start fell from 873 to 493 ms. Both audio captures matched the full mix sample by sample. Three 60 fps tests with different codecs painted all 3,780 frames in total. Recheck the full Windows suites and packaging on the new head before merging. Longer or more expensive edits can still need preparation.
+
 ## Isolate a diagnosed scheduling problem without changing Windows
 
 A repeated local arithmetic failure independent of the editor motivated an opt-in compatibility control. The default does nothing. The new processor policy, editor settings, resource reset and CMake test keep inherited restrictions and check the system mask before skipping one index. Settings take effect at relaunch. No processor number is hardcoded. See docs/UPDATE_SAFETY.md. This cannot establish or fix a hardware cause.

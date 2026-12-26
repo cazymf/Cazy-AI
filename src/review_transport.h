@@ -71,6 +71,7 @@ private:
     bool onePictureBlock() const { return until <= 12 * fps && until * frameBytes() <= pictureBudget; }
     qint64 pictureCapacity(QSize size) const;
     QSize pictureSize(qint64 start, qint64 stop) const;
+    qint64 firstSectionEnd(const Lane& lane, qint64 start, qint64 end) const;
     void schedule(Lane& lane, qint64 target);
     void complete(Lane& lane, bool ok, const QString& reason);
     void tick();

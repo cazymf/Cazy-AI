@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Detailed Edge Glow drafts
+
+The existing FFmpeg filter runs edge detection on the selected planes. See the [edgedetect source](https://ffmpeg.org/doxygen/trunk/vf__edgedetect_8c_source.html). A complex shot with this effect and separate audio could drain a 540p60 draft. Smooth assigns more work to this shot when choosing a draft size. It keeps the actual effect. The fixed-quality and output settings are unchanged. Verified with the existing FFmpeg 8.1 Windows build. No new code or runtime dependency was imported.
+
 ## Processor compatibility
 
 An optional Windows-only preference uses the existing platform APIs [GetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask) and [SetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-setprocessaffinitymask). No additional driver, service, hardware-specific defaults or redistribution. A test limits its own process and verifies the mask inherited by a child. Multiple processor groups remain under OS control.
