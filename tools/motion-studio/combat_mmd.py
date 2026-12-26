@@ -8,6 +8,7 @@ from collections import defaultdict
 from hashlib import sha256
 import importlib.util
 from math import exp, isfinite, sqrt
+import os
 from pathlib import Path
 import stat
 import sys
@@ -40,12 +41,42 @@ def _redirected(path):
 
 def _local(value, label):
     path = Path(value)
-    if not path.is_absolute() or path.drive.startswith(("\\", "/")) or ":" in str(path)[2:]:
+    if (not path.is_absolute() or path.drive.startswith(("\\", "/")) or ":" in str(path)[2:]
+            or any(p.endswith((" ", ".")) or any(ord(c) < 32 for c in p) for p in path.parts[1:])):
         raise ValueError(f"{label} must be an absolute path on a local drive.")
+    if os.name == "nt":
+        # Reject network drive letters before probing any path components.
+        from ctypes import windll
+        reserved = (os.path.isreserved(path) if hasattr(os.path, "isreserved")
+                    else any(Path(p).is_reserved() for p in path.parts[1:]))
+        if reserved or windll.kernel32.GetDriveTypeW(path.anchor) not in (2, 3, 6):
+            raise ValueError(f"{label} must be on a local disk.")
     for item in (*reversed(path.parents), path):
         if _redirected(item):
             raise ValueError(f"{label} must be a local file or folder without redirected links.")
     return path.resolve()
+
+
+_TEXTURE_TYPES = {".png", ".bmp", ".sph", ".spa", ".jpg", ".jpeg", ".tga", ".dds",
+                  ".webp", ".tif", ".tiff", ".exr", ".hdr"}
+
+
+def _texture_path(folder, reference):
+    """Only probe image files within the already validated model directory."""
+    candidate = Path(reference)
+    if (not candidate.is_relative_to(folder) or ".." in candidate.parts
+            or candidate.suffix.casefold() not in _TEXTURE_TYPES):
+        raise ValueError("Use image textures inside the selected model's folder.")
+    image = _local(candidate, "MMD texture")
+    if not image.is_relative_to(folder):
+        raise ValueError("Keep all textures inside the selected model's folder.")
+    try:
+        info = image.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("MMD textures must be regular image files without links.")
+    return image
 
 
 def register(addon_folder):
@@ -60,9 +91,10 @@ def register(addon_folder):
         if root != _registered:
             raise ValueError("MMD Tools is already loaded from a different installation.")
         return
-    if root.name != _ADDON or not (root / "ready").is_file():
+    marker = _local(root / "ready", "MMD Tools marker")
+    if root.name != _ADDON or not marker.is_file():
         raise ValueError("Install the pinned MMD Tools 4.5.14 in CAI MMD Studio first.")
-    if (root / "ready").read_text("ascii").strip() != _ARCHIVE:
+    if marker.read_text("ascii").strip() != _ARCHIVE:
         raise ValueError("The MMD Tools package does not match CAI's pinned release.")
     files = []
     for name in _PACKAGES:
@@ -150,14 +182,16 @@ def _load(path, warnings):
         if not material.is_shared_toon_texture:
             used.add(material.toon_texture)
     for index, texture in enumerate(model.textures):
-        if not texture.path:
-            missing += index in used
+        if index not in used:
+            # The pinned importer resolves even unused entries. Never
+            # pass an arbitrary unused path to its texture table.
+            texture.path = str(path.parent)
             continue
-        image = _local(texture.path, "MMD texture")
-        if not image.is_relative_to(path.parent):
-            raise ValueError("Keep all textures inside the selected model's folder.")
-        if index in used and not image.is_file():
+        image = _texture_path(path.parent, texture.path) if texture.path else None
+        if image is None:
             missing += 1
+        else:
+            texture.path = str(image)
     if missing:
         raise ValueError(f"Extract the complete model folder. Missing texture files: {missing}.")
     if model.rigids or model.joints:

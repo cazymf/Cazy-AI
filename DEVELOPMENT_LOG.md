@@ -1,5 +1,9 @@
 # Development log
 
+## MMD texture boundaries
+
+Updated the optional Blender importer to check local paths before resolving references, restrict external images to the selected package and reject redirected or invalid sources. The new in-package test loads a 2×2 texture on both formats, rejects outside paths and confirms the original data remains unchanged. Windows Blender 5.3 passed the generated PMX/PMD and expression checks. Next integrate the reference timing reader.
+
 ## Fight Studio panel sizing
 
 The GitHub Windows build at 889eaca reproduced horizontal clipping in the fine-contact panel with Qt's glyph fallback. A local replay without the test font directory also failed. Shorter action names and a text-aware minimum panel width now fit the same test sizes. The test still checks for horizontal overflow at both widths. Continue the combined build with the independent normal-font check.
