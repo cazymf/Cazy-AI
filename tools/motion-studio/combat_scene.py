@@ -96,7 +96,7 @@ def configure(scene, fps, count, size, samples):
 
 
 def build(plan, solution, size=(1280,720), quality=8, view="director", stage="terrace", accents=True,
-          models=None, addon="", cast_report=None, performance=False):
+          models=None, addon="", cast_report=None, performance=False, impact_style=None):
     import combat_cast
     if view not in ("locked", "director"):
         raise ValueError("Unknown camera.")
@@ -128,7 +128,8 @@ def build(plan, solution, size=(1280,720), quality=8, view="director", stage="te
     framing, review, active = cameras(scene, plan, solution, view == "director")
     if accents and view == "director":
         from combat_accents import accents as draw
-        draw(plan, solution, framing, float(accents), checks.get("contact_drift_mm"))
+        artist = plan if impact_style is None else dict(plan, impactStyle=impact_style)
+        draw(artist, solution, framing, float(accents), checks.get("contact_drift_mm"))
     note = bpy.data.texts.new("Choreography.json")
     note.write(json.dumps(plan, ensure_ascii=False, indent=2))
     note = bpy.data.texts.new("Contact audit.json")
@@ -159,9 +160,11 @@ def main():
     cast = {}
     scene, direction, rigs = build(plan, source["solution"], SIZES[settings["height"]],
                                    settings["samples"], settings["view"], settings["stage"],
-                                   settings["accents"], source.get("models"), source.get("addon"), cast, source.get("performance", False))
+                                   settings["accents"], source.get("models"), source.get("addon"), cast,
+                                   source.get("performance", False), settings["impactStyle"])
     audit = dict(cast=cast, actors=[r.name for r in rigs], bones=[len(r.pose.bones) for r in rigs],
                  frames=scene.frame_end, fps=scene.render.fps, samples=settings["samples"],
+                 impactStyle=settings["impactStyle"] if settings["view"]=="director" and settings["accents"] else "none",
                  engine=scene.render.engine, blender=bpy.app.version_string)
     for shot in direction["shots"]:
         scene.frame_set(shot["first"]+1)

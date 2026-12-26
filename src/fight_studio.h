@@ -34,6 +34,7 @@ class FightStudio final : public QDialog {
 public:
     explicit FightStudio(QWidget* parent);
     ~FightStudio() override;
+    void stageDirection(const QString& prompt,const QString& video);
     bool closeForExit();
     bool rendering() const;
     bool verify(const QDir& scratch);
@@ -81,6 +82,9 @@ private:
     void apply(const QJsonObject& value, int focus, int at, bool change = true);
     bool discardChanges();
     void openPlan();
+    void direct();
+    bool directionQueued=false;
+    QString pendingPrompt, pendingVideo;
     bool savePlan();
     bool saveAt(const QString& path, QString& error);
     bool openAt(const QString& path, QString& error);
@@ -134,13 +138,13 @@ private:
     FightCanvas* canvas;
     FightStrip* strip;
     QToolButton *undoButton, *redoButton, *play;
-    QPushButton *open, *save, *add, *remove, *newPlan, *draw, *makeScene, *cancelButton;
+    QPushButton *open, *save, *add, *remove, *newPlan, *direction, *draw, *makeScene, *cancelButton;
     QPushButton *send, *folder, *openScene, *recover, *locate;
     QComboBox *beatIndex, *attack, *actor, *reply, *side, *shot, *perspective, *playRate;
-    QComboBox *timebase, *stage, *view, *resolution, *samples;
+    QComboBox *timebase, *stage, *view, *resolution, *samples, *impactStyle;
     QSlider* scrub;
-    QSpinBox *timing, *duration;
-    QDoubleSpinBox *power, *windup, *stance, *pressure, *adjust[3], *accents;
+    QSpinBox *timing, *duration, *hitStop;
+    QDoubleSpinBox *power, *windup, *stance, *pressure, *adjust[3], *accents, *foley;
     QCheckBox *trail, *includeNotes, *performance;
     QString addonFolder;
     QLabel *status, *currentTime, *durationHint, *beatInfo, *headline, *reviewState;

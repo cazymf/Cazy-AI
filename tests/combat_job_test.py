@@ -1,11 +1,15 @@
 """Exercise the resource worker with only Python and original movement data."""
+from array import array
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+import wave
 
 ROOT = Path(__file__).resolve().parents[1]/"tools"/"motion-studio"
 sys.path.insert(0, str(ROOT))
@@ -52,6 +56,152 @@ class JobTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 job.compute(document(**bad))
 
+    def test_legacy_and_optional_render_settings(self):
+        original = document()
+        del original["settings"]
+        _, controls = job._safe_doc(original)
+        self.assertEqual((controls["foley"], controls["impactStyle"], controls["hitStop"]),
+                         (0., "classic", 0))
+        self.assertNotIn("settings", original)
+        for style in ("classic", "ink", "surge", "off"):
+            _, controls = job._safe_doc(document(foley=2, hitStop=4, impactStyle=style))
+            self.assertEqual(controls["impactStyle"], style)
+        for invalid in (dict(foley=True), dict(foley=-.1), dict(foley=2.1), dict(foley=float("nan")),
+                        dict(impactStyle=""), dict(impactStyle=1), dict(hitStop=True),
+                        dict(hitStop=-1), dict(hitStop=5), dict(hitStop=1.)):
+            with self.assertRaises(ValueError):
+                job._safe_doc(document(**invalid))
+        self.assertEqual(job.compute(original), job.compute(document(foley=1., impactStyle="off")))
+
+    def test_timing_pass_preserves_impact_marks_and_cameras(self):
+        doc = document("hands", hitStop=2, foley=1.)
+        base = solver.solve(doc["plan"])
+        held = job.compute(doc)
+        self.assertTrue(held["report"]["holds"])
+        self.assertEqual(len(held["frames"]), len(base["frames"]))
+        self.assertNotEqual(held["frames"], base["frames"])
+        for mark in held["report"]["holds"]:
+            n = mark["frame"]
+            for frame in range(n, n+mark["frames"]+1):
+                self.assertEqual(held["frames"][frame], base["frames"][n])
+        expected = camera.frame_shots(doc["plan"], held, False)
+        self.assertEqual(held["framing"]["cameras"], expected["cameras"])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(job, "emit"):
+            report = job._sound(Path(tmp)/"Foley.wav", doc["plan"], held, {}, ["", ""], 1., lambda: True)
+        self.assertEqual([e["frame"] for e in report["events"] if e["kind"] in ("body", "block", "metal")],
+                         [c["frame"] for c in base["report"]["contacts"] if camera.confirmed_impact(c)])
+
+    def test_foley_requires_valid_rig_report_and_obeys_drift(self):
+        p = dict(fps=24, frames=24, beats=[
+            dict(frame=12, actor=0, move="cross", response="hit", side="R")])
+        s = solver.solve(p)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(job, "emit"):
+            path = Path(tmp)/"Foley.wav"
+            with self.assertRaises(RuntimeError):
+                job._sound(path, p, s, {"cast": {}}, ["import", ""], 1., lambda: True)
+            self.assertFalse(path.exists())
+            with self.assertRaises(InterruptedError):
+                job._sound(path, p, s, {"cast": {}}, ["", ""], 1., lambda: False)
+            self.assertFalse(path.exists())
+            drift = [0.]*24
+            drift[12] = 12.
+            stage = dict(cast=dict(contact_drift_mm=drift))
+            report = job._sound(path, p, s, stage, ["import", ""], 1., lambda: True)
+            self.assertEqual((report["impacts"], report["suppressed"]), (0, [12]))
+            self.assertTrue(path.is_file())
+            self.assertTrue(any(e["kind"] == "air" for e in report["events"]))
+
+    def test_aac_audit_must_be_contiguous(self):
+        stream = dict(codec_name="aac", sample_rate="48000", channels=2, time_base="1/48000",
+                      start_pts=0, duration_ts=2800)
+        frames = [dict(best_effort_timestamp=1024*i, nb_samples=1024) for i in range(3)]
+        good = dict(streams=[stream], frames=frames)
+        self.assertEqual(job._check_audio(good, 2800)["trailing_padding"], 272)
+        for bad in (dict(streams=[]), dict(streams=[stream, stream]),
+                    dict(streams=[dict(stream, start_pts=1)]), dict(streams=[dict(stream, channels=1)]),
+                    dict(streams=[dict(stream, duration_ts=2799)]), dict(frames=[]),
+                    dict(frames=frames[:-1]), dict(frames=frames[1:]), dict(frames=frames[::2]),
+                    dict(frames=frames+[dict(best_effort_timestamp=3072, nb_samples=1024)])):
+            with self.assertRaises(RuntimeError):
+                job._check_audio({**good, **bad}, 2800)
+
+    def test_no_partial_delivery_on_cancel_or_late_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            work = folder/"work"
+            work.mkdir()
+            files = [(work/name, folder/name) for name in ("Report.json", "Foley.wav", "Fight.mp4")]
+            for src, dest in files[:2]:
+                src.write_bytes(b"verified")
+            with self.assertRaises(InterruptedError):
+                job._deliver(files, lambda: False)
+            with self.assertRaises(FileNotFoundError):
+                job._deliver(files, lambda: True)
+            self.assertTrue(all(src.exists() for src, dest in files[:2]))
+            self.assertFalse(any(dest.exists() for src, dest in files))
+            files[-1][1].write_bytes(b"keep")
+            with self.assertRaises(FileExistsError):
+                job._deliver(files, lambda: True)
+            self.assertEqual(files[-1][1].read_bytes(), b"keep")
+            self.assertFalse(any(dest.exists() for src, dest in files[:2]))
+
+    def test_decoded_openh264_fractional_end_with_and_without_sound(self):
+        """Use the bundled CAI codec build or an explicit local test installation."""
+        bin_dir = ROOT.parent/"ffmpeg"
+        ff = Path(os.environ.get("CAI_FFMPEG", bin_dir/"ffmpeg.exe"))
+        fp = Path(os.environ.get("CAI_FFPROBE", bin_dir/"ffprobe.exe"))
+        if not (ff.is_file() and fp.is_file()):
+            self.skipTest("Set CAI_FFMPEG and CAI_FFPROBE to exercise the packaged codecs.")
+        run = job._run
+        def force_software(args, label, *rest, **opts):
+            if label == "NVENC":
+                raise RuntimeError("Exercise software fallback.")
+            return run(args, label, *rest, **opts)
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(job, "emit"), patch.object(job, "_run", force_software):
+            for enabled in (False, True):
+                work = Path(tmp)/("Foley" if enabled else "Silent")
+                (work/"frames").mkdir(parents=True)
+                subprocess.run([ff, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                                "color=c=gray:s=160x96:r=24", "-frames:v", "25", "-threads", "1",
+                                work/"frames"/"Fight_%04d.png"], check=True, timeout=15, creationflags=flags)
+                sound = None
+                if enabled:
+                    plan = dict(fps=24, frames=25, beats=[
+                        dict(frame=12, actor=0, move="jab", response="block", side="R")])
+                    sound = work/"Foley.wav"
+                    job._sound(sound, plan, solver.solve(plan), {}, ["", ""], 1., lambda: True)
+                path, audit = job._movie(ff, fp, work, work, lambda: True, 24, (160, 96), 25, sound)
+                self.assertEqual((audit["encoder"], audit["frames"]), ("libopenh264", 25))
+                self.assertAlmostEqual(float(audit["stream"]["duration"]), 25/24, places=5)
+                self.assertEqual(audit["stream"]["color_space"], "bt709")
+                result = subprocess.run([fp, "-v", "error", "-select_streams", "a",
+                                         "-show_entries", "stream=codec_name", "-of", "json", path],
+                                        capture_output=True, check=True, timeout=15, creationflags=flags)
+                streams = json.loads(result.stdout)["streams"]
+                if enabled:
+                    self.assertEqual(streams, [{"codec_name": "aac"}])
+                    self.assertEqual(audit["audio"]["samples"], 50000)
+                    raw = subprocess.run([ff, "-v", "error", "-nostdin", "-i", path, "-map", "0:a:0",
+                                          "-f", "s16le", "-"], capture_output=True, check=True, timeout=15,
+                                         creationflags=flags).stdout
+                    with wave.open(str(sound), "rb") as source:
+                        expected = array("h", source.readframes(50000))
+                    decoded = array("h", raw[:200000])
+                    if sys.byteorder == "big":
+                        for item in (expected, decoded):
+                            item.byteswap()
+                    self.assertEqual(len(decoded), len(expected))
+                    # Compare at zero lag. A delayed or blank AAC stream can
+                    # have correct duration, timestamps and channel count.
+                    dot = sum(a*b for a, b in zip(expected, decoded))
+                    norm = (sum(a*a for a in expected)*sum(b*b for b in decoded))**.5
+                    self.assertGreater(dot, .97*norm)
+                else:
+                    self.assertEqual(streams, [])
+                    self.assertNotIn("audio", audit)
+
     def test_cancel_and_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:
             sentinel = Path(tmp)/"cancel"
@@ -66,6 +216,39 @@ class JobTest(unittest.TestCase):
             result = start(dict(mode="render", destination=tmp, document=document()),tmp,1)
             self.assertIn("empty folder",result[-1]["message"])
             self.assertEqual(keep.read_bytes(),b"keep me")
+
+    def test_automatic_framing_separates_dodges_and_shows_support(self):
+        # A clean 3D miss can still read as a hit in a foreshortened view.
+        for fps in (24,30,60):
+            for a in (0,1):
+                p = dict(fps=fps, frames=fps, beats=[
+                    dict(frame=fps//2, actor=a, move="hook", response="dodge", side="L")])
+                src = solver.solve(p)
+                cameras = camera.frame_shots(p,src)["cameras"]
+                for n in range(fps//2-round(.067*fps),fps//2+round(.10*fps)+1):
+                    cam = cameras[n]
+                    pair = src["frames"][n]
+                    x,y,z = camera.project(cam,pair[a]["hand.L"])
+                    u,v,w = camera.project(cam,pair[1-a]["head"])
+                    radius = cam["lens"]/camera.SENSOR*(.065/z+.11/w)
+                    self.assertGreater(((x-u)**2+((y-v)/camera.ASPECT)**2)**.5-radius,.006)
+            doc = dict(fps=fps, frames=2*fps, beats=[
+                dict(frame=round(.25*fps), actor=0, move="jab", response="block"),
+                dict(frame=round(.78*fps), actor=1, move="hook", response="hit"),
+                dict(frame=round(1.21*fps), actor=0, move="cross", response="evade")])
+            sol = solver.solve(doc)
+            fixed = camera.frame_shots(doc,sol,True)
+            stage = camera.frame_shots(doc,sol)
+            ev = sol["report"]["contacts"][-1]
+            for n in ev["plants"].values():
+                lens = stage["cameras"][n]
+                for k in ("toe.L","toe.R","heel.L","heel.R"):
+                    self.assertGreater(camera.project(lens,sol["frames"][n][1][k])[1],.045)
+            for b in doc["beats"]:
+                b["shot"] = "close"
+            manual = camera.frame_shots(doc,sol)
+            self.assertTrue(all(s["kind"] == "close" for s in manual["shots"]))
+            self.assertEqual(fixed,camera.frame_shots(doc,sol,True))
 
     def test_shot_composition(self):
         for kind in ("hands","rush","sword"):

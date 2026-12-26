@@ -7,8 +7,24 @@ Choose **Studios → Fight Studio** or open **Fight Studio** from MMD Studio. Th
 1. Under **New**, choose **Air kick and counter**. Press Space or scrub below the pose preview. Try **Fixed side**, **Overhead**, quarter speed and **Paths** to see the reach and return.
 2. Click the first diamond. At 30 fps the block is frame 26. The **Checks** tab reports takeoff at 19 and landing at 33. Drag the diamond or change **Frame** to move the whole maneuver. Use Left and Right to step the preview.
 3. Under **Exchange**, change the attacking side, move, response, intensity or shot. Dodge moves the upper body. Side step moves both feet and reports clearance during the pass. **Adjust contact** changes stance, advance, wind-up and the shared target in centimetres. Watch the error readout after a large move. Ctrl+Z and Ctrl+Y undo and redo choreography and scene controls.
-4. Use **Scene** to set the clock, duration, actors, camera, background, resolution and samples. A fixed camera turns off effects. **Clean review** gives a steady side view and a neutral grid. **Build scene** writes the editable Blender file. **Render MP4** also draws the pictures and verifies a silent H.264 movie. You can cancel a job. Previous deliveries keep their own folders.
+4. Use **Scene** to set the clock, duration, actors, camera, background, resolution and samples. A fixed camera turns off effects. **Clean review** gives a steady side view and a neutral grid. **Build scene** writes the editable Blender file. **Render MP4** also draws the pictures and verifies an H.264 movie. A positive Foley level adds stereo audio. You can cancel a job. Previous deliveries keep their own folders.
 5. **Send to timeline** places the movie at the edit playhead. Leave **Markers** checked for points at the nearest project frames. The editor keeps any existing markers. If two marks would coincide, move the playhead or turn off Markers. The movie and points undo together. Save the CAI project as usual.
+
+## Direct an exchange
+
+Choose **Direct**. Guided mode works without an AI service. Pick a style, pace, duration and variation. In prompt mode, describe actions in order, including which fighter attacks and how the other responds. For example, ask for a jab from A, a block by B, then a left hook from B that A ducks. Try adding "ink impacts with sound and 2-frame hit stop". The proposal lists the controls it recognized. Only **Use exchange** changes the current take. Undo restores the previous plan and settings together.
+
+The local Ollama model supplies a constrained action outline. The local planner assigns timings, plans the grip, checks movement and can try alternate connecting moves. Disable linking to keep just the requested actions. A prompt can be misunderstood and there are six attack families, four defenses and a bounded camera vocabulary. Use the table to check order, roles and number of actions before accepting. There is no arbitrary code execution from the outline.
+
+**Reference timing** analyzes a chosen local interval. It separates likely camera moves and cuts from bursts of movement, then fits the contact schedule without breaking required spacing. Green frames matched a burst. Bold moves came from the outline. A match is a timing suggestion. This workflow does not extract character poses, audio or original image layers. Keep manual timing where reference detail is ambiguous.
+
+## Read and hear the contact
+
+- **Shot camera** shows a lightweight contact accent guide. **Fixed side** and the overhead pose view stay clear for checking spacing. Automatic cameras favor a readable gap for misses, show footwork on sidesteps and can follow a final recoil. Explicit shots stay under your control.
+- In **Scene**, try Surge for pressure lines and fragments, Ink for directional strokes, Classic for small glints or Trails only. Set Accents to zero for a clean pass. Marks do not cross cuts. A movement path in the editor is a guide and will not be drawn into the movie.
+- **Hit stop** sets the maximum number of frames to hold a grounded contact. Approaches, jumps, crowded exchanges and later contact times are protected. The solver can shorten or omit unsafe holds.
+- **Foley** sets the level of original movement sounds, contact sounds and landings. A positive level produces a stereo 48 kHz WAV and AAC in the MP4. A silent pose preview is intentional. Older plans without impact settings retain their classic look and silent output.
+- At a miss or unverified reach, the renderer suppresses the contact burst and hit sound. A swing can still be heard. When sending to the timeline, unverified contacts become review notes. The render report records contact, rig, timing, sound and delivery checks.
 
 ## Where the work lives
 
@@ -33,7 +49,13 @@ Run the CMake test named `fight-studio` with the offscreen Qt platform. The test
 ```powershell
 python -B tests/combat_solver_test.py
 python -B tests/combat_job_test.py
+python -B tests/combat_director_test.py
+python -B tests/combat_foley_test.py
+python -B tests/combat_rhythm_test.py
+blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python tests/combat_accents_test.py
 ctest --test-dir build --output-on-failure -R '^fight-studio$'
 ```
+
+Set CAZY_TEST_FIGHT_AI=1 with a compatible local model to exercise live outline interpretation. CAZY_TEST_FIGHT_REFERENCE accepts a local timing fixture with movement bursts in seconds 16.8 to 22.8. The optional checks have extra runtime and model requirements. A trained model can vary between versions.
 
 The optional Blender test in [combat_mmd_test.py](../tests/combat_mmd_test.py) builds its own skinned fixtures and checks original, repeated, mixed and unsupported rigs after saving and reopening. [Paired fight motion](COMBAT_SOLVER.md) describes the body model, timing limits and geometric checks. No user reference, commercial character, animation library or third-party model weights are in these tests.

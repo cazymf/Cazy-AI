@@ -1,5 +1,11 @@
 # Development log
 
+## Direct an exchange, judge its impact and deliver sound
+
+Fight Studio now accepts guided choreography and optional local Ollama outlines with reference burst timing. The preview and Blender workers share action marks, typed contact checks, selectable accents, guarded hit stops, motion-responsive framing and original synthetic movement audio. Misses stay silent at the hit and become notes on the timeline. Use [Fight Studio](docs/FIGHT_STUDIO.md) for controls, portable plans, camera and rig limitations.
+
+The Qt integration checked live local inference, a separate timing clip, a 180-frame render, cancellation, file decode, timeline handoff, recovery and undo. The five Python suites passed 61 tests. Blender 5.3 checked accent visibility and cut boundaries across three frame rates. A second 750-frame original exchange included 19 actions, 11 impact sounds and no measured AAC offset against its generated waveform. After inspecting near misses we adjusted automatic angles and protected quick follow-through from compressed body motion. Six moves do not cover arbitrary choreography. Continue with imported rig limits, project markers and combined build checks.
+
 ## MMD texture boundaries
 
 Updated the optional Blender importer to check local paths before resolving references, restrict external images to the selected package and reject redirected or invalid sources. The new in-package test loads a 2×2 texture on both formats, rejects outside paths and confirms the original data remains unchanged. Windows Blender 5.3 passed the generated PMX/PMD and expression checks. Next integrate the reference timing reader.

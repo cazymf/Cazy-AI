@@ -1,5 +1,11 @@
 # Creative engine master catalog
 
+## Contact accents, camera and Foley
+
+In [Fight Studio](docs/FIGHT_STUDIO.md), a verified contact can drive a directional burst, transient sound and short pose hold. Misses use approach sound only. Heavy aerial landings and active side steps can move surface particles. Automatic shots account for passing distance. Manual framing remains editable. The pose canvas previews the contact treatments with simplified shapes. Diagnostic views stay clear of accents. The optional WAV is generated locally from motion events.
+
+The designs use [Riot's clarity principles](https://www.riotgames.com/en/artedu/visual-effects) and [animation event timing](https://dev.epicgames.com/documentation/unreal-engine/animation-notifies-in-unreal-engine) as references. No shaders, art or sound samples were copied. Regression fixtures check cuts, missed contacts, cadence and actual Blender visibility.
+
 ## Directed paired movement
 
 [Anime rendering and pose design](https://media.gdcvault.com/gdc2015/presentations/Motomura_Junya_GuiltyGearXrd.pdf) informed the emphasis on readable silhouettes. Fight Studio draws arcs from actual sampled hand, foot and blade trajectories. Impact glints are limited to qualifying contact marks. Dust uses the ground support, takeoff or landing frame. The terrace, neutral stage and two rigged actors are original geometry. Camera cuts, trajectories and scene accents are editable in Blender. The fixed side view disables accents and shares exactly the same poses. Blender 5.3, H.264 NVENC and a 180-frame 60 fps delivery were checked on Windows. Estimated joint reach and screen bounds cannot guarantee complete mesh visibility or prevent all intersections.

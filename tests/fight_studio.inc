@@ -9,6 +9,8 @@
 
 bool FightStudio::verify(const QDir& scratch)
 {
+    if (!player->audioOutput()) return false;
+    player->audioOutput()->setMuted(true);
     const auto check=[&](bool ok,const char* name){
         if (!ok) std::fprintf(stderr,"Fight Studio %s. Active=%s. Status=%s. %s\n",name,
             qPrintable(active),qPrintable(status->text()),qPrintable(details->toPlainText().left(220)));
@@ -32,9 +34,41 @@ bool FightStudio::verify(const QDir& scratch)
     if (!check(wait(settled) && newMenu->actions().size()>=3 && inspector->currentIndex()==0,
                "did not load and solve all example plans")) return false;
     const auto initial=document;
+    if (!check(impactStyle->currentData()=="surge" && hitStop->value()==1 && foley->value()==1.
+            && report["holds"].isArray(),"missing impact defaults")) return false;
+    auto classic=document;
+    classic.remove("settings");
+    apply(classic,0,0,false);
+    if (!check(wait(settled) && impactStyle->currentData()=="classic" && !hitStop->value()
+            && !foley->value() && !report.contains("holds"),"old plan gained new effects")) return false;
+    apply(initial,0,0,false);
+    if (!check(wait(settled),"new take after legacy plan")) return false;
     if (!check(beats().size()==7 && beats().at(0).toObject()["frame"].toInt()==11 && frames()==90
            && report["contacts"].toArray().size()==7 && !send->isEnabled(),"incorrect initial solver output")) return false;
     resize(1150,734);
+    const auto cfg=document["settings"].toObject();
+    const auto visibleImpact=[&](int n,int mode=0) {
+        canvas->setView(mode);
+        setFrame(n);
+        const auto styled=canvas->grab().toImage();
+        canvas->setAccents(plan(),QJsonObject{{"impactStyle","off"}});
+        const bool visible=canvas->grab().toImage()!=styled;
+        canvas->setAccents(plan(),cfg);
+        return visible;
+    };
+    if (!check(visibleImpact(37) && !visibleImpact(45) && !visibleImpact(15) && !visibleImpact(18)
+            && !visibleImpact(37,1) && !visibleImpact(37,2),"impact appeared outside a confirmed contact or in diagnostic view")) return false;
+    canvas->setView(0);
+    QJsonArray drift;
+    for (int i=0;i<frames();++i) drift.append(i==37?12.:0.);
+    const auto cleanMarks=canvas->timelineBeats();
+    canvas->setRigDrift(drift);
+    const auto gapMarks=canvas->timelineBeats();
+    if (!check(!visibleImpact(37) && cleanMarks==beats() && gapMarks.size()==cleanMarks.size()
+            && gapMarks.at(3).toObject()["frame"].toInt()==37 && gapMarks.at(3).toObject()["response"]=="check reach"
+            && gapMarks.at(1)==cleanMarks.at(1) && beats()==cleanMarks,
+            "a rig gap produced a confirmed cue or altered the original plan")) return false;
+    canvas->setRigDrift({});
     chooseBeat(1);
     trail->setChecked(true);
     if (!check(snapshot("First"),"cannot save pose view")) return false;
@@ -107,7 +141,11 @@ bool FightStudio::verify(const QDir& scratch)
     unknown=withBeats(unknown,bs);
     auto wrong=moved;
     wrong["settings"]=QJsonObject{{"height",77}};
-    for (const auto& broken:{malformed,unknown,wrong}) {
+    auto wrongHold=moved,wrongSound=moved,wrongStyle=moved;
+    wrongHold["settings"]=QJsonObject{{"hitStop",2.5}};
+    wrongSound["settings"]=QJsonObject{{"foley",true}};
+    wrongStyle["settings"]=QJsonObject{{"impactStyle","unsupported"}};
+    for (const auto& broken:{malformed,unknown,wrong,wrongHold,wrongSound,wrongStyle}) {
         QFile file(scratch.filePath("bad.cazyfight"));
         if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(broken).toJson())<0) return false;
         file.close();
@@ -122,11 +160,19 @@ bool FightStudio::verify(const QDir& scratch)
     if (!check(!active.isEmpty() && openAt(path,error) && document==moved && !ready() && wait(settled)
             && report["contacts"].toArray().size()==7 && undoList.isEmpty(),"stale job won a plan switch")) return false;
     inspector->setCurrentIndex(1);
+    impactStyle->setCurrentIndex(impactStyle->findData("ink"));
+    foley->setValue(.4);
+    if (!check(ready() && !debounce.isActive() && document["settings"].toObject()["impactStyle"]=="ink"
+            && document["settings"].toObject()["foley"].toDouble()==.4,"re-solved for ink or sound")) return false;
+    hitStop->setValue(3);
+    if (!check(!ready() && wait(settled) && report.contains("holds") && snapshot("Impact"),"did not update pose holds")) return false;
+    for (int i=0;i<3;++i) undoButton->click();
+    if (!check(wait(settled) && document==moved,"impact controls failed to undo")) return false;
     samples->setCurrentIndex(samples->findData(16));
     if (!check(ready() && !debounce.isActive() && active.isEmpty(),"render quality re-solved unchanged poses")) return false;
     undoButton->click();
     timebase->setCurrentIndex(timebase->findData(60));
-    if (!check(frames()==180 && fps()==60 && timing->value()==24,"rate conversion changed timing")) return false;
+    if (!check(frames()==180 && fps()==60 && timing->value()==24 && hitStop->value()==2,"rate conversion changed timing")) return false;
     duration->setValue(240);
     if (!check(frames()==240,"duration control failed")) return false;
     setFrame(215);
@@ -166,11 +212,29 @@ bool FightStudio::verify(const QDir& scratch)
     }
     inspector->setCurrentIndex(1);
     if (auto* clean=findChild<QPushButton*>("fightDiagnostic")) clean->click(); else return false;
-    if (!check(perspective->currentIndex()==1 && !accents->isEnabled() && wait(settled)
+    if (!check(perspective->currentIndex()==1 && !accents->isEnabled() && !impactStyle->isEnabled()
+            && foley->value()==0. && !hitStop->value() && wait(settled) && !report.contains("holds")
             && framing.value("shots").toArray().size()==1 && snapshot("Clean"),"fixed view was not stationary")) return false;
     undoButton->click();
     perspective->setCurrentIndex(0);
     if (!check(wait(settled),"camera undo failed")) return false;
+    if (FightDirection::verify(scratch,workspace.filePath("combat_job.py"),python())) return false;
+    const auto preserved=document;
+    direction->click();
+    auto* prompt=findChild<FightDirection*>();
+    if (!check(prompt && prompt->isVisible(),"direction panel did not open")) return false;
+    auto* suggest=prompt->findChild<QPushButton*>("fightPropose");
+    auto* accept=prompt->findChild<QPushButton*>("fightAccept");
+    if (!suggest || !accept) return false;
+    suggest->click();
+    if (!check(wait([&]{return suggest->isEnabled();}) && accept->isEnabled()
+            && !prompt->proposal().isEmpty() && document==preserved,"draft changed the open take")) return false;
+    const auto directed=prompt->proposal();
+    accept->click();
+    if (!check(wait(settled) && plan()==directed && document["settings"]==preserved["settings"]
+            && beats().size()==report["contacts"].toArray().size(),"could not apply the exchange")) return false;
+    undoButton->click();
+    if (!check(wait(settled) && document==preserved && !isWindowModified(),"undo did not restore take")) return false;
     if (!qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_RENDER")) return true;
     resize(1150,734);
     auto size=qEnvironmentVariableIntValue("CAZY_TEST_FIGHT_SIZE");
@@ -199,6 +263,8 @@ bool FightStudio::verify(const QDir& scratch)
     if (!check(rendering() && workFolder!=abandoned && wait([this]{return active.isEmpty();},180000)
             && send->isEnabled() && movieActive && videoLength==3000 && QFileInfo(videoPath).size()>1024
             && QFileInfo(scenePath).size()>1024,"real render or independent audit failed")) return false;
+    if (!check(QFileInfo(QDir(workFolder).filePath("Foley.wav")).size()>44
+            && !report["foley"].toObject()["events"].toArray().isEmpty(),"fight sounds missing")) return false;
     if (!pmx.isEmpty() && !check(report.value("cast").toObject().value("actors").toArray().size()==2,
                                "imported rig audit missing")) return false;
     if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_LIFE") && !check(
@@ -207,7 +273,7 @@ bool FightStudio::verify(const QDir& scratch)
     const auto videoUrl=player->source();
     play->click();
     if (!check(wait([this]{return movieActive && cursor>2 && movie->videoSink()->videoFrame().isValid();},5000)
-            && !videoUrl.isEmpty(),"movie failed to play actual frames")) return false;
+            && !videoUrl.isEmpty() && player->hasAudio() && player->audioOutput()->isMuted(),"movie failed to play actual frames with an audio stream")) return false;
     if (!check(wait([this]{return cursor==frames()-1 && !player->isPlaying();},6000),
                "playback did not complete")) return false;
     stop();

@@ -11,6 +11,7 @@
 
 #include "editor_style.h"
 #include "fight_canvas.h"
+#include "fight_direction.h"
 #include "motion_studio.h"
 #include "storage_paths.h"
 #include "video_export.h"
@@ -28,6 +29,7 @@
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QMenu>
 #include <QMessageBox>
@@ -204,6 +206,8 @@ void FightStudio::createLayout()
     header->addWidget(name);
     header->addSpacing(10);
     newPlan=button("fightNew",tr("New"));
+    direction=button("fightDirect",tr("Direct…"));
+    direction->setToolTip(tr("Draft a new exchange from a prompt, fighting style or reference timing. Review before applying."));
     newMenu=new QMenu(this);
     newPlan->setMenu(newMenu);
     open=button("fightOpen",tr("Open"));
@@ -214,6 +218,7 @@ void FightStudio::createLayout()
     recover->setMenu(recoveryMenu);
     refreshDrafts();
     header->addWidget(newPlan);
+    header->addWidget(direction);
     header->addWidget(open);
     header->addWidget(save);
     header->addWidget(recover);
@@ -260,6 +265,7 @@ void FightStudio::createLayout()
     movie->setAspectRatioMode(Qt::KeepAspectRatio);
     movie->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
     player=new QMediaPlayer(this);
+    player->setAudioOutput(new QAudioOutput(player));
     player->setVideoOutput(movie);
     monitor->addWidget(movie);
     center->addWidget(monitor,1);
@@ -307,7 +313,7 @@ void FightStudio::createLayout()
     split->addWidget(left);
     inspector=new QTabWidget;
     inspector->setObjectName("fightTabs");
-    inspector->setMinimumWidth(qBound(284,fontMetrics().horizontalAdvance(tr("Face, gaze and grip"))+72,376));
+    inspector->setMinimumWidth(qBound(284,fontMetrics().horizontalAdvance(tr("Face, grip and hair"))+72,376));
     inspector->addTab(pane(createBeatPanel()),tr("Exchange"));
     inspector->addTab(pane(createProductionPanel()),tr("Scene"));
     inspector->addTab(createReviewPanel(),tr("Checks"));
@@ -344,6 +350,7 @@ void FightStudio::createLayout()
     foot->addWidget(send);
     layout->addLayout(foot);
     connect(open,&QPushButton::clicked,this,&FightStudio::openPlan);
+    connect(direction,&QPushButton::clicked,this,&FightStudio::direct);
     connect(save,&QPushButton::clicked,this,&FightStudio::savePlan);
     connect(undoButton,&QToolButton::clicked,this,[this]{history(-1);});
     connect(redoButton,&QToolButton::clicked,this,[this]{history(1);});
@@ -387,7 +394,7 @@ void FightStudio::createLayout()
     connect(send,&QPushButton::clicked,this,[this]{
         stop();
         if (outputRevision==revision && !videoPath.isEmpty())
-            emit sendToTimeline(videoPath,videoLength,fps(),includeNotes->isChecked()?beats():QJsonArray{});
+            emit sendToTimeline(videoPath,videoLength,fps(),includeNotes->isChecked()?canvas->timelineBeats():QJsonArray{});
     });
 }
 
@@ -491,11 +498,12 @@ QWidget* FightStudio::createProductionPanel()
         });
         connect(clear,&QPushButton::clicked,this,[this,i]{selectModel(i,{});});
     }
-    performance=new QCheckBox(tr("Face, gaze and grip"));
-    performance->setToolTip(tr("Animate supported eye, brow and finger controls on imported models. Check the rig report after building."));
+    performance=new QCheckBox(tr("Face, grip and hair"));
+    performance->setToolTip(tr("Animate supported eyes, brows, fingers and a rear hair or ribbon chain. See Checks for the controls used."));
     performance->setObjectName("fightPerformance");
     box->addWidget(performance);
     connect(performance,&QCheckBox::toggled,this,[this] {
+        canvas->setRigDrift({});
         if (!loading && !document.isEmpty()) apply(document,focus,cursor,false);
     });
     refreshCast();
@@ -533,23 +541,44 @@ QWidget* FightStudio::createProductionPanel()
     production->addRow(tr("Stage"),stage);
     production->addRow(tr("Size"),resolution);
     production->addRow(tr("EEVEE"),samples);
-    production->addRow(tr("Accents"),accents);
+    box->addWidget(EditorStyle::caption(tr("IMPACT"),w));
+    auto* energy=form(box);
+    impactStyle=combo("fightImpactStyle",{"surge","ink","classic","off"});
+    impactStyle->setItemText(3,tr("Trails only"));
+    impactStyle->setToolTip(tr("Surge adds pressure lines and debris. Ink uses directional brush strokes. Classic uses small glints. Misses never spark."));
+    hitStop=new QSpinBox;
+    hitStop->setObjectName("fightHitStop");
+    hitStop->setRange(0,4);
+    hitStop->setSuffix(tr(" fr"));
+    hitStop->setSpecialValueText(tr("Off"));
+    hitStop->setToolTip(tr("Maximum hold at a confirmed ground contact. Short recoveries and jumps can skip it. Later beats keep their timing."));
+    foley=number("fightFoley",0.,2.,.1,1);
+    foley->setSpecialValueText(tr("Off"));
+    foley->setSuffix(accents->suffix());
+    foley->setToolTip(tr("Render movement, landings and contact sounds into the movie and a separate stereo WAV. The pose viewer stays silent."));
+    energy->addRow(tr("Look"),impactStyle);
+    energy->addRow(tr("Accents"),accents);
+    energy->addRow(tr("Hit stop"),hitStop);
+    energy->addRow(tr("Fight sounds"),foley);
     box->addWidget(info(tr("Render with Fixed side and Neutral grid to check motion without cuts or accents.")));
     auto* simple=button("fightDiagnostic",tr("Clean review"));
-    simple->setToolTip(tr("Use the fixed camera and neutral stage without accents."));
+    simple->setToolTip(tr("Inspect the original motion on a neutral stage without camera moves, accents, holds or sound. Undo to restore the shot."));
     box->addWidget(simple);
     connect(simple,&QPushButton::clicked,this,[this]{
         loading=true;
         view->setCurrentIndex(1); stage->setCurrentIndex(1);
+        hitStop->setValue(0); foley->setValue(0);
         loading=false; changeSettings(); perspective->setCurrentIndex(1);
     });
     locate=button("fightLocate",tr("Locate Blender…"));
     box->addWidget(locate);
     box->addStretch();
     connect(locate,&QPushButton::clicked,this,&FightStudio::chooseBlender);
-    for (auto* c : {view,stage,resolution,samples})
+    for (auto* c : {view,stage,resolution,samples,impactStyle})
         connect(c,&QComboBox::currentIndexChanged,this,&FightStudio::changeSettings);
     connect(accents,&QDoubleSpinBox::valueChanged,this,&FightStudio::changeSettings);
+    connect(foley,&QDoubleSpinBox::valueChanged,this,&FightStudio::changeSettings);
+    connect(hitStop,&QSpinBox::valueChanged,this,&FightStudio::changeSettings);
     connect(timebase,&QComboBox::currentIndexChanged,this,[this] {
         if (loading || document.isEmpty()) return;
         const int hz=timebase->currentData().toInt();
@@ -600,6 +629,7 @@ void FightStudio::updateEnablement()
     const bool output=revision==outputRevision;
     const bool hasVideo=output && !videoPath.isEmpty();
     for (auto* c : {newPlan,open,recover}) c->setEnabled(!locked && !examples.isEmpty());
+    direction->setEnabled(available);
     save->setEnabled(edit);
     strip->setEnabled(edit);
     add->setEnabled(edit && beats().size()<181);
@@ -651,7 +681,8 @@ void FightStudio::updateBeat()
 void FightStudio::updateUi()
 {
     const QScopedValueRollback guard(loading,true);
-    const auto cfg=document["settings"].toObject();
+    const auto cfg=document.value("settings").toObject();
+    canvas->setAccents(plan(),cfg);
     const auto entries=beats();
     beatIndex->clear();
     for (int i=0;i<entries.size();++i) beatIndex->addItem(caption(i,entries.at(i).toObject()));
@@ -665,6 +696,10 @@ void FightStudio::updateUi()
     samples->setCurrentIndex(samples->findData(cfg["samples"].toInt(8)));
     accents->setValue(cfg["accents"].toDouble(1.));
     accents->setEnabled(view->currentIndex()==0);
+    impactStyle->setCurrentIndex(impactStyle->findData(cfg["impactStyle"].toString("classic")));
+    impactStyle->setEnabled(accents->isEnabled() && accents->value()>0.);
+    hitStop->setValue(cfg["hitStop"].toInt());
+    foley->setValue(cfg["foley"].toDouble());
     shot->setEnabled(view->currentIndex()==0);
     scrub->setRange(0,frames()-1);
     updateBeat();
@@ -674,7 +709,7 @@ void FightStudio::updateUi()
 
 void FightStudio::updateReview()
 {
-    const auto cast=report["cast"].toObject();
+    const auto cast=report.value("cast").toObject();
     auto warnings=report["warnings"].toArray();
     for (const auto& v:cast.value("warnings").toArray()) warnings.append(v);
     const auto hits=report["contacts"].toArray();
@@ -682,6 +717,22 @@ void FightStudio::updateReview()
     reviewState->setText(tr("%1 contacts and misses   ·   %2 warnings").arg(hits.size()).arg(warnings.size()));
     lines<<tr("MAXIMUM TARGET ERROR")<<tr("%1 mm   ·   planted drift %2 mm")
         .arg(report["max_contact_error_mm"].toDouble(),0,'f',2).arg(report["max_plant_drift_mm"].toDouble(),0,'f',2);
+    if (report.contains("holds")) {
+        const auto holds=report["holds"].toArray();
+        lines<<""<<tr("HIT STOP");
+        if (holds.isEmpty()) lines<<tr("No safe grounded hold in this exchange.");
+        for (const auto& h:holds) {
+            const auto mark=h.toObject();
+            lines<<tr("F%1   +%2 fr").arg(mark["frame"].toInt()).arg(mark["frames"].toInt());
+        }
+    }
+    const auto sound=report.value("foley").toObject();
+    if (!sound.isEmpty()) {
+        lines<<""<<tr("FIGHT SOUNDS")<<tr("%1 events, %2 impacts   /   48 kHz stereo")
+            .arg(sound["events"].toArray().size()).arg(sound["impacts"].toInt());
+        for (const auto& n:sound["suppressed"].toArray())
+            lines<<tr("F%1   Impact muted after the contact check.").arg(n.toInt());
+    }
     if (!cast.isEmpty()) {
         lines<<""<<tr("IMPORTED RIG CHECK");
         for (const auto& v:cast.value("actors").toArray()) {
@@ -917,6 +968,11 @@ void FightStudio::changeClock(int hz,int count)
     auto p=plan();
     auto entries=beats();
     if (hz!=fps()) {
+        auto cfg=next["settings"].toObject();
+        if (const int held=cfg["hitStop"].toInt();held>0) {
+            cfg["hitStop"]=qBound(1,qRound(held*double(hz)/fps()),4);
+            next["settings"]=cfg;
+        }
         for (int i=0;i<entries.size();++i) {
             auto b=entries.at(i).toObject();
             b["frame"]=qRound(b["frame"].toInt()*double(hz)/fps());
@@ -934,7 +990,8 @@ void FightStudio::changeSettings()
     auto next=document;
     next["settings"]=QJsonObject{{"view",view->currentData().toString()},{"stage",stage->currentData().toString()},
                                   {"samples",samples->currentData().toInt()},{"height",resolution->currentData().toInt()},
-                                  {"accents",accents->value()}};
+                                  {"accents",accents->value()},{"impactStyle",impactStyle->currentData().toString()},
+                                  {"hitStop",hitStop->value()},{"foley",foley->value()}};
     apply(next,focus,cursor);
 }
 
@@ -970,10 +1027,11 @@ void FightStudio::apply(const QJsonObject& value,int index,int at,bool change)
     stop();
     if (movieActive) perspective->setCurrentIndex(0);
     player->setSource({});
-    const auto camera=[](const QJsonObject& doc) {
-        return doc.value("settings").toObject().value("view").toString("director");
+    const auto poseSettings=[](const QJsonObject& doc) {
+        const auto cfg=doc.value("settings").toObject();
+        return std::pair{cfg.value("view").toString("director"),cfg.value("hitStop").toInt()};
     };
-    const bool keepPoses=ready() && value.value("plan")==document.value("plan") && camera(value)==camera(document);
+    const bool keepPoses=ready() && value.value("plan")==document.value("plan") && poseSettings(value)==poseSettings(document);
     document=value;
     ++revision;
     focus=qBound(0,index,int(beats().size())-1);
@@ -981,6 +1039,7 @@ void FightStudio::apply(const QJsonObject& value,int index,int at,bool change)
     if (keepPoses) {
         previewRevision=revision;
         report.remove("cast");
+        report.remove("foley");
         updateReview();
         updateStatus(tr("Poses retained. Render to see the new scene settings."));
     } else {
@@ -1042,7 +1101,10 @@ QString planError(const QJsonObject& value)
     }
     const auto s=value["settings"].toObject();
     if ((value.contains("settings") && !value["settings"].isObject())
-            || !keysOnly(s,{"view","stage","height","samples","accents"})
+            || !keysOnly(s,{"view","stage","height","samples","accents","impactStyle","hitStop","foley"})
+            || (s.contains("impactStyle") && !choice(s["impactStyle"],{"classic","ink","surge","off"}))
+            || (s.contains("hitStop") && (s["hitStop"].toInt(-1)<0 || s["hitStop"].toInt()>4))
+            || !within(s["foley"],0.,2.)
             || (s.contains("view") && !choice(s["view"],{"director","locked"}))
             || (s.contains("stage") && !choice(s["stage"],{"terrace","neutral"}))
             || (s.contains("height") && !QList<int>{360,720,1080}.contains(s["height"].toInt()))
@@ -1147,6 +1209,44 @@ bool FightStudio::openAt(const QString& path,QString& error)
     return true;
 }
 
+void FightStudio::stageDirection(const QString& prompt,const QString& video)
+{
+    if (rendering()) {
+        updateStatus(tr("Finish or stop the current render, then ask AI Director again."),true);
+        return;
+    }
+    directionQueued=true;
+    pendingPrompt=prompt;
+    pendingVideo=video;
+    if (direction->isEnabled()) QTimer::singleShot(0,this,&FightStudio::direct);
+}
+
+void FightStudio::direct()
+{
+    if (!direction->isEnabled() || !isVisible() || findChild<FightDirection*>()) return;
+    stop();
+    const QSettings settings;
+    auto* dialog=new FightDirection(workspace.filePath("combat_job.py"),python(),fps(),
+        pendingPrompt,pendingVideo,settings.value("director/model").toString(),settings.value("director/port").toInt(),this);
+    pendingPrompt.clear();
+    pendingVideo.clear();
+    directionQueued=false;
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog,&QDialog::accepted,this,[this,dialog]{
+        auto proposed=document;
+        proposed["plan"]=dialog->proposal();
+        const auto cues=dialog->productionSettings();
+        if (!cues.isEmpty()) {
+            auto settings=proposed["settings"].toObject();
+            for (auto i=cues.constBegin();i!=cues.constEnd();++i) settings[i.key()]=i.value();
+            proposed["settings"]=settings;
+        }
+        apply(proposed,0,0);
+        inspector->setCurrentIndex(0);
+    });
+    dialog->open();
+}
+
 void FightStudio::openPlan()
 {
     stop();
@@ -1157,7 +1257,8 @@ void FightStudio::openPlan()
 
 bool FightStudio::newExample(const QString& key)
 {
-    const QJsonObject value{{"format","cazy-fight"},{"schema",1},{"plan",examples.value(key)},{"settings",QJsonObject{}}};
+    const QJsonObject defaults{{"impactStyle","surge"},{"hitStop",1},{"foley",1.}};
+    const QJsonObject value{{"format","cazy-fight"},{"schema",1},{"plan",examples.value(key)},{"settings",defaults}};
     const auto issue=planError(value);
     if (!issue.isEmpty()) { updateStatus(issue,true); return false; }
     if (!discardChanges()) return false;
@@ -1322,7 +1423,8 @@ bool FightStudio::initialize()
         return false;
     }
     for (const auto* name:{"combat_job.py","combat_solver.py","combat_camera.py","combat_scene.py",
-                           "combat_stage.py","combat_accents.py","combat_cast.py","combat_mmd.py"}) {
+                           "combat_stage.py","combat_accents.py","combat_cast.py","combat_mmd.py",
+                           "combat_director.py","combat_rhythm.py","combat_foley.py"}) {
         const auto path=workspace.filePath(name);
         if (!QFileInfo::exists(path) && !QFile::copy(QString(":/motion-studio/")+name,path)) {
             updateStatus(tr("Cannot prepare %1. Check free space or repair CAI.").arg(name),true);
@@ -1447,6 +1549,9 @@ void FightStudio::readLines()
             progress->setRange(0,count);
             progress->setValue(done);
             updateStatus(tr("Rendering frame %1 of %2…").arg(done).arg(count));
+        } else if (phase=="foley") {
+            progress->setRange(0,0);
+            updateStatus(tr("Mixing movement and contact sounds\u2026"));
         } else if (phase=="encode") {
             progress->setRange(0,0);
             updateStatus(record["fallback"].toBool()?tr("GPU encode unavailable. Encoding on CPU…"):tr("Encoding the MP4…"));
@@ -1513,7 +1618,11 @@ void FightStudio::finish(bool normal,QString reason)
             const auto delivery=summary.value("delivery").toObject();
             const auto length=response.value("durationMs").toInt();
             const bool render=done=="render";
-            if (QFileInfo(scene).size()>1024 && stageInfo["actors"].toArray().size()==2
+            const bool soundOk=!document.value("settings").toObject()["foley"].toDouble()
+                || (QFileInfo(dest.filePath("Foley.wav")).size()>44
+                    && summary["foley"].toObject()["samples"].toInt()==frames()*(48000/fps())
+                    && (!render || delivery["audio"].isObject()));
+            if (soundOk && QFileInfo(scene).size()>1024 && stageInfo["actors"].toArray().size()==2
                     && stageInfo["frames"].toInt()==frames() && stageInfo["fps"].toInt()==fps()
                     && (!render || (QFileInfo(moviePath).size()>0 && delivery["frames"].toInt()==frames()
                     && qAbs(length-qRound(1000.*frames()/fps()))<=1))) {
@@ -1522,6 +1631,8 @@ void FightStudio::finish(bool normal,QString reason)
                 if (outputRevision!=revision) videoPath.clear();
                 outputRevision=revision;
                 report["cast"]=stageInfo["cast"];
+                canvas->setRigDrift(stageInfo["cast"].toObject()["contact_drift_mm"].toArray());
+                report["foley"]=summary["foley"];
                 updateReview();
                 if (render) {
                     videoPath=moviePath;
@@ -1554,6 +1665,7 @@ void FightStudio::finish(bool normal,QString reason)
     scratchDir.reset();
     updateEnablement();
     if (previewPending && !debounce.isActive() && active.isEmpty()) debounce.start();
+    if (directionQueued && direction->isEnabled()) QTimer::singleShot(0,this,&FightStudio::direct);
 }
 
 void FightStudio::selectModel(int i,const QString& path)
@@ -1571,6 +1683,7 @@ void FightStudio::selectModel(int i,const QString& path)
 
 void FightStudio::refreshCast()
 {
+    canvas->setRigDrift({});
     const QScopedValueRollback guard(loading,true);
     const bool customActors=!modelPaths[0].isEmpty() || !modelPaths[1].isEmpty();
     performance->setVisible(customActors);

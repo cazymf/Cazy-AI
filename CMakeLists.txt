@@ -44,6 +44,7 @@ qt_add_executable(CazyAI WIN32
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h src/montage_dialog.cpp src/montage_dialog.h
   src/mmd_dialog.cpp src/mmd_dialog.h
   src/fight_studio.cpp src/fight_studio.h src/fight_canvas.cpp src/fight_canvas.h
+  src/fight_direction.cpp src/fight_direction.h
   src/main.cpp src/settings_defaults.cpp src/settings_defaults.h src/studio_defaults.h tests/studio_defaults_test.cpp
   src/composition_editor.cpp ${CAZY_QUALITY_SOURCES} src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h

@@ -50,6 +50,7 @@
 #include "montage_dialog.h"
 #include "mmd_dialog.h"
 #include "fight_studio.h"
+#include "fight_direction.h"
 #include <QUuid>
 #include <QProcessEnvironment>
 #include "render_complete_dialog.h"
@@ -5491,6 +5492,23 @@ private:
         }
         if (directorPlanner || directorVision || musicJob || lyricsJob || referenceJob)
             return;
+        if (FightDirection::matches(prompt)) {
+            if (!regenerate) addDirectorMessage("user",prompt,files);
+            showFightStudio();
+            QString timing;
+            const QStringList videos{"mp4","mov","mkv","avi","m4v","webm","mts","m2ts","mpg","mpeg"};
+            for (const auto& file:files) {
+                if (videos.contains(QFileInfo(file).suffix().toLower()) && QFileInfo(file).isFile()) {
+                    timing=file;
+                    break;
+                }
+            }
+            fightStudio->stageDirection(prompt.compare("Fight Studio",Qt::CaseInsensitive)==0?QString():prompt,timing);
+            addDirectorMessage("assistant",fightStudio->rendering()
+                ? tr("Fight Studio is rendering. Finish or stop it first, then retry.")
+                : tr("Review your direction in Fight Studio. Choose Propose to draft moves, then Use exchange to edit the take."));
+            return;
+        }
         if (!directorProposal.isEmpty())
             addDirectorMessage("assistant", "Previous proposal set aside while preparing another edit.");
         clearDirectorProposal();

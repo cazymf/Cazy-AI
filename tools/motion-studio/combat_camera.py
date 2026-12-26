@@ -172,6 +172,73 @@ def _smoothed(items, radius):
     return result
 
 
+def _show_miss(frames, shot, events, centers, turns, fps):
+    """Prefer an open sightline past the head on automatic hand misses."""
+    samples = []
+    start = shot["first"]
+    for e in events:
+        if e["response"] != "dodge" or e["move"] not in ("jab","cross","hook"):
+            continue
+        n, a = e["frame"], e["actor"]
+        for i in range(max(start,n-round(fps*.067)), min(shot["end"],n+round(fps*.10)+1)):
+            h = frames[i][a]["hand."+e["side"]]
+            q = frames[i][1-a]["head"]
+            samples.append((turns[i-start][0], _sub(h,q), _sub(_mix(h,q,.5),centers[i-start])))
+    if not samples:
+        return
+
+    def score(change):
+        # Approximate the viewing ray through the pair before the exact
+        # frustum fit. The same adjustment applies to the entire shot.
+        minimum = .235
+        for (yaw, pitch, _), delta, offset in samples:
+            front = _basis(yaw+change, pitch, 0)[2]
+            ray = _unit(_add(_scale(front, 3.8),offset))
+            gap = sqrt(max(0., _dot(delta,delta)-_dot(delta,ray)**2))
+            minimum = min(minimum, gap)
+        return minimum-.0007*abs(change)
+
+    shifts = (0., -12., 12., -24., 24., -38., 38.)
+    angle = max((a for a in shifts if all(abs(t[0][0]+a) <= 54. for t in turns)), key=score)
+    if angle:
+        for i, ((yaw,pitch,roll),lens,scale) in enumerate(turns):
+            turns[i] = ((yaw+angle,pitch,roll),lens,scale)
+
+
+def _cross_step(frames, shot, move, i, fps):
+    """Lay the lateral step across the picture, leaving both soles visible."""
+    a, n = move["actor"], move["frame"]
+    body = frames[n][1-a]
+    dy = body["pelvis"][1]-frames[move["step_start"]][1-a]["pelvis"][1]
+    # Looking along a slipping punch can make a clean miss look like a hit.
+    # Turn towards the open wedge between the glove and the defender.
+    gap = _sub(body["head"], move["actual"])
+    side = -1 if (gap[1] if abs(gap[1]) > .05 else dy)*(1-2*a) > 0 else 1
+    u = _smooth((i-max(shot["first"], move["step_start"]-1))/max(.30*fps, n-move["step_start"]))
+    return ((side*(22+16*u), 10+13*u, side*(1.6-3*u)), 40., 1.04-.04*u)
+
+
+def _finish(frames, event, angles, mult, i, fps):
+    """Follow a strong head strike through the receiver's measured turn."""
+    n, b = event["frame"], 1-event["actor"]
+    face = frames[n][b]["head"]
+    line = _sub(event["actual"],face)
+    if _dot(line,line) > .18**2:
+        return angles, mult, (0.,0.,0.)
+    # Favour a profile view when the fist would mask the reaction.
+    yaw, pitch, roll = angles
+    lost = abs(_dot(line, _basis(yaw,pitch,roll)[2]))
+    side = 1-2*b
+    yaw += min(1., max(0., (lost-.025)/.04))*side*30.
+    # Take a short, smooth rack into the recoil instead of shaking the lens.
+    dt = (i-n)/fps
+    follow = _smooth((dt+.034)/.19)*(1.-_smooth((dt-.16)/.26))
+    after = min(len(frames)-1, n+round(.16*fps))
+    travel = _sub(frames[after][b]["head"], face)
+    recoil = _scale(travel,min(.37, .110/max(.001,sqrt(_dot(travel,travel))))*follow)
+    return (yaw+side*4.8*follow, pitch+2.1*follow, roll-side*1.9*follow), mult*(1.-.061*follow), recoil
+
+
 def frame_shots(plan, solution, locked=False):
     """A safe 16:9 composition with explicit cut points and projection audit."""
     frames = solution["frames"]
@@ -180,13 +247,21 @@ def frame_shots(plan, solution, locked=False):
     if len(frames) != plan["frames"] or len(contacts) != len(plan["beats"]):
         raise ValueError("The camera and the motion do not share a clock.")
     shots = _segments(plan, locked)
+    beats = {b["frame"]: b for b in plan["beats"]}
     cameras = []
     full_edge = aim_edge = 1.
     for shot in shots:
         a, end = shot["first"], shot["end"]
         events = [c for c in contacts if a <= c["frame"] < end]
         kind = shot["kind"]
-        whole = (kind in ("wide", "orbit", "low", "locked")
+        auto = not locked and all(beats[e["frame"]].get("shot","auto") == "auto" for e in events)
+        step = next((e for e in events if e["response"] == "evade"), None) if auto else None
+        if step:
+            shot["kind"] = kind = "high"
+        finish = events[-1]
+        rack = (auto and kind == "close" and finish["response"] == "hit"
+                and beats[finish["frame"]].get("power", 1.) >= 1.05 and confirmed_impact(finish))
+        whole = (step is not None or kind in ("wide", "orbit", "low", "locked")
                  or any(e["move"] == "air_kick" for e in events))
         swords = any(e["move"] == "slash" for e in events)
         turns, aim, targets = [], [], []
@@ -195,11 +270,19 @@ def frame_shots(plan, solution, locked=False):
             dt = (i-near["frame"]) / fps
             punch = exp(-((dt+.015)/.095)**2)
             t = (i-a) / max(1, end-a-1)
-            turns.append(_view(shot, .36*t+.64*_smooth(t), punch))
+            angles, lens, mult = _view(shot, .36*t+.64*_smooth(t), punch)
+            bias = (0.,0.,0.)
+            if step:
+                angles, lens, mult = _cross_step(frames, shot, step, i, fps)
+            elif rack:
+                angles, mult, bias = _finish(frames, finish, angles, mult, i, fps)
+            turns.append((angles,lens,mult))
             target = near["actual"]
             targets.append(target)
-            aim.append(_interest(frames[i], target, whole))
+            aim.append(_add(_interest(frames[i], target, whole),bias))
         centers = _smoothed(aim, None if locked else max(3, round(.22*fps)))
+        if auto and not step and not rack:
+            _show_miss(frames, shot, contacts, centers, turns, fps)
         # One bound for the entire shot prevents lens pumping when a knee
         # changes direction. Only the deliberate push changes shot size.
         nominal = 2.80 if whole else 1.67

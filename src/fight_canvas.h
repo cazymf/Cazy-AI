@@ -8,6 +8,9 @@ class FightCanvas final : public QWidget {
 public:
     explicit FightCanvas(QWidget* parent = nullptr);
     void setMotion(const QJsonObject& data);
+    void setAccents(const QJsonObject& plan, const QJsonObject& settings);
+    void setRigDrift(const QJsonArray& mm);
+    QJsonArray timelineBeats() const;
     void setFrame(int position);
     void setView(int mode);
     void setTrails(bool visible);
@@ -15,7 +18,10 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override;
 private:
-    QJsonArray poses, cameras, contacts;
+    QJsonArray poses, cameras, contacts, shots, rigDrift, accentBeats;
+    QString impactStyle;
+    double accentLevel = 0.;
+    int accentFps = 0;
     QJsonObject fixed;
     int frame = 0;
     int view = 0;

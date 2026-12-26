@@ -1,5 +1,11 @@
 # Third-party catalog
 
+## Paired direction and effects
+
+Local prompting uses the already supported [Ollama structured response interface](https://docs.ollama.com/capabilities/structured-outputs). Only the direction text, duration and schema go to a local endpoint. Video stays in the local FFmpeg timing analysis. No model or source media is distributed. Guided mode and editing work without Ollama. Live inference checked one installed 12B model. Model quality, license and memory use depend on the user's local installation.
+
+Original impact drawing and sound use the existing Blender, Qt and Python runtimes. No new engine or music libraries. Verified under Windows with Blender 5.3 and FFmpeg. See [Fight Studio](docs/FIGHT_STUDIO.md) for verification and limits.
+
 ## Local direction
 
 [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs), [model metadata](https://docs.ollama.com/api/show) and the [all-minilm model card](https://ollama.com/library/all-minilm) informed model eligibility. Remote entries and known embedding models are unsuitable for local editing prompts. Keep the installed loopback service and existing local model preference. Do not bundle models or download a model on behalf of a document. Tags can omit capability metadata, so the filter is conservative and calls can still fail on an unusual model.

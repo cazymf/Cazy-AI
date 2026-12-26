@@ -1,0 +1,105 @@
+{
+  "prompt": "Plan original two-fighter choreography with the exact requested key exchanges in order. Output only the JSON. actor is the ATTACKER. response records what the OTHER fighter does against that attack, including a reply in the next sentence. Each attack and its defense must share a single row. A reaction alone never adds an attack. hit means a successful strike. dodge means a duck or lean. evade means any sidestep or side step. parry means block. Use air_kick for jumping kicks, slash for sword attacks. side refers only to the explicitly named limb of the attacker. Use auto when unspecified. If the camera is requested low, set shot to low. Otherwise keep shot auto unless a shot is specified. If A attacks and B parries then attacks, include two entries. Leave link actions to the editor. No dialogue, code, or other operations. Respect clip length. Allow at least 1.5 seconds for each air_kick and around 0.4 seconds for each other attack.\nExample: B slashes, A sidesteps and punches with a heavy right cross. B blocks.\n{\"style\":\"mixed\",\"pace\":\"flow\",\"outline\":[{\"actor\":\"B\",\"move\":\"slash\",\"response\":\"evade\",\"energy\":\"normal\",\"shot\":\"auto\",\"side\":\"auto\"},{\"actor\":\"A\",\"move\":\"cross\",\"response\":\"block\",\"energy\":\"heavy\",\"shot\":\"auto\",\"side\":\"R\"}]}\nSchema follows.",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "style": {
+        "type": "string",
+        "enum": [
+          "unarmed",
+          "blades",
+          "mixed"
+        ]
+      },
+      "pace": {
+        "type": "string",
+        "enum": [
+          "measured",
+          "flow",
+          "rapid"
+        ]
+      },
+      "outline": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actor": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B"
+              ]
+            },
+            "move": {
+              "type": "string",
+              "enum": [
+                "jab",
+                "cross",
+                "hook",
+                "kick",
+                "air_kick",
+                "slash"
+              ]
+            },
+            "response": {
+              "type": "string",
+              "enum": [
+                "block",
+                "dodge",
+                "evade",
+                "hit"
+              ]
+            },
+            "energy": {
+              "type": "string",
+              "enum": [
+                "quick",
+                "normal",
+                "heavy"
+              ]
+            },
+            "shot": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "wide",
+                "low",
+                "orbit",
+                "close",
+                "high",
+                "follow",
+                "keep"
+              ]
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "L",
+                "R",
+                "auto"
+              ]
+            }
+          },
+          "required": [
+            "actor",
+            "move",
+            "response",
+            "energy",
+            "shot",
+            "side"
+          ]
+        }
+      }
+    },
+    "required": [
+      "style",
+      "pace",
+      "outline"
+    ]
+  }
+}
