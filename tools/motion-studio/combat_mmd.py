@@ -7,9 +7,10 @@ writes to the source model. The caller supplies a separate path per slot.
 from collections import defaultdict
 from hashlib import sha256
 import importlib.util
-from math import exp, isfinite, sqrt
+from math import ceil, exp, isfinite, sqrt
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tomllib
@@ -17,6 +18,7 @@ import unicodedata
 
 import bpy
 from mathutils import Matrix, Vector
+from mathutils.kdtree import KDTree
 
 import combat_cast as cast
 
@@ -468,7 +470,7 @@ class _Rig:
         self.previous[key] = target
         return _delta(_basis_rotation(rest, rest_pole), _basis_rotation(target.axis, target.normal))
 
-    def solve(self, sample, weapon, fps):
+    def solve(self, sample, weapon, fps, tail=None):
         rest, m = self.rest, self.mapping
         p = {key: self.to_local @ value for key, value in sample.items()}
         hips, lateral, up = cast._basis(p, "hip")
@@ -568,13 +570,15 @@ class _Rig:
             if parent and pos.length > .0001:
                 raise ValueError(f"Rig helper '{name}' would require a nonphysical translation.")
             values[name] = (None if parent else pos, rot)
+        if tail is not None:
+            tail.pose(transforms[m["head"]])
         return values
 
-    def bake(self, track, weapon, first_frame, fps, extra=None):
+    def bake(self, track, weapon, first_frame, fps, extra=None, tail=None):
         curves = defaultdict(list, extra or {})
         previous = {}
         for sample in track:
-            for name, (location, q) in self.solve(sample, weapon, fps).items():
+            for name, (location, q) in self.solve(sample, weapon, fps, tail).items():
                 if name in previous and previous[name].dot(q) < 0:
                     q.negate()
                 previous[name] = q
@@ -583,6 +587,8 @@ class _Rig:
                         curves[name, "location", j].append(v)
                 for j, v in enumerate(q):
                     curves[name, "rotation_quaternion", j].append(v)
+        if tail is not None:
+            tail.finish(curves)
         cast._commit_action(self.rig, self.rig.name+" • combat", curves, first_frame)
 
     def measure(self, posed, sample):
@@ -639,6 +645,8 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
     Optional imported performance only keys verified secondary controls.
     actors[i].performance lists applied channels, not dormant capabilities.
     Finger curl is pose-driven and does not solve mesh-level grip contacts.
+    A compatible rear hair or ribbon chain may receive bounded FK follow-
+    through. This does not enable the source rig's physics simulation.
     """
     if type(performance) is not bool:
         raise ValueError("Expected a boolean for imported character performance.")
@@ -661,19 +669,20 @@ def build_cast(frames, *, models=(None, None), first_frame=1, fps=30, performanc
                 try:
                     rig, meshes = _load(path, warnings)
                     solved[i] = _Rig(rig, meshes, tracks[i], warnings)
-                    extra = None
+                    extra = tail = None
                     if performance:
                         details = _Performance(solved[i], meshes, warnings)
                         extra, channels = details.animate(tracks[i], tracks[1-i], weapons[i],
                                                           first_frame, fps)
-                    solved[i].bake(tracks[i], weapons[i], first_frame, fps, extra)
+                        tail = _Tail.select(details, fps)
+                    solved[i].bake(tracks[i], weapons[i], first_frame, fps, extra, tail)
                     kind, scale = path.suffix[1:].lower(), solved[i].scale
                 except Exception as exc:
                     raise ValueError(f"Actor {i+1}: {exc or 'invalid model or skeleton'}") from exc
                 if not performance:
                     warnings.append("Face, fingers and accessories retain the model's rest shapes.")
                 else:
-                    warnings.append("Accessories keep their rest shapes. Performance is pose-driven.")
+                    warnings.append("Performance is pose-driven. Other accessories retain their rest shapes.")
             reports.append(dict(slot=i+1, kind=kind, name=rig.name, bones=len(rig.pose.bones),
                                 scale=round(scale, 6), max_hand_drift_mm=0., max_foot_drift_mm=0.,
                                 max_toe_drift_mm=0., drift_mm=[], warnings=warnings,
@@ -766,6 +775,7 @@ class _Performance:
         self.warnings = warnings
         self.extra = defaultdict(list)
         self.channels = []
+        self.morphed = {}
         self.labels = _labels(actor.rig)
         bones = actor.rig.data.bones
         self.head = bones[actor.mapping["head"]]
@@ -808,14 +818,19 @@ class _Performance:
         rig = self.actor.rig
         b = rig.pose.bones[name]
         count, radius, _ = self.support[name]
-        if (name in self.actor.chain or count < 3 or radius > .090 or not b.bone.use_deform
-                or any(b.lock_rotation) or any(not c.mute for c in b.constraints)
-                or not b.bone.use_inherit_rotation or b.matrix_basis.to_quaternion().angle > 1.e-4):
-            return None
-        if rig.animation_data and any(d.data_path.startswith(b.path_from_id()+".")
-                                      for d in rig.animation_data.drivers):
+        if count < 3 or radius > .090 or not self._free(b):
             return None
         return b.bone
+
+    def _free(self, b):
+        rig = self.actor.rig
+        mmd = b.mmd_bone
+        return not (b.name in self.actor.chain or b.is_mmd_shadow_bone or not b.bone.use_deform
+                    or any(b.lock_rotation) or any(not c.mute for c in b.constraints)
+                    or mmd.enabled_fixed_axis or mmd.has_additional_rotation or mmd.has_additional_location
+                    or not b.bone.use_inherit_rotation or b.matrix_basis.to_quaternion().angle > 1.e-4
+                    or rig.animation_data and any(d.data_path.startswith(b.path_from_id()+".")
+                                                  for d in rig.animation_data.drivers))
 
     def _morph(self, category, aliases):
         root = self.actor.rig.parent
@@ -873,6 +888,7 @@ class _Performance:
                 by_mesh[keys].append((block, values))
                 self.channels.append(alias)
         for keys, channels in by_mesh.items():
+            self.morphed[keys] = [block for block, _ in channels]
             _shape_curves(keys, channels, first)
 
     def _rotate(self, bone, quaternions):
@@ -981,3 +997,226 @@ class _Performance:
             if not self._fingers(side, sign, samples, signals, weapon, fps):
                 self.warnings.append(f"No complete open {side} hand with free finger chains. Grip unchanged.")
         return self.extra, self.channels
+
+
+# Only a single, unbranched, numbered rear lock or ribbon is eligible.
+# A side lock or fringe cannot be cleared by a plane behind the head.
+_HAIR = ("ponytail", "backhair", "hairback", "後髪", "後ろ髪", "ポニーテール")
+_RIBBON = ("headribbon", "backribbon", "ribbon", "リボン", "髪リボン")
+
+
+def _strand_id(pose):
+    identifiers = set()
+    for text in (pose.name, pose.mmd_bone.name_j, pose.mmd_bone.name_e):
+        match = re.fullmatch(r"([^\d]+)(\d{1,3})", _name(text))
+        if not match:
+            continue
+        prefix, number = match.groups()
+        if prefix in _HAIR or prefix in _RIBBON:
+            identifiers.add(("hair" if prefix in _HAIR else "ribbon", int(number)))
+    return next(iter(identifiers)) if len(identifiers) == 1 else None
+
+
+class _Tail:
+    """Head-mounted accessory bake. The seam and first link always follow the head."""
+
+    @classmethod
+    def select(cls, details, fps):
+        if not 1. <= fps <= 480.:
+            details.warnings.append("Unsupported frame rate for accessory follow-through.")
+            return None
+        bones = details.actor.rig.pose.bones
+        candidates = [b for b in details.head.children if _strand_id(bones[b.name])]
+        if len(candidates) != 1:
+            details.warnings.append("No unique rear hair or ribbon chain. Accessories unchanged.")
+            return None
+        try:
+            return cls(details, candidates[0], fps)
+        except ValueError as exc:
+            details.warnings.append(f"Kept the head accessory at rest. {exc}")
+            return None
+
+    def __init__(self, details, root, fps):
+        actor, head = details.actor, details.head
+        pose = actor.rig.pose.bones
+        self.kind, start = _strand_id(pose[root.name])
+        self.bones = chain = []
+        bone = root
+        while True:
+            if (len(chain) >= 8 or start not in (0, 1) or not details._free(pose[bone.name])
+                    or _strand_id(pose[bone.name]) != (self.kind, start+len(chain))):
+                raise ValueError("Expected sequential free deform bones.")
+            chain.append(bone)
+            children = list(bone.children)
+            if not children:
+                break
+            if len(children) != 1:
+                raise ValueError("Branched chains require manual rigging.")
+            bone = children[0]
+            if (not bone.children and _name(bone.name).endswith(("先", "end", "tip"))
+                    and (bone.head_local-chain[-1].tail_local).length*actor.scale < .001):
+                break  # optional unweighted PMD display tail
+        if len(chain) < 3:
+            raise ValueError("The chain needs an anchor and at least two follow-through links.")
+        self.head_rest = head.matrix_local.inverted()
+        self.head_center = head.head_local.copy()
+        self.actor = actor
+        self.channels = details.channels
+        self.fps = fps
+        self.points = points = [(v-self.head_center)*actor.scale for v in
+                                [b.head_local for b in chain]+[chain[-1].tail_local]]
+        self.segments = [v-u for u, v in zip(points, points[1:])]
+        if (points[0].length > .185 or points[0].dot(actor.forward) > .01
+                or any(not .018 <= d.length <= .24 for d in self.segments)
+                or sum(d.length for d in self.segments) > .88):
+            raise ValueError("Unexpected attachment or segment dimensions.")
+        self.limits = self._clearance(details)
+        self.keys = [[] for _ in chain]
+        self.turns = [Vector() for _ in chain]
+        self.lag = [Vector() for _ in chain]
+        self.previous = None
+        self.older = self.tips = None
+
+    def _clearance(self, details):
+        # Work in meters in the unrotated head frame. A weighted vertex
+        # must be supported exclusively by neighboring links. For each
+        # influence, bound the displacement caused by every upstream turn
+        # by arc length. The same bounds then hold for linear skin blends.
+        actor, chain = self.actor, self.bones
+        index = {b.name: i for i, b in enumerate(chain)}
+        face = details.face_groups-set(index)
+        neck = actor.mapping["neck"]
+        rear = -actor.forward
+        near = [float("inf")]*len(chain)
+        count = [0]*len(chain)
+        radius = [0.]*len(chain)
+        guard = .075
+        scalp, anchor = [], []
+        for mesh in details.meshes:
+            local = actor.to_local @ mesh.matrix_world
+            shapes = details.morphed.get(mesh.data.shape_keys, ())
+            groups = {g.index: g.name for g in mesh.vertex_groups if g.name in actor.rig.data.bones}
+            arm = [m for m in mesh.modifiers if m.type == "ARMATURE" and m.object == actor.rig]
+            if len(arm) != 1 or arm[0].use_deform_preserve_volume:
+                raise ValueError("The skin must use linear armature deformation.")
+            for v in mesh.data.vertices:
+                weights = [(groups[g.group], g.weight) for g in v.groups
+                           if g.weight > .00001 and g.group in groups]
+                active = [(index[n], w) for n, w in weights if n in index]
+                landmark = any(n in face or n == neck for n, _ in weights)
+                if not active and not landmark:
+                    continue
+                point = (local @ v.co-self.head_center)*actor.scale
+                if not isfinite(point.length):
+                    raise ValueError("Invalid accessory weights or coordinates.")
+                if landmark:
+                    # The neck may rotate independently around the head
+                    # pivot. Its full radius bounds any such motion.
+                    guard = max(guard, point.length if any(n == neck for n, _ in weights)
+                                else point.dot(rear))
+                    if any(n in face and w > .25 for n, w in weights):
+                        scalp.append(point)
+                if not active:
+                    continue
+                if any((b.data[v.index].co-v.co).length*actor.scale > .00001 for b in shapes):
+                    raise ValueError("A face morph also drives the accessory.")
+                if (len(active) != len(weights) or abs(sum(w for _, w in active)-1.) > .005
+                        or max(i for i, _ in active)-min(i for i, _ in active) > 1):
+                    raise ValueError("The accessory shares weights with unrelated controls.")
+                for i, weight in active:
+                    distance = (point-self.points[i]).length
+                    radius[i] = max(radius[i], distance)
+                    near[i] = min(near[i], point.dot(rear))
+                    count[i] += weight > .20
+                    if i == 0 and weight > .25 and distance < .065:
+                        anchor.append(point)
+        if (not scalp or not anchor or min(count) < 3 or
+                any(r > v.length+.135 for r, v in zip(radius, self.segments))):
+            raise ValueError("The skin is loose, unweighted or detached from its chain.")
+        tree = KDTree(len(scalp))
+        for i, point in enumerate(scalp):
+            tree.insert(point, i)
+        tree.balance()
+        if min(tree.find(point)[2] for point in anchor) > .025:
+            raise ValueError("The anchor skin does not meet the head.")
+        # An initial overlapping hair tie stays rigid. Reserve 5 mm
+        # beyond the measured head and neck, including during subframes.
+        spare = [d-guard-.005 for d in near]
+        limits = [0.]*len(chain)
+        for i in range(1, len(chain)):
+            levers = [radius[j]+(self.points[j]-self.points[i]).length
+                      for j in range(i, len(chain))]
+            budget = min(gap/max(arm, .001) for gap, arm in zip(spare[i:], levers))
+            if budget < .035:
+                continue
+            limits[i] = min(.22, budget*.84)
+            for j, arm in enumerate(levers, i):
+                spare[j] -= limits[i]*arm
+        if not any(limits):
+            raise ValueError("Insufficient measured head or neck clearance.")
+        return limits
+
+    def pose(self, head):
+        matrix = self.actor.world @ head @ self.head_rest
+        center, facing = matrix @ self.head_center, matrix.to_quaternion()
+        steps = max(1, ceil(90./self.fps))
+        dt = 1./(steps*self.fps)
+        if self.previous is None:
+            # A stationary warm start removes the arbitrary impulse from
+            # the first frame, even on a take starting away from origin.
+            self.previous = center.copy(), facing.copy()
+            self.tips = [center+facing @ p for p in self.points[1:]]
+            self.older = [p.copy() for p in self.tips]
+            for _ in range(steps*3):
+                self._step(center, facing, dt)
+        prior, rotation = self.previous
+        for n in range(steps):
+            t = (n+1)/steps
+            self._step(prior.lerp(center, t), rotation.slerp(facing, t), dt)
+        self.previous = center, facing
+        for keys, turn in zip(self.keys, self.lag):
+            keys.append(cast.Quaternion(turn, turn.length) if turn.length > 1.e-6
+                        else cast.Quaternion())
+
+    def _step(self, center, facing, dt):
+        origin = center+facing @ self.points[0]
+        tips = []
+        for i, segment in enumerate(self.segments):
+            if self.limits[i]:
+                velocity = (self.tips[i]-self.older[i])*exp(-14.*dt)
+                projected = facing.inverted() @ (self.tips[i]+velocity-origin)
+                # Only perpendicular inertia produces a turn. A short
+                # upstream link cannot flip when the head changes direction.
+                goal = segment.cross(projected)*(exp(-16.*dt)/segment.length_squared)
+                if goal.length > self.limits[i]:
+                    goal.length = self.limits[i]
+                change = goal-self.turns[i]
+                if change.length > 3.8*dt:
+                    change.length = 3.8*dt
+                self.turns[i] += change
+                turn = self.turns[i]
+                # Small secondary bones on a fast head turn should trail
+                # the source without shivering at the input frame rate.
+                step = (turn-self.lag[i])*(1.-exp(-21.*dt))
+                if step.length > 2.2*dt:
+                    step.length = 2.2*dt
+                self.lag[i] += step
+                if turn.length > 1.e-6:
+                    facing = facing @ cast.Quaternion(turn, turn.length)
+            origin = origin+facing @ segment
+            tips.append(origin)
+        self.older, self.tips = self.tips, tips
+
+    def finish(self, curves):
+        moved = False
+        for bone, keys, cap in zip(self.bones, self.keys, self.limits):
+            if not cap or not any(q.angle > .001 for q in keys):
+                continue
+            basis = bone.matrix_local.to_quaternion()
+            inverse = basis.inverted()
+            for turn in keys:
+                for i, value in enumerate(inverse @ turn @ basis):
+                    curves[bone.name, "rotation_quaternion", i].append(value)
+            moved = True
+        if moved:
+            self.channels.append(self.kind)
