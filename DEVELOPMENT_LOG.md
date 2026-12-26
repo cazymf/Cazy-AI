@@ -6,6 +6,12 @@ The combined 2f0afb3 build passed 18/18 focused checks. In a paired 19-case opti
 
 For Quality Lab, the 24 to 60 fps cadence fix passed 40 worker guards and eight focused desktop checks. A separate FFmpeg build decoded all 606 test and delivery frames and every audio window, with a maximum RGB mean error of 0.1223/255 on a sample frame. Checked output collisions, the original movie, and cancellation. Continue with reusable finishing presets, Fight Studio integration and full Windows verification.
 
+## Fight Studio integrated editing checkpoint
+
+Added a dedicated two-actor workspace under Studios and MMD Studio. The new fight_canvas and fight_studio sources edit contact timing, role, attack, response, world target and camera choices. The combat workers solve original rigs, frame and draw a staged exchange in external Blender, then check the MP4. Timeline handoff, marker conflicts and undo share the project validation path. Saved plans contain data only. See [Fight Studio](docs/FIGHT_STUDIO.md).
+
+Windows Release passed the Qt controls and job tests, with separate live cancellation, end-of-movie playback, combined history, reopening and collision checks. An inspected 720p60 NVENC aerial take delivered 180 of 180 pictures in 21.82 seconds in the worker with five contact marks. The two imported original PMX fixtures kept combined worst endpoint drift below 3.1 mm on the sword sequence. Blender 5.3 reloaded PMX, PMD and original combinations in isolation. Twelve solver and five camera and worker tests passed. The 4.5 runtime, arbitrary imported rigs, facial transfer and physics remain unverified. Next test broader evasive movement and director planning, then the full editor release.
+
 ## Integrated marker, trim and sample delivery checks
 
 Windows Release at ed60520 passed all 18 focused checks including quality-test-render, timeline-highlights, ripple-playhead, hdr-delivery, preview-safety, velocity-seek and project-safety. No skips. The earlier marker build passed six checks at each of four display scales from 100 to 200 percent. In a live playback check the playhead advanced from 333 to 633 ms without a revision change when M was pressed.
@@ -133,6 +139,12 @@ The native Windows starting revision ran all 63 checks across the offscreen and 
 - Local DevCore reviewers `granite4.1:8b` (116 s) and `qwen3.5:9b` (107 s) suggested timing the first useful image, checking presentation order, rotating a non-keyframe and replacing a file at the same path. The verification uses visible source IDs and corner strips. A fixed latency threshold or a timestamp alone would miss stale pictures. The Athena export check accepted 13 graded samples and rejected an otherwise valid unedited control. Reviewed the first, middle and last comparison strips.
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
+
+## Two-actor contact solver · development
+
+- The [rush plan and aerial kick](docs/COMBAT_SOLVER.md#running-jump-and-aerial-strike) add a projected mass trajectory, ground-to-air transitions and explicit launch and landing markers. In 80 dense edits the support fix reduced unintended gaps from 13 to zero. Three combinations retain speed warnings. Checked the original cast at contact from three angles and decoded the full 90-frame side view. The earlier hand and sword sample outputs are unchanged.
+- Added the editable [paired combat solver](docs/COMBAT_SOLVER.md) and headless regressions. A stationary Blender check caught the boot stopping 33.19 mm from the guard even with exact landmark agreement. Calibrating the contact proxies reduced the opening to 0.33 mm. Blade centerlines still overlap at a bind.
+- All 180 individual exchanges and both plans at 24/30/60 fps passed. Of 100 deliberately dense test sequences, 78 triggered speed or grip warnings. Review those marks visually. Integration, installation and release testing remain separate.
 
 ## Studio HQ color delivery · development
 

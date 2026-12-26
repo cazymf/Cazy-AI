@@ -51,6 +51,7 @@
 #include "motion_studio.h"
 #include "montage_dialog.h"
 #include "mmd_dialog.h"
+#include "fight_studio.h"
 #include <QUuid>
 #include <QProcessEnvironment>
 #include "render_complete_dialog.h"
@@ -2390,6 +2391,7 @@ public:
 
     bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyHighlights(const QDir& scratch);
+    int verifyFightStudio(const QDir& scratch);
     bool verifyRippleShortcuts();
     bool verifyQualityTest(const QDir& scratch);
     bool verifyFinishing(const QDir& scratch);
@@ -3363,7 +3365,7 @@ protected:
     {
         if (exporter.isRunning() || neuralExportActive)
             statusBar()->showMessage("Finish or cancel the export before closing.");
-        else if (confirmDiscard()) {
+        else if (confirmDiscard() && (!fightStudio || fightStudio->closeForExit())) {
             releaseRecovery();
             event->accept();
             return;
@@ -5009,6 +5011,9 @@ private:
         compositionAction->setObjectName("compositionWorkspace");
         studios->addAction("MMD Studio", this, &Studio::showMmdStudio)
             ->setObjectName("mmdStudioWorkspace");
+        auto* fights=studios->addAction("Fight Studio…",this,&Studio::showFightStudio);
+        fights->setObjectName("fightStudioWorkspace");
+        fights->setToolTip("Choreograph two characters, check contacts and render an editable fight in Blender.");
         studios->addAction("Montage Replicator", this, [this] { showMontage(); });
         auto* motionAction = studios->addAction("3D Studio", this, [this] {
             if (!motionStudio) {
@@ -6799,15 +6804,15 @@ private:
         });
     }
 
-    void addMotionRender(const QString& path, qint64 duration)
+    bool placeStudioRender(const QString& path, qint64 duration, int fps, const QJsonArray& beats, QString& error)
     {
         if (inspector->hasDraft()) {
-            statusBar()->showMessage("The 3D render is saved. Apply or revert clip settings, then send it again.", 8000);
-            return;
+            error = "The 3D render is saved. Apply or revert clip settings, then send it again.";
+            return false;
         }
-        if (duration <= 0 || playhead + duration > EditProject::maxTimelineMs || !QFileInfo(path).isFile()) {
-            statusBar()->showMessage("Could not place the saved 3D render at the current playhead.", 8000);
-            return;
+        if (duration <= 0 || duration > EditProject::maxTimelineMs-playhead || !QFileInfo(path).isFile()) {
+            error = "Could not place the saved 3D render at the current playhead.";
+            return false;
         }
         EditClip clip;
         clip.path = path;
@@ -6817,8 +6822,42 @@ private:
         auto next = project;
         if (!next.media.contains(path)) next.media.append(path);
         next.clips.append(clip);
-        commit("Add 3D Studio render", std::move(next), int(project.clips.size()));
+        if (!beats.isEmpty()) {
+            if (fps <= 0 || beats.size()+next.markers.size()>TimelineMarker::limit) {
+                error = "There is no room for these markers. Clear Markers to send just the clip.";
+                return false;
+            }
+            const EditFrameGrid grid{project.canvas.fps};
+            for (const auto& item : beats) {
+                const auto beat=item.toObject();
+                const auto when=playhead+qRound64(1000.*beat["frame"].toInt()/fps);
+                const auto at=grid.time(grid.index(when));
+                const auto index=TimelineMarker::find(next.markers,at);
+                if (index<next.markers.size() && next.markers.at(index).at==at) {
+                    error="A marker already exists there. Move the playhead or clear Markers to send just the clip.";
+                    return false;
+                }
+                const auto response=beat["response"].toString();
+                const auto kind=response=="block"?TimelineMarker::Block:response=="hit"?TimelineMarker::Contact:TimelineMarker::Note;
+                const auto label=QString("%1  %2  ·  %3").arg(beat["actor"].toInt()?"B":"A",
+                    beat["move"].toString().replace('_',' '),response);
+                next.markers.insert(index,TimelineMarker{at,-1,label,kind});
+            }
+        }
+        QByteArray check;
+        if (!next.encodeForSave(check,error)) return false;
+        commit(fps>0?"Add Fight Studio render":"Add 3D Studio render", std::move(next), int(project.clips.size()));
         queueArchiveAssets({clip});
+        return true;
+    }
+
+    void addMotionRender(const QString& path, qint64 duration)
+    {
+        QString reason;
+        if (!placeStudioRender(path,duration,0,{},reason)) {
+            statusBar()->showMessage(reason,8000);
+            return;
+        }
         if (sender() == motionStudio && motionStudio) motionStudio->hide();
         raise();
         activateWindow();
@@ -11421,6 +11460,43 @@ private:
 #include "../tests/responsive_editing.inc"
 #include "../tests/timeline_integrity.inc"
 #include "../tests/highlights.inc"
+
+int Studio::verifyFightStudio(const QDir& scratch)
+{
+    auto* entry=findChild<QAction*>("fightStudioWorkspace");
+    if (!entry) return 1;
+    EditProject before;
+    before.canvas={1280,720,60};
+    before.markers={{0,-1,"Start",TimelineMarker::Note}};
+    open(before,{});
+    playhead=500;
+    entry->trigger();
+    if (!fightStudio || !fightStudio->verify(scratch)) return 1;
+    if (!qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_RENDER")) return project==before?0:1;
+    if (project.markers.size()!=6 || project.media.size()!=1 || project.clips.size()!=1
+        || history.count()!=1 || project.markers.at(1).at!=1367 || project.markers.at(1).kind!=TimelineMarker::Block
+        || project.clips.first().timelineStartMs!=500 || project.clips.first().endMs!=3000) {
+        std::fprintf(stderr,"Fight Studio handoff failed, history %d, markers %lld, clips %lld\n",history.count(),
+            qlonglong(project.markers.size()),qlonglong(project.clips.size()));
+        return 1;
+    }
+    const auto after=project;
+    history.undo();
+    if (project!=before) return 1;
+    history.redo();
+    if (project!=after) return 1;
+    QString error;
+    EditProject restored;
+    const auto renderedProject=scratch.filePath("Fight.cazyai");
+    if (!project.save(renderedProject,error) || !EditProject::load(renderedProject,restored,error) || restored!=after) return 1;
+    playhead=500;
+    QJsonArray overlaps{QJsonObject{{"actor",0},{"frame",26},{"move","air_kick"},{"response","block"}}};
+    if (placeStudioRender(project.media.first(),3000,30,overlaps,error) || project!=after || history.count()!=1) return 1;
+    if (!placeStudioRender(project.media.first(),3000,30,{},error) || project.clips.size()!=2
+        || project.markers!=after.markers || history.count()!=2) return 1;
+    history.undo();
+    return project==after?0:1;
+}
 #include "../tests/ripple_shortcuts.inc"
 #include "../tests/quality_test_render.inc"
 #include "../tests/finishing_test.inc"
@@ -11478,6 +11554,27 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--studio-defaults-test") {
         extern int verifyStudioDefaults();
         return verifyStudioDefaults();
+    }
+    if (app.arguments().value(1) == "--fight-studio-test") {
+        QTemporaryDir test;
+        if (!test.isValid()) return 2;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,test.path());
+        QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,test.path());
+        app.setApplicationName("CazyFightTest");
+        const auto output=qEnvironmentVariable("CAZY_TEST_FIGHT_OUTPUT");
+        if (!output.isEmpty() && (!QDir::isAbsolutePath(output) || QFileInfo::exists(output) || !QDir().mkpath(output))) return 2;
+        const auto root=output.isEmpty()?test.path():output;
+        QSettings settings;
+        settings.setValue("storage/primary",root);
+        settings.setValue("storage/secondary",root);
+        settings.setValue("storage/reserveBytes",0);
+        settings.setValue("storage/autoCache",false);
+        settings.setValue("preview/warm",false);
+        settings.setValue("preview/quickSeek",false);
+        if (studioPython().isEmpty() && MotionStudio::blenderPath().isEmpty()) return 77;
+        Studio studio(false);
+        return studio.verifyFightStudio(QDir(root));
     }
     if (app.arguments().value(1) == "--quality-test-render" || app.arguments().value(1) == "--finishing-test") {
         const bool finishing = app.arguments().value(1) == "--finishing-test";

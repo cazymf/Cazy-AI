@@ -45,6 +45,7 @@ qt_add_executable(CazyAI WIN32
   ${CAZY_GL_SOURCES} ${CAZY_MUSIC_SOURCES} ${CAZY_STUDIO_SOURCES}
   tools/motion-studio/motion_studio.qrc src/motion_studio.cpp src/motion_studio.h src/montage_dialog.cpp src/montage_dialog.h
   src/mmd_dialog.cpp src/mmd_dialog.h
+  src/fight_studio.cpp src/fight_studio.h src/fight_canvas.cpp src/fight_canvas.h
   src/main.cpp src/settings_defaults.cpp src/settings_defaults.h src/studio_defaults.h tests/studio_defaults_test.cpp
   src/composition_editor.cpp ${CAZY_QUALITY_SOURCES} src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
@@ -117,6 +118,8 @@ set_tests_properties(inspector-draft PROPERTIES TIMEOUT 45)
 set_tests_properties(project-recovery PROPERTIES TIMEOUT 30)
 add_test(NAME timeline-integrity COMMAND CazyAI --timeline-integrity-test)
 set_tests_properties(timeline-integrity PROPERTIES TIMEOUT 40)
+add_test(NAME fight-studio COMMAND CazyAI --fight-studio-test)
+set_tests_properties(fight-studio PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME timeline-highlights COMMAND CazyAI --highlights-test)
 set_tests_properties(timeline-highlights PROPERTIES TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME timeline-tools COMMAND CazyAI --timeline-tools-test)

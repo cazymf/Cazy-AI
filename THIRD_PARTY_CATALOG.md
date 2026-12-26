@@ -1,5 +1,11 @@
 # Third-party catalog
 
+## Paired action scenes
+
+[InterControl](https://github.com/zhenzhiwang/intercontrol), [ReMoS](https://vcai.mpi-inf.mpg.de/projects/remos/) and [InterGen](https://tr3e.github.io/intergen-page/static/pdf/intergen.pdf) informed the comparison of explicit joint contacts with learned paired motion. Research release dependencies, external body data and model rights were unsuitable for a zero-download first shot with exact retiming. No code, data, parameters or weights from those projects were copied or installed. The in-tree solver and original cast use standard Python, with an optional local Blender process. No external assets ship in the example.
+
+The implementation uses [Blender camera markers](https://docs.blender.org/manual/en/5.0/animation/markers.html), [EEVEE shading](https://docs.blender.org/manual/en/5.0/render/shader_nodes/color/shader_to_rgb.html) and [lighting controls](https://docs.blender.org/manual/en/5.0/render/eevee/light_settings.html). Blender is separately installed. The optional MMD loader checks the existing pinned MMD Tools 4.5.14 package and content before use. Same licenses and local-only boundaries as the MMD Studio entry below. Windows Blender 5.3 passed paired character, camera and material checks. The version floor 4.5 has no local runtime result.
+
 ## Timeline source filmstrips
 
 The [Final Cut Pro guide to clip appearance](https://support.apple.com/en-asia/guide/final-cut-pro/verb8e5d346/mac) and [Premiere track display guide](https://helpx.adobe.com/in/premiere/desktop/edit-projects/change-clip-sequence/edit-track-appearance.html) informed the separate picture and audio display choices. CAI uses original Qt Widgets code with its existing [Qt Concurrent worker](https://doc.qt.io/qt-6/qtconcurrentrun.html) and the already pinned Windows FFmpeg reader, plus the existing local CLI on portable builds. No proprietary code, templates, new runtimes or media are distributed. The renderer and playback reader do not request approximate thumbnails.

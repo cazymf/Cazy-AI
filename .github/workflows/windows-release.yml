@@ -34,6 +34,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Studio Python syntax verification failed' }
           python -B tests/test_quality_lab_guards.py
           if ($LASTEXITCODE) { throw 'Quality Lab regression tests failed' }
+          python -B tests/combat_solver_test.py
+          if ($LASTEXITCODE) { throw 'Paired combat solver checks failed' }
+          python -B tests/combat_job_test.py
+          if ($LASTEXITCODE) { throw 'Fight Studio worker and camera checks failed' }
           python -B tests/test_rife_retime.py
           if ($LASTEXITCODE) { throw 'RIFE retiming contract tests failed' }
           ./tests/test_release_download.ps1
