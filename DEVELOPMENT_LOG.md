@@ -1,5 +1,9 @@
 # Development log
 
+## Hold onto playback pictures after adding notes
+
+VideoExport now compares the reconstructed picture spans without discarding cached pixels for beat analysis or marker notes. The split clock still matters. The streaming regression covers both cases. A local Studio replay of the same two-picture and two-audio edit kept all 40 sampled images, with both annotated seeks near 2 ms instead of more than 300 ms. Eight focused Windows tests passed. Updated the playback report with the repeated 262-frame reviews. Long overlapping high-frame-rate layers can still run down the buffer. Measure sustained rates and test a bounded response in Smooth next.
+
 ## Keep the audio meter within the player's lifetime
 
 An intermittent access violation after playback was reproduced in two isolated tests. Both call stacks ended in the Qt 6.8 audio buffer output destructor calling its previous player, even after detachment. Move the reusable meter into PreviewMonitor and declare both that tap and MixerDialog's samples after their players so they are released first. The old full test failed on the 18th instrumented run. Fifteen Release checks and 150 shortened exit trials passed after the fix, including 13 with a queued device lookup. A lifecycle assertion now checks the order directly.

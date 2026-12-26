@@ -113,6 +113,17 @@ bool Studio::verifyStreamReview(const QDir& root)
     // No neighbouring 24 fps buckets or stale edits are allowed.
     LIVE_CHECK(draftPlayer.cachedPicture(project.clips, project.canvas, 1367, 24).isNull());
     LIVE_CHECK(draftPlayer.cachedPicture(project.clips, project.canvas, 1400, 60).isNull());
+    auto annotated = project.clips;
+    annotated[1].gameplayMarkers = {{1400, "impact", 30}};
+    annotated[1].music.beats = {1340, 1450};
+    const auto noted = draftPlayer.cachedPicture(annotated, project.canvas, 1400, 30);
+    LIVE_CHECK(!noted.isNull() && noted == draftPlayer.cachedPicture(project.clips, project.canvas, 1400, 30));
+    EditClip markerLeft, markerRight;
+    LIVE_CHECK(splitParts(a, 601, markerLeft, markerRight));
+    markerRight.sampleOffsetMs = 0;
+    LIVE_CHECK(VideoExport::samePreviewPictures({a}, {markerLeft, markerRight}));
+    markerRight.gameplayMarkers = {{850, "impact", 30}};
+    LIVE_CHECK(!VideoExport::samePreviewPictures({a}, {markerLeft, markerRight}));
     auto recolored = project.clips;
     recolored[1].brightness = 0.3;
     LIVE_CHECK(draftPlayer.cachedPicture(recolored, project.canvas, 1400, 30).isNull());

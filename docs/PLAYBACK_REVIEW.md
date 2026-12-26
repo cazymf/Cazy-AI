@@ -17,7 +17,7 @@ Smooth is the initial playback choice on new installations. Existing saved setti
 - A jump followed by Play can show the first decoded picture while the two queues build their lead. Playback waits for both sides of a section boundary, even when the paused image was already cached. It checks source freshness before using that early picture.
 - The picture budget is at most 512 MiB, subject to the memory guard. Long reviews rotate three picture sections and two sound sections. The mix can reuse prepared pitch stretches.
 - For supported static Fit shots, the paused graph can apply Sharpen or Vignette before scaling on the decoded source planes. When a cached display has outlived those planes, the next adjustment can show the correct draft and reacquire its source for refinement. The runtime falls back to a rendered frame for unsupported graphs. Re-encoding is not part of a parked edit.
-- A seek can immediately show a matching Smooth frame, followed by the ordinary paused renderer. A different cadence, geometry, picture edit, source change or proxy mismatch prevents reuse. The full-quality still can take longer with neural or vector effects.
+- A seek can immediately show a matching Smooth frame, followed by the ordinary paused renderer. A different cadence, geometry, picture edit, source change or proxy mismatch prevents reuse. Beat analysis and marker notes on a picture no longer discard its pixels. The comparison reconstructs splits first, since a note can affect which time base a joined edit uses. The full-quality still can take longer with neural or vector effects.
 - Title rasterization leaves the event loop. During an animated reveal, the title designer resolves soft glow and feathered shadows on pause. Decoded playback and export keep complete styling. Selecting a key in the paused effects monitor follows its absolute timeline time, including after a trim.
 - A picture or sound section can itself require several bounded filter graphs. These append to one buffer per lane. Audio uses differences between rounded frame boundaries to keep the total sample count exact. Changing just the gain does not require building picture graphs again.
 - Complex graphs, memory pressure, slower decoding and device errors can still require a conventional rendered preview. Manual ranges remain available for finishing.
@@ -28,11 +28,11 @@ Measured in the actual Qt studio and a standalone transport runner with active m
 
 | Test | First picture | Shown | Longest gap | Missed / stalled |
 | --- | ---: | ---: | ---: | ---: |
-| 8.743 s saved edit, Smooth 720p30, cold | 973 ms | 262 / 262 | 39 ms | 0 / 0 |
-| 8.743 s version with neural ramp and seven effects, after 2.2 s idle, Smooth 720p30 | 15 ms | 262 / 262 | 38 ms | 0 / 0 |
-| 32.9 s, two marked 1440p120 H.264 files, Smooth 720p60, cold | 253 ms | 1974 / 1974 | 26 ms | 0 / 0 |
+| 8.743 s saved edit, Smooth 720p30, cold | 887 ms | 262 / 262 | 38 ms | 0 / 0 |
+| 8.743 s version with neural ramp and seven effects, after 2.2 s idle, Smooth 720p30 | 17 ms | 262 / 262 | 39 ms | 0 / 0 |
+| 32.9 s, two marked 1440p120 H.264 files, Smooth 720p60, cold | 249 ms | 1974 / 1974 | 25 ms | 0 / 0 |
 
-In the second run, 160 jumps returned a same-rate memory frame. Median was 2.56 ms and p95 was 3.13 ms. Restarting around the split and resuming took 5 ms each. A gain change needed 106 ms and a new mix only. A resize needed 633 ms. The longer fixture exercised 16 video and 2 audio sections. Other runs under load can skip a picture. Smooth deliberately approximates the most expensive temporal effects.
+In each short review, 160 jumps returned a same-rate memory frame. Median was 2.63 ms and p95 was 4.38 ms in the first, then 2.72 ms and 3.35 ms in the second. In the first, starting near the split took 6 ms, resuming took 5 ms and a gain change took 102 ms with a new mix only. These are cached timings. A cold jump or a resized picture requires additional work. The longer fixture exercised 16 video and 2 audio sections. Other runs under load can skip a picture. Smooth deliberately approximates the most expensive temporal effects.
 
 A 5 ms event probe during a 720p typewriter preview measured a median worst callback interval of 1,159 ms before the background raster change and 8 ms after, across three runs. All 576 decoded frames and 921,600 stereo sample pairs in the compared fixtures matched. Individual stills can take longer to finish while the UI stays responsive. Another check crosses the 24-input window boundary and decodes the final title color. The rolling transport test distinguishes adjacent source samples using alternating colors and checks range, memory, restart and cancellation.
 
