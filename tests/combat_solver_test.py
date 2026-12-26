@@ -183,6 +183,100 @@ class CombatTests(unittest.TestCase):
             self.assertEqual([0, 12, 29], [e["frame"] for e in out["report"]["contacts"]])
             self.assert_geometry(out["frames"], False)
 
+    def assert_flight(self, out, fps):
+        frames = out["frames"]
+        for ev in out["report"]["contacts"]:
+            if ev["move"] != "air_kick":
+                continue
+            actor, first, last = ev["actor"], ev["launch"], ev["landing"]
+            self.assertLess(ev["approach"], first)
+            self.assertLess(first, ev["frame"])
+            self.assertLess(ev["frame"], last)
+            self.assertLess(last, ev["recovery"])
+            self.assertGreater(ev["boot_clearance_mm"], 420.)
+            self.assertGreater(ev["min_flight_clearance_mm"], 1.)
+            self.assertLess(ev["mass_arc_error_mm"], .01)
+            self.assertLess(ev["pivot_drift_mm"], .01)
+            tag = "toe."+ev["support_side"]
+            poses = [pair[actor] for pair in frames]
+            self.assertLess(dist(poses[first-1][tag], poses[first][tag]), 1.e-6)
+            self.assertLess(dist(poses[last+1][tag], poses[last][tag]), 1.e-6)
+            self.assertAlmostEqual(.034, poses[first][tag][2], places=6)
+            self.assertAlmostEqual(.034, poses[last][tag][2], places=6)
+            centers = [c.mass_center(body) for body in poses]
+            for k in range(first+1, last):
+                acc = [(centers[k+1][j]+centers[k-1][j]-2.*centers[k][j])*fps**2 for j in range(3)]
+                self.assertLess(dist(acc, (0., 0., -9.81)), .003)
+                for key in ("toe.L", "toe.R", "heel.L", "heel.R"):
+                    self.assertGreater(poses[k][key][2], .034)
+        self.assertLess(out["report"]["support_gap_mm"], .01)
+        self.assertLess(out["report"]["ground_penetration_mm"], .01)
+        self.assertLess(out["report"]["max_stretch_mm"], .01)
+
+    def test_rush_transfer_and_trajectory(self):
+        for fps in (24, 30, 60):
+            p = plan_at("rush", fps)
+            out = c.solve(p)
+            self.assertEqual([], out["report"]["warnings"])
+            self.assert_flight(out, fps)
+            ev = out["report"]["contacts"][0]
+            if fps == 30:
+                self.assertEqual([2, 19, 26, 33, 44], [ev[tag] for tag in (
+                    "approach", "launch", "frame", "landing", "recovery")])
+                trajectory = [pair[0]["pelvis"] for pair in out["frames"]]
+                self.assertGreater(trajectory[26][0]-trajectory[2][0], 1.2)
+                self.assertGreater(trajectory[26][2]-trajectory[36][2], .33)
+                self.assertLess(dist(out["frames"][26][0]["toe.R"], out["frames"][26][1]["hand.L"]), .078)
+            self.assertEqual(out, c.solve(json.loads(json.dumps(p, allow_nan=False))))
+
+    def test_air_kick_actors_and_edits(self):
+        for actor, side, response in product((0, 1), "LR", ("block", "hit", "dodge")):
+            p = plan_at("rush", 30)
+            p["beats"] = [dict(actor=actor, side=side, move="air_kick", frame=30, response=response)]
+            out = c.solve(p)
+            with self.subTest(actor=actor, side=side, response=response):
+                self.assertEqual([], out["report"]["warnings"])
+                self.assert_flight(out, 30)
+        p = c.default_plan("rush")
+        p["beats"][0].update(adjust=[.02, .015, -.006], power=1.15, pressure=.25)
+        p["beats"][-1].update(move="slash")
+        out = c.solve(p)
+        self.assert_flight(out, 30)
+        self.assertLess(out["report"]["contacts"][0]["error_mm"], .01)
+        self.assertAlmostEqual(.82, dist(out["frames"][26][0]["tip"], out["frames"][26][0]["grip"]), places=6)
+        p["beats"][0]["adjust"] = [.4, .4, .4]
+        out = c.solve(p)
+        self.assertGreater(out["report"]["contacts"][0]["error_mm"], 150.)
+        self.assertTrue(out["report"]["warnings"])
+        self.assertLess(out["report"]["max_stretch_mm"], .01)
+
+    def test_air_kick_spacing_and_support_handoffs(self):
+        for fps in (24, 30, 60):
+            lead, tail = (4*fps+4)//5, (3*fps+4)//5
+            b = dict(actor=0, side="R", frame=lead, move="air_kick", response="block")
+            p = dict(fps=fps, frames=lead+tail+1, beats=[b])
+            self.assert_flight(c.solve(p), fps)
+            for bad in (dict(p, frames=p["frames"]-1), dict(p, beats=[dict(b, frame=lead-1)])):
+                with self.assertRaises(ValueError):
+                    c.solve(bad)
+            p["frames"] = 2*(lead+tail)+1
+            p["beats"].append(dict(b, actor=1, side="L", frame=2*lead+tail))
+            self.assert_flight(c.solve(p), fps)
+            p["beats"][1]["frame"] -= 1
+            with self.assertRaises(ValueError):
+                c.solve(p)
+            n = 2*fps
+            p = dict(fps=fps, frames=4*fps, beats=[
+                dict(b, frame=n-lead, move="kick", side="L"),
+                dict(b, frame=n),
+                dict(b, frame=n+tail, move="kick")])
+            self.assert_flight(c.solve(p), fps)
+            for index, shift in ((0, 1), (2, -1)):
+                bad = copy.deepcopy(p)
+                bad["beats"][index]["frame"] += shift
+                with self.assertRaises(ValueError):
+                    c.solve(bad)
+
     def test_bad_input_rejected(self):
         for invalid in (None, True, [], {}, dict(fps=24, frames=24, beats=[]),
                         dict(fps=30, frames=30, beats=[1]), dict(single(), fps=25),

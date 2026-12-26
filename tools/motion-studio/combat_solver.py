@@ -6,7 +6,7 @@ There is no scene or file access here. The renderer owns the actor geometry.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import acos, cos, dist, exp, hypot, isfinite, pi, sin, sqrt
+from math import acos, asin, atan2, cos, dist, exp, hypot, isfinite, pi, sin, sqrt
 
 Z = (0., 0., 1.)
 ZERO = (0., 0., 0.)
@@ -36,11 +36,20 @@ _SWORD = (
 )
 
 
+_RUSH = (
+    (26, 0, "air_kick", "block", "R", 1.25),
+    (48, 1, "cross", "dodge", "R", 1.1),
+    (57, 0, "hook", "block", "L", .93),
+    (66, 1, "jab", "hit", "L", .86),
+    (77, 0, "cross", "hit", "R", 1.3),
+)
+
+
 def default_plan(style="hands"):
     """Return a fresh three-second editable exchange at 30 fps."""
-    if style not in ("hands", "sword"):
-        raise ValueError("Expected hands or sword.")
-    rows = _SWORD if style == "sword" else _HANDS
+    if style not in ("hands", "sword", "rush"):
+        raise ValueError("Expected hands, sword or rush.")
+    rows = {"hands": _HANDS, "sword": _SWORD, "rush": _RUSH}[style]
     return {"fps": 30, "frames": 90, "beats": [
         dict(frame=f, actor=a, move=m, response=r, side=s, power=p)
         for f, a, m, r, s, p in rows]}
@@ -297,6 +306,7 @@ class Beat:
     stance: float = 1.
     windup: float = 1.
     counter: bool = False
+    airborne: bool = False
 
     @property
     def sign(self):
@@ -317,6 +327,10 @@ class Beat:
 
 def number(x):
     return type(x) in (int, float) and -1.e6 < x < 1.e6 and isfinite(x)
+
+
+def air_margins(fps):
+    return (4*fps+4)//5, (3*fps+4)//5
 
 
 def parse(plan):
@@ -342,7 +356,7 @@ def parse(plan):
             raise ValueError(f"Beat {i+1} falls outside this sequence.")
         if type(actor) is not int or actor not in (0, 1):
             raise ValueError(f"Beat {i+1} needs an actor, 0 or 1.")
-        if move not in ("jab", "cross", "hook", "kick", "slash"):
+        if move not in ("jab", "cross", "hook", "kick", "slash", "air_kick"):
             raise ValueError(f"Beat {i+1} has an unknown move.")
         if response not in ("block", "dodge", "hit") or side not in ("L", "R"):
             raise ValueError(f"Beat {i+1} has an unknown response or side.")
@@ -358,9 +372,20 @@ def parse(plan):
                                       ("windup", windup, .75, 1.25)):
             if not number(value) or not low <= value <= high:
                 raise ValueError(f"Beat {i+1} needs {name} from {low:g} to {high:g}.")
-        beats.append(Beat(frame, actor, move, response, side, power, tuple(adjust), pressure, stance, windup))
+        airborne = move == "air_kick"
+        if airborne:
+            lead, tail = air_margins(fps)
+            if frame < lead or frame + tail >= count:
+                raise ValueError(f"Air kick at {frame} needs {lead} frames before and {tail} after it.")
+            move = "kick"
+        beats.append(Beat(frame, actor, move, response, side, power, tuple(adjust),
+                          pressure, stance, windup, airborne=airborne))
     beats.sort(key=lambda b: b.frame)
     for prev, cur in zip(beats, beats[1:]):
+        lead, tail = air_margins(fps)
+        spacing = (tail if prev.airborne else 0) + (lead if cur.airborne else 0)
+        if cur.frame-prev.frame < spacing:
+            raise ValueError(f"Contacts at {prev.frame} and {cur.frame} need {spacing} frames apart for the air kick.")
         if 6*(cur.frame - prev.frame) < fps:
             raise ValueError(f"Contacts at {prev.frame} and {cur.frame} need at least 1/6 second apart.")
     if weapon:
@@ -474,9 +499,10 @@ def choreography(beats, fps, count):
         stops.append(stop(event.frame*30./fps, turn, anchors, event))
     first = stops[0]
     if first.tick > 4.:
-        approach = tuple(offset(p, a, -.236 if a == beats[0].actor else -.047, -.043)
+        start_back = 1.46 if beats[0].airborne else .236
+        approach = tuple(offset(p, a, -start_back if a == beats[0].actor else -.047, -.043)
                          for a, p in enumerate(first.anchors))
-        initial_step = 13.5 if beats[0].move == "kick" else 11.
+        initial_step = 24. if beats[0].airborne else 13.5 if beats[0].move == "kick" else 11.
         stops.insert(0, stop(max(0., first.tick-initial_step), first.angle-.095, approach, None))
     last = stops[-1]
     tail = (count-1)*30./fps
@@ -732,15 +758,15 @@ def mark_for(b, body, anchors, angle):
     direction = unit(offset(ZERO, a, 1., -s*(.9 if hook else .12), .08 if kick else 0.))
     if b.response == "dodge":
         # Commit to the pre-slip position rather than homing onto the head.
-        mark = offset(anchors[1-a], a, -.19, -.014*s, 1.2 if kick else 1.433)
+        mark = offset(anchors[1-a], a, -.19, -.014*s, 1.46 if b.airborne else 1.2 if kick else 1.433)
     elif b.response == "block":
         if sword:
             mark = add(mix(body[a]["neck"], defender["neck"], .57), offset(ZERO, a, 0., -.055*s, .128))
         else:
-            mark = offset(defender["chest"], a, -.359 if not kick else -.26,
-                          s*(.103 if hook else .074), -.078 if kick else .055 if b.counter else .153)
+            mark = offset(defender["chest"], a, -.359 if not kick or b.airborne else -.26,
+                          s*(.103 if hook else .074), .14 if b.airborne else -.078 if kick else .055 if b.counter else .153)
     elif b.move in ("cross", "kick", "slash"):
-        mark = offset(defender["chest"], a, -.135 if sword else -.126, s*.021, -.048 if kick else .01)
+        mark = offset(defender["chest"], a, -.135 if sword else -.126, s*.021, .07 if b.airborne else -.048 if kick else .01)
     else:
         mark = add(defender["head"], mul(direction, -.103))
         mark = add(mark, mul(Z, -.033))
@@ -972,6 +998,345 @@ def sample(frame, fps, beats, stops, weapon):
     return body, contact
 
 
+def support_side(attack):
+    return "L" if attack == "R" else "R"
+
+
+def mass_center(body):
+    """An approximate mass distribution for the paired cast, in metres."""
+    mass = ZERO
+    for part, weight in (("head", .08), ("chest", .23), ("spine", .08), ("pelvis", .23)):
+        mass = add(mass, mul(body[part], weight))
+    for side in SIDES:
+        for part, weight in (("hip", .047), ("knee", .067), ("ankle", .028),
+                             ("shoulder", .014), ("elbow", .020), ("wrist", .014)):
+            mass = add(mass, mul(body[part+"."+side], weight))
+    return mass
+
+
+def in_space(body, yaw=0., translation=ZERO):
+    return {key: add(rotate(v, yaw), translation) for key, v in body.items()}
+
+
+def flying_pose(b, t, height, strike):
+    """Pose at normalized launch (-1), contact (0) or landing (+1)."""
+    a, sign = b.actor, b.sign
+    incoming = ease(.5+.5*t)
+    load = pulse(t, -1., -.52, -.12, .98)
+    twist = pulse(t, -.84, 0., .16, 1.)
+    extend = attack(t, -.73, .02, .89)
+    release = ease(t)
+    p = Action(lean=.09+.26*incoming-.64*twist,
+               roll=sign*(.078-.39*load), yaw=sign*(-.35+.86*twist-.14*incoming),
+               hip=sign*(.16-.91*twist+.10*incoming), tilt=sign*(.09-.226*load),
+               turn=-sign*(.08+.123*incoming-.17*load), chin=-.08-.117*load-.15*release)
+    pose = torso(a, (0., 0., height-.824), {}, p)
+    other = support_side(b.side)
+    # Drive the leading knee, extend through the intended mark, retract the
+    # boot before the supporting leg lands. Arc around the hip, not the floor.
+    hip = pose["hip."+b.side]
+    chamber = offset(hip, a, .291+.111*load-.506*release, sign*(.135+.057*load),
+                     -.465+.278*load-.046*release)
+    ankle = leg_arc(hip, chamber, add(hip, strike), extend)
+    pitch = -.665-.106*release
+    pitch += (.63-pitch)*extend
+    leg(pose, a, b.side, ankle, sign*.193*(1.-extend), pitch)
+    # Lift and tuck the other leg, retaining a firm toe pivot at both ends.
+    pole = pose["hip."+other]
+    arc = (1.-t*t)**2
+    pitch = -.46+.191*incoming-.621*arc
+    yaw = -sign*(.22+.223*arc)
+    anchor = offset(pole, a, -.137+.254*incoming-.472*arc, -sign*(.081+.039*arc))
+    floor = SHOE-shoe_offset(a, yaw, pitch, .158)[2]
+    ankle = anchor[0], anchor[1], floor+arc*(pole[2]-.326-floor)
+    leg(pose, a, other, ankle, yaw, pitch)
+    # The striking-side arm sweeps behind the trunk. The other forearm
+    # crosses the jaw line, leading the landing and subsequent counter.
+    rear = offset(pose["shoulder."+b.side], a, .084-.408*twist+.13*release,
+                  sign*(.239+.12*twist), -.146-.077*incoming)
+    guard_target = offset(pose["neck"], a, .293+.063*load, -sign*(.143-.055*twist),
+                          .10-.15*twist-.193*release)
+    arm(pose, a, b.side, rear, .62*twist)
+    arm(pose, a, other, guard_target, .2*twist)
+    return pose
+
+
+def ballistic_poses(b, mark, direction, fps, half):
+    """Prescribe a projectile arc to the mass proxy and preserve the toe mark.
+
+    Endpoint poses are supported, so fix their vertical positions first.
+    Adapt the hip height and launch distance to the actual opponent. A
+    requested offset is applied afterwards to stay inside the reach bounds.
+    """
+    h = half/fps
+    a, s = b.actor, b.sign
+    zero = (.743, .0, .12)
+    start = flying_pose(b, -1., .921, zero)
+    end = flying_pose(b, 1., .866, zero)
+    src, dst = mass_center(start), mass_center(end)
+    apex = .5*(src[2]+dst[2]) + .5*9.81*h*h
+    target = sub(mark, mul(direction, b.radius))
+    base = sub(sub(target, b.adjust), strike_toe(a))
+    height = 1.1
+    for _ in range(6):
+        rise = clamp(base[2]-height, -.376, .412)
+        lateral = -.081*s*b.stance
+        reach = .954*(THIGH+SHIN)
+        forward = sqrt(reach**2-rise**2-lateral**2)
+        strike = offset(ZERO, a, forward, lateral, rise)
+        pose = flying_pose(b, 0., height, strike)
+        center = mass_center(pose)
+        height += apex-center[2]
+    contact_pose = pose
+    toe = pose["toe."+b.side]
+    place = add(center, sub(sub(target, b.adjust), toe))
+    place = place[0], place[1], apex
+    velocity = offset(ZERO, a, 1.44+.38*(b.power-1.)+.137*b.pressure, -.119*s,
+                      (dst[2]-src[2])/(2*h))
+    poses = []
+    for k in range(-half, half+1):
+        t = k/half
+        sec = k/fps
+        want = add(add(place, mul(velocity, sec)), mul(Z, -.5*9.81*sec*sec))
+        y = .921+.5*(t+1.)*(.866-.921)+(1.-t*t)*(height-.8935)
+        pose = flying_pose(b, t, y, strike)
+        # The trailing arm is free. Interpolate the authored launch, sweep
+        # and landing directions with FK to avoid an overhead IK pole flip.
+        first, last = (start, contact_pose) if t < 0. else (contact_pose, end)
+        for root, tip, length in (("shoulder", "elbow", UPPER_ARM),
+                                  ("elbow", "wrist", LOWER_ARM), ("wrist", "hand", FIST)):
+            src, dst = root+"."+b.side, tip+"."+b.side
+            axis = swing(sub(first[dst], first[src]), sub(last[dst], last[src]),
+                         ease(t+1. if t < 0. else t))
+            pose[dst] = add(pose[src], mul(axis, length))
+        pose = in_space(pose, translation=sub(want, mass_center(pose)))
+        # Alternate translation and two-link IK for offset marks. Large
+        # edits outside reach stay short of the target and get a QA warning.
+        if b.adjust != ZERO and abs(t) < .73:
+            weight = pulse(t, -.73, 0., 0., .73)
+            ankle = add(pose["ankle."+b.side], mul(b.adjust, weight))
+            thrust = attack(t, -.73, .02, .89)
+            pitch = -.665-.106*ease(t)
+            pitch += (.63-pitch)*thrust
+            for _ in range(5):
+                leg(pose, a, b.side, ankle, s*.193*(1.-thrust), pitch)
+                pose = in_space(pose, translation=sub(want, mass_center(pose)))
+        poses.append(pose)
+    return poses
+
+
+def shoe(pose, actor, side):
+    toe = pose["toe."+side]
+    axis = unit(sub(toe, pose["heel."+side]))
+    yaw = atan2(axis[1]*(1-2*actor), axis[0]*(1-2*actor))
+    return toe, yaw, asin(clamp(axis[2], -1., 1.))
+
+
+def step_to(actor, start, end, t, lift):
+    """Interpolate a toe hold or a step between two full boot poses."""
+    toe, yaw, pitch = start
+    dst, end_yaw, end_pitch = end
+    u = ease(t)
+    arc = sin(pi*u)**2
+    yaw += (end_yaw-yaw)*u
+    pitch += (end_pitch-pitch)*u-(.248*arc if lift else 0.)
+    toe = mix(toe, dst, u)
+    toe = toe[0], toe[1], max(SHOE+.215*max(0., sin(pitch)), toe[2]+lift*arc)
+    return sub(toe, shoe_offset(actor, yaw, pitch, .158)), yaw, pitch
+
+
+def run_feet(left, right, b, u, approach):
+    result = {}
+    a, s = b.actor, b.sign
+    other = support_side(b.side)
+    entering = min(left[part+other][2] for part in ("heel.", "toe.")) > SHOE+.0001
+    leaving = min(right[part+b.side][2] for part in ("heel.", "toe.")) > SHOE+.0001
+    for side in SIDES:
+        first = shoe(left, a, side)
+        last = shoe(right, a, side)
+        if approach and entering:
+            # A preceding kick can leave the future push-off leg in the air.
+            # Recover that side while anchoring the opposite toe first.
+            if side == b.side:
+                result[side] = step_to(a, first, last, (u-.616)/.384, .057)
+            else:
+                flat = (last[0], last[1], 0.)
+                if u < .616:
+                    result[side] = step_to(a, first, flat, u/.616, .046)
+                else:
+                    result[side] = step_to(a, flat, last, (u-.616)/.384, 0.)
+        elif not approach and leaving:
+            if side == b.side:
+                point = offset(right["pelvis"], a, -.107, .173*s)
+                tread = ((point[0], point[1], SHOE), s*.15, 0.)
+                if u < .56:
+                    result[side] = step_to(a, first, tread, u/.356, .045)
+                else:
+                    result[side] = step_to(a, tread, last, (u-.735)/.265, .036)
+            else:
+                flat = (first[0], first[1], 0.)
+                if u < .356:
+                    result[side] = step_to(a, first, flat, u/.356, 0.)
+                else:
+                    result[side] = step_to(a, flat, last, (u-.356)/.379, .063)
+        elif approach:
+            if side == b.side:
+                point = offset(mix(left["pelvis"], right["pelvis"], .504), a, .134, s*.163)
+                tread = ((point[0], point[1], SHOE), s*.09, 0.)
+                if u < .5:
+                    result[side] = step_to(a, first, tread, u/.33, .142)
+                else:
+                    result[side] = step_to(a, tread, last, (u-.695)/.305, .065)
+            else:
+                # A toe pivot through push-off retains a firm stationary
+                # support mark while the heel rises and the knee extends.
+                flat = (last[0], last[1], 0.)
+                if u < .695:
+                    result[side] = step_to(a, first, flat, (u-.33)/.365, .166)
+                else:
+                    result[side] = step_to(a, flat, last, (u-.695)/.305, 0.)
+        elif side == b.side:
+            result[side] = step_to(a, first, last, u/.427, .042)
+        else:
+            flat = (first[0], first[1], 0.)
+            if u < .427:
+                result[side] = step_to(a, first, flat, u/.33, 0.)
+            else:
+                result[side] = step_to(a, flat, last, (u-.427)/.573, .096)
+    return result
+
+def ground_bridge(left, right, b, t, approach, velocity):
+    """Hermite approach or recovery with sequential, reach-limited steps."""
+    a, s = b.actor, b.sign
+    u = ease(t)
+    feet = run_feet(left, right, b, t, approach)
+    amount = t*t*(t-1.) if approach else t*(t-1.)**2
+    root = add(mix(left["pelvis"], right["pelvis"], u), mul(velocity, amount))
+    start = clamp(.94-.94*b.windup, 0., .24)
+    load = pulse(t, start, .54/b.windup, .746, 1.) if approach else pulse(t, 0., .28, .47, 1.)
+    stride = sin(2*pi*t)*sin(pi*t)**2 if approach else 0.
+    root = offset(root, a, .042*load, s*.053*stride, -.114*load*(.7+.3*b.power) if approach else -.121*load)
+
+    def link(start, end):
+        return swing(sub(left[end], left[start]), sub(right[end], right[start]), u)
+
+    twist = -.34*s*stride
+    lower = rotate(link("hip.R", "hip.L"), twist)
+    # The pelvis may travel only as far as both prescribed boot marks allow.
+    for _ in range(3):
+        for side, sign in SIDES.items():
+            hip = add(root, mul(lower, sign*.1))
+            delta = sub(hip, feet[side][0])
+            if hypot(*delta) > THIGH+SHIN-.004:
+                xy = hypot(*delta[:2])
+                limit = sqrt(max(.01, (THIGH+SHIN-.004)**2-(.565-feet[side][0][2])**2))
+                if xy > limit:
+                    root = add(root, mul((delta[0], delta[1], 0.), limit/xy-1.))
+                    xy = limit
+                height = feet[side][0][2]+sqrt(max(.001, (THIGH+SHIN-.004)**2-xy*xy))
+                root = root[0], root[1], min(root[2], height)
+    body = {"pelvis": root}
+    for name, key, length, lean in (("pelvis", "spine", .18, .14),
+                                    ("spine", "chest", .20, .29),
+                                    ("chest", "neck", .16, .29),
+                                    ("neck", "head", .155, .143),
+                                    ("head", "nose", .106, 0.)):
+        axis = unit(offset(link(name, key), a, lean*load*(1.76 if approach else 1.), .32*lean*stride))
+        body[key] = add(body[name], mul(axis, length))
+    rise = unit(sub(body["neck"], body["chest"]))
+    shoulders = add(body["chest"], mul(rise, .106))
+    upper = rotate(link("shoulder.R", "shoulder.L"), -twist*1.25)
+    for side, sign in SIDES.items():
+        body["hip."+side] = add(root, mul(lower, .10*sign))
+        leg(body, a, side, *feet[side])
+        body["shoulder."+side] = add(shoulders, mul(upper, .187*sign))
+        origin = body["shoulder."+side]
+        reach = mix(sub(left["hand."+side], left["shoulder."+side]),
+                    sub(right["hand."+side], right["shoulder."+side]), u)
+        hand = offset(add(origin, reach), a, sign*s*.217*stride, sign*.11*load, -.153*load)
+        arm(body, a, side, hand, load*.43)
+    return body
+
+
+def jumping_kick(frames, event, yaw, fps, weapon, beats, index):
+    b, mark, direction = event
+    n, a = b.frame, b.actor
+    lead, tail = air_margins(fps)
+    half = round(7*fps/30.)
+    start, rising, land, end = n-lead, n-half, n+half, n+tail
+    # Keep the adjoining beat's existing near-contact hold and, in the case
+    # of another air kick, never consume its takeoff or recovery window.
+    overlap = round(4*fps/30.)
+    if index:
+        start = max(start, beats[index-1].frame+overlap)
+    if index+1 < len(beats):
+        end = min(end, beats[index+1].frame-overlap)
+    local = replace(b, adjust=rotate(b.adjust, -yaw))
+    flight = ballistic_poses(local, rotate(mark, -yaw), rotate(direction, -yaw), fps, half)
+    poses = {rising+j: p for j, p in enumerate(flight)}
+    for approach, first, last in ((True, start, rising), (False, land, end)):
+        left = in_space(frames[first][a], -yaw) if approach else flight[-1]
+        right = flight[0] if approach else in_space(frames[last][a], -yaw)
+        p, q = flight[:2] if approach else flight[-2:]
+        speed = mul(sub(q["pelvis"], p["pelvis"]), last-first)
+        for f in range(first+1, last):
+            poses[f] = ground_bridge(left, right, b, (f-first)/(last-first), approach, speed)
+    for k, pose in poses.items():
+        world = in_space(pose, yaw)
+        if weapon:
+            original = frames[k][a]
+            shaft = sub(original["tip"], original["grip"])
+            world["grip"] = world["hand."+weapon[a]]
+            world["tip"] = add(world["grip"], shaft)
+        frames[k][a] = {key: point(val) for key, val in world.items()}
+    out = contact_event(frames[n], event)
+    out.update(move="air_kick", approach=start, launch=rising, landing=land, recovery=end,
+               support_side=support_side(b.side))
+    return out
+
+
+def flight_check(frames, event, yaw, fps, armed):
+    """Measure the actual flight and, after wrist IK, restore its mass arc."""
+    b, _, _ = event
+    n, a = b.frame, b.actor
+    half = round(7*fps/30.)
+    takeoff, landing = n-half, n+half
+    start = mass_center(frames[takeoff][a])
+    end = mass_center(frames[landing][a])
+    previous = (takeoff-1, takeoff)
+    after = (landing, landing+1)
+    planted = "toe."+support_side(b.side)
+    slip = max(dist(frames[l][a][planted], frames[r][a][planted]) for l, r in (previous, after))
+    low, error = [], 0.
+    for f in range(takeoff+1, landing):
+        u = (f-takeoff)/(2*half)
+        rise = .5*9.81*(f-takeoff)*(landing-f)/fps**2
+        target = add(mix(start, end, u), mul(Z, rise))
+        pose = frames[f][a]
+        if armed:
+            # The post-pass for the pommel can rotate an elbow. Project
+            # back to the mass path with both grip and sword intact while
+            # maintaining the intended ankle target through the impact.
+            local = in_space(pose, -yaw)
+            ankle = local["ankle."+b.side]
+            _, toe_yaw, pitch = shoe(local, a, b.side)
+            for _ in range(5):
+                pose = in_space(pose, translation=sub(target, mass_center(pose)))
+                if f != n:
+                    break
+                local = in_space(pose, -yaw)
+                leg(local, a, b.side, ankle, toe_yaw, pitch)
+                pose = in_space(local, yaw)
+            frames[f][a] = pose = {name: point(v) for name, v in pose.items()}
+        error = max(error, dist(target, mass_center(pose)))
+        depth = min(pose[tag][2] for tag in ("toe.L", "heel.L", "toe.R", "heel.R"))-SHOE
+        low.append((depth, f))
+    peak, apex = max(low)
+    return dict(apex=apex, boot_clearance_mm=round(peak*1000, 2),
+                min_flight_clearance_mm=round(min(low)[0]*1000, 2),
+                mass_arc_error_mm=round(error*1000, 4), pivot_drift_mm=round(slip*1000, 3))
+
+
 def closest(start, end, point):
     d = sub(end, start)
     return add(start, mul(d, clamp(dot(sub(point, start), d)/max(1.e-12, dot(d, d)))))
@@ -1056,6 +1421,7 @@ def evaluate(frames, events, weapon, fps):
     stretch, drift, floor, peak = 0., 0., 0., 0.
     links = anatomy(weapon)
     warnings = []
+    flights = [e for e in events if e["move"] == "air_kick"]
     floating = 0.
     grip_exceptions = []
     for n, pair in enumerate(frames):
@@ -1063,7 +1429,8 @@ def evaluate(frames, events, weapon, fps):
             stretch = max(stretch, max(abs(dist(body[a], body[b])-length) for a, b, length in links))
             low = min(body[tag][2] for tag in ("heel.L", "heel.R", "toe.L", "toe.R"))
             floor = max(floor, SHOE-low)
-            floating = max(floating, low-SHOE)
+            if not any(e["actor"] == i and e["launch"] < n < e["landing"] for e in flights):
+                floating = max(floating, low-SHOE)
             if i in weapon:
                 side = weapon[i]
                 shaft = unit(sub(body["tip"], body["grip"]))
@@ -1077,8 +1444,14 @@ def evaluate(frames, events, weapon, fps):
                 peak = max(peak, max(dist(body["elbow."+s], previous["elbow."+s])*fps for s in SIDES))
     for e in events:
         index = e["frame"]
+        if e["move"] == "air_kick":
+            if e["min_flight_clearance_mm"] < 1. or e["mass_arc_error_mm"] > 1.:
+                warnings.append(f'Frame {index}: check arc and boot clearance in flight.')
+            drift = max(drift, e["pivot_drift_mm"]*.001)
         radius = max(1, fps//30)
         for i in (0, 1):
+            if i == e["actor"] and e["move"] == "air_kick":
+                continue
             for side in SIDES:
                 if i == e["actor"] and e["move"] == "kick" and e["side"] == side:
                     continue
@@ -1215,12 +1588,22 @@ def solve(plan):
     """Solve synchronized paired world landmarks for each output picture."""
     fps, count, beats, weapon = parse(plan)
     stops = choreography(beats, fps, count)
-    frames, events = [], []
+    frames, events, jumps = [], [], []
     for frame in range(count):
         poses, event = sample(frame, fps, beats, stops, weapon)
         if event:
+            if event[0].airborne:
+                jumps.append((len(events), event, step_at(stops, frame*30./fps)[-1]))
             events.append(contact_event(poses, event))
         frames.append([{k: point(v) for k, v in pose.items()} for pose in poses])
+    for index, event, yaw in jumps:
+        events[index] = jumping_kick(frames, event, yaw, fps, weapon, beats, index)
     for actor, side in weapon.items():
         grip_ik(frames, actor, side, fps)
+    for index, event, yaw in jumps:
+        data = flight_check(frames, event, yaw, fps, weapon)
+        if weapon:
+            pose = contact_event(frames[event[0].frame], event)
+            events[index].update(pose, move="air_kick")
+        events[index].update(data)
     return {"frames": frames, "report": evaluate(frames, events, weapon, fps)}
