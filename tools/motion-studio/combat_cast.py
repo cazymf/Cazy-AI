@@ -424,7 +424,7 @@ def _armature(name, rest):
     return rig
 
 
-def _face_curves(curves, samples, opponents, fps):
+def _expressions(samples, opponents, fps):
     """Gaze follows the opponent. Protective blinks require a closing threat.
 
     These editable performance curves are derived from the supplied poses.
@@ -464,7 +464,6 @@ def _face_curves(curves, samples, opponents, fps):
             duration = .073 if delta < 0 else .135
             if abs(delta) < duration:
                 blink = events[last][1] * (.5+.5*cos(pi*delta/duration))
-        shut = max(0., min(1., (blink-.68)/.15))
         forward = _unit(actor["nose"]-actor["head"], X)
         left = _orthogonal((actor["neck"]-actor["chest"]).cross(forward), forward)
         up = forward.cross(left)
@@ -472,6 +471,12 @@ def _face_curves(curves, samples, opponents, fps):
         desired = V((max(-.0048, min(.0048, aim.dot(left)*.024)),
                      max(-.0016, min(.0016, aim.dot(up)*.018)), 0))
         gaze = desired if gaze is None else desired.lerp(gaze, exp(-31./fps))
+        yield blink, tension, gaze
+
+
+def _face_curves(curves, samples, opponents, fps):
+    for blink, tension, gaze in _expressions(samples, opponents, fps):
+        shut = max(0., min(1., (blink-.68)/.15))
         for side, s in SIDES:
             lid, iris, brow = ("lid."+side, "iris."+side, "brow."+side)
             curves[lid, "scale", 1].append(1.-blink)

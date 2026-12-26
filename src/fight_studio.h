@@ -141,7 +141,8 @@ private:
     QSlider* scrub;
     QSpinBox *timing, *duration;
     QDoubleSpinBox *power, *windup, *stance, *pressure, *adjust[3], *accents;
-    QCheckBox *trail, *includeNotes;
+    QCheckBox *trail, *includeNotes, *performance;
+    QString addonFolder;
     QLabel *status, *currentTime, *durationHint, *beatInfo, *headline, *reviewState;
     QPlainTextEdit* details;
     QProgressBar* progress;

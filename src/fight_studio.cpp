@@ -147,6 +147,7 @@ FightStudio::FightStudio(QWidget* parent)
     setWindowFlags(Qt::Window | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
     setObjectName("fightStudio");
     resize(1160,734);
+    addonFolder=QDir(MotionStudio::runtime()).filePath("mmd-4.5.14");
     createLayout();
     updateEnablement();
     debounce.setInterval(125);
@@ -490,6 +491,13 @@ QWidget* FightStudio::createProductionPanel()
         });
         connect(clear,&QPushButton::clicked,this,[this,i]{selectModel(i,{});});
     }
+    performance=new QCheckBox(tr("Face, gaze and grip"));
+    performance->setToolTip(tr("Animate supported eye, brow and finger controls on imported models. Check the rig report after building."));
+    performance->setObjectName("fightPerformance");
+    box->addWidget(performance);
+    connect(performance,&QCheckBox::toggled,this,[this] {
+        if (!loading && !document.isEmpty()) apply(document,focus,cursor,false);
+    });
     refreshCast();
     box->addWidget(info(tr("Choose a local PMX or PMD for Blender. Plans save the moves only. The pose view shows the shared skeleton.")));
     box->addWidget(EditorStyle::caption(tr("TIMING"),w));
@@ -682,6 +690,9 @@ void FightStudio::updateReview()
                      .arg(entry["max_hand_drift_mm"].toDouble(),0,'f',1)
                      .arg(entry["max_foot_drift_mm"].toDouble(),0,'f',1)
                      .arg(entry["max_toe_drift_mm"].toDouble(),0,'f',1);
+            QStringList animated;
+            for (const auto& channel:entry["performance"].toArray()) animated<<channel.toString();
+            if (!animated.isEmpty()) lines<<tr("Keyed controls   %1").arg(animated.join(", "));
         }
     }
     lines<<""<<tr("CONTACTS");
@@ -1380,7 +1391,7 @@ void FightStudio::launch(const QString& action)
             request["ffprobe"]=ffprobe;
         }
         if (!modelPaths[0].isEmpty() || !modelPaths[1].isEmpty()) {
-            const auto addon=QDir(MotionStudio::runtime()).filePath("mmd-4.5.14");
+            const auto addon=addonFolder;
             if (!QFileInfo(QDir(addon).filePath("ready")).isFile()) {
                 updateStatus(tr("Install MMD Tools from MMD Studio before using a local character."),true); return;
             }
@@ -1389,6 +1400,7 @@ void FightStudio::launch(const QString& action)
             }
             request["models"]=QJsonArray{modelPaths[0],modelPaths[1]};
             request["addon"]=addon;
+            request["performance"]=performance->isChecked();
         }
         if (!QDir().mkpath(projects())) { updateStatus(tr("Cannot create the Fight Studio project folder."),true); return; }
         QTemporaryDir take(QDir(projects()).filePath(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-")+"XXXXXX"));
@@ -1558,6 +1570,10 @@ void FightStudio::selectModel(int i,const QString& path)
 
 void FightStudio::refreshCast()
 {
+    const QScopedValueRollback guard(loading,true);
+    const bool customActors=!modelPaths[0].isEmpty() || !modelPaths[1].isEmpty();
+    performance->setVisible(customActors);
+    if (!customActors) performance->setChecked(false);
     for (int i=0;i<2;++i) {
         auto* b=chooseActor[i];
         const bool custom=!modelPaths[i].isEmpty();

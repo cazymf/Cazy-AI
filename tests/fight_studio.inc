@@ -174,7 +174,11 @@ bool FightStudio::verify(const QDir& scratch)
     if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_60")) timebase->setCurrentIndex(timebase->findData(60));
     const auto pmx=qEnvironmentVariable("CAZY_TEST_FIGHT_PMX");
     if (!pmx.isEmpty()) {
+        const auto runtime=qEnvironmentVariable("CAZY_TEST_FIGHT_ADDON");
+        if (!runtime.isEmpty()) addonFolder=runtime;
         selectModel(0,pmx);
+        if (!check(performance->isVisible() && !performance->isChecked(),"performance opt-in was not explicit")) return false;
+        performance->click();
         if (!check(modelPaths[0]==pmx,"custom MMD selection failed")) return false;
     }
     if (!check(wait(settled) && saveAt(scratch.filePath("Render.cazyfight"),error),"render plan could not be saved")) return false;
@@ -193,6 +197,9 @@ bool FightStudio::verify(const QDir& scratch)
             && QFileInfo(scenePath).size()>1024,"real render or independent audit failed")) return false;
     if (!pmx.isEmpty() && !check(report.value("cast").toObject().value("actors").toArray().size()==2,
                                "imported rig audit missing")) return false;
+    if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_LIFE") && !check(
+        !report.value("cast").toObject().value("actors").toArray().first().toObject().value("performance").toArray().isEmpty(),
+        "expected performance controls were not animated")) return false;
     const auto videoUrl=player->source();
     play->click();
     if (!check(wait([this]{return movieActive && cursor>2 && movie->videoSink()->videoFrame().isValid();},5000)

@@ -96,7 +96,7 @@ def configure(scene, fps, count, size, samples):
 
 
 def build(plan, solution, size=(1280,720), quality=8, view="director", stage="terrace", accents=True,
-          models=None, addon="", cast_report=None):
+          models=None, addon="", cast_report=None, performance=False):
     import combat_cast
     if view not in ("locked", "director"):
         raise ValueError("Unknown camera.")
@@ -108,7 +108,7 @@ def build(plan, solution, size=(1280,720), quality=8, view="director", stage="te
     if models and any(models):
         import combat_mmd
         combat_mmd.register(addon)
-        rigs, checks = combat_mmd.build_cast(action, models=models, first_frame=1, fps=fps)
+        rigs, checks = combat_mmd.build_cast(action, models=models, first_frame=1, fps=fps, performance=performance)
         suppressed = []
         for event in solution["report"]["contacts"]:
             frame = event["frame"]
@@ -159,7 +159,7 @@ def main():
     cast = {}
     scene, direction, rigs = build(plan, source["solution"], SIZES[settings["height"]],
                                    settings["samples"], settings["view"], settings["stage"],
-                                   settings["accents"], source.get("models"), source.get("addon"), cast)
+                                   settings["accents"], source.get("models"), source.get("addon"), cast, source.get("performance", False))
     audit = dict(cast=cast, actors=[r.name for r in rigs], bones=[len(r.pose.bones) for r in rigs],
                  frames=scene.frame_end, fps=scene.render.fps, samples=settings["samples"],
                  engine=scene.render.engine, blender=bpy.app.version_string)

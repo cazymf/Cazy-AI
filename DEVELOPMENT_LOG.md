@@ -1,5 +1,9 @@
 # Development log
 
+## Imported rig performance, misses and footwork
+
+Added an opt-in PMX/PMD pass to the Fight Studio Scene tab and a summary of keyed controls. Original PMX and PMD fixtures test actual eye, brow and finger motion after reopen. Unsupported channels remain at rest. The side step now displays the measured direction and path clearance. Two 30-frame H.264 renders showed a flash on the original hook and none after moving the target 20 cm off the opponent. The missed version had zero target error but a 188.77 mm body gap. The first integrated editor build passed 15 focused checks. Next test the combined retarget worker and local direction.
+
 ## Fight Studio integrated editing checkpoint
 
 Added a dedicated two-actor workspace under Studios and MMD Studio. The new fight_canvas and fight_studio sources edit contact timing, role, attack, response, world target and camera choices. The combat workers solve original rigs, frame and draw a staged exchange in external Blender, then check the MP4. Timeline handoff, marker conflicts and undo share the project validation path. Saved plans contain data only. See [Fight Studio](docs/FIGHT_STUDIO.md).
