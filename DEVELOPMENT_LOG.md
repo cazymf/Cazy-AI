@@ -1,5 +1,13 @@
 # Development log
 
+## v0.9.0 released · Smooth playback and Fight Studio
+
+[PR 32](https://github.com/cazymf/Cazy-AI/pull/32) passed the Windows build on 8fc0bac. The merged source tree matched. [Main build and release](https://github.com/cazymf/Cazy-AI/actions/runs/51950115635) published [v0.9.0](https://github.com/cazymf/Cazy-AI/releases/tag/v0.9.0) at 8ee07b0. The installer is 34,225,899 bytes. Its SHA-256 is `63d482fdef3cf3ee910f781c4505ed6bb24bc47cc2346436a6864dc7ff3cc310`. The tag, GitHub asset digests, checksum file and both tagged and latest manifests matched. An isolated build of the 0.8.1 updater found and verified that download. The 0.9.0 updater reported current.
+
+The clean local build passed 74 offscreen and eight native Windows checks plus 69 motion tests. After preserving the previous installation, Setup reused all ten verified media files. The installed 0.9.0 executable passed startup and seven focused tests covering policy, update safety, project safety, grouped editing, playback, streaming and Fight Studio. A saved edit was unchanged. A local QA review recommended checking the app settings namespace separately from project upgrades. Only the new project features need schema 5.
+
+The 63 s mixed-format draft delivered all 3,780 pictures with 3,779 viewer paints, maximum paint interval 31 ms and no buffering stops. During a concurrent compile it delivered 3,779 with 3,778 paints. Smooth sacrifices resolution on heavy sections. Keep checking long edits on additional systems and rig-specific contacts. See [playback measurements](docs/PLAYBACK_REVIEW.md) and [update guidance](docs/UPDATE_SAFETY.md).
+
 ## Start from the opening cut and protect detailed effects
 
 ReviewTransport can decode the opening shot and a first pitch stretch without waiting for the next shot. Replacing the short lead with the uninterrupted mix kept filter history intact. Detailed Edge Glow now gets a larger work estimate. Fixed resolutions and delivery output keep their chosen settings. Added stream-review cases for an offline following shot and a cached seek through two stretches. See docs/PLAYBACK_REVIEW.md for setup and limits.

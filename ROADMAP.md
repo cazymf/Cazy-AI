@@ -4,7 +4,7 @@
 
 - [x] Integrate adaptive review, the finishing tools and the two-character workspace in the same editor.
 - [x] Exercise the optional single-processor exclusion and verify child inheritance and reset in isolation.
-- [ ] Verify the combined Windows build, installer and updater on the stable channel.
+- [x] Verify the combined Windows build, installer and updater on the stable channel. [v0.9.0](https://github.com/cazymf/Cazy-AI/releases/tag/v0.9.0) passed the installed checks.
 - [ ] Exercise additional codecs and longer sessions on other devices and look for interruptions around costly edits.
 - [ ] Expand rig coverage, contact diagnostics and secondary motion beyond the current paired actions.
 
