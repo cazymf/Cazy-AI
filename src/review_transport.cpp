@@ -166,8 +166,15 @@ void ReviewTransport::stopWarming()
 {
     if (wantPlay) return;
     pause();
-    if (video.pending) video.reset();
-    if (audio.pending) audio.reset();
+    // Each lane appends at most one unfinished block. A quality change
+    // or disabling background work must cancel that prefetch without
+    // throwing away the completed, source-checked windows behind it.
+    for (auto* lane : {&video, &audio}) {
+        if (!lane->pending) continue;
+        lane->pending = false;
+        lane->blocks.pop_back();
+        lane->worker.cancel();
+    }
 }
 
 void ReviewTransport::clear()

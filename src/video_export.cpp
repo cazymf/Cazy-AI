@@ -1065,6 +1065,11 @@ bool VideoExport::samePreviewPictures(const QList<EditClip>& a, const QList<Edit
         }
         spans.removeIf([](const EditClip& clip) { return clip.track < 0; });
         for (auto& span : spans) {
+            // Beat analysis and confirmed impact markers guide later edits.
+            // Ignore them only after split reconstruction: annotations on
+            // one side alone can change which source clock the render uses.
+            span.music = {};
+            span.gameplayMarkers.clear();
             span.audioLink.clear();
             span.audioUnlinked = false;
             span.volume = 1.;

@@ -1,5 +1,13 @@
 # Development log
 
+## Preserve complete windows when cancelling the next one
+
+Changing preview quality or disabling automatic preparation cancels only the unfinished tail of each queue. The source stamps still reject replaced media and clearing the review still frees completed frames. Seven targeted Windows checks passed, including a one-frame lead at the cancellation boundary. In a longer two-picture, two-audio check the first moving frame on return took 11 to 15 ms instead of 308 to 376 ms. Continue with sustained layered playback and installer validation.
+
+## Hold onto playback pictures after adding notes
+
+VideoExport now compares the reconstructed picture spans without discarding cached pixels for beat analysis or marker notes. The split clock still matters. The streaming regression covers both cases. A local Studio replay of the same two-picture and two-audio edit kept all 40 sampled images, with both annotated seeks near 2 ms instead of more than 300 ms. Eight focused Windows tests passed. Updated the playback report with the repeated 262-frame reviews. Long overlapping high-frame-rate layers can still run down the buffer. Measure sustained rates and test a bounded response in Smooth next.
+
 ## Keep an impact rhythm through cuts
 
 Impact sync, its designer and the local edit planner can target an explicit selection. The editor shows each affected picture and commits the validated group together. A single-clip request keeps its existing scope. Coverage in the impact and workspace tests includes stacked pictures, gaps, audio-only tracks, short trims, a blocked clip, cadence and undo. The decoded three-cut 30 fps fixture showed the first and third cues with mean channel changes near 60 of 255. The skipped middle cue stayed under 2. All 11 selected editor checks passed on Windows. Recheck the combined editor before shipping and retain the independent release gate.

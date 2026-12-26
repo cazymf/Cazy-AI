@@ -113,6 +113,17 @@ bool Studio::verifyStreamReview(const QDir& root)
     // No neighbouring 24 fps buckets or stale edits are allowed.
     LIVE_CHECK(draftPlayer.cachedPicture(project.clips, project.canvas, 1367, 24).isNull());
     LIVE_CHECK(draftPlayer.cachedPicture(project.clips, project.canvas, 1400, 60).isNull());
+    auto annotated = project.clips;
+    annotated[1].gameplayMarkers = {{1400, "impact", 30}};
+    annotated[1].music.beats = {1340, 1450};
+    const auto noted = draftPlayer.cachedPicture(annotated, project.canvas, 1400, 30);
+    LIVE_CHECK(!noted.isNull() && noted == draftPlayer.cachedPicture(project.clips, project.canvas, 1400, 30));
+    EditClip markerLeft, markerRight;
+    LIVE_CHECK(splitParts(a, 601, markerLeft, markerRight));
+    markerRight.sampleOffsetMs = 0;
+    LIVE_CHECK(VideoExport::samePreviewPictures({a}, {markerLeft, markerRight}));
+    markerRight.gameplayMarkers = {{850, "impact", 30}};
+    LIVE_CHECK(!VideoExport::samePreviewPictures({a}, {markerLeft, markerRight}));
     auto recolored = project.clips;
     recolored[1].brightness = 0.3;
     LIVE_CHECK(draftPlayer.cachedPicture(recolored, project.canvas, 1400, 30).isNull());
@@ -193,6 +204,15 @@ bool Studio::verifyStreamReview(const QDir& root)
         connect(&edge, &ReviewTransport::unavailable, &edge, [&](const QString&) { failed = true; });
         LIVE_CHECK(edge.cue(clips, options, {}, 0, 4000, true));
         LIVE_CHECK(wait([&]{ return !edge.busy(); }) && edge.bufferedRange().second == 1000);
+        // Let the pending neighbour start, then change quality or turn
+        // off warming. The first second must remain immediately reusable.
+        LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false));
+        QCoreApplication::sendPostedEvents(&edge, QEvent::MetaCall);
+        LIVE_CHECK(edge.stats.videoStarts == 2);
+        edge.pause();
+        edge.stopWarming();
+        LIVE_CHECK(!edge.busy() && edge.bufferedRange().second == 1000);
+        LIVE_CHECK(!edge.cachedPicture(clips, options.canvas, 967, 30).isNull());
         QImage starting;
         bool handedOff = false;
         connect(&edge, &ReviewTransport::startingPicture, &edge, [&](const QImage& frame, qint64 at, int fps) {
