@@ -35,6 +35,17 @@ struct ExportSettings {
     QJsonObject studioMotion;
     bool preview = false;
     QString studioEncodeProfile; // Explicit Studio HQ output profile; empty retains native defaults.
+
+    // A marked interval needs both endpoints rounded on the timeline grid.
+    // Request-sized preview chunks and one-frame probes instead ask for a
+    // duration, which is rounded independently from the start.
+    bool absoluteRange = false;
+    void setTimelineRange(qint64 first, qint64 endExclusive)
+    {
+        rangeStartMs = first;
+        rangeDurationMs = first >= 0 && endExclusive > first ? endExclusive - first : -1;
+        absoluteRange = true;
+    }
 };
 
 // Same title rasterizer used by the shared preview/export pipeline.
@@ -114,6 +125,7 @@ private:
     void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode,
                PausedFrames originals = {});
     qint64 frameAt(qint64 milliseconds) const;
+    qint64 transitionLength(const EditClip& clip) const;
     void planRenderWindows();
     void boundGpuWindows();
     void probeNext();
