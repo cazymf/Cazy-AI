@@ -441,6 +441,13 @@ bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
     native = QFileInfo::exists(QCoreApplication::applicationDirPath() + "/tools/ffmpeg/avfilter-11.dll");
 #endif
     PausedTimeline timeline;
+    clip.transform = {};
+    if (settled(timeline, clip, 17).isNull()) return false;
+    int drafts = 0;
+    QObject observer;
+    QObject::connect(&timeline, &PausedTimeline::picture, &observer, [&](const QImage&, qint64, bool draft) {
+        if (draft) ++drafts;
+    });
     const auto check = [&](int frame, const QString& stage, bool eligible = true) {
         const auto prior = timeline.spatialFrames();
         const auto actual = settled(timeline, clip, frame);
@@ -460,11 +467,12 @@ bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
     clip.cropRight = .146;
     clip.cropTop = .029;
     clip.cropBottom = .192;
-    if (!check(17, "crop pan")) return false;
+    if (!check(17, "crop pan") || (native && drafts != 1)) return false;
+    drafts = 0;
     clip.brightness = .061;
     clip.contrast = 1.09;
     clip.saturation = .64;
-    if (!check(17, "grade")) return false;
+    if (!check(17, "grade") || (native && drafts != 0)) return false;
     clip.look = ClipLook::Warm;
     if (!check(17, "warm") || !check(43, "warm seek") || !verifyGradedCut(dir, clip)) return false;
     clip.look = ClipLook::Monochrome;

@@ -190,6 +190,14 @@ bool joinUnchangedSplit(EditClip& left, const EditClip& right)
     return true;
 }
 
+QString mediaSeconds(double seconds)
+{
+    // FFmpeg duration fields reject scientific notation. The inverse
+    // velocity map can leave a tiny residue at the exact trim boundary.
+    const auto text = number(seconds);
+    return text.contains('e') ? QString::number(seconds, 'f', 12) : text;
+}
+
 QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
     const QSize& processingSize)
 {
@@ -197,7 +205,8 @@ QStringList velocityVideoFilters(const EditClip& clip, double startMs, double so
     // Keep the preceding frame that -noaccurate_seek returns inside this
     // trim. Dropping it at zero advanced scrubs and blanked one-frame seeks.
     const double history = clip.velocity.isEmpty() ? 0.0 : qMax(-.25, (clip.startMs - startMs) / 1000.);
-    QStringList filters{QString("trim=start=%1:end=%2").arg(number(history), number(sourceLength)), "settb=AVTB",
+    QStringList filters{QString("trim=start=%1:end=%2").arg(mediaSeconds(history), mediaSeconds(sourceLength)),
+        "settb=AVTB",
         clip.velocity.isEmpty() ? QString("setpts=PTS/%1").arg(number(clip.speed))
             : velocityFilter(clip.velocity, startMs)};
     if (clip.motionInterpolation) {
@@ -211,7 +220,7 @@ QStringList velocityVideoFilters(const EditClip& clip, double startMs, double so
 
 QStringList nativeVideoFilters(const EditClip& clip, double sourceLength, int fps)
 {
-    return {QStringLiteral("trim=end=%1").arg(number(sourceLength)),
+    return {QStringLiteral("trim=end=%1").arg(mediaSeconds(sourceLength)),
         QStringLiteral("setpts=PTS/%1").arg(number(clip.speed)),
         QStringLiteral("tpad=stop_mode=clone:stop=-1"), QStringLiteral("fps=%1:start_time=0").arg(fps)};
 }
@@ -1884,7 +1893,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : 0.));
                 seekRemainder = (startMs - std::floor(anchor / seekStep) * seekStep) / 1000.;
             }
-            args += {"-ss", number(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
+            args += {"-ss", mediaSeconds(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
         if (!fromReader) args += {"-i", path};
 

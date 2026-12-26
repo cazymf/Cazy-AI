@@ -28,6 +28,18 @@ Changed main, edit_commands, tests/timeline_integrity.inc, tests/creative_render
 
 The native Windows starting revision ran all 63 checks across the offscreen and native graphics runs. The new title-editor check then caught a reveal reset and a faster left half. Stored the original reveal duration and grid offset across trims and multiple cuts. Added an explicit restart control in Title generator and tests for reopening, invalid data, four sampling rates and decoded MP4 comparisons. [Editor audit](docs/EDITOR_AUDIT.md) records the measurements. Changes span edit_clip, edit_commands, edit_project, creative_tools, catalog_grid, title_editor, paused_timeline, video_export and tests/title_editor_test. Next assess linked audio merges, large timeline editing, recovery and the mixed action benchmark. Development only.
 
+## First picture of a clipped speed curve · development build
+
+- Reproduced a failed FFmpeg trim at exactly 211 ms on a speed ramp. The inverse time map left a tiny negative offset, printed as `-2.84217094304e-17` and rejected by the duration parser. `src/video_export.cpp` now expands exponent-form trim and input seek durations to decimal seconds. The curve, frame rounding rules and ordinary decimal durations are unchanged.
+- The [origin regression](docs/PAUSED_SEEK.md#clipped-speed-curves) now checks a decoded source marker with interpolation both on and off. The same build also opened, sought and exported 17 generated projects across four output rates with the new `flow` measurement mode. The paired image comparison is a separate check.
+- Native and portable Windows Release passed paused-frame, retime-editing, velocity-seek, trim-phase and split-clock. The optional velocity-audio test skipped without a managed Rubber Band folder, then passed on both builds with an isolated local installation. No external downloads, settings or user projects changed.
+
+## Indexed scrubbing and first filter startup · development build
+
+- A newly copied Windows runtime showed a roughly 313 ms pause on the first 169% adjustment even with the source open. `src/paused_timeline.*` now sends a draft before creating the first local graph. A new cold copy gave a 5.9 ms draft and a 311.9 ms final. The first unfiltered open of that copy still took 1.05 s. Later comparisons can use already initialized filters directly.
+- A single indexed click now begins original refinement after 12 ms. Superseded indexed scrubs retain 65 ms of coalescing. The local grade no longer inserts an unnecessary second draft. [Benchmark and results](docs/PAUSED_SEEK.md#first-filter-and-indexed-scrubbing) cover 13 jumps and eight interrupts on actual 1440p120 gameplay, plus ID checks on 35 synthetic captures and all 840 exported frames. All original and delivered comparisons stayed local.
+- Added `tests/indexed_seek_benchmark.py` and extended `tests/cold_seek_test.cpp`, `tests/interactive_frames_test.cpp` and `tests/paused_edits_benchmark.py`. The 16-test group passed in both Windows Release configurations, native 60.97 s and portable 61.60 s. Paired zoom exports and optional-library failure checks also passed. Next profile first-use optical flow on a single paused picture without changing delivery clocks or predictor inputs.
+
 ## Detailed pan and colour at a parked frame · development build
 
 - Extended `src/static_zoom.h` and `src/video_export.cpp` to preserve sample detail through eligible crops, position changes and grades. `src/live_timeline.cpp` samples fully covered pans at the chosen preview resolution. The offset test caught translation being applied twice in a development revision. The direct crop now includes the translation only once.

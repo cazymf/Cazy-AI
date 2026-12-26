@@ -131,6 +131,7 @@ struct PausedTimeline::Request {
     bool maximum = false;
     bool rapid = false;
     bool collectingHistory = false;
+    bool indexShown = false;
     qsizetype spatialClip = -1;
     PreviewSources sources;
     std::atomic_bool cancelled{false};
@@ -149,6 +150,9 @@ struct PausedTimeline::RawFrames {
         Sample sample;
     };
     FrameReader reader;
+    // A decoded picture can be hot while the DLLs and their first graph
+    // are cold. Never block first paint on that one-time setup cost.
+    bool spatialWarm = false;
     // Keep the temporary folder until the stream is closed. Opening an
     // indexed frame must not evict the decoder used for original frame steps.
     std::shared_ptr<QTemporaryDir> activeFolder;
@@ -261,6 +265,7 @@ struct PausedTimeline::RawFrames {
         if (item.spatialClip >= 0) {
             result.image = renderPausedSpatial(edit.clips.at(item.spatialClip), *item.originals.first(),
                                                item.size, item.fps, abort);
+            spatialWarm = !result.image.isNull();
             result.refine = false;
             return result;
         }
@@ -312,7 +317,7 @@ struct PausedTimeline::RawFrames {
                     && !clip.sampleOffsetMs && !clip.motionInterpolation && !clip.velocityShutter
                     && previousCount + clip.motionBlurFrames <= PausedSourceFrame::maxSamples;
                 trySpatial = trySpatial && reusable && spatialCandidate(clip, edit.canvas.mode);
-                if (trySpatial) {
+                if (trySpatial && spatialWarm) {
                     // At a parked playhead the source may already be here.
                     // Avoid a second resize and flashing an ungraded draft
                     // during an inspector drag. Keep direct 1:1 crops cheap.
@@ -423,7 +428,12 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
                     // parked playhead always goes back to the actual source.
                     ++accelerated;
                     done->indexed.clear();
-                    originalDelay.start(65);
+                    done->indexShown = true;
+                    // Coalesce only when another indexed seek is already
+                    // in flight. A single click need not pay a drag delay.
+                    const bool dragging = lastIndexedDraft.isValid() && lastIndexedDraft.elapsed() < 120;
+                    lastIndexedDraft.start();
+                    originalDelay.start(dragging ? 65 : 12);
                     emit picture(result.image, done->position, true);
                 } else if (result.needsHistory) {
                     // A shutter crossing a keyframe or added at a parked
@@ -436,7 +446,9 @@ PausedTimeline::PausedTimeline(QObject* parent) : QObject(parent)
                 } else if (result.spatialClip >= 0) {
                     done->originals = result.originals;
                     done->spatialClip = result.spatialClip;
-                    emit picture(result.image, done->position, true);
+                    // The indexed picture already shows the requested
+                    // point. Avoid a second ungraded draft before colour.
+                    if (!done->indexShown) emit picture(result.image, done->position, true);
                     if (done == wanted) dispatch();
                 } else if (result.refine) {
                     done->originals = result.originals;
@@ -493,6 +505,7 @@ void PausedTimeline::clear()
 {
     cancel();
     lastRequest.invalidate();
+    lastIndexedDraft.invalidate();
     seeks.clear();
     recent.clear();
     currentEdit = {};
@@ -590,6 +603,7 @@ void PausedTimeline::startFinal()
 
 void PausedTimeline::complete(const QImage& image)
 {
+    lastIndexedDraft.invalidate();
     const auto done = std::exchange(wanted, {});
     const QImage result = image;
     const FrameKey key{done->edit, done->frame, done->size, done->fps, done->maximum};
@@ -599,6 +613,7 @@ void PausedTimeline::complete(const QImage& image)
 
 void PausedTimeline::failed(const QString& error)
 {
+    lastIndexedDraft.invalidate();
     wanted.reset();
     emit unavailable(error.isEmpty() ? tr("Could not decode this timeline frame.") : error);
 }
