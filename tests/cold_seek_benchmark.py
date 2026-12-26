@@ -170,7 +170,8 @@ def benchmark(args, case, binary, output, baseline=None):
     rows = ["firstUs", "finalUs"] + (["adjustUs"] if mode == "blur" else [])
     values = {key: sorted(row[key]/1000 for row in data) for key in rows}
     return {"frames": expected, "jumps": len(data), "maxMae": round(max(errors), 3),
-            "reuse": sum(row["original"] for row in data),
+            "reuse": sum(row["original"] or row.get("spatial", False) for row in data),
+            "localFilter": sum(row.get("spatial", False) for row in data),
             "adjustReuse": sum(row.get("adjustOriginal", False) for row in data),
             "firstJumpMs": [round(data[0][k]/1000, 1) for k in rows],
             "medianMs": [round(statistics.median(v), 1) for v in values.values()],

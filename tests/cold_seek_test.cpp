@@ -326,7 +326,7 @@ int measureSeeks(const QStringList& args)
     const auto mode = args.at(2);
     const auto rate = args.at(3).toInt();
     if (!input.isFile() || input.suffix() != "mp4" || !QList<int>{24, 30, 60, 120}.contains(rate)
-        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect", "spatial", "flow"}
+        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect", "spatial", "flow", "keyed"}
                 .contains(mode))
         return 2;
     QDir out(args.at(1));
@@ -358,6 +358,35 @@ int measureSeeks(const QStringList& args)
     if (mode != "single") {
         clip.look = ClipLook::Monochrome;
         clip.effect = ClipEffect::Sharpen;
+    }
+    const auto variant = args.value(4);
+    if (mode == "keyed") {
+        // An off-grid head, eased position / zoom, and an edit at the parked
+        // position exercise both the first draft and the exact compositor.
+        if (!QStringList{"still", "zoom", "hold", "crop", "rotate", "opacity", "dense"}.contains(variant)) return 2;
+        clip.timelineStartMs = 79;
+        clip.startMs = variant == "hold" ? 3809 : 109;
+        clip.endMs = clip.startMs + 2553;
+        clip.brightness = .07;
+        clip.contrast = 1.05;
+        clip.saturation = .92;
+        if (variant != "still") {
+            clip.effect = ClipEffect::None;
+            clip.keyframes = {{0, {}, {.06, .95}}, {750, {.03, 0., 1.1}},
+                              {1704, {-.21, .19, 2.23}, {.04, .55}}, {2414, {.02, -.1, .83}}};
+        }
+        if (variant == "crop" || variant == "hold") {
+            clip.cropLeft = .073;
+            clip.cropBottom = .111;
+            clip.look = ClipLook::Warm;
+            clip.effect = ClipEffect::Sharpen;
+        }
+        if (variant == "rotate") clip.keyframes[1].transform.rotation = 15;
+        if (variant == "opacity") clip.keyframes[2].transform.opacity = .42;
+        if (variant == "dense") {
+            for (int i = 1; i <= 5; ++i)
+                clip.keyframes.insert(i, TransformKeyframe{100 * i, {.01 * i, 0., 1.}});
+        }
     }
     if (mode == "blur") clip.motionBlurFrames = 4;
     original.clips = {clip};
@@ -394,6 +423,8 @@ int measureSeeks(const QStringList& args)
     settings.maxFps = 0;
     QJsonArray results;
     QList<qint64> positions{8151, 1090, 6201, 13236, 3908, 10810, 0, 9880, 12459, 4008, 4170, 1235, 8325};
+    if (mode == "keyed")
+        positions = {818, 81, 1143, 2099, 313, 1803, 445, 125, 1924, 2344, 2517, 1384, 2590};
     if (duration >= 55000) {
         positions = {54887, 3908, 43178, 30038, 47208, 873, 26388, 11849, 38450, 15428, 0, 5418, 51250};
         for (auto& at : positions) at = at * duration / 55000;
@@ -414,9 +445,13 @@ int measureSeeks(const QStringList& args)
             sample["drafts"] = frame.drafts;
             sample["accelerated"] = view.acceleratedSeeks() > before;
         }
-        if (mode == "blur" || mode == "spatial") {
+        if (mode == "blur" || mode == "spatial" || mode == "keyed") {
             auto edit = project;
-            if (mode == "blur") {
+            if (mode == "keyed") {
+                auto& layer = edit.clips.first();
+                layer.brightness = -.08;
+                if (!layer.keyframes.isEmpty()) layer.keyframes[1].transform.x = -.08;
+            } else if (mode == "blur") {
                 edit.clips.first().brightness = .14;
             } else {
                 auto& layer = edit.clips.first();
@@ -428,6 +463,11 @@ int measureSeeks(const QStringList& args)
             const auto changed = seek(view, edit, at, settings);
             if (changed.finalUs < 0 || (mode == "blur" && changed.final == frame.final)
                 || !changed.final.save(out.filePath(QString("%1-adjusted.png").arg(at)))) return 8;
+            if (mode == "keyed") {
+                if (changed.firstUs < 0 || changed.final == frame.final
+                    || !changed.first.save(out.filePath(QString("%1-parked.png").arg(at)))) return 8;
+                sample["parkedUs"] = changed.firstUs;
+            }
             sample["adjustUs"] = changed.finalUs;
             sample["adjustOriginal"] = changed.usedOriginal;
             sample["adjustSpatial"] = spatialCount(view) > filtered;
@@ -438,7 +478,7 @@ int measureSeeks(const QStringList& args)
     QFile report(out.filePath("timing.json"));
     if (!report.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         || report.write(QJsonDocument(results).toJson()) <= 0 || !report.flush()) return 6;
-    if (args.value(4) == "export") {
+    if (args.value(4) == "export" || mode == "keyed") {
         const auto size = previewDimensions(project.canvas, settings.longEdge);
         if (!renderMovie(project, size, out.filePath("reference.mp4"))) return 7;
     }

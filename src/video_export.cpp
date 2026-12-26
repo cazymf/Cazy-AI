@@ -898,11 +898,12 @@ QImage titleRasterPreview(const EditClip& clip, int width, int height, double lo
     return rasterTitle(clip, settings, localMs);
 }
 
-QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSize& canvas, int fps)
+QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSize& canvas, int fps,
+                           qint64 sourceFrame, bool limited709)
 {
     // This runs on the paused worker. No file input, device, script,
     // user-supplied filter syntax, temporal history or model is allowed.
-    if (!spatialCandidate(clip, CanvasMode::Fit) || fps <= 0 || fps > 240
+    if (!pausedSpatialCandidate(clip, CanvasMode::Fit) || fps <= 0 || fps > 240
         || canvas.isEmpty() || source.isEmpty() || canvas.width() % 2 || canvas.height() % 2
         || canvas.width() > 4096 || canvas.height() > 4096 || qint64(canvas.width()) * canvas.height() > 1920LL * 1080
         || clip.cropLeft < 0 || clip.cropRight < 0 || clip.cropTop < 0 || clip.cropBottom < 0
@@ -911,8 +912,19 @@ QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSiz
                              clip.cropTop, clip.cropBottom, clip.brightness, clip.contrast, clip.saturation})
         if (!std::isfinite(value) || std::abs(value) > 8.) return {};
     const auto zoomed = sourceZoomTarget(clip, source, canvas, CanvasMode::Fit);
-    if ((clip.transform.scale > 1 && !zoomed.isValid()) || zoomed.width() > 8192 || zoomed.height() > 8192
-        || qint64(zoomed.width()) * zoomed.height() > 4096LL * 2160) return {};
+    if (clip.keyframes.isEmpty()) {
+        sourceFrame = 0;
+        if ((clip.transform.scale > 1 && !zoomed.isValid()) || zoomed.width() > 8192 || zoomed.height() > 8192
+            || qint64(zoomed.width()) * zoomed.height() > 4096LL * 2160) return {};
+    } else {
+        // Match the paused layer clock. Reject missing clocks and any
+        // curve whose extrema could exceed the static workspace budget.
+        if (sourceFrame < 0 || sourceFrame >= 24LL * 3600 * fps) return {};
+        for (const auto& key : clip.keyframes) {
+            const auto w = canvas.width() * key.transform.scale, h = canvas.height() * key.transform.scale;
+            if (w > 8192 || h > 8192 || w * h > 4096LL * 2160) return {};
+        }
+    }
 
     ExportSettings settings;
     settings.width = canvas.width();
@@ -921,15 +933,16 @@ QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSiz
     settings.fps = fps;
     settings.preview = true;
     const auto crop = staticZoomCrop(clip, source, zoomed, canvas);
-    auto filters = inputImageFilters(clip, settings, 0, false, crop, zoomed, true);
+    auto filters = inputImageFilters(clip, settings, sourceFrame, false, crop, zoomed, limited709);
+    if (!clip.keyframes.isEmpty()) filters += transformFilters(clip, settings, sourceFrame);
     filters << QStringLiteral("format=yuva420p");
-    const auto overlay = normalOverlay(crop.isValid() ? "x=0:y=0" : positionOptions(clip, 0, fps), false);
+    const auto overlay = normalOverlay(crop.isValid() ? "x=0:y=0" : positionOptions(clip, sourceFrame, fps), false);
     return QStringLiteral("buffer@picture=video_size=%1x%2:pix_fmt=yuv420p:sar=1/1:time_base=1/%3:"
-                          "frame_rate=%3/1:colorspace=bt709:range=tv,%4[layer];"
+                          "frame_rate=%3/1%8,%4[layer];"
                           "color=c=black:s=%5x%6:r=%3,format=yuv420p[bg];"
                           "[bg][layer]%7,format=rgba,buffersink@display")
         .arg(source.width()).arg(source.height()).arg(fps).arg(filters.join(','))
-        .arg(canvas.width()).arg(canvas.height()).arg(overlay);
+        .arg(canvas.width()).arg(canvas.height()).arg(overlay).arg(limited709 ? ":colorspace=bt709:range=tv" : "");
 }
 
 VideoExport::VideoExport(QObject* parent) : QObject(parent)

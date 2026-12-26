@@ -41,6 +41,22 @@ QImage still(const QString& path, const QSize& size)
     return reader.read();
 }
 
+// A contiguous cut can be rejoined for sampling by the full compositor.
+// The fragment clock, especially in projects predating sampleOffsetMs,
+// need not match that reconstructed clock. Defer both sides of such cuts.
+bool canShareClock(const QList<EditClip>& clips, const EditClip& clip)
+{
+    const auto i = &clip - clips.constData();
+    const auto adjacent = [](const EditClip& a, const EditClip& b) {
+        return a.path == b.path && a.track == b.track && a.endMs == b.startMs
+            && a.timelineEndMs() == b.timelineStartMs && a.effect == b.effect && a.look == b.look
+            && a.brightness == b.brightness && a.saturation == b.saturation && a.contrast == b.contrast
+            && a.keyframes.isEmpty() == b.keyframes.isEmpty();
+    };
+    return (i > 0 && adjacent(clips.at(i - 1), clip))
+        || (i + 1 < clips.size() && adjacent(clip, clips.at(i + 1)));
+}
+
 bool needsFinal(const EditClip& clip, CanvasMode mode)
 {
     return clip.motionInterpolation || clip.velocityShutter || clip.motionBlurFrames > 1
@@ -263,8 +279,9 @@ struct PausedTimeline::RawFrames {
         const Abort abort = [&item] { return item.cancelled.load(std::memory_order_relaxed); };
         const auto& edit = item.timeline;
         if (item.spatialClip >= 0) {
-            result.image = renderPausedSpatial(edit.clips.at(item.spatialClip), *item.originals.first(),
-                                               item.size, item.fps, abort);
+            const auto& clip = edit.clips.at(item.spatialClip);
+            const auto localFrame = item.frame - EditFrameGrid{item.fps}.index(clip.timelineStartMs);
+            result.image = renderPausedSpatial(clip, *item.originals.first(), item.size, item.fps, abort, localFrame);
             spatialWarm = !result.image.isNull();
             result.refine = false;
             return result;
@@ -316,8 +333,9 @@ struct PausedTimeline::RawFrames {
                     && clip.speed == 1. && clip.velocity.isEmpty()
                     && !clip.sampleOffsetMs && !clip.motionInterpolation && !clip.velocityShutter
                     && previousCount + clip.motionBlurFrames <= PausedSourceFrame::maxSamples;
-                trySpatial = trySpatial && reusable && spatialCandidate(clip, edit.canvas.mode);
-                if (trySpatial && spatialWarm) {
+                trySpatial = trySpatial && reusable && pausedSpatialCandidate(clip, edit.canvas.mode)
+                    && !canShareClock(edit.clips, clip);
+                if (trySpatial && spatialWarm && clip.keyframes.isEmpty()) {
                     // At a parked playhead the source may already be here.
                     // Avoid a second resize and flashing an ungraded draft
                     // during an inspector drag. Keep direct 1:1 crops cheap.
@@ -390,7 +408,7 @@ struct PausedTimeline::RawFrames {
         painter.end();
         if (!refine || result.proxy) result.originals.clear();
         if (!result.proxy) remember(result.originals);
-        if (trySpatial && result.originals.size() == 1 && result.originals.first()->squareLimited709)
+        if (trySpatial && result.originals.size() == 1 && result.originals.first()->spatialColor())
             result.spatialClip = layers.first() - edit.clips.constData();
         result.image = std::move(image);
         result.refine = refine;

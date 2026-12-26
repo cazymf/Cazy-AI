@@ -87,7 +87,7 @@ The static Fit calculation also handles different aspect ratios, nonuniform inpu
 
 On Windows x64 the paused worker can now run one frame through the bundled software filter graph, using the same crop, scale, point colour, unsharp and overlay builders as the file renderer. The input is a verified original from the native reader. A parked inspector change can skip an ungraded or approximate draft. Cold seeks still show the first picture before local filtering. One preceding sample can remain under the existing 24 MiB budget to support returning to the previous playhead.
 
-The filter path requires a single opaque layer, a regular Fit preview up to 1920 × 1080 by area, a fully declared limited-range BT.709 square-pixel source and an intermediate no larger than 4096 × 2160 by area. A missing container aspect declaration is accepted only when both the decoder and bitstream declare square pixels. Unknown or conflicting metadata cannot take the shortcut. Scale, pan, crop, brightness, contrast, saturation, Warm and Monochrome are eligible. Sharpen is eligible at normal scale. Maximum, effects that depend on history, speed changes, masks, transitions, multiple layers and animated transforms retain the existing renderer.
+The filter path requires a single opaque layer, a regular Fit preview up to 1920 × 1080 by area, a square-pixel original meeting the colour checks below and an intermediate no larger than 4096 × 2160 by area. A missing container aspect declaration is accepted only when both the decoder and bitstream declare square pixels. The original direct crop requires declared limited-range BT.709. The filtered path also accepts [fully untagged SDR](#paused-colour-on-animated-clips) without assigning a colour profile. Scale, pan, crop, brightness, contrast, saturation, Warm and Monochrome are eligible. Static Sharpen is eligible at normal scale. Maximum, effects that depend on history, speed changes, masks, transitions, multiple layers and unsupported animated transforms retain the existing renderer.
 
 The graph uses only built-in filter names and numeric values. No file inputs or arbitrary graph text enter the local filter path. It runs on the existing cancellable worker with a two-thread graph limit and releases its frame and graph after each operation. Every private library must resolve to the bundled path and match its SDK version. A missing or incompatible filter, unsupported frame or failed graph leaves the normal FFmpeg path available. The optional test copies the executable and decoder libraries to a disposable directory while leaving a working filter visible on PATH. All 15 settled pictures matched with the library absent, and again with an incompatible library. The bitstream-only aspect reproduction also passed.
 
@@ -172,3 +172,33 @@ Repeating the same paired run against the preceding build matched all 221 drafts
 | 120 | 212 | 6.756 | 1.110 |
 
 An independent raw YUV filter check matched the full edit at all three. The worst error across all 221 delivered comparisons was 1.838. The 130 seek medians were 2.18 and 2.10 ms for draft pictures, then 283.92 and 290.13 ms for the settled pictures. These timings include shared-machine load. The benchmark requires all sparse 0.10× comparisons to stay under 2.0 and permits changes only at the midpoint and near-end probe when the revised frame is strictly closer. Extremely long holds and variable-rate footage tagged as constant can still need more history.
+
+
+## Paused colour on animated clips
+
+A finishing preset on a graded zoom previously waited for the separate compositor even though the worker already held the correct original. The paused graph now uses the renderer’s fit, grade, sharpening, animated transform and overlay in that order. It uses the same clip-local frame index and easing expressions. An animated zoom never substitutes the higher-resolution static crop, which would change the result. Displaying the early draft still precedes graph setup.
+
+A single regular Fit layer can use up to eight opaque pan and scale keys. The key times must increase, with finite bounded transforms and easing handles. The guard checks the entire curve against the existing workspace limit. Rotation, animated transparency, denser keys and possible continuous split fragments use the ordinary compositor. A test recreates an older split without a retained source phase. At 60 fps with a 79 ms timeline start and a cut at 208 ms, evaluating the second fragment on its own changed frame 15. The guarded version matches the unsplit file render. Modern cuts carrying a nonzero phase already use the full renderer.
+
+In addition to declared limited-range BT.709, the filtered path accepts an original whose decoder and stream both leave range, matrix, primaries and transfer unspecified. It forwards these values unchanged. Partially tagged input retains the separate renderer. This does not establish the mastering colour space of an unmarked recording. Direct crop eligibility, live playback and movie rendering have no new colour assumptions.
+
+### Reproduce the comparison
+
+Build the control at `162f37e` with only the updated `tests/cold_seek_test.cpp` harness. Use the same Release build options, media tools and dependencies as the new binary. The test requires a fresh output directory.
+
+```powershell
+python -B tests/paused_keyed_benchmark.py --baseline "$before\CazyCreativeTest.exe" --test "$build\CazyCreativeTest.exe" --output $freshDirectory --ffmpeg "$fixtureTools\ffmpeg.exe" --ffprobe "$mediaTools\ffprobe.exe"
+```
+
+The test alternates build order, saves and reopens each project, then captures four pictures at each position, including a second grade and key adjustment without moving the playhead. Submitted clips start 79 ms into the timeline. Every movie includes the initial black interval. For timeline verification specify start 0, duration 2,632 ms, output 640 × 360 and the case’s actual frame rate. Omitting the range can skip the five leading pictures at 60 fps.
+
+| Median callback delay on 104 eligible positions | Control | Revised |
+| --- | ---: | ---: |
+| First seek picture | 29.37 ms | 27.97 ms |
+| Settled seek picture | 162.98 ms | 44.11 ms |
+| First parked edit picture | 1.91 ms | 2.08 ms |
+| Settled parked edit | 69.10 ms | 17.78 ms |
+
+All 624 PNG captures matched byte for byte across 12 projects. All 1,500 decoded movie frames matched at 24, 30, 60 and 120 fps. The worst mean absolute RGB error between a settled picture and the corresponding encoded frame was 0.752 on the 0–255 scale. Four projects deliberately retained fallback for partial tags, rotation, opacity or a longer key sequence. Timing excludes those controls. A separate check compared 69 more captures from the untagged 1440p120 source across 360p and 720p, static zoom, sharpen, timing changes and adjusted positions.
+
+To verify fallback, point `--test` at a separate private copy containing only the decoder libraries and add `--fallback`. Keep the real tools on PATH. With the filter absent, the full comparison again matched 624 PNGs and 1,500 decoded pictures. Substituting the bundled resampler under the filter name in a second private copy left three additional controls unchanged across 156 captures and 284 movie frames. The independent timeline verifier accepted 13 visual samples and rejected an unrelated same-length render. The standard H.264 export of the tagged variable-rate example signalled a limited-range BT.709 matrix without primaries or transfer on both builds, so a full signal profile check was unavailable for that output. The [Quality Lab finishing test](FINISHING_PRESETS.md#paused-color-and-encoder-fallback) covers fully tagged SDR delivery.
