@@ -78,3 +78,5 @@ The first 30 confirmed defects include 13 of E01–E14 and E15–E31. E11 is a u
 | E30 | A cropped ramp passed an exponent to FFmpeg and failed at its first frame. | Check the 211 ms trim with and without flow in velocity-seek. |
 | E31 | Editing the master volume cleared a mixed selection. | Change the master level with a title, sound and picture selected, then check undo and redo. |
 | E32 | A visible gameplay marker was ignored when snapping a dragged clip edge. | Drag a few pixels past 5.8 s with the same visible marker. Check the exact edge, marker removal and disabled snapping in timeline-highlights. |
+| E33 | Some Studio H.264 encoders omitted the color signal inside the video even with a tagged MP4. | Check both the bitstream and container. The NVENC limited-range chart error in the Windows reader fell from 5.51 to 0.31 out of 255. See [delivery](COLOR_DELIVERY_CHECKS.md). |
+| E34 | A native ramp could sample the wrong picture after a previous trim. | Retain fractional time on seek for the native path. The repeated-trim stress case retained all 43 expected frame codes, up from 40. |

@@ -1,5 +1,11 @@
 # Development log
 
+## Integrated marker, trim and sample delivery checks
+
+Windows Release at ed60520 passed all 18 focused checks including quality-test-render, timeline-highlights, ripple-playhead, hdr-delivery, preview-safety, velocity-seek and project-safety. No skips. The earlier marker build passed six checks at each of four display scales from 100 to 200 percent. In a live playback check the playhead advanced from 333 to 633 ms without a revision change when M was pressed.
+
+Q and W retained the expected 468 decoded pictures across four project rates. The sample picker selected 4.5 to 8.5 seconds of a ten-second overlapping test edit. An independent decode of that sample matched all 96 pictures in the full MP4 within a maximum frame-average RGB difference of 0.110 out of 255. Inspected both rows including the title. The separate 24 to 60 fps Native / Duplicate cadence fix is still under test. Next check the combined optical flow matrix, delivery cadence, preset persistence, and contact editing in a dedicated fight workspace.
+
 ## Sequence markers and reversible highlight cuts
 
 Added the M, I, O, Ctrl+M, Shift+M, Ctrl+Left/Right and Ctrl+Shift+H commands, a ruler menu and a marker list. Markers are a bounded optional field in schema 4. Playback continues while flagging a frame. Use the list to check the cut duration and adjust handles, then create a single undoable edit. The edit preserves detached links within each section. It rejects an unsafe global scene, an unrepresentable cut, an empty selection and an unsavable project. The marker dialog retains its draft if assembly fails.
