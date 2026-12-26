@@ -1,5 +1,9 @@
 # Development log
 
+## Windows playback checks on software decoding
+
+The 88d6571 Windows job reported preview-safety with no Qt diagnostic. Reproduced locally 11/11 times using software decoding. The synthetic HD marker used SD values without signaling its matrix. The white marker and fine stripes passed but green after resume was 215/255. Convert generated fixture values to BT.709 and tag the AVC bitstream. Keep all original contrast, hue and position checks. Native and software playback now both read green at 253/255 and pass the seven zoom stages. CMake runs a separate software test and captures Qt diagnostics on failure. This fixture change does not alter the color interpretation of existing user files. Next check the hosted Windows job and the integrated editor.
+
 ## Frame-accurate edits and shorter cuts
 
 The timeline, edit commands, Director and exporter now use the same project frame grid. Repeated Alt nudges and numeric Ripple, Slide and Slip offsets follow the actual edit position. Edge drags respect speed and remaining source handles. Split validation checks both rendered halves and the retained linked group.
