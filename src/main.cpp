@@ -21,6 +21,7 @@
 #include "creative_tools.h"
 #include "director_chat.h"
 #include "edit_commands.h"
+#include "project_files.h"
 #include "editor_viewport.h"
 #include "title_editor.h"
 #include "retime.h"
@@ -2042,8 +2043,15 @@ public:
         writeRecovery();
         const auto replaced = recoveryPath;
         auto other = baseline;
-        other.clips[0].title = "An externally replaced file";
+        other.clips[0].title = "Foreign"; // Same length as Revised.
         if (!other.save(replaced, error)) return fail("external replacement");
+        QFile foreign(replaced);
+        if (!foreign.open(QIODevice::ReadWrite)
+            || !foreign.setFileTime(recoveryModified, QFileDevice::FileModificationTime))
+            return fail("external replacement date");
+        foreign.close();
+        if (QFileInfo(replaced).size() != recoveryBytes || QFileInfo(replaced).lastModified() != recoveryModified
+            || ownsRecovery()) return fail("same-size, same-time external replacement");
         writeRecovery();
         const auto snapshot = recoveryPath;
         if (snapshot == replaced || !EditProject::load(replaced, loaded, error) || loaded != other
@@ -2087,6 +2095,41 @@ public:
         legacy.close();
         if (EditProject::load(legacy.fileName(), preserved, error) || preserved != loaded)
             return fail("invalid legacy canvas");
+
+        // Missing defaults are legal. Wrong types must not be flattened into
+        // a plausible clean project or modify the caller's current project.
+        const auto guardedPath = scratch.filePath(QString::fromUtf8(u8"تحرير 画面.cazyai"));
+        ProjectFileGuard version;
+        if (!baseline.save(guardedPath, error, &version) || !version.matches(guardedPath)
+            || !edited.save(guardedPath, error, &version) || !version.matches(guardedPath)
+            || !other.save(guardedPath, error) || baseline.save(guardedPath, error, &version)
+            || !version.conflict || !EditProject::load(guardedPath, preserved, error) || preserved != other)
+            return fail("external edits survive save");
+        if (!activateProjectFile(edited, guardedPath, false, error) || project != other
+            || hasUnsavedChanges() || !projectFileGuard.matches(guardedPath))
+            return fail("stale selection after modal dialog");
+        QByteArray document;
+        if (!ProjectFileGuard::read(guardedPath, document, error)) return fail("read guarded fixture");
+        const auto source = QJsonDocument::fromJson(document).object();
+        for (const auto* key : {"masterVolume", "media", "speed", "volume", "keyframes", "transform", "titleSize"}) {
+            auto malformed = source;
+            auto clip = source.value("clips").toArray().first().toObject();
+            if (QLatin1StringView(key) == "masterVolume") malformed[key] = "invalid";
+            else if (QLatin1StringView(key) == "media") malformed[key] = QJsonArray{3};
+            else {
+                clip[key] = "invalid";
+                malformed["clips"] = QJsonArray{clip};
+            }
+            if (!ProjectFileGuard::publish(guardedPath, QJsonDocument(malformed).toJson(), error, nullptr)
+                || EditProject::load(guardedPath, preserved, error) || preserved != other)
+                return fail("malformed optional setting");
+        }
+        auto old = QJsonObject{{"format", "cazy-ai"}, {"schema", 2}, {"media", QJsonArray{}},
+            {"clips", QJsonArray{QJsonObject{{"path", "offline.mp4"}, {"inMs", 0}, {"outMs", 200}}}}};
+        if (!ProjectFileGuard::publish(guardedPath, QJsonDocument(old).toJson(), error, nullptr)
+            || !EditProject::load(guardedPath, preserved, error) || preserved.clips.size() != 1
+            || preserved.clips.first().speed != 1 || preserved.clips.first().volume != 1)
+            return fail("omitted legacy defaults");
 
         // One missing file can be used in separate retimed edits and as
         // detached audio. Check the source limits of every affected stream.
@@ -10678,14 +10721,16 @@ private:
 
     static bool sameProjectFile(const QString& left, const QString& right)
     {
-        return !left.isEmpty() && !right.isEmpty() && QFileInfo(left) == QFileInfo(right);
+        return !left.isEmpty() && !right.isEmpty() && (left == right || QFileInfo(left) == QFileInfo(right));
     }
 
     bool ownsRecovery() const
     {
         if (recoveryPath.isEmpty() || recoveryBytes < 0) return false;
         const QFileInfo file(recoveryPath);
-        return file.isFile() && file.size() == recoveryBytes && file.lastModified() == recoveryModified;
+        return file.isFile() && !file.isSymLink() && file.size() == recoveryBytes
+            && file.lastModified() == recoveryModified && !recoveryFile.contents.isNull()
+            && recoveryFile.matches(recoveryPath);
     }
 
     void releaseRecovery(const QString& opening = {})
@@ -10696,6 +10741,7 @@ private:
             && !sameProjectFile(recoveryPath, opening) && !QFile::remove(recoveryPath))
             statusBar()->showMessage("Could not remove the previous recovery copy.", 5000);
         recoveryPath.clear();
+        recoveryFile = {};
         recoveryBytes = -1;
         recoveryIncludesDraft = false;
         lastRecovery = {};
@@ -10729,7 +10775,9 @@ private:
                 recoveryIncludesDraft = includesDraft;
                 return;
             }
-        } else if (!recoveryPath.isEmpty() && QFileInfo::exists(recoveryPath)) {
+        } else if (!recoveryPath.isEmpty()) {
+            // Missing, externally replaced and re-pointed files all get a
+            // fresh name. A failed write must never adopt someone else's copy.
             releaseRecovery();
         }
         const auto directory = recoveryPath.isEmpty() ? recoveryDirectory() : QFileInfo(recoveryPath).absolutePath();
@@ -10742,7 +10790,7 @@ private:
             recoveryPath = QDir(directory).filePath(name + "-" + QUuid::createUuid().toString(QUuid::Id128) + ".cazyai");
         }
         QString error;
-        if (snapshot.save(recoveryPath, error)) {
+        if (snapshot.save(recoveryPath, error, &recoveryFile)) {
             const QFileInfo saved(recoveryPath);
             recoveryBytes = saved.size();
             recoveryModified = saved.lastModified();
@@ -10815,9 +10863,19 @@ private:
             if (!path.isEmpty()) missing.insert(path, {});
         for (const auto& clip : project.clips)
             if (!clip.path.isEmpty()) missing[clip.path].include(clip);
-        missing.removeIf([](auto it) { return QFileInfo(it.key()).isFile(); });
+        const auto storage = cazyStorageConfig();
+        int managedCopies = 0;
+        missing.removeIf([&](auto it) {
+            if (QFileInfo(it.key()).isFile()) return true;
+            if (!QFileInfo(resolveCazyAsset(it.key(), storage)).isFile()) return false;
+            ++managedCopies;
+            return true;
+        });
         if (missing.isEmpty()) {
-            statusBar()->showMessage("No missing media found.", 5000);
+            const QString message = managedCopies == 1 ? tr("All media available. One offline file uses a local copy.")
+                : managedCopies > 1 ? tr("All media available. %1 offline files use local copies.").arg(managedCopies)
+                : tr("No missing media found.");
+            statusBar()->showMessage(message, 5000);
             return;
         }
         const auto snapshot = project;
@@ -10825,9 +10883,10 @@ private:
         const auto paths = missing.keys();
         for (qsizetype i = 0; i < paths.size(); ++i) {
             const auto& oldPath = paths.at(i);
-            const auto prompt = QString("Locate %1 (%2 of %3)").arg(QFileInfo(oldPath).fileName())
-                .arg(i + 1).arg(paths.size());
             auto folder = QFileInfo(oldPath).absolutePath();
+            const auto prompt = tr("Locate %1 (%2 of %3) — %4").arg(
+                QFileInfo(oldPath).fileName(), QString::number(i + 1), QString::number(paths.size()),
+                QDir::toNativeSeparators(folder));
             for (;;) {
                 const auto replacement = QFileDialog::getOpenFileName(this, prompt, folder);
                 if (replacement.isEmpty()) {
@@ -10906,7 +10965,8 @@ private:
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
     }
 
-    QString chooseOutput(const QString& title, const QString& initial, const QString& filter, const QString& suffix)
+    QString chooseOutput(const QString& title, const QString& initial, const QString& filter, const QString& suffix,
+                         ProjectFileGuard* destination = nullptr)
     {
         QFileDialog dialog(this, title, initial, filter);
         dialog.setAcceptMode(QFileDialog::AcceptSave);
@@ -10916,10 +10976,21 @@ private:
         // after normalization, and never offer to overwrite source footage.
         dialog.setOption(QFileDialog::DontConfirmOverwrite);
         if (dialog.exec() != QDialog::Accepted) return {};
-        return confirmedOutput(dialog.selectedFiles().value(0), suffix, [this, &suffix](const QString& path) {
+        return confirmedOutput(dialog.selectedFiles().value(0), suffix, [this, &suffix, destination](const QString& path) {
             if (suffix == "mp4" && isProjectSource(path)) {
                 QMessageBox::warning(this, "Export", "Choose an output different from the original footage.");
                 return false;
+            }
+            if (destination) {
+                // Record exactly what the user is about to approve, so an
+                // edit during the overwrite question cannot be lost.
+                QString error;
+                if (!destination->observe(path, error)) {
+                    QMessageBox::warning(this, "Save project", error);
+                    return false;
+                }
+                if (sameProjectFile(path, projectPath) && destination->contents != projectFileGuard.contents)
+                    return true; // The conflict prompt below supersedes a replace question.
             }
             return confirmReplacement(path);
         });
@@ -10937,25 +11008,61 @@ private:
                 if (!inspector->readDraft(edit, true)) return reportInspectorError();
                 if (!buildInspectorEdit(check, edit, reason)) return reportInspectorError(reason);
             }
+            ProjectFileGuard destination;
             path = chooseOutput("Save project", path.isEmpty() ? cazyProjectsDirectory() : path,
-                "Cazy AI project (*.cazyai)", "cazyai");
+                "Cazy AI project (*.cazyai)", "cazyai", &destination);
+            return saveProjectTo(path, opening, &destination);
         }
         return saveProjectTo(path, opening);
     }
 
-    bool saveProjectTo(QString path, const QString& opening = {})
+    bool saveProjectTo(QString path, const QString& opening = {}, const ProjectFileGuard* confirmed = nullptr)
     {
-        if (!path.endsWith(".cazyai", Qt::CaseInsensitive))
-            path = confirmedOutput(path, "cazyai", [this](const QString& file) { return confirmReplacement(file); });
-        if (path.isEmpty() || !finishInspectorEdit()) return false;
+        if (path.isEmpty()) return false;
+        const bool needsSuffix = !path.endsWith(".cazyai", Qt::CaseInsensitive);
+        if (needsSuffix) path += ".cazyai";
+        ProjectFileGuard target;
         QString error;
-        auto saved = project;
-        saved.directorHistory = directorMessages;
-        if (!saved.save(path, error)) {
-            QMessageBox::warning(this, "Save project", error);
-            return false;
+        if (sameProjectFile(path, projectPath)) {
+            target = projectFileGuard;
+        } else if (confirmed) {
+            target = *confirmed;
+        } else if (QFileInfo::exists(path)) {
+            if (!target.observe(path, error)) {
+                QMessageBox::warning(this, "Save project", error);
+                return false;
+            }
+            if (needsSuffix && !confirmReplacement(path)) return false;
+        }
+        for (;;) {
+            // Nested dialogs can process a completed Director reply. Capture
+            // the current history on every attempt, including Save a copy.
+            if (!finishInspectorEdit()) return false;
+            auto saved = project;
+            saved.directorHistory = directorMessages;
+            if (saved.save(path, error, &target)) break;
+            if (!target.conflict) {
+                QMessageBox::warning(this, "Save project", error);
+                return false;
+            }
+            QMessageBox conflict(QMessageBox::Warning, "Project changed", error, QMessageBox::Cancel, this);
+            conflict.setInformativeText("Save your edits under a different name or cancel to keep editing.");
+            auto* copy = conflict.addButton("Save a copy…", QMessageBox::ActionRole);
+            conflict.setDefaultButton(QMessageBox::Cancel);
+            conflict.exec();
+            if (conflict.clickedButton() != copy) return false;
+            const QFileInfo original(path);
+            target = {};
+            path = chooseOutput("Save a copy", original.dir().filePath(original.completeBaseName() + " - Copy.cazyai"),
+                "Cazy AI project (*.cazyai)", "cazyai", &target);
+            if (path.isEmpty()) return false;
+            if (sameProjectFile(path, original.filePath()) || sameProjectFile(path, projectPath)) {
+                QMessageBox::warning(this, "Save a copy", "Choose a different file name. Your edits are still open.");
+                return false;
+            }
         }
         projectPath = path;
+        projectFileGuard = target;
         releaseRecovery(opening);
         recoveredProject = false;
         savedDirectorMessages = directorMessages;
@@ -10999,20 +11106,23 @@ private:
             return;
         EditProject opened;
         QString error;
-        if (EditProject::load(path, opened, error)) {
+        QByteArray fileData;
+        if (EditProject::load(path, opened, error, &fileData)) {
+            const bool asked = hasUnsavedChanges();
             if (!confirmDiscard(path)) return;
-            if (activateProjectFile(std::move(opened), path, recover, error)) return;
+            if (activateProjectFile(std::move(opened), path, recover, error, asked ? QByteArray{} : fileData)) return;
         }
         QMessageBox::warning(this, recover ? "Recover autosaved project" : "Open project", error);
     }
 
-    bool activateProjectFile(EditProject opened, const QString& path, bool recover, QString& error)
+    bool activateProjectFile(EditProject opened, const QString& path, bool recover, QString& error,
+                             QByteArray fileData = {})
     {
-        // Save / Save As in the confirmation dialog can replace the very
-        // file that was validated before the dialog opened.
-        if (sameProjectFile(path, projectPath) && !EditProject::load(path, opened, error))
+        // During a modal question, Save As, recovery or another writer
+        // can replace any target. Uninterrupted opens parse just once.
+        if (fileData.isNull() && !EditProject::load(path, opened, error, &fileData))
             return false;
-        open(std::move(opened), recover ? QString{} : path, path);
+        open(std::move(opened), recover ? QString{} : path, path, std::move(fileData));
         if (recover) {
             recoveredProject = true;
             updateTitle();
@@ -11023,7 +11133,7 @@ private:
         return true;
     }
 
-    void open(EditProject next, const QString& path, const QString& opening = {})
+    void open(EditProject next, const QString& path, const QString& opening = {}, QByteArray fileData = {})
     {
         // Pending probes from the previous project may still finish. Only
         // the watcher registered by the new project can publish its result.
@@ -11059,6 +11169,15 @@ private:
         director->showHistory(directorMessages);
         project = std::move(next);
         projectPath = path;
+        projectFileGuard = {};
+        if (!path.isEmpty()) {
+            if (fileData.isNull()) {
+                QString ignored;
+                projectFileGuard.observe(path, ignored);
+            } else {
+                projectFileGuard.contents = std::move(fileData);
+            }
+        }
         releaseRecovery(opening);
         recoveredProject = false;
         selected = -1;
@@ -11080,7 +11199,9 @@ private:
     EditProject project;
     qint64 timelineDuration = 0; // Rebuilt once per edit, including undo, redo and opening a project.
     QString projectPath;
+    ProjectFileGuard projectFileGuard;
     QString recoveryPath;
+    ProjectFileGuard recoveryFile;
     qint64 recoveryBytes = -1;
     QDateTime recoveryModified;
     EditProject lastRecovery;

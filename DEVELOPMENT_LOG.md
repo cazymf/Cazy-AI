@@ -56,6 +56,11 @@ The native Windows starting revision ran all 63 checks across the offscreen and 
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
 
+## Project save and recovery conflicts · development
+
+- Verified external edits, autosave ownership, undo, modal dialog races and media relinking with isolated Studio processes. `src/project_files.h` compares the exact project bytes before publication. `src/main.cpp` preserves unsaved edits on conflicts, rechecks delayed opens and distinguishes offline originals from managed copies. `src/edit_project.*` rejects malformed settings while preserving omitted defaults.
+- Fourteen focused native tests passed. Offscreen checks covered Unicode Save As, locked files, equivalent recovery metadata, corrupt input and recovery after abrupt process exit. See [project checks, timings and limitations](docs/PROJECT_SAFETY.md). The release branch still requires integration and package testing.
+
 ## Quality Lab timing and recovery · development
 
 - Reviewed the export workflow with Athena and reproduced the native and alternate Quality Lab paths on generated clips. The worker now respects measured VFR holds, one-picture cuts, half-tick rounding and audio tails. The alternate window uses a project snapshot, staged delivery and the available local analysis environment.
