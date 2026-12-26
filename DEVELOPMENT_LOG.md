@@ -1,5 +1,11 @@
 # Development log
 
+## Quality Lab short test render · development build
+
+- **Test render…** uses a three- to five-second interval of the selected timeline scope, or its entire length if shorter. The [weighted suggestion](docs/QUALITY_TEST_RENDER.md) reads the edit and prioritizes demanding events. Manual start, playhead and scope start are available. `src/quality_test_range.*`, `src/quality_test_render.cpp`, `src/quality_lab.*`, `src/main.cpp` and the worker reuse the existing master, settings, cancellation and final delivery checks. No launch, installation or project format change.
+- Local DevCore QA 128 recommended testing a damaged intermediate and a late dissolve. The test uses absolute grid endpoints after rejecting inaccurate count suggestions. `quality-test-render` passed both cancellation stages, an occupied target, malformed master, retry, two nine-frame VFR marks, a 96-frame recommendation, 180 frames after converting 3 s to 60 fps, and a complete 240-frame render afterwards. The independent review sampled 24 pictures, passed three regional and two audio assertions and flagged the lack of an approved reference. Checked the visible title and dissolve manually.
+- The ten-test group passed on native and portable builds in 39.21 and 39.50 s. All 38 Python Quality Lab guards passed. The dialog and complete export were captured at 100, 125, 150 and 200% scale. Separate frame-identity checks found 12 existing early source changes at ties in the 24 to 60 fps Native / Duplicate output. The next checkpoint targets this in the time-base adapter, retaining fractional trim and variable-rate behavior.
+
 ## Single-picture optical flow · development build
 
 - `src/video_export.cpp` now skips unused output cadence on eligible paused pictures while keeping all source inputs and guarding the first retained frame after a slow trim. An initial attempt changed pixels in 16 of 54 focused probes. Preserving the first full-rate phase fixed all 54. Early pictures and temporal shutters keep the full cadence.

@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Quality Lab delivery checks
+
+The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Next verify and correct Native / Duplicate sampling on exact half-frame ties when converting edited 24 fps material to 60 fps.
+
 ## Timeline source previews
 
 Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. The synthetic preview marker now has explicit color encoding. Check both decoding paths on Windows and repeat the full suite. Complete merged Quality Lab, audio and preview regression checks before a stable build.

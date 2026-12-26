@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quality_test_range.h"
 #include <QDialog>
 #include <QHash>
 #include <QJsonArray>
@@ -26,6 +27,8 @@ public:
     void setTimelineProvider(TimelineProvider provider, std::function<QString()> describe,
         std::function<QJsonObject()> expectedMaster, std::function<int()> frameRate = {});
     int timelineScope() const;
+    void setTestSource(std::function<QualityTest::Source()> provider);
+    QualityTest::Range renderRange(QualityTest::Range selected) const;
     void setEditorEffectsProvider(std::function<QJsonArray()> provider);
     void setSourceGuard(std::function<bool(const QString&)> guard);
     void loadSource(const QString& path, double startSeconds = 0, double durationSeconds = 0);
@@ -43,6 +46,9 @@ private:
     void loadInput(const QString& path, double startSeconds, double durationSeconds, bool edited);
     void chooseSource();
     void chooseDestination(bool sample);
+    void chooseTest();
+    void finishTest(bool success);
+    bool testing() const { return !testTarget.isEmpty(); }
     void start(const QString& mode, const QString& destination = {}, bool sample = false, bool usePreset = false);
     void launchWorker(const QString& python, const QString& mode, const QJsonObject& request);
     void applyTimelinePreset();
@@ -110,6 +116,15 @@ private:
     QProgressBar* progress = nullptr;
     QPushButton* cancel = nullptr;
     QPushButton* openOutput = nullptr;
+    std::function<QualityTest::Source()> testSource;
+    QualityTest::Range testScope, testRange;
+    QualityTest::Placement testPlacement = QualityTest::Placement::Recommended;
+    int testSeconds = 4;
+    qint64 testManualMs = 0;
+    QString testTarget, lastTest;
+    QElapsedTimer testClock;
+    QPushButton* openTest = nullptr;
+    QPushButton* retryTest = nullptr;
     QCheckBox* useEditorEffects = nullptr;
     QWidget* controls = nullptr;
 };

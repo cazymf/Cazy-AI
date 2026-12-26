@@ -33,6 +33,7 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSettings>
 #include <QShortcut>
@@ -508,6 +509,21 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
     auto* progressRow = new QHBoxLayout;
     progressRow->addWidget(progress, 1);
     progressRow->addWidget(cancel);
+    openTest = new QPushButton("Open test", this);
+    openTest->setObjectName("qualityOpenTest");
+    openTest->setAutoDefault(false);
+    openTest->hide();
+    retryTest = new QPushButton("Retry test…", this);
+    retryTest->setObjectName("qualityRetryTest");
+    retryTest->setAutoDefault(false);
+    retryTest->hide();
+    progressRow->addWidget(openTest);
+    progressRow->addWidget(retryTest);
+    connect(retryTest, &QPushButton::clicked, this, &QualityLab::chooseTest);
+    connect(openTest, &QPushButton::clicked, this, [this] {
+        if (!QFileInfo(lastTest).isFile() || !QDesktopServices::openUrl(QUrl::fromLocalFile(lastTest)))
+            status->setText("Could not open the saved test. Check " + QDir::toNativeSeparators(lastTest));
+    });
     layout->addLayout(progressRow);
     timing = labLabel({}, "muted", this);
     timing->setWordWrap(true);
@@ -645,6 +661,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             cancel->setEnabled(false);
             cancel->hide();
             customScratch.reset();
+            if (testing()) finishTest(false);
             if (timelineCompletion) {
                 auto done = std::exchange(timelineCompletion, {});
                 forcedRecipe = {};
@@ -683,7 +700,10 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
             else
                 timelinePresets = {};
         }
-        if (timelineCompletion) {
+        if (testing()) {
+            finishTest(ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit
+                       && !renderFailed && timelineSucceeded);
+        } else if (timelineCompletion) {
             auto done = std::exchange(timelineCompletion, {});
             forcedRecipe = {};
             const bool ok = ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit && !renderFailed && timelineSucceeded;
@@ -1097,7 +1117,8 @@ void QualityLab::refreshRecipe()
     } else if (input > 0 && target > input + .5) {
         hint = "Extra frames will repeat. Choose Optical Flow or RIFE AI in Motion to generate new frames.";
     } else {
-        hint = "Render a sample to check up to three seconds with this recipe.";
+        hint = testSource ? "Test a demanding interval with this recipe before rendering the full range."
+                          : "Render a sample to check up to three seconds with this recipe.";
     }
     recipeHint->setText(frameRateIssue.isEmpty() ? hint : "Check frame rate\n" + frameRateIssue);
 }
@@ -1182,6 +1203,10 @@ void QualityLab::chooseDestination(bool sample)
         status->setText(frameRateIssue);
         return;
     }
+    if (sample && timelineProvider && testSource) {
+        chooseTest();
+        return;
+    }
     const auto baseName = timelineProvider ? QString("Edited timeline") : QFileInfo(source).completeBaseName();
     auto target = QFileDialog::getSaveFileName(this, "Save Quality Lab render", QDir(cazyExportsDirectory()).filePath(
         baseName + (sample ? " - Quality Sample.mp4" : " - Quality Lab.mp4")), "MP4 (*.mp4)");
@@ -1234,6 +1259,9 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         controls->setEnabled(false);
         status->setText("Preparing current edited timeline, including speed, audio and effects…");
         timelineProvider([this, mode, destination, sample, usePreset](bool ok, const QString& result) {
+            const auto cleanup = qScopeGuard([this] {
+                if (testing() && !isBusy()) finishTest(false);
+            });
             preparingTimeline = false;
             controls->setEnabled(true);
             if (!ok) { status->setText(result); return; }
@@ -1317,7 +1345,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         && values.value("restoration_repo").toString().isEmpty() && values.value("restoration_python").toString().isEmpty()
         && values.value("restoration_weights").toString().isEmpty()) {
         const auto managed = managedRealBasicVsr(config);
-        setSettings(managed);
+        if (!testing()) setSettings(managed);
         for (auto item = managed.constBegin(); item != managed.constEnd(); ++item)
             values.insert(item.key(), item.value());
     }
@@ -1346,6 +1374,7 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
     if (mode == "render")
         request.insert("recoveryDirectory", QDir(cazyExportsDirectory()).filePath("Recovered"));
+    if (testing()) request.insert("newTestOnly", true);
     if (mediaSetup) {
         request.insert("mediaApproved", true);
         request.insert("mediaRoot", studioMediaRoot());
@@ -1448,7 +1477,7 @@ void QualityLab::handleResult(const QJsonObject& response)
             renderFailed = true;
             progress->setFormat("Failed · %p%");
             const QFileInfo recovered(response.value("recovered").toString());
-            if (persist && recovered.isAbsolute() && recovered.isFile()
+            if (persist && !testing() && recovered.isAbsolute() && recovered.isFile()
                 && recovered.suffix().compare("mp4", Qt::CaseInsensitive) == 0) {
                 // A valid recovery is available to open, but the requested
                 // destination failed. Do not persist it as a successful job.
@@ -1460,6 +1489,7 @@ void QualityLab::handleResult(const QJsonObject& response)
     } else if (event == "complete") {
         timelineSucceeded = true;
         timelineResult = response.value("output").toString();
+        if (testing()) return; // Confirm worker exit and target before announcing a saved test.
         if (persist) {
             auto recipe = settings();
             recipe.remove("start");
