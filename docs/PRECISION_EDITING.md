@@ -1,5 +1,11 @@
 # Precision editing
 
+## Single-frame cuts and precise moves
+
+Choose the project's frame rate before trimming a fast burst. Move the playhead with the left and right arrows. Hold Alt to nudge the selected event by a project frame, or Alt+Shift for a second. Ripple trim moves the following events on affected tracks. Slide moves the event between touching neighbors. Slip moves the source window within its unused footage.
+
+A cut must leave an output frame on both sides. This permits a single frame at 120 fps. Project files store whole milliseconds, so some extreme rates or uneven speed curves can skip an otherwise desired source instant. Splitting cannot recover detail that the camera never recorded. Check delivery at its intended frame rate, especially when exporting at a lower rate than the project.
+
 ## Exporting HDR sources to SDR
 
 Manual and automatic playback proxies use the same conversion as timeline exports. HDR conversion happens before downscaling. Hardware proxy encoding can still use NVENC. Unsupported sources are skipped by the automatic proxy queue. Manual creation explains the problem. Direct playback of original footage can depend on the decoder and screen.
@@ -45,6 +51,33 @@ In **Impact designer** or the **Effect stack**, use **Pick center** for a GPU la
 5. Hover over a transition to preview it on sample media. Move horizontally to scrub. Drop on an incoming clip with a predecessor on that track. The default duration adapts to short shots. Both clips need at least 200 ms. The chosen overlap can use up to half the shorter clip. Linked audio follows the edit.
 6. Drag **Impact punch**, **Prismatic burst**, **Camera recoil**, **Rush focus**, **Dream bloom**, **Manga rush** or **Shock ring** onto a frame. Or choose **Impact designer** for a silent, isolated clip loop and compare it with the original. Set strength, length and the optional light hit. Each style adds editable layers. Zoom and shake share one camera transform. The new light layers target highlights and respect transparency. The preview is limited to 480 pixels on its long edge and 30 fps. Check final timing on the actual timeline.
 7. Use **Workspace → Color scopes** or the monitor's context menu. Waveform shows luma across the image, RGB parade separates channels, vectorscope shows hue and saturation, and histogram shows channel distributions. Freeze retains a reading while editing. The sample is the displayed SDR picture, excluding editor handles and bars, bounded by 384 × 216. Preview resolution, proxies and display conversion affect measurements. Use a dedicated color-managed environment for HDR mastering.
+
+## Slowing just part of a shot
+
+1. Select the video or its linked audio. Park the playhead near the action. In Video FX search **slow**, **flow**, **time warp** or **keyframes** and choose **Speed ramp**. If you already set a speed, interpolation, vector blur or ripple in **Smooth slow motion**, its **Speed ramp** button carries the draft over. Cancel in the ramp discards that draft.
+2. Choose **Insert slow section**. Enter the two **source** times including any trim. For example, from 0.280 s through 0.680 s at 20%, the 0.400 s of action lasts 2.000 s. The easing before and after adds time separately. Set **Ease on each side** to 120 ms to begin the change at 0.160 s and finish the return at 0.800 s, subject to the trim.
+3. Review the total clip length and point count. The insert replaces points inside the hold and easing, matches the previous curve at the outer edges and keeps surrounding keys. Each side uses up to three linear segments. If the clip would exceed 24 points, the editor asks for a smaller point count. The three presets along the top replace the whole curve.
+4. Keep **Use Optical flow for this clip** checked to generate intermediate pictures throughout the clip. Uncheck it to retain the existing method. A clip with RIFE already selected keeps it by default. The side thumbnail shows the original source. Inspect interpolated motion in the timeline or a short export, especially near fast edges and cuts.
+5. Select a point on the graph. Left and Right or the source field's step controls move it by a project-frame interval on the source ruler. Shift with Left or Right nudges by 1 ms. Check the collision message and use ripple if subsequent clips should move. **Apply ramp** commits one change including linked timing. **Undo** inside the dialog also restores the interpolation choice made with an insertion.
+
+## Interpolating several clips at once
+
+Select clips and choose **Edit → Frame interpolation for selection** or search Video FX for **flow** and use **Optical flow / Selected clips**. The dialog counts each method and shows skipped audio, stills and titles. Selection follows links, so selecting linked audio includes the paired video even when a title has focus. The audio itself stays intact. A selection without eligible video cannot be applied.
+
+Pick **Native / Duplicate**, **Optical flow** or **RIFE AI**. A mixed selection starts with no choice. A missing RIFE runtime prevents applying that choice. The Apply count includes only videos that change. This operation preserves audio, clip positions, speed points, trims, vector blur, titles and neighboring cuts. One Undo restores the earlier methods and selection. Use final-output frame generation in Quality Lab separately when needed.
+
+## Making room for an impact or a line of dialogue
+
+1. Put the playhead where the sound should drop. Select the audio clip or its linked video, then choose **Edit → Clip gain envelope**. The command search also accepts **duck**, **volume** and **waveform**. If the playhead is outside the clip, the cursor opens at its midpoint.
+2. Try **Target gain** at 25%, **Lead in** at 60 ms, **Hold** at 180 ms and **Return** at 200 ms. Choose **Insert change**. The volume falls before the cursor, stays at 25% from the cursor and returns to the original curve. Zero mutes the interval. Above 100% boosts it. The times follow playback, including speed ramps. The edit stops at the trim. Existing points inside the edit window are replaced.
+3. The blue bars show original source peaks, before the mixer. The green line is the gain applied on top of clip and track volume. Drag a point, or select one and type an exact source millisecond and gain. **Move cursor** releases that point. Shift-click also positions the cursor without adding a point. Zoom in for tight changes. **All points** includes keys hidden by a trim.
+4. **Undo** and **Redo** work within the dialog. **Reset to defaults** removes all envelope points, including those outside the trim. **Apply gain** makes one timeline edit. It preserves fades, pan, track level, linked video and timing. If the track is muted, editing its curve leaves it muted.
+
+The project stores up to 32 points per clip, at whole source milliseconds. Very short changes may need longer timings at slow speeds. The graph requires a decodable source for its blue waveform. A missing waveform leaves the controls available. Review a short timeline range to hear the mix and judge final loudness.
+
+**Silent delivery.** Set the master output to 0% to render a silent speed ramp without installing the pitch stretcher. Track and clip mutes also work. Restore the mixer when you want the soundtrack back. Unmuted variable-speed audio still requires the supported Rubber Band tool.
+
+**Replacing missing media.** If an enabled video might have used embedded sound, CAI warns before accepting a replacement with no audio or a shorter audio stream. Choose **Keep cuts** to accept the silence and preserve timing and gain points. An intentionally muted clip can remain silent. An explicit audio-track event needs a replacement with an audio stream.
 
 ## Matching shots without replacing them
 

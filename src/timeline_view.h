@@ -13,6 +13,7 @@
 #include <optional>
 
 class QPainter;
+class TimelineFilmstrip;
 class QFileSystemWatcher;
 template <typename T> class QFutureWatcher;
 
@@ -35,6 +36,8 @@ public:
     void setTrackCounts(int videoTracks, int audioTracks);
     void setSelectedTrack(int track);
     void setSnapping(bool enabled);
+    void setFilmstrips(bool enabled);
+    bool filmstripsVisible() const { return showFilmstrips; }
     void setEditRange(qint64 start, qint64 end);
     void setPreRenderedRanges(const QList<QPair<qint64, qint64>>& ranges) {
         preRenderedRanges = ranges;
@@ -70,6 +73,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void scrollContentsBy(int dx, int dy) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -122,6 +126,8 @@ private:
         QList<float> peaks;
         QString resolvedPath;
         QString originalPath;
+        bool located = false;
+        bool still = false;
         bool triedPoster = false;
         bool triedAudio = false;
     };
@@ -137,7 +143,10 @@ private:
 
     enum class Gesture { None, Seek, Range, RangeMove, Move, TrimIn, TrimOut, Speed, ResizeTrack, TrackVolume, BoxSelect, FadeIn, FadeOut };
 
+    int laneSize(int track) const;
     void rebuildRows();
+    void drawFilmstrip(QPainter& painter, const Block& block, const QRectF& rect,
+                       const QRectF& visible, const MediaPreview& media, bool wave) const;
     void updateScrollRanges();
     double fitScale() const;
     double scale() const;
@@ -185,7 +194,14 @@ private:
     int selected = -1;
     QSet<int> selection;
     int frameRate = 30;
+    struct Nudge {
+        int clip = -1;
+        qint64 origin = 0, last = 0, steps = 0;
+    } nudge;
     QHash<int, int> trackLaneSizes;
+    QHash<int, int> filmstripLaneSizes;
+    TimelineFilmstrip* filmstrip = nullptr;
+    bool showFilmstrips = false;
     QHash<int, double> trackGains;
     int volumeTrack = -1;
     int volumeX = 0;
@@ -215,7 +231,8 @@ private:
     QPixmap trackLayer;
     bool tracksDirty = true;
     QTimer mediaDelay;
-    QFutureWatcher<MediaPreview>* mediaJob = nullptr;
+    using MediaBatch = QList<QPair<QString, MediaPreview>>;
+    QFutureWatcher<MediaBatch>* mediaJob = nullptr;
     QHash<QString, MediaPreview> previews;
     QStringList previewOrder;
     QFileSystemWatcher* mediaWatcher = nullptr;

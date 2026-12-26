@@ -197,6 +197,9 @@ bool liveZoom(const QString& directory)
 {
     // A 1440p picture at 200% on a 720p canvas is an exact pixel crop.
     // At 360p it still has enough resolution for one-pixel stripes.
+    // Lavfi color and drawbox generate SD matrix values. Convert the HD test
+    // clip and tag its bitstream, so both Qt decoding paths see the same RGB.
+    // In particular, unlabelled 601 lime can decode as (0,215,0) in 709.
     const auto path = QDir(directory).filePath("live-zoom.mp4");
     QProcess generator;
     generator.start(VideoExport::ffmpegExecutable(), {"-v", "error", "-nostdin", "-n",
@@ -204,8 +207,11 @@ bool liveZoom(const QString& directory)
         "-f", "lavfi", "-i", "nullsrc=s=2560x128:r=24:d=2,geq=lum='if(bitand(X,2),230,20)':cb=128:cr=128",
         "-filter_complex", "[0:v][1:v]overlay=0:656:shortest=1,"
             "drawbox=x=1140:y=585:w=44:h=30:c=white:t=fill,"
-            "drawbox=x=1140:y=585:w=44:h=30:c=lime:t=fill:enable='gte(t,1)',setsar=1",
-        "-an", "-c:v", "libopenh264", "-b:v", "9M", "-pix_fmt", "yuv420p", path});
+            "drawbox=x=1140:y=585:w=44:h=30:c=lime:t=fill:enable='gte(t,1)',"
+            "scale=in_color_matrix=bt601:out_color_matrix=bt709,setsar=1",
+        "-an", "-c:v", "libopenh264", "-b:v", "9M", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0", path});
     if (!generator.waitForFinished(20000) || generator.exitCode() != 0) {
         qWarning() << generator.readAllStandardError();
         return false;

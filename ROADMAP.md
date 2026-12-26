@@ -1,5 +1,17 @@
 # Cazy AI roadmap
 
+## Timeline source previews
+
+Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. The synthetic preview marker now has explicit color encoding. Check both decoding paths on Windows and repeat the full suite. Complete merged Quality Lab, audio and preview regression checks before a stable build.
+
+## Timeline command and file browser checks
+
+The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.
+
+## Editor reliability pass
+
+Start with the [editor audit](docs/EDITOR_AUDIT.md). Split-title timing is covered. Verify linked audio, timeline edits, seek accuracy, high-zoom playback, media browsing, speed controls, Quality Lab and the integrated export in one build. Preserve old project reads and run native graphics checks before delivery.
+
 ## Visual editing and defaults
 
 [0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1) shipped thumbnails in the import chooser, paused frame seeking, continuous playhead dragging, preview-size changes during playback, live inspector feedback and scoped resets. The Windows installer and both update channels passed verification. See the [guide](docs/VISUAL_EDITING.md) and [measurements](DEVELOPMENT_LOG.md).
@@ -24,6 +36,12 @@ The Fit sampler now keeps available detail through static zoom, crop, pan and po
 An editor slowed a burst to 0.20×, returned to 1× and found no Video FX results for “slow” or “flow”. Both tools live under Edit. **Speed / Smooth slow motion** has a clip-level optical flow checkbox. **Advanced velocity curve** accepts source-time and speed pairs with an optional motion-compensated interpolation checkbox. The curve applies to source time in seconds, even on trimmed clips. Normal Quality Lab frame generation operates on the rendered timeline and cannot replace clip-level interpolation when frames have already been duplicated.
 
 The current release links Video FX to speed commands, supports draggable source-time keys and per-clip RIFE, preserves linked audio and checks transforms near the end of a ramp. Read the [editing guide](docs/PRECISION_EDITING.md) for transition editing, impact recipes, scopes, title motion and multi-clip Paste attributes. Both the clean installer and the stable updater passed delivery checks.
+
+The development build adds [local slow sections and interpolation across a selection](docs/PRECISION_EDITING.md#slowing-just-part-of-a-shot), precise source stepping and a bounded ramp thumbnail cache. Next compare optical flow with clip-level RIFE on licensed footage containing cut boundaries, fine foreground detail and occlusions. Keep rendered timing checks separate from judgments about artifacts.
+
+## Clip audio automation
+
+The development build includes [a gain graph and timed volume changes](docs/PRECISION_EDITING.md#making-room-for-an-impact-or-a-line-of-dialogue). Validate large compressed multichannel recordings and long sessions separately from the stereo pulse tests. Track-wide automation and automatic dialogue detection remain separate work.
 
 ## MMD Studio 0.7.0
 

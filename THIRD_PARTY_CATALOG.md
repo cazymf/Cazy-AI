@@ -1,5 +1,13 @@
 # Third-party catalog
 
+## Timeline source filmstrips
+
+The [Final Cut Pro guide to clip appearance](https://support.apple.com/en-asia/guide/final-cut-pro/verb8e5d346/mac) and [Premiere track display guide](https://helpx.adobe.com/in/premiere/desktop/edit-projects/change-clip-sequence/edit-track-appearance.html) informed the separate picture and audio display choices. CAI uses original Qt Widgets code with its existing [Qt Concurrent worker](https://doc.qt.io/qt-6/qtconcurrentrun.html) and the already pinned Windows FFmpeg reader, plus the existing local CLI on portable builds. No proprietary code, templates, new runtimes or media are distributed. The renderer and playback reader do not request approximate thumbnails.
+
+## Editing audit
+
+The title fix uses the existing Qt text boundaries and FFmpeg render path. No new dependency or license. See the editor audit for decoded-frame checks. For timeline behavior we reviewed [Adobe sync lock](https://helpx.adobe.com/nz/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html), [Apple range selection](https://support.apple.com/en-ca/guide/final-cut-pro/ver28cca92/mac) and [Resolve 20 editing guidance](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf). These are design references. No product code or artwork was imported.
+
 ## Visual editing
 
 - Picker controls follow [Qt object lifetime rules](https://doc.qt.io/qt-6.8/objecttrees.html) so both views outlive their shared event filter. The offscreen Windows test opens and cancels the actual dialog at three display scales.
@@ -35,6 +43,11 @@ The six original signature shaders live under src/signature, separate from the e
 The clip interpolator calls the separately installed [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) command line and uses the existing local RIFE v4.6 model files. It uses the existing Vector Motion environment for OpenCV and NumPy. The audio mapper invokes the standalone [Rubber Band](https://github.com/breakfastquay/rubberband) CLI, tested at 4.0.0. No model, external runtime or library binary has been added to the installer. RIFE wrapper code is MIT. Model licensing is separate. Rubber Band is GPL v2 or later or available under a separate commercial license. These remain external executables. Profile-specific compression, glow, transform and blur processing use the pinned Windows FFmpeg installation. New scope rendering uses Qt. Vendor documentation provided workflow comparisons only. See [implementation and measurements](docs/PRECISION_EDITING.md).
 
 Reuses the shipped Qt 6.8.3 libraries, the pinned FFmpeg executable below and the current [GL Transitions](https://github.com/gl-transitions/gl-transitions) bundle with its existing per-file notices. No external effect packs, models or vendor UI assets were copied. The graph, retiming and stack editor are CAI implementations. See the [comparison and test notes](docs/PRECISION_EDITING.md). On Windows with RTX 4080 the shader sweep compiled and drew all 450 entries. This checks availability on one driver. Animated tiles use cached frames from the renderer.
+
+## Clip gain and source peaks
+
+- The audio editor uses the existing Windows FFmpeg distribution. [aeval](https://ffmpeg.org/ffmpeg-filters.html#aeval) exposes a sample counter and channel input. CAI uses a balanced expression for changing gain after the trim and time stretch. Flat intervals use [volume](https://ffmpeg.org/ffmpeg-filters.html#volume) directly. On 24 seconds of generated stereo pulses, the dense 32-key filter command took a median 335 ms over three runs compared with 48 ms for block evaluation. Block evaluation missed all three short dips on the original delivery test. The filter timing includes process startup and excludes video processing.
+- [asetnsamples](https://ffmpeg.org/ffmpeg-filters.html#asetnsamples) and [astats](https://ffmpeg.org/ffmpeg-filters.html#astats) measure channel peaks before waveform reduction. The application reads peak metadata and no longer needs a separate channel-count probe. Measured median command time was 66 ms versus 98 ms previously on the same 24-second synthetic file. Opposite-phase and high-frequency pulses survived, including the trimmed view. These tests used the installed FFmpeg n8.1.3 build. The dependency, [license notices](THIRD_PARTY.md#ffmpeg) and distribution are unchanged.
 
 ## MMD Studio runtime
 

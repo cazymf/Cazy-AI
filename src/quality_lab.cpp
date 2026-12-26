@@ -31,7 +31,6 @@
 #include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QScrollArea>
@@ -45,6 +44,7 @@
 #include <QTabWidget>
 #include <QTemporaryFile>
 #include <QVBoxLayout>
+#include <cmath>
 #include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -659,8 +659,12 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         const auto diagnostics = QString::fromUtf8(worker.readAllStandardError()).trimmed();
         if (!ramFailure.isEmpty())
             status->setText(ramFailure);
-        else if ((code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
+        else if (!renderFailed && (code != 0 || exit != QProcess::NormalExit) && !diagnostics.isEmpty())
             status->setText(workerError(diagnostics.right(1500)));
+        else if (!renderFailed && currentMode == "render" && !timelineSucceeded) {
+            renderFailed = true;
+            status->setText("Quality Lab stopped before confirming delivery. Check the output folder before retrying.");
+        }
         if (code != 0 || exit != QProcess::NormalExit || renderFailed || !ramFailure.isEmpty()) {
             const bool cancelled = status->text() == "Cancelled by user." || status->text() == "Quality Lab render cancelled."
                 || status->text() == "Media tool setup cancelled." || status->text() == "AI addon setup cancelled.";
@@ -682,7 +686,7 @@ QualityLab::QualityLab(QWidget* parent) : QDialog(parent), workspace(workerDirec
         if (timelineCompletion) {
             auto done = std::exchange(timelineCompletion, {});
             forcedRecipe = {};
-            const bool ok = ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit && timelineSucceeded;
+            const bool ok = ramFailure.isEmpty() && code == 0 && exit == QProcess::NormalExit && !renderFailed && timelineSucceeded;
             done(ok, ok ? timelineResult : status->text());
         } else if (persist && currentMode == "render" && ramFailure.isEmpty()
                    && !renderFailed && code == 0 && exit == QProcess::NormalExit && timelineSucceeded) {
@@ -1072,6 +1076,17 @@ void QualityLab::refreshRecipe()
     } else if (fluid && input > 240 && temporal.endsWith("Optical Flow")) {
         frameRateIssue = "Fluid Motion with Optical Flow supports sources up to 240 fps. Choose another temporal effect.";
     } else if (fluid) {
+        // Mirror the Studio renderer's exposure integration limit, including
+        // GPU sampling before output decimation. Avoid a doomed timeline bake.
+        double samples = input;
+        if (fluidGpu) {
+            const auto level = values.value("fluid_gpu_quality").toString();
+            const double cap = level == "Fast" ? 60. : level == "Balanced" ? 120. : 240.;
+            samples = 2 * qMin(input, qMax(cap, target / 2.));
+        } else if (temporal.endsWith("Optical Flow"))
+            samples = qMax(240., std::ceil(input * 2));
+        if (input > 0 && target > 0 && samples * values.value("fluid_shutter").toInt() / (360. * target) > 16. + 1e-8)
+            frameRateIssue = "This exposure exceeds 16 samples. Lower the shutter angle or raise the output frame rate.";
         hint = QString("Fluid Motion uses a %1° shutter and controls its own sampling.")
             .arg(values.value("fluid_shutter").toInt());
     } else if (method != "Native / Duplicate") {
@@ -1132,6 +1147,7 @@ void QualityLab::renderTimelineMaster(const QString& path, const QString& destin
     persist = false;
     timelineInput = true;
     source = path;
+    sourceRate = 0;
     useEditorEffects->setChecked(false);
     useEditorEffects->hide();
     forcedRecipe = recipe;
@@ -1160,9 +1176,7 @@ void QualityLab::chooseDestination(bool sample)
         return;
     }
     refreshRecipe();
-    // The timeline callback returns the actual master FPS. An original
-    // file's text summary is rounded, so only warn in that case.
-    if (timelineRate && !frameRateIssue.isEmpty()) {
+    if (!frameRateIssue.isEmpty()) {
         progress->hide();
         timing->hide();
         status->setText(frameRateIssue);
@@ -1186,6 +1200,24 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
     if (mode == "render" && !preparedInput) {
         timelineSucceeded = false;
         timelineResult.clear();
+        refreshRecipe();
+        if (!frameRateIssue.isEmpty()) {
+            status->setText(frameRateIssue);
+            return;
+        }
+        const auto scratch = (forcedRecipe.isEmpty() ? settings() : forcedRecipe)
+            .value("customScratch").toString().trimmed();
+        if (!scratch.isEmpty()) {
+            if (!QDir::isAbsolutePath(scratch) || !QFileInfo(scratch).isDir()) {
+                status->setText("Choose an existing local scratch folder.");
+                return;
+            }
+            QTemporaryDir check(QDir(scratch).filePath(".cazy-quality-check-XXXXXX"));
+            if (!check.isValid()) {
+                status->setText("Choose an existing writable local scratch folder.");
+                return;
+            }
+        }
         const auto error = sourceGuard && sourceGuard(destination)
             ? tr("Choose an output different from the original footage.")
             : prepareOutput(destination, source);
@@ -1312,6 +1344,8 @@ void QualityLab::start(const QString& mode, const QString& destination, bool sam
         {"ffmpeg", compatibilityTool.isEmpty() ? VideoExport::ffmpegExecutable() : compatibilityTool},
         {"ffprobe", VideoExport::ffprobeExecutable()}, {"legacyFFmpeg", compatibilityTool}, {"primary", config.primary},
         {"scratch", scratchPath}, {"privateState", state}, {"previewDirectory", workspace.path()}, {"visualFx", effects}};
+    if (mode == "render")
+        request.insert("recoveryDirectory", QDir(cazyExportsDirectory()).filePath("Recovered"));
     if (mediaSetup) {
         request.insert("mediaApproved", true);
         request.insert("mediaRoot", studioMediaRoot());
@@ -1375,10 +1409,8 @@ void QualityLab::handleResult(const QJsonObject& response)
         QMessageBox::information(this, "Video quality inspector", response.value("text").toString());
         status->setText("Quality inspection complete.");
     } else if (event == "probe") {
-        // The worker's human-readable summary is advisory only. Unknown
-        // rates fall back to a source label and never affect encoding.
-        static const QRegularExpression rate(R"(([0-9]+(?:\.[0-9]+)?)\s+source FPS)");
-        sourceRate = rate.match(response.value("info").toString()).captured(1).toDouble();
+        // Keep sub-frame-rate precision. The readable summary is rounded.
+        sourceRate = response.value("fps").toDouble();
         auto recipe = response.value("settings").toObject();
         recipe.remove("start");
         recipe.remove("duration");
@@ -1415,6 +1447,15 @@ void QualityLab::handleResult(const QJsonObject& response)
         if (event == "error") {
             renderFailed = true;
             progress->setFormat("Failed · %p%");
+            const QFileInfo recovered(response.value("recovered").toString());
+            if (persist && recovered.isAbsolute() && recovered.isFile()
+                && recovered.suffix().compare("mp4", Qt::CaseInsensitive) == 0) {
+                // A valid recovery is available to open, but the requested
+                // destination failed. Do not persist it as a successful job.
+                lastOutput = recovered.absoluteFilePath();
+                openOutput->setText("Open recovery copy");
+                openOutput->setEnabled(true);
+            }
         }
     } else if (event == "complete") {
         timelineSucceeded = true;
@@ -1424,6 +1465,7 @@ void QualityLab::handleResult(const QJsonObject& response)
             recipe.remove("start");
             recipe.remove("duration");
             lastOutput = response.value("output").toString();
+            openOutput->setText("Open last export");
             QSettings store;
             store.setValue("qualityLab/lastRecipe", QJsonDocument(recipe).toJson(QJsonDocument::Compact));
             store.setValue("qualityLab/lastOutput", lastOutput);

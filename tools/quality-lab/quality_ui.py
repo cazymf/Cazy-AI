@@ -12,7 +12,9 @@ from tkinter import filedialog, messagebox, ttk, simpledialog
 from PIL import Image, ImageDraw, ImageTk
 import quality_engine as quality
 import engine
-from quality_compat import normalize_motion, prepare_destination, protect_temporal_exports
+from quality_compat import (RecoveredExport, check_cancelled, compare_stills, deliver_completed, destination_snapshot,
+                            enable_portable_encoder, export_plan, normalize_motion, pending_stage, portable_recipe_issue, prepare_destination,
+                            protect_temporal_exports, render_planned, require_sdr_input, snapshot_project)
 
 protect_temporal_exports(quality)
 
@@ -207,7 +209,7 @@ class QualityLab(tk.Toplevel):
         self.button(side,'RENDER 3-SECOND TEST',lambda:self.export(sample=True)).pack(fill='x',pady=4)
         self.button(side,'EXPORT ENHANCED MP4',lambda:self.export(sample=False),True).pack(fill='x',pady=(6,5))
         self.button(side,'Open Last Export',self.open_last).pack(fill='x',pady=4)
-        self.button(side,'AI Addons Setup / Repair',self.addons_info).pack(fill='x',pady=4)
+        self.button(side,'AI setup help',self.addons_info).pack(fill='x',pady=4)
         self.button(side,'AI ENGINE STATUS',self.engine_status).pack(fill='x',pady=4)
         self.label(side,'MY RENDER PRESETS',ACCENT2,10,True).pack(anchor='w',pady=(10,4))
         self.saved_var=tk.StringVar(value='')
@@ -561,6 +563,7 @@ class QualityLab(tk.Toplevel):
             self.status.set('Preset error: '+str(exc))
 
     def _collect(self):
+        self._sync_motion_options()
         opts=quality.QualitySettings()
         for k,var in self.vars.items():
             raw=str(var.get()).strip()
@@ -623,13 +626,19 @@ class QualityLab(tk.Toplevel):
         if not self.path or self.busy:return
         try:opts=self._collect();fx_stack=self._editor_fx_stack()
         except Exception as exc:messagebox.showerror('Settings',str(exc),parent=self);return
-        self.busy=True;self.status.set('Rendering original vs enhanced comparison frame…')
+        source=str(self.path)
+        self.busy=True;self.cancel.clear();self.status.set('Rendering original vs enhanced comparison frame…')
         t=opts.start+min(1.0,opts.duration/2 if opts.duration else 1.0)
         def work():
             try:
-                a,b=quality.compare_images(self.path,t,opts,self.cache_dir.name,visual_fx_stack=fx_stack)
+                bounds=require_sdr_input(engine.get_ffprobe(),source)
+                issue=portable_recipe_issue(engine.get_ffmpeg(),opts,fx_stack,still=True)
+                if issue:raise ValueError(issue)
+                check_cancelled(self.cancel)
+                a,b=compare_stills(quality,source,t,opts,self.cache_dir.name,bounds,fx_stack)
+                check_cancelled(self.cancel)
                 self.jobs.put(('compare',a,b))
-            except Exception as exc:self.jobs.put(('error',str(exc)))
+            except Exception as exc:self.jobs.put(('cancelled' if self.cancel.is_set() else 'error',str(exc)))
         threading.Thread(target=work,daemon=True).start()
 
     def _show_render_window(self):
@@ -697,20 +706,13 @@ class QualityLab(tk.Toplevel):
         if self.busy:return
         edited=self.export_editor_timeline.get()
         project=None
+        sources=()
         try:
             if edited:
                 if self.editor_timeline_provider is None or self.editor_timeline_renderer is None:
                     raise ValueError('Reopen Quality Lab from the Editor to export the edited timeline.')
-                project=self.editor_timeline_provider()
+                project,sources=snapshot_project(self.editor_timeline_provider(),sample)
                 renderer=self.editor_timeline_renderer
-                if sample:
-                    left=3.;clips=[]
-                    for clip in project.clips:
-                        if left<.08:break
-                        if clip.duration>left:clip.end=clip.start+left*clip.speed
-                        clips.append(clip);left-=clip.duration
-                    project.clips=clips
-                    if not clips:raise ValueError('No edited clips available for sample.')
                 opts=None;fx_stack=[]
             else:
                 if not self.path:return
@@ -720,8 +722,8 @@ class QualityLab(tk.Toplevel):
         target=filedialog.asksaveasfilename(parent=self,title='Export enhanced MP4',initialfile=suggested,defaultextension='.mp4',filetypes=[('MP4 video','*.mp4')])
         if not target:return
         try:
-            sources = (clip.path for clip in project.clips) if edited else ()
-            prepare_destination(None if edited else self.path, target, other_sources=sources)
+            target=prepare_destination(None if edited else self.path,target,other_sources=sources)
+            expected_target=destination_snapshot(target)
         except (ValueError, OSError) as exc:
             messagebox.showerror('Export folder',str(exc),parent=self)
             return
@@ -735,19 +737,35 @@ class QualityLab(tk.Toplevel):
         self.render_popup_stage.set('Starting the Quality Lab rendering pipeline…')
         self._show_render_window()
         self.render_popup_cancel.configure(state='normal')
+        def progress(pct,stage,done,total):
+            self.jobs.put(('render_progress',min(99.,pct),pending_stage(stage),done,total))
         def work():
             try:
-                if edited:
-                    result=renderer(project,target,project.render_pipeline,project.render_sampling,
-                        lambda stage,cur,total:self.jobs.put(('render_progress',100*cur/max(1,total),stage,None,None)),self.cancel)
-                else:
-                    result=quality.render_quality(source_path,target,opts,
-                                  lambda s:self.jobs.put(('status',s)),self.cancel,sample,
-                                  root=str(Path(__file__).resolve().parent),
-                                  progress=lambda pct,stage,done,total:self.jobs.put(('render_progress',pct,stage,done,total)),
-                                  visual_fx_stack=fx_stack)
-                self.jobs.put(('export',result))
-            except Exception as exc:self.jobs.put(('error',str(exc)))
+                scratch=opts.scratch_dir if opts else None
+                with tempfile.TemporaryDirectory(prefix='cazy-lab-',dir=scratch or target.parent) as workdir:
+                    intermediate=str(Path(workdir)/'quality.mp4')
+                    check_cancelled(self.cancel)
+                    if edited:
+                        renderer(project,intermediate,project.render_pipeline,project.render_sampling,
+                            lambda stage,cur,total:progress(100*cur/max(1,total),stage,None,None),self.cancel)
+                    else:
+                        bounds=require_sdr_input(engine.get_ffprobe(),source_path)
+                        plan=export_plan(quality,engine.probe(source_path),opts,sample,bounds,source_path)
+                        issue=portable_recipe_issue(engine.get_ffmpeg(),opts,fx_stack)
+                        if issue:raise ValueError(issue)
+                        for note in plan.notes:self.jobs.put(('status',note))
+                        if opts.encoder=='Auto / NVIDIA NVENC':
+                            enable_portable_encoder(quality,engine.get_ffmpeg())
+                        check_cancelled(self.cancel)
+                        render_planned(quality,plan,source_path,intermediate,opts,
+                            lambda s:self.jobs.put(('status',pending_stage(s))),self.cancel,sample,
+                            root=str(Path(__file__).resolve().parent),progress=progress,visual_fx_stack=fx_stack)
+                    progress(99.,'Delivering the export…',None,None)
+                    deliver_completed(intermediate,target,self.cancel,Path(self.cache_dir.name).parent/'Recovered',
+                                      expected=expected_target)
+                self.jobs.put(('export',str(target)))
+            except RecoveredExport as exc:self.jobs.put(('recovered',str(exc),str(exc.path)))
+            except Exception as exc:self.jobs.put(('cancelled' if self.cancel.is_set() else 'error',str(exc)))
         threading.Thread(target=work,daemon=True).start()
 
     def cancel_job(self):
@@ -765,20 +783,11 @@ class QualityLab(tk.Toplevel):
             subprocess.Popen(['xdg-open',self.last_export])
 
     def addons_info(self):
-        base=Path(__file__).resolve().parent
-        guide=base/'Addons'/'README_AI_ADDONS.txt'
-        msg=('True RIFE and Real-ESRGAN need their official portable Vulkan binaries and models.\n\n'
-             'Cazy Studio can download both from GitHub when you explicitly approve.\n\n'
-             'Install them now? (Opens the installer in a separate console.)')
-        if os.name=='nt' and messagebox.askyesno('AI Addons Setup',msg,parent=self):
-            installer=base/'Install_AI_Addons.bat'
-            if not installer.exists():
-                messagebox.showerror('AI Addons','Installer not found: '+str(installer),parent=self)
-            else:
-                os.startfile(str(installer))
-                self.status.set('AI addon installer opened. Reopen Quality Lab after it completes.')
-        elif os.name!='nt':
-            messagebox.showinfo('AI Addons Setup','On Windows run Install_AI_Addons.bat, or manually extract the official ZIP packages.\n\n'+str(guide),parent=self)
+        messagebox.showinfo('Quality Lab setup',
+            'In the main CAI editor, open Quality Lab → Advanced → Set up or repair AI. '
+            'Choose RIFE for interpolation or Real-ESRGAN for upscaling.\n\n'
+            'For additional color filters and CPU x264, use Advanced → Media tools. '
+            'Reopen Studio Tools after setup.',parent=self)
 
     def _poll(self):
         try:
@@ -804,6 +813,17 @@ class QualityLab(tk.Toplevel):
                     self.status.set('Export complete: '+m[1])
                     self._finish_render_window('Saved MP4: '+m[1],successful=True)
                     messagebox.showinfo('Cazy Quality Lab','Enhanced MP4 saved:\n'+m[1],parent=self)
+                elif m[0]=='recovered':
+                    self.busy=False;self.last_export=m[2]
+                    self.status.set(m[1])
+                    self.progress_title.set('Saved a recovery copy')
+                    self._finish_render_window(m[1])
+                    messagebox.showwarning('Quality Lab',m[1],parent=self)
+                elif m[0]=='cancelled':
+                    self.busy=False
+                    self.status.set('Cancelled. The previous export is unchanged.')
+                    self.progress_title.set('Cancelled')
+                    self._finish_render_window('Cancelled by user.')
                 elif m[0]=='error':
                     self.busy=False
                     self.status.set('Failed: '+m[1][-350:])

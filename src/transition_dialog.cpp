@@ -278,7 +278,7 @@ void TransitionDialog::refresh()
     a.transitionStyle.clear();
     a.transitionMs = a.transitionOffsetMs = 0;
     a.track = b.track = 0;
-    preview->request({a, b}, base.canvas, start, end - start);
+    preview->request({a, b}, base.canvas, start, end - start, RenderLoop::Timing::TimelineRange);
     QString text = tr("Silent two-clip preview. ");
     if (move) text += tr("This clip, linked audio and later clips on the track move %1 ms %2.")
         .arg(qAbs(move)).arg(move < 0 ? tr("earlier") : tr("later"));

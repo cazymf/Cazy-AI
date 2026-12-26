@@ -302,7 +302,7 @@ struct PausedTimeline::RawFrames {
             bool missingHistory = false;
             const auto previousCount = result.originals.size();
             if (clip.isTitle()) {
-                part = titleRasterPreview(clip, item.size.width(), item.size.height(), local);
+                part = titleRasterPreview(clip, item.size.width(), item.size.height(), local, item.fps);
             } else {
                 // The export fps filter rounds PTS. Use the source clock up
                 // to (but excluding) the next half-frame, including ramps.
