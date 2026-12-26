@@ -4,6 +4,7 @@
 
 #include <QCache>
 #include <QImage>
+#include <QAudioBufferOutput>
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QVideoFrame>
@@ -19,6 +20,7 @@ class PreviewMonitor final : public QWidget {
 public:
     explicit PreviewMonitor(QWidget* parent = nullptr);
     QMediaPlayer* transport() { return &player; }
+    QAudioBufferOutput* mixerMeter() { return &meter; }
     qsizetype cachedBytes() const { return images.totalCost(); }
     quint64 cacheHits() const { return hits; }
     void load(const QString& path, qint64 position, double speed, double volume, ClipLook effect, bool play, int fps = 0);
@@ -57,6 +59,9 @@ private:
     quint64 hits = 0;
     QAudioOutput audio;
     QMediaPlayer player;
+    // Qt 6.8 can call the former player from a detached tap's destructor.
+    // Keep the tap through mixer hand-offs, but destroy it BEFORE the player.
+    QAudioBufferOutput meter;
     QVideoFrame lastFrame;
     QVideoWidget* video;
     QWidget* image;

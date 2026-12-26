@@ -5023,6 +5023,7 @@ private:
             ->setObjectName("mmdStudioWorkspace");
         auto* fights=studios->addAction("Fight Studio…",this,&Studio::showFightStudio);
         fights->setObjectName("fightStudioWorkspace");
+        fights->setProperty("searchTerms", "director direction anime combat fight timing reference exchange render");
         fights->setToolTip("Choreograph two characters, check contacts and render an editable fight in Blender.");
         studios->addAction("Montage Replicator", this, [this] { showMontage(); });
         auto* motionAction = studios->addAction("3D Studio", this, [this] {
@@ -5099,7 +5100,8 @@ private:
         navigation("timeline.moveDownTrack", "Move clip to track below", "Alt+Down", Qt::Key_Down, Qt::AltModifier);
         registerShortcut("timeline.zoomIn", player->addAction("Zoom in on timeline", this, [this] { timeline->zoomAtPlayhead(1); }), {"=", "Ctrl+="}, true);
         registerShortcut("timeline.zoomOut", player->addAction("Zoom out on timeline", this, [this] { timeline->zoomAtPlayhead(-1); }), {"-", "Ctrl+-"}, true);
-        player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
+        auto* previewRates = player->addAction("Preview quality and frame rate…", this, &Studio::configurePreview);
+        previewRates->setProperty("searchTerms", "smooth playback draft preview 720p auto paused fps");
         auto* workspaces = menuBar()->addMenu("&Workspace");
         auto* commands = workspaces->addAction("Find a command…", this, &Studio::findCommand);
         commands->setObjectName("showEditorCommands");
@@ -6568,6 +6570,11 @@ private:
                 && !exporter.isRunning() && !neuralExportActive && !LiveTimeline::supports(project))
                 requestPreview(true, true);
         });
+        connect(&draftPlayer, &ReviewTransport::startingPicture, this, [this](const QImage& image, qint64 at, int rate) {
+            const EditFrameGrid grid{rate};
+            if (playback && !sourceMode && draftPlayer.requested() && !draftPlayer.playing()
+                && grid.index(at) == grid.index(playhead)) monitor->showTimelineFrame(image);
+        });
         connect(&draftPlayer, &ReviewTransport::picture, this, [this](const QImage& image, qint64 at, int rate) {
             if (!playback || sourceMode || !draftPlayer.requested()) return;
             if (loopingRange() || playSelectedRange) at = qMax(at, copilotContext.rangeStartMs);
@@ -7919,7 +7926,7 @@ private:
         // temporary replacement can detach it again when destroyed.
         auto* meter = transport->audioBufferOutput();
         if (!meter) {
-            meter = &meterOutput;
+            meter = monitor->mixerMeter();
             transport->setAudioBufferOutput(meter);
         }
         float pendingPeak = 0.f;
@@ -7945,7 +7952,7 @@ private:
         meterRefresh.stop();
         mixerMeterActive = false;
         if (live) live->meterAudio = false;
-        if (transport->audioBufferOutput() == &meterOutput)
+        if (transport->audioBufferOutput() == monitor->mixerMeter())
             transport->setAudioBufferOutput(nullptr);
         livePeaks.clear();
         if (!accepted) return;
@@ -9173,7 +9180,7 @@ private:
 
     QString smoothHint() const
     {
-        return tr("Smooth starts playing a 720p draft as frames arrive. Slow motion uses frame blending. "
+        return tr("Smooth streams a draft up to 720p when supported. Enabled interpolation uses frame blending. "
                   "Studio FX and vector shutter wait for pause or export. Blue under the ruler shows the mix and pictures in memory. "
                   "Green marks a manual pre-render. Export settings stay intact.");
     }
@@ -9293,7 +9300,7 @@ private:
         form->addRow("Paused frame rate", stillRate);
         auto* continuous = new QCheckBox("Render ahead for uninterrupted playback", &dialog);
         continuous->setChecked(previewSettings.continuous);
-        continuous->setToolTip("Pre-render from the playhead to the end as one preview. This takes longer to start.");
+        continuous->setToolTip("Build one preview file when streaming is unavailable. Smooth streams when possible and always uses one file for short fallback previews.");
         form->addRow(continuous);
         auto* quick = new QCheckBox("Accelerate jumps in demanding clips (NVIDIA)", &dialog);
         quick->setObjectName("quickSeek");
@@ -11656,9 +11663,6 @@ private:
     bool recoveredProject = false;
     bool recoveryIncludesDraft = false;
     bool applyingInspector = false;
-    // Also keep this tap alive if another consumer takes over while the
-    // dialog is open. Destroying a replaced tap can detach its successor.
-    QAudioBufferOutput meterOutput;
     bool mixerMeterActive = false;
     struct PreviewProxy {
         PreviewFileStamp source;

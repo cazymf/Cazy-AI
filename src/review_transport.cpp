@@ -85,7 +85,7 @@ void ReviewTransport::Lane::reset()
 
 qsizetype ReviewTransport::cachedBytes() const
 {
-    qsizetype bytes = audio.worker.reviewCacheBytes();
+    qsizetype bytes = audio.worker.reviewCacheBytes() + startingFrame.sizeInBytes();
     for (const auto* lane : {&video, &audio})
         for (const auto& block : lane->blocks) bytes += block.buffer->data.capacity();
     return bytes;
@@ -158,6 +158,7 @@ void ReviewTransport::pause()
     ++generation;
     timer.stop();
     wantPlay = warming = false;
+    startingFrame = {};
     stopClock();
 }
 
@@ -436,12 +437,30 @@ void ReviewTransport::tick()
     }
     if (!advancing) {
         if (!devices.isFinished() || !enough(first)) {
-            if (preparing.elapsed() > 8000) fail(tr("Preview needs more preparation."));
+            if (preparing.elapsed() > 8000) {
+                fail(tr("Preview needs more preparation."));
+                return;
+            }
+            // A seek followed immediately by Play cancels the paused
+            // request. Show the new composited frame as soon as possible
+            // without starting audio or advancing the transport clock.
+            if (startingFrame.isNull()) {
+                const auto ready = decode(first);
+                if (!ready.isNull() && isFresh(video)) {
+                    startingFrame = ready;
+                    emit startingPicture(ready, EditFrameGrid{fps}.time(first), fps);
+                }
+            }
             return;
         }
         // The first conversion can initialise the platform colour converter.
         // Do it before sound starts so this cost cannot eat the first poses.
-        const auto image = decode(first);
+        if (!startingFrame.isNull() && !isFresh(video)) {
+            fail(tr("The media changed. Loading a new preview."));
+            return;
+        }
+        const auto image = startingFrame.isNull() ? decode(first) : startingFrame;
+        startingFrame = {};
         if (image.isNull()) {
             fail(tr("The first preview picture was unavailable."));
             return;

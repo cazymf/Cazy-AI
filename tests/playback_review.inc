@@ -245,6 +245,22 @@ bool Studio::verifyPlaybackReview(const QDir& root)
     adjustMix();
     CHECK_REVIEW(player->audioBufferOutput() == &replacement);
     player->setAudioBufferOutput(nullptr);
+    // A tap can retain its former player even after an explicit detach.
+    // Destruction order is deterministic, unlike triggering a dangling read.
+    bool destroyedWhileLive = false;
+    {
+        PreviewMonitor owner;
+        QPointer<QMediaPlayer> alive(owner.transport());
+        QAudioBufferOutput other;
+        auto* tap = owner.mixerMeter();
+        QObject::connect(tap, &QObject::destroyed, this, [alive, &destroyedWhileLive] {
+            destroyedWhileLive = !alive.isNull();
+        });
+        owner.transport()->setAudioBufferOutput(tap);
+        owner.transport()->setAudioBufferOutput(&other);
+        owner.transport()->setAudioBufferOutput(nullptr);
+    }
+    CHECK_REVIEW(destroyedWhileLive);
     qInfo() << "Studio playback" << loads << "loads" << renders << "foreground jobs"
             << preview.remixedCount << "automatic remixes" << manualRemixes << "range remixes";
     return true;

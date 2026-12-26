@@ -14,6 +14,7 @@ Smooth is the initial playback choice on new installations. Existing saved setti
 
 - Pictures use limited-range BT.601 planar 4:2:0. Each layer is normalized before composition to avoid color shifts on mixed-range and BT.709 edits. Final encoding keeps its own color management. Source seek anchors respect demux timebase precision.
 - Sound uses 48 kHz stereo at 16 bits. Device discovery starts alongside decoding. Frames follow elapsed time with a check on audio progress.
+- A jump followed by Play can show the first decoded picture while the two queues build their lead. Playback waits for both sides of a section boundary, even when the paused image was already cached. It checks source freshness before using that early picture.
 - The picture budget is at most 512 MiB, subject to the memory guard. Long reviews rotate three picture sections and two sound sections. The mix can reuse prepared pitch stretches.
 - For supported static Fit shots, the paused graph can apply Sharpen or Vignette before scaling on the decoded source planes. When a cached display has outlived those planes, the next adjustment can show the correct draft and reacquire its source for refinement. The runtime falls back to a rendered frame for unsupported graphs. Re-encoding is not part of a parked edit.
 - A seek can immediately show a matching Smooth frame, followed by the ordinary paused renderer. A different cadence, geometry, picture edit, source change or proxy mismatch prevents reuse. The full-quality still can take longer with neural or vector effects.

@@ -43,6 +43,7 @@ public:
     bool usingDevice() const { return bool(device); }
     quint64 stretchHits() const { return audio.worker.stretchHits(); }
 signals:
+    void startingPicture(const QImage& image, qint64 position, int fps);
     void picture(const QImage& image, qint64 position, int fps);
     void soundPeak(float level);
     void ended();
@@ -78,6 +79,7 @@ private:
     qint64 samples(qint64 frames) const { return qRound64(frames * (48000. / fps)); }
     qint64 frameBytes() const { return qint64(options.width) * options.height * 3 / 2; }
 
+    QImage startingFrame;
     Lane video, audio;
     QList<EditClip> edit;
     ExportSettings options;
