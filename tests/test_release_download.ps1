@@ -41,10 +41,23 @@ try {
     Assert-Download 403 1 $true 'Mock status' @()
     Assert-Download 404 1 $false 'Mock status' @()
     Assert-Download 200 0 $false 'archive does not match' @()
-    'Release download fallback, denial, timeout and pinned digest checks passed.'
+    # Only the licenses are local to the release checkout. The fetch and
+    # integrity checks above also cover builds without that directory.
+    $mockDownload = @{ calls=0; code=503; failed=4; waits=@() }
+    $source = Join-Path $PSScriptRoot '../licenses'
+    & $scriptFile -StagePath $stage -SkipExportTools -LicenseSourcePath $source -QtRootPath ''
+    if ($mockDownload.calls -ne 0) { throw 'Release notices unexpectedly require a network connection.' }
+    foreach ($name in @('Qt-LGPL-3.0.txt','GPL-3.0.txt','Qt-FFmpeg-LGPL-2.1.txt')) {
+        if (!(Test-Path -LiteralPath (Join-Path $stage "licenses/$name") -PathType Leaf)) {
+            throw "Missing release notice $name"
+        }
+    }
+    'Offline notices, release fallback, denial, timeout and pinned digest checks passed.'
 } finally {
-    $license = Join-Path $stage 'licenses/Qt-LGPL-3.0.txt'
-    if (Test-Path -LiteralPath $license) { Remove-Item -LiteralPath $license }
+    foreach ($name in @('Qt-LGPL-3.0.txt','GPL-3.0.txt','Qt-FFmpeg-LGPL-2.1.txt')) {
+        $license = Join-Path $stage "licenses/$name"
+        if (Test-Path -LiteralPath $license) { Remove-Item -LiteralPath $license }
+    }
     $licenses = Join-Path $stage 'licenses'
     if (Test-Path -LiteralPath $licenses) { [System.IO.Directory]::Delete($licenses) }
     [System.IO.Directory]::Delete($stage)

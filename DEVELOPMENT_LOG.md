@@ -1,5 +1,9 @@
 # Development log
 
+## Release notice staging
+
+A hosted Windows run exhausted all four retries on an upstream 503 while retrieving notices after building the application. The release workflow now uses the existing LicenseSourcePath option to stage exact copies of its three pinned texts from licenses. Their SHA-256 checks still run. Git preserves the original bytes on Windows. The offline test rejects network access and checks that all three files arrive. Builds without the local copies retain the existing checked download and retry behavior. No executable or user content is part of this change.
+
 ## Combined Windows editor checks
 
 Integrated stereo gain automation, the draft mixer, project conflict handling, paused first-frame delivery, cropped speed curves, independent transition backgrounds and absolute range endpoints. The [regression checklist](docs/EDITOR_AUDIT.md) records 30 distinct issues through E31, excluding the interpolation discovery improvement. Keep the real user-facing checks separate from new feature development and test-fixture fixes.
