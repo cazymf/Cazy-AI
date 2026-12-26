@@ -162,12 +162,13 @@ bool rippleRetime(const QString& input, const QTemporaryDir& dir)
     constexpr int fps = 60;
     const EditFrameGrid grid{fps};
     bool exact = true;
-    for (int mode : {0, 1}) {
+    for (int mode : {0, 1, 2}) {
         auto p = rippleFixture(input, fps);
         auto clip = p.clips.first();
         clip.audioLink.clear();
         clip.volume = 0.; // The optional pitch stretcher is independent of picture phase.
         if (mode == 0) clip.speed = .5;
+        if (mode == 1) clip.velocity = {{100, 1.}, {420, .6}, {700, .85}, {1100, 1.}};
         clip.timelineStartMs = 17;
         const auto advanced = qRound64(clip.localTimeForSource(245));
         trimClip(clip, 245, clip.endMs, clip.timelineStartMs + advanced);

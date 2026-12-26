@@ -94,6 +94,16 @@ double sourceAtFrame(const EditClip& clip, qint64 frame, int fps)
     return qMax(0., signedSourceAtFrame(clip, frame, fps));
 }
 
+double rampSeekRemainder(const EditClip& clip, double sourceMs, int tickMs)
+{
+    // Native ramp seeks start at fractional source times. A demuxer
+    // rounds -ss to its clock, but velocityFilter uses the exact inverse
+    // curve. Restore the remainder in filter time without altering
+    // Optical flow's interpolation phase.
+    if (clip.motionInterpolation) return 0.;
+    return (sourceMs - std::floor(sourceMs / tickMs) * tickMs) / 1000.;
+}
+
 // An edited split needs separate passes. If the right gain changed,
 // the snapped cut may be a fraction of a frame later than the source
 // trim. Keep decoding audio through that frame only on a continuous
@@ -1584,7 +1594,8 @@ void VideoExport::prepareStudioMotion()
             auto filters = retimeFirst
                 ? velocityVideoFilters(clip, seek, length, settings.fps, {width, height})
                 : nativeVideoFilters(clip, length, settings.fps);
-            const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000. : 0.;
+            const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000.
+                : rampSeekRemainder(clip, seek, streams.videoSeekGridMs);
             prepareSourceFilters(filters, streams.displayFilter, remainder, settings.fps);
             job.insert("retimeSeek", number(seek / 1000. - remainder));
             job.insert("retimeFilter", filters.join(','));
@@ -1985,6 +1996,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 // hold, keeping the same presentation time and export path.
                 const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : 0.));
                 seekRemainder = (startMs - std::floor(anchor / seekStep) * seekStep) / 1000.;
+            } else {
+                seekRemainder = rampSeekRemainder(clip, startMs, streams.videoSeekGridMs);
             }
             args += {"-ss", mediaSeconds(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
