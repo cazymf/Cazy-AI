@@ -88,6 +88,11 @@ The native Windows starting revision ran all 63 checks across the offscreen and 
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
 
+## Studio HQ color delivery · development
+
+- Fixed missing BT.709 primaries and transfer in NVENC H.264 and missing color information in the Media Foundation fallback. In `src/video_export.cpp`, Studio HQ and HDR-to-SDR delivery request limited-range BT.709 and write the same signal into the H.264 sequence header. Native SDR keeps its existing matrix and range policy.
+- `hdr-delivery` reproduced missing NVENC metadata before the change and passed with MP4, raw H.264 and decoded patch checks afterward. Windows Media Foundation RGB32 on the limited BT.709 source improved from 5.51 to 0.31 mean absolute channel error at the chart centers. See [decoder comparisons and limitations](docs/COLOR_DELIVERY_CHECKS.md). Package testing remains on the integration branch.
+
 ## Transition backgrounds and timeline endpoints · development
 
 - Reproduced stale sidebars, a returning outgoing picture after a black dip, a cut sampled one frame late and a marked export leaking the next shot. `src/video_export.*` now separates the two transition inputs, retains later layers, validates camera effects and resolves marked endpoints on the frame grid. Studio and the two-shot preview opt into the same interval helper. Playback chunk duration and paused requests retain their separate semantics.
