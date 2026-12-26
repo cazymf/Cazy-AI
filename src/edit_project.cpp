@@ -5,6 +5,7 @@
 #include "edit_commands.h"
 #include "studio_fx.h"
 #include "studio_template.h"
+#include "finishing_preset.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -61,7 +62,8 @@ bool validProjectSettings(const EditProject& project)
             return false;
     QString compositionError;
     return (project.composition.isEmpty() || Composition::validate(project.composition, compositionError)) && validStudioFx(project.studioFx) && validStudioMotion(project.studioMotion)
-        && validTemplateStyle(project.templateStyle) && validTemplateRender(project.templateRender);
+        && validTemplateStyle(project.templateStyle) && validTemplateRender(project.templateRender)
+        && Finishing::validProjectRecipe(project.finishingRecipe);
 }
 
 bool validTransform(const ClipTransform& t)
@@ -661,6 +663,7 @@ bool EditProject::encodeForSave(QByteArray& bytes, QString& error) const
         object.insert("templateStyle", templateStyle);
     if (!templateRender.isEmpty())
         object.insert("templateRender", templateRender);
+    if (!finishingRecipe.isEmpty()) object.insert("finishingRecipe", finishingRecipe);
     // Legacy timelines gain many explicit defaults on their first save.
     // Keep readable JSON when it fits and drop only whitespace before
     // rejecting a large project. Normal saves and recovery share this path.
@@ -764,6 +767,8 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
             return false;
         loaded.templateStyle = templateStyle.toObject();
         loaded.templateRender = templateRender.toObject();
+        if (object.contains("finishingRecipe") && !object.value("finishingRecipe").isObject()) return false;
+        loaded.finishingRecipe = object.value("finishingRecipe").toObject();
     }
     if (!validProjectSettings(loaded))
         return false;

@@ -31,6 +31,8 @@ struct EditProject {
     QJsonObject composition;
     QJsonObject templateStyle;
     QJsonObject templateRender;
+    // Only validated Quality Lab delivery fields, never source or output state.
+    QJsonObject finishingRecipe;
     // Muted audio tracks retain their fader level across undo, saves and recovery.
     QHash<int, double> mutedTrackGains;
     QList<TimelineMarker> markers;

@@ -167,3 +167,7 @@ RTMW 2D and HumanArt YOLOX use local ONNX weights through rtmlib 0.0.16. The opt
 ## Native delivery cadence
 
 The existing FFmpeg [trim](https://ffmpeg.org/ffmpeg-filters.html#trim), [fps](https://ffmpeg.org/ffmpeg-filters.html#fps-1) and [settb](https://ffmpeg.org/ffmpeg-filters.html#settb_002c-asettb) documentation informed frame-count trimming on complete edited masters. A second decoder runs only during the optional [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence). No new binaries or media are shipped.
+
+## Reusable finishing settings
+
+The [Final Cut Pro video preset workflow](https://support.apple.com/en-sg/guide/final-cut-pro/ver462c2078f/mac), [audio preset workflow](https://support.apple.com/en-mide/guide/final-cut-pro/ver0c10d9e81/mac) and [Premiere effect preset workflow](https://helpx.adobe.com/sg/premiere/desktop/add-video-effects/apply-video-effects/create-effect-presets.html) informed selective capture and application. CAI's implementation uses its own project history and existing [Qt 6.8 settings](https://doc.qt.io/qt-6.8/qsettings.html), with a data-only transfer format. It intentionally leaves all animation timing untouched. No third-party preset, renderer, code, license or asset is added.
