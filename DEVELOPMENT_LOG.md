@@ -1,5 +1,11 @@
 # Development log
 
+## Native cadence and sparse hold verification
+
+The combined 2f0afb3 build passed 18/18 focused checks. In a paired 19-case optical flow run the two builds had identical first pictures on 221 requests, identical settled pictures on 218 requests and identical movie pictures across 3,757 frames. The three changed holds were closer to the movie. Median time to the settled frame on 130 timed seeks fell from 399.01 ms to 296.67 ms. Draft medians were 2.71 and 2.44 ms. The benchmark uses a separate retained baseline build, with paths supplied by the caller.
+
+For Quality Lab, the 24 to 60 fps cadence fix passed 40 worker guards and eight focused desktop checks. A separate FFmpeg build decoded all 606 test and delivery frames and every audio window, with a maximum RGB mean error of 0.1223/255 on a sample frame. Checked output collisions, the original movie, and cancellation. Continue with reusable finishing presets, Fight Studio integration and full Windows verification.
+
 ## Integrated marker, trim and sample delivery checks
 
 Windows Release at ed60520 passed all 18 focused checks including quality-test-render, timeline-highlights, ripple-playhead, hdr-delivery, preview-safety, velocity-seek and project-safety. No skips. The earlier marker build passed six checks at each of four display scales from 100 to 200 percent. In a live playback check the playhead advanced from 333 to 633 ms without a revision change when M was pressed.
