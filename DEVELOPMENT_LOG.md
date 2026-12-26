@@ -20,6 +20,18 @@ Local Windows Release at d99110a passed 60 non-GL checks on the offscreen platfo
 
 Next implement named timeline markers, highlight assembly, trim to playhead, reusable finishing settings and automatic representative samples. Check paired action direction against edited poses, then repeat the full suite and hosted installer checks before shipping.
 
+## Quality Lab short test render · development build
+
+- **Test render…** uses a three- to five-second interval of the selected timeline scope, or its entire length if shorter. The [weighted suggestion](docs/QUALITY_TEST_RENDER.md) reads the edit and prioritizes demanding events. Manual start, playhead and scope start are available. `src/quality_test_range.*`, `src/quality_test_render.cpp`, `src/quality_lab.*`, `src/main.cpp` and the worker reuse the existing master, settings, cancellation and final delivery checks. No launch, installation or project format change.
+- Local DevCore QA 128 recommended testing a damaged intermediate and a late dissolve. The test uses absolute grid endpoints after rejecting inaccurate count suggestions. `quality-test-render` passed both cancellation stages, an occupied target, malformed master, retry, two nine-frame VFR marks, a 96-frame recommendation, 180 frames after converting 3 s to 60 fps, and a complete 240-frame render afterwards. The independent review sampled 24 pictures, passed three regional and two audio assertions and flagged the lack of an approved reference. Checked the visible title and dissolve manually.
+- The ten-test group passed on native and portable builds in 39.21 and 39.50 s. All 38 Python Quality Lab guards passed. The dialog and complete export were captured at 100, 125, 150 and 200% scale. Separate frame-identity checks found 12 existing early source changes at ties in the 24 to 60 fps Native / Duplicate output. The next checkpoint targets this in the time-base adapter, retaining fractional trim and variable-rate behavior.
+
+## Single-picture optical flow · development build
+
+- `src/video_export.cpp` now skips unused output cadence on eligible paused pictures while keeping all source inputs and guarding the first retained frame after a slow trim. An initial attempt changed pixels in 16 of 54 focused probes. Preserving the first full-rate phase fixed all 54. Early pictures and temporal shutters keep the full cadence.
+- [Paired benchmark](docs/PAUSED_SEEK.md#single-picture-optical-flow) using `tests/cold_seek_test.cpp` and `tests/paused_flow_benchmark.py` matched all 442 captured pictures and 3,757 decoded export frames between builds. The 640 × 360 half-speed sample settled in 361 ms compared with 1294 ms. At 192 × 108 the median across 130 target seeks went from 436 to 324 ms. Both builds show the same existing preview disagreement on a long VFR hold at 0.10×. Keep it in the comparison when testing an expanded history.
+- Native and portable Windows Release each passed the 16-test editor group in 61.10 and 64.62 s. The 480-frame zoom export comparison and the missing and incompatible filter library fallback tests also passed. No dependency or project-format change.
+
 ## Windows playback checks on software decoding
 
 The 88d6571 Windows job reported preview-safety with no Qt diagnostic. Reproduced locally 11/11 times using software decoding. The synthetic HD marker used SD values without signaling its matrix. The white marker and fine stripes passed but green after resume was 215/255. Convert generated fixture values to BT.709 and tag the AVC bitstream. Keep all original contrast, hue and position checks. Native and software playback now both read green at 253/255 and pass the seven zoom stages. CMake runs a separate software test and captures Qt diagnostics on failure. This fixture change does not alter the color interpretation of existing user files. Next check the hosted Windows job and the integrated editor.
@@ -47,12 +59,6 @@ Changed main, edit_commands, tests/timeline_integrity.inc, tests/creative_render
 ## Editing audit · split title timing
 
 The native Windows starting revision ran all 63 checks across the offscreen and native graphics runs. The new title-editor check then caught a reveal reset and a faster left half. Stored the original reveal duration and grid offset across trims and multiple cuts. Added an explicit restart control in Title generator and tests for reopening, invalid data, four sampling rates and decoded MP4 comparisons. [Editor audit](docs/EDITOR_AUDIT.md) records the measurements. Changes span edit_clip, edit_commands, edit_project, creative_tools, catalog_grid, title_editor, paused_timeline, video_export and tests/title_editor_test. Next assess linked audio merges, large timeline editing, recovery and the mixed action benchmark. Development only.
-
-## Single-picture optical flow · development build
-
-- `src/video_export.cpp` now skips unused output cadence on eligible paused pictures while keeping all source inputs and guarding the first retained frame after a slow trim. An initial attempt changed pixels in 16 of 54 focused probes. Preserving the first full-rate phase fixed all 54. Early pictures and temporal shutters keep the full cadence.
-- [Paired benchmark](docs/PAUSED_SEEK.md#single-picture-optical-flow) using `tests/cold_seek_test.cpp` and `tests/paused_flow_benchmark.py` matched all 442 captured pictures and 3,757 decoded export frames between builds. The 640 × 360 half-speed sample settled in 361 ms compared with 1294 ms. At 192 × 108 the median across 130 target seeks went from 436 to 324 ms. Both builds show the same existing preview disagreement on a long VFR hold at 0.10×. Keep it in the comparison when testing an expanded history.
-- Native and portable Windows Release each passed the 16-test editor group in 61.10 and 64.62 s. The 480-frame zoom export comparison and the missing and incompatible filter library fallback tests also passed. No dependency or project-format change.
 
 ## First picture of a clipped speed curve · development build
 

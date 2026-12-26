@@ -189,6 +189,8 @@ def main():
         raise ValueError("Unknown Quality Lab operation.")
     target = prepare_destination(source, request["output"])
     expected_target = destination_snapshot(target)
+    if request.get("newTestOnly") and expected_target is not None:
+        raise ValueError("This test file already exists. Retry to create a new copy.")
     check_cancelled(cancelled)
     for note in plan.notes:
         emit("status", text=note)

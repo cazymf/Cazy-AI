@@ -2,7 +2,11 @@
 
 ## Highlights and action editing
 
-The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Next combine keyboard ripple, a reusable grade, mix and delivery preset and a short full-quality test of a demanding section. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. Complete reusable finishing settings for grade, mix and delivery. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+
+## Quality Lab delivery checks
+
+The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Next verify and correct Native / Duplicate sampling on exact half-frame ties when converting edited 24 fps material to 60 fps.
 
 ## Timeline source previews
 

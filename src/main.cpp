@@ -2389,6 +2389,7 @@ public:
     bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyHighlights(const QDir& scratch);
     bool verifyRippleShortcuts();
+    bool verifyQualityTest(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -9557,6 +9558,11 @@ private:
     {
         if (!finishInspectorEdit()) return;
         if (!qualityLab) qualityLab = createQualityLab();
+        qualityLab->setTestSource([this] {
+            if (!finishInspectorEdit()) return QualityTest::Source{};
+            return QualityTest::Source{project.clips, qualityTimelineRange(qualityLab->timelineScope()),
+                project.canvas.fps, playhead};
+        });
         qualityLab->setTimelineProvider([this](std::function<void(bool, const QString&)> done) {
             if (!finishInspectorEdit()) {
                 done(false, "Fix or revert the pending clip settings before rendering.");
@@ -9578,7 +9584,7 @@ private:
             settings.studioMotion = project.studioMotion;
             settings.studioEncodeProfile = "High";
             settings.quality = 12;
-            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            const auto [first, last] = qualityLab->renderRange(qualityTimelineRange(qualityLab->timelineScope()));
             if (last <= first) { done(false, "Choose a nonempty timeline export range."); return; }
             settings.setTimelineRange(first, last);
             const auto storage = cazyStorageConfig();
@@ -9610,7 +9616,7 @@ private:
             dialog->show();
             job->start(project.clips, path, settings);
         }, [this] {
-            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            const auto [first, last] = qualityLab->renderRange(qualityTimelineRange(qualityLab->timelineScope()));
             if (last <= first) return tr("Edited timeline export range is empty");
             return tr("Edited timeline  |  %1 to %2  |  %3 duration  |  %4 x %5, %6 fps")
                 .arg(timeText(first), timeText(last), timeText(last - first))
@@ -9619,7 +9625,7 @@ private:
             // The Lab can stay open while the clip changes. Commit before
             // capturing its expected length as well as before rendering.
             if (!finishInspectorEdit()) return QJsonObject{};
-            const auto [first, last] = qualityTimelineRange(qualityLab->timelineScope());
+            const auto [first, last] = qualityLab->renderRange(qualityTimelineRange(qualityLab->timelineScope()));
             return QJsonObject{{"width", project.canvas.width}, {"height", project.canvas.height},
                 {"durationMs", last - first}};
         }, [this] { return project.canvas.fps; });
@@ -11394,6 +11400,7 @@ private:
 #include "../tests/timeline_integrity.inc"
 #include "../tests/highlights.inc"
 #include "../tests/ripple_shortcuts.inc"
+#include "../tests/quality_test_render.inc"
 
 int main(int argc, char** argv)
 {
@@ -11448,6 +11455,27 @@ int main(int argc, char** argv)
     if (app.arguments().value(1) == "--studio-defaults-test") {
         extern int verifyStudioDefaults();
         return verifyStudioDefaults();
+    }
+    if (app.arguments().value(1) == "--quality-test-render") {
+        QTemporaryDir temp;
+        if (!temp.isValid()) return 1;
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp.path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, temp.path());
+        app.setApplicationName("CazyQualityTest");
+        const auto requested = qEnvironmentVariable("CAZY_TEST_QUALITY_OUTPUT");
+        const auto root = requested.isEmpty() ? temp.path() : requested;
+        if (!requested.isEmpty() && (!QDir::isAbsolutePath(root) || QFileInfo::exists(root)
+            || !QDir().mkpath(root))) return 2;
+        QSettings store;
+        store.setValue("storage/primary", root);
+        store.setValue("storage/secondary", root);
+        store.setValue("storage/reserveBytes", 0);
+        store.setValue("preview/warm", false);
+        store.setValue("preview/quickSeek", false);
+        if (!VideoExport::isAvailable() || studioPython().isEmpty()) return 77;
+        Studio studio(false);
+        return studio.verifyQualityTest(QDir(root)) ? 0 : 1;
     }
     if (app.arguments().value(1) == "--quality-settings-test") {
         QTemporaryDir isolated;

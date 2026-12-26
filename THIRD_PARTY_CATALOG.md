@@ -8,6 +8,10 @@ The [Final Cut Pro guide to clip appearance](https://support.apple.com/en-asia/g
 
 The title fix uses the existing Qt text boundaries and FFmpeg render path. No new dependency or license. See the editor audit for decoded-frame checks. For timeline behavior we reviewed [Adobe sync lock](https://helpx.adobe.com/nz/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html), [Apple range selection](https://support.apple.com/en-ca/guide/final-cut-pro/ver28cca92/mac) and [Resolve 20 editing guidance](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf). These are design references. No product code or artwork was imported.
 
+## Quality Lab test render
+
+The [Final Cut Pro range export guide](https://support.apple.com/guide/final-cut-pro/ver0192a47b8/mac) informed scope selection. CAI uses an original weighted interval planner, the existing timeline renderer and Quality Lab worker. Each attempt gets an exclusive directory via [Qt 6.8 QTemporaryDir](https://doc.qt.io/qt-6.8/qtemporarydir.html). The test runs locally and adds no third-party code, media or runtime. See [verification](docs/QUALITY_TEST_RENDER.md#verification).
+
 ## Visual editing
 
 - Picker controls follow [Qt object lifetime rules](https://doc.qt.io/qt-6.8/objecttrees.html) so both views outlive their shared event filter. The offscreen Windows test opens and cancels the actual dialog at three display scales.

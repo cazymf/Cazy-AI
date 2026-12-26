@@ -8,6 +8,10 @@ Filmstrips are optional navigation aids. They use source coordinates after the t
 
 Trims and splits preserve type-on progress on the original frame grid. Title generator can restart it per fragment. Tested split and uncut MP4s, repeated cuts, and reopening. No external assets or changes to the font renderer.
 
+## Short delivery tests
+
+[Quality Lab test render](docs/QUALITY_TEST_RENDER.md) runs the chosen recipe on a bounded edited master. The recommendation examines enabled effects, transitions, rate curves and layer activity. The timeline and worker still apply their existing operations in order. The test adds no new effect or preset identifier.
+
 ## Visual editing
 
 Seeking can display a temporary image while the production graph renders one frame. The paused renderer shares timing, source conversion, crop, compositing, titles and effects with the existing export code. A draft may omit expensive effects. The preview cache does not feed export. Regression coverage includes numbered source frames, video and still crops, display matrices, reordered variable-rate material with Monochrome and metadata errors. This release does not add an effect or change the effect IDs.
