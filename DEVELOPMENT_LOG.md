@@ -8,6 +8,12 @@
 - The 15 focused native Windows tests passed in 37.26 s. `tests/interactive_frames_test.cpp` now checks an audio-first BT.709 stream, 60/120 switching, crop, blurred canvas, repeated shutter edits, cancellation, late results and replacement. The CMake test target also accepts `--measure-seeks`. See the [paired timing and decoded output checks](docs/PAUSED_SEEK.md), the [viewer guide](docs/VISUAL_EDITING.md) and the updated catalogs.
 - This checkpoint is local. Rerun the portable build, the combined suite, CI and installation checks before delivery. Follow up on static zoom detail, resolution switching, optical flow and the full action-edit benchmark. Indexing and unaccelerated seeks can still take time.
 
+## Quality Lab timing and recovery · development
+
+- Reviewed the export workflow with Athena and reproduced the native and alternate Quality Lab paths on generated clips. The worker now respects measured VFR holds, one-picture cuts, half-tick rounding and audio tails. The alternate window uses a project snapshot, staged delivery and the available local analysis environment.
+- A cancellation preserved the previous file. Locking the target and blocking its folder during encoding yielded two independently decoded recovery copies. Twelve audio trims matched pulse markers within one 48 kHz sample. The 12-case native sweep and five small RIFE Vulkan checks passed. See [Quality Lab checks and limits](docs/QUALITY_LAB_RELIABILITY.md).
+- Local Release build and both Qt Quality Lab tests passed. The Python guard suite passed 38 cases. Integration, full-package regression and update verification remain with the release branch. The pinned Studio source was preserved.
+
 ## Visual editing and defaults · 0.8.1 delivered
 
 - Merged [PR 31](https://github.com/cazymf/Cazy-AI/pull/31) at `ed29fd6` after the [development](https://github.com/cazymf/Cazy-AI/actions/runs/51791380428) and [pull request](https://github.com/cazymf/Cazy-AI/actions/runs/51791388281) Windows checks passed. The release tree matched `09e0eb5`. The [stable run](https://github.com/cazymf/Cazy-AI/actions/runs/51792717855) built, installed, tested and published [v0.8.1](https://github.com/cazymf/Cazy-AI/releases/tag/v0.8.1). Each hosted run passed 55 of the 63 project tests and skipped eight optional checks. All 63 ran and passed on native Windows in 192.02 s. A build without the optional fast reader passed 13 focused checks.
