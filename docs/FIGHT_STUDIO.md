@@ -23,7 +23,7 @@ The local Ollama model supplies a constrained action outline. The local planner 
 - **Shot camera** shows a lightweight contact accent guide. **Fixed side** and the overhead pose view stay clear for checking spacing. Automatic cameras favor a readable gap for misses, show footwork on sidesteps and can follow a final recoil. Explicit shots stay under your control.
 - In **Scene**, try Surge for pressure lines and fragments, Ink for directional strokes, Classic for small glints or Trails only. Set Accents to zero for a clean pass. Marks do not cross cuts. A movement path in the editor is a guide and will not be drawn into the movie.
 - **Hit stop** sets the maximum number of frames to hold a grounded contact. Approaches, jumps, crowded exchanges and later contact times are protected. The solver can shorten or omit unsafe holds.
-- **Foley** sets the level of original movement sounds, contact sounds and landings. A positive level produces a stereo 48 kHz WAV and AAC in the MP4. A silent pose preview is intentional. Older plans without impact settings retain their classic look and silent output.
+- **Foley** sets the level of original movement sounds, contact sounds and landings. A positive level produces a stereo 48 kHz WAV and AAC in the MP4. It also embeds that WAV in a sound strip on frame 1 of the Blender file. Use the Video Sequencer to mute or adjust it. You can move the file without losing this sound. External MMD textures still depend on the original model package. A silent pose preview is intentional. Older plans without impact settings retain their classic look and silent output.
 - At a miss or unverified reach, the renderer suppresses the contact burst and hit sound. A swing can still be heard. When sending to the timeline, unverified contacts become review notes. The render report records contact, rig, timing, sound and delivery checks.
 
 ## Where the work lives
@@ -57,5 +57,7 @@ ctest --test-dir build --output-on-failure -R '^fight-studio$'
 ```
 
 Set CAZY_TEST_FIGHT_AI=1 with a compatible local model to exercise live outline interpretation. CAZY_TEST_FIGHT_REFERENCE accepts a local timing fixture with movement bursts in seconds 16.8 to 22.8. The optional checks have extra runtime and model requirements. A trained model can vary between versions.
+
+For a portable scene check, set CAI_BLENDER, CAI_FFMPEG and CAI_FFPROBE to your local executables and run `python -B tests/combat_job_test.py`. The suite moves the Blender output, inspects its sound strip and checks the mix against the authored samples. With a silent plan there is no sound strip. A cancellation can leave the editable plan and logs, but the work folder does not publish unfinished frames.
 
 The optional Blender test in [combat_mmd_test.py](../tests/combat_mmd_test.py) builds its own skinned fixtures and checks original, repeated, mixed and unsupported rigs after saving and reopening. [Paired fight motion](COMBAT_SOLVER.md) describes the body model, timing limits and geometric checks. No user reference, commercial character, animation library or third-party model weights are in these tests.

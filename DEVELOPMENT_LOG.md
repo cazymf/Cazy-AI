@@ -1,5 +1,11 @@
 # Development log
 
+## Guard spacing, approach steps and portable sound
+
+Combat solver now reserves clearance for a folded hilt, favors continuous wrist roll and clears the toe sooner before a stride or kick recovery. In a 750-frame paired scene, a deformed mesh check went from 87 blade-to-body frames to zero outside the deliberate gripping fingers. The largest measured hand step fell from 94 to 41 degrees. Two grip exceptions remain in a wider sweep. The fixed-camera review showed takeoff and landing without accents or camera motion.
+
+Combat scene and job now share the verified Foley take with the saved Blender scene and MP4. Only the generated sound is packed. Delivery waits for the checks. Windows with Blender 5.3 passed 65 Python checks and a live UI run with a generated expressive PMX, cancellation, 180-frame movie, timeline placement and undo. Next test the full editor and mixed camera plans, including the wider grip exceptions.
+
 ## Respect the current update channel throughout an update
 
 Updater now requires both the original request and the current preference to permit an experimental release. It rechecks before using the cache, completing a download or starting Setup. The isolated update-safety test uses in-memory metadata, refuses a stale experimental offer and accepts a stable retry on the same updater without contacting GitHub. Two negative controls failed on the old acceptance paths. Eight integrated checks passed. The earlier mixer lifetime correction passed 25 consecutive full playback reviews.

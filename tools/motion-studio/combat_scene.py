@@ -147,12 +147,35 @@ def build(plan, solution, size=(1280,720), quality=8, view="director", stage="te
     return scene, framing, rigs
 
 
+def _add_sound(scene, path, packed):
+    """Use one sound strip. Never pack imported textures or unrelated data."""
+    from hashlib import sha256
+    editor = scene.sequence_editor_create()
+    strip = editor.strips.new_sound("Fight Studio / Foley", str(path), 1, 1)
+    sound = strip.sound
+    # Blender 5.3 renamed these fields. The older names still work in 4.5.
+    if hasattr(strip, "content_start"):
+        start, frames = strip.content_start, strip.content_duration
+    else:
+        start, frames = strip.frame_start, strip.frame_duration
+    if sound is None or strip.mute or start != 1 or frames != scene.frame_end:
+        raise RuntimeError("Blender did not load the complete fight sound strip.")
+    raw = path.read_bytes()
+    if packed:
+        sound.pack()
+        if not sound.packed_file or sound.packed_file.data != raw:
+            raise RuntimeError("Could not pack the generated fight sound in the Blender scene.")
+    sound.filepath = "//Foley.wav"
+    return dict(file=sound.filepath, start=start, frames=frames, packed=bool(sound.packed_file),
+                sha256=sha256(raw).hexdigest())
+
+
 def main():
     config = Path(sys.argv[sys.argv.index("--")+1]).resolve()
     work = config.parent
     source = json.loads(config.read_text(encoding="utf-8"))
     doc = source["document"]
-    from combat_job import SIZES, _safe_doc
+    from combat_job import SIZES, _safe_doc, _sound
     plan, settings = _safe_doc(doc)
     if bpy.app.version < (4, 5, 0):
         raise RuntimeError("Fight Studio needs Blender 4.5 or newer.")
@@ -172,10 +195,19 @@ def main():
         if math.dist(scene.camera.location, truth) > .0001:
             raise RuntimeError("An active camera is out of sequence.")
     scene.frame_set(1)
-    movie_file = work.parent/"Fight.blend"
-    if movie_file.exists() or "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(movie_file), compress=True):
+    if settings["foley"]:
+        (work/"mixing").touch(exist_ok=False)
+        path = work/"Foley.wav"
+        audit["foley"] = _sound(path, plan, source["solution"], audit, source["models"],
+                                settings["foley"], lambda: not (work/"cancel").exists())
+        audit["sound"] = _add_sound(scene, path, source.get("packFoley", True))
+    movie_file = work/"Fight.blend"
+    if movie_file.exists() or "FINISHED" not in bpy.ops.wm.save_as_mainfile(
+            filepath=str(movie_file), compress=True, relative_remap=False):
         raise RuntimeError("Could not create an editable Blender file.")
     if source["render"]:
+        # Generate the movie from the camera exactly as for a silent take.
+        scene.render.use_sequencer = False
         scene.render.filepath = str(work/"frames"/"Fight_")
         if "FINISHED" not in bpy.ops.render.render(animation=True):
             raise RuntimeError("The image sequence did not finish.")

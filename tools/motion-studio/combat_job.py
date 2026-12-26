@@ -124,6 +124,7 @@ def _run(command, label, dest, work, alive, total=0, capture=False):
     for key in ("BLENDER_USER_SCRIPTS", "BLENDER_USER_CONFIG", "BLENDER_USER_DATAFILES"):
         env[key] = str(work/key.lower())
     last_count = 0
+    mixing = False
 
     def check():
         if not alive() or (work/"cancel").exists():
@@ -140,6 +141,9 @@ def _run(command, label, dest, work, alive, total=0, capture=False):
                     break
                 except subprocess.TimeoutExpired:
                     check()
+                    if label == "Blender" and not mixing and (work/"mixing").is_file():
+                        emit("foley")
+                        mixing = True
                     if total:
                         count = last_count
                         while count < total and (work/"frames"/f"Fight_{count+1:04d}.png").is_file():
@@ -192,8 +196,29 @@ def _sound(path, plan, data, stage, models, level, connected):
     drift = stage.get("cast", {}).get("contact_drift_mm")
     if any(models) and (not isinstance(drift, list) or len(drift) != plan["frames"]):
         raise RuntimeError("Missing rig contact measurements for fight sounds.")
-    emit("foley")
     return write_foley(path, plan, data, drift, level, cancelled=lambda: not connected())
+
+
+def _scene_sound(path, stage, plan, packed):
+    """Require the exported WAV and the editable strip to share one clock."""
+    from hashlib import sha256
+    import wave
+    info = stage.pop("foley", None)
+    track = stage.get("sound")
+    count = plan["frames"]*(48000//plan["fps"])
+    if (not isinstance(info, dict) or info.get("samples") != count
+            or info.get("channels") != 2 or info.get("sample_rate") != 48000
+            or not isinstance(track, dict) or track.get("file") != "//Foley.wav"
+            or track.get("start") != 1 or track.get("frames") != plan["frames"]
+            or track.get("packed") is not packed):
+        raise RuntimeError("The Blender scene is missing its synchronized fight sound strip.")
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size != 44+count*4
+            or sha256(path.read_bytes()).hexdigest() != track.get("sha256")):
+        raise RuntimeError("The scene sound and Foley.wav do not match.")
+    with wave.open(str(path), "rb") as audio:
+        if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth(), audio.getnframes()) != (48000, 2, 2, count):
+            raise RuntimeError("The fight sound format or duration is incorrect.")
+    return info
 
 
 def _deliver(outputs, connected):
@@ -313,8 +338,11 @@ def build(request, scratch):
     # Frame files and the movie share a volume. Reserve room for scene data
     # and uncompressed RGB plus overhead so even noisy pictures can complete.
     required = 128*1024**2 + (width*height*count*4 if mode == "render" else 0)
+    pack = request.get("packFoley", True)
+    if type(pack) is not bool:
+        raise ValueError("Choose whether to pack the scene's fight sound.")
     if settings["foley"]:
-        required += count*(48000//fps)*4 + 4096
+        required += (2 if pack else 1)*(count*(48000//fps)*4 + 4096)
     if shutil.disk_usage(dest).free < required:
         raise RuntimeError(f"Allow {required/1024**3:.2f} GB of free space for the render or try a smaller picture.")
     models = request.get("models", ["", ""])
@@ -338,25 +366,26 @@ def build(request, scratch):
         # Test it in every step, even if our movie scratch folder is elsewhere.
         connected = lambda: alive() and not (scratch/"cancel").exists()
         _save(work/"scene.json", dict(document=doc, solution=data, render=mode=="render",
-                                      models=models, addon=addon, performance=performance))
+                                      models=models, addon=addon, performance=performance, packFoley=pack))
         target = work/"scene.json"
-        _run([blender, "--background", "--factory-startup", "--disable-autoexec", "--threads", 6,
+        _run([blender, "--background", "-noaudio", "--factory-startup", "--disable-autoexec", "--threads", 6,
               "--python-exit-code", 1, "--python", ROOT/"combat_scene.py", "--", target],
              "Blender", dest, work, connected, count if mode == "render" else 0)
-        scene = dest/"Fight.blend"
+        scene = work/"Fight.blend"
         result = json.loads((work/"stage.json").read_text(encoding="utf-8"))
         if (not scene.is_file() or scene.stat().st_size < 1024 or result.get("frames") != count
                 or result.get("fps") != fps or len(result.get("actors",[])) != 2):
             raise RuntimeError("The saved scene failed the actor, duration or frame-rate check.")
         summary["stage"] = result
-        fields = dict(scene=str(scene), directory=str(dest))
+        fields = dict(scene=str(dest/scene.name), directory=str(dest))
         sound = None
         outputs = [(work/"Report.json", dest/"Report.json")]
         if settings["foley"]:
             sound = work/"Foley.wav"
-            summary["foley"] = _sound(sound, plan, data, result, models, settings["foley"], connected)
+            summary["foley"] = _scene_sound(sound, result, plan, pack)
             outputs.append((sound, dest/sound.name))
             fields["foley"] = str(dest/sound.name)
+        outputs.append((scene, dest/scene.name))
         if mode == "render":
             movie, audit = _movie(ffmpeg, probe, dest, work, connected, fps, (width,height), count, sound)
             summary["delivery"] = audit

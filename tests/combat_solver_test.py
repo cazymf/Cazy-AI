@@ -113,6 +113,43 @@ class CombatTests(unittest.TestCase):
                     self.assertGreater(dist(a, body["tip"]), .04)
         self.assertEqual([12, 44, 59], crossings)
 
+    def test_folded_sword_clears_guard_and_face_between_contacts(self):
+        # A parry into a side step and a bare-hand counter. The shaft behind
+        # the glove used to enter the eye even though the tip was clear.
+        for fps, actor in ((24, 0), (30, 1), (60, 1)):
+            side, reverse = "LR"[actor], "RL"[actor]
+            rows = ((38, actor, side, "slash", "block", 1., 1.09, .20),
+                    (64, actor, side, "kick", "evade", .84, 1.1, .22),
+                    (100, 1-actor, reverse, "slash", "block", .97, 1.06, .23),
+                    (134, 1-actor, side, "hook", "block", .84, 1.09, .1))
+            beats = [dict(frame=round(n*fps/60), actor=a, side=s, move=m, response=r,
+                          power=p, windup=w, pressure=t) for n, a, s, m, r, p, w, t in rows]
+            with self.subTest(fps=fps, first_actor=actor):
+                solved = c.solve(dict(fps=fps, frames=round(156*fps/60), beats=beats))
+                report = solved["report"]
+                self.assertEqual(report["warnings"], [])
+                self.assertLess(report["max_contact_error_mm"], .01)
+                self.assertLess(report["max_plant_drift_mm"], .01)
+                self.assertGreater(report["contacts"][1]["path_clearance_mm"], 15.)
+                self.assertEqual([e["frame"] for e in report["contacts"]], [r["frame"] for r in beats])
+                previous = {}
+                for pair in solved["frames"]:
+                    for key, pose in zip("LR", pair):
+                        grip, wrist = pose["grip"], pose["wrist."+key]
+                        self.assertEqual(grip, pose["hand."+key])
+                        line = c.unit(c.sub(pose["tip"], grip))
+                        pommel = c.sub(grip, c.mul(line, .104))
+                        self.assertGreater(dist(*c.nearest_pair(pommel, grip, pose["neck"], pose["head"])), .122)
+                        self.assertGreater(dist(*c.nearest_pair(pommel, grip, pose["shoulder."+key],
+                                                              pose["elbow."+key])), .090)
+                        # Test the local grip plane too. A smooth blade axis
+                        # alone cannot detect an abrupt roll of the wrist.
+                        normal = c.unit(c.cross(line, c.sub(grip, wrist)))
+                        if fps == 60 and key in previous:
+                            self.assertGreater(c.dot(normal, previous[key]), .71)
+                        previous[key] = normal
+
+
     def test_both_actors_and_both_sides(self):
         for actor, side, move, response, strength in product(
                 (0, 1), "LR", ("jab", "cross", "hook", "kick", "slash"),
@@ -232,6 +269,31 @@ class CombatTests(unittest.TestCase):
         self.assertLess(out["report"]["support_gap_mm"], .01)
         self.assertLess(out["report"]["ground_penetration_mm"], .01)
         self.assertLess(out["report"]["max_stretch_mm"], .01)
+
+    def test_run_and_kick_clear_floor_before_transferring_weight(self):
+        # Opposite-leg approach followed by a same-side recovery. A toe used
+        # to travel more than 80 mm between adjacent near-floor samples.
+        for fps, actor in ((24, 0), (30, 1), (60, 1)):
+            side, other = "RL"[actor], "LR"[actor]
+            middle = fps*3//2
+            lead, tail = c.air_margins(fps)
+            beats = [dict(frame=n, actor=actor, side=s, move=m, response="block") for n, m, s in
+                     ((middle-lead, "kick", other), (middle, "air_kick", side), (middle+tail, "kick", side))]
+            with self.subTest(fps=fps, actor=actor):
+                out = c.solve(dict(fps=fps, frames=3*fps, beats=beats))
+                report = out["report"]
+                self.assertLess(report["max_contact_error_mm"], .01)
+                self.assertLess(report["support_gap_mm"], .01)
+                self.assertLess(report["ground_penetration_mm"], .01)
+                air = report["contacts"][1]
+                self.assertLess(air["mass_arc_error_mm"], 1.)
+                self.assertGreater(air["min_flight_clearance_mm"], 1.)
+                for prev, pair in zip(out["frames"], out["frames"][1:]):
+                    for k in ("toe.L", "toe.R", "heel.L", "heel.R"):
+                        a, b = prev[actor][k], pair[actor][k]
+                        if max(a[2], b[2]) < c.SHOE+.001:
+                            self.assertLess(dist(a[:2], b[:2]), .002)
+
 
     def test_rush_transfer_and_trajectory(self):
         for fps in (24, 30, 60):

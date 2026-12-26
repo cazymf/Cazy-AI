@@ -111,6 +111,89 @@ class JobTest(unittest.TestCase):
             self.assertTrue(path.is_file())
             self.assertTrue(any(e["kind"] == "air" for e in report["events"]))
 
+    def test_scene_sound_matches_delivered_wav(self):
+        from hashlib import sha256
+        p = dict(fps=24, frames=25, beats=[
+            dict(frame=12, actor=0, move="cross", response="hit", side="R")])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"Foley.wav"
+            info = job._sound(path, p, solver.solve(p), {}, ["", ""], 1., lambda: True)
+            track = dict(file="//Foley.wav", start=1, frames=25, packed=True,
+                         sha256=sha256(path.read_bytes()).hexdigest())
+            def audit(sound):
+                return job._scene_sound(path, dict(foley=info, sound=sound), p, True)
+            self.assertEqual(audit(track), info)
+            for invalid in (None, dict(track, file="absolute.wav"), dict(track, start=2),
+                            dict(track, frames=24), dict(track, packed=False)):
+                with self.assertRaises(RuntimeError):
+                    audit(invalid)
+            raw = path.read_bytes()
+            path.write_bytes(raw[:60] + bytes(len(raw)-60))
+            with self.assertRaises(RuntimeError):
+                audit(track)
+            with self.assertRaises(ValueError):
+                job._safe_doc(document(packFoley=False))
+
+    def test_portable_scene_sound(self):
+        """Reopen packed, linked and silent files in a clean background process."""
+        blender = Path(os.environ.get("CAI_BLENDER", ""))
+        if not blender.is_absolute() or not blender.is_file():
+            self.skipTest("Set CAI_BLENDER to exercise saved Blender sound strips.")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode, fps in (("packed", 24), ("linked", 30), ("silent", 60)):
+                dest = root/mode
+                dest.mkdir()
+                doc = document(foley=0 if mode == "silent" else 1.)
+                doc["plan"] = dict(fps=fps, frames=fps+1, beats=[
+                    dict(frame=fps//2, actor=0, move="cross", response="hit", side="R")])
+                request = dict(document=doc, destination=str(dest), blender=str(blender), mode="scene")
+                if mode == "linked":
+                    request.update(packFoley=False)
+                self.assertEqual(start(request, root)[-1]["phase"], "ready")
+                moved = root/(mode+" moved")
+                moved.mkdir()
+                (moved/"Fight.blend").write_bytes((dest/"Fight.blend").read_bytes())
+                if mode == "linked":
+                    (moved/"Foley.wav").write_bytes((dest/"Foley.wav").read_bytes())
+                self.assertEqual((dest/"Foley.wav").exists(), mode != "silent")
+            script = root/"inspect_saved.py"
+            script.write_text('''
+from pathlib import Path
+import bpy
+root = Path(__file__).parent
+for mode in ("packed", "linked", "silent"):
+    moved = root/(mode+" moved")
+    bpy.ops.wm.open_mainfile(filepath=str(moved/"Fight.blend"), load_ui=False, use_scripts=False)
+    scene = bpy.context.scene
+    strips = list(scene.sequence_editor.strips) if scene.sequence_editor else []
+    if mode == "silent":
+        assert not strips and not bpy.data.sounds
+        continue
+    strip, = strips
+    assert strip.type == "SOUND" and not strip.mute and strip.sound.filepath == "//Foley.wav"
+    assert bool(strip.sound.packed_file) == (mode == "packed")
+    assert not any(image.packed_file for image in bpy.data.images)
+    bpy.ops.sound.mixdown(filepath=str(moved/"Mix.wav"), check_existing=False, container="WAV",
+                          codec="PCM", channels="STEREO", format="S16", mixrate=48000)
+''', encoding="utf-8")
+            job._run([blender, "--background", "-noaudio", "--factory-startup", "--disable-autoexec",
+                      "--threads", 2, "--python-exit-code", 1, "--python", script],
+                     "Reopen", root, root, lambda: True)
+            for mode in ("packed", "linked"):
+                with wave.open(str(root/mode/"Foley.wav")) as wav:
+                    samples = wav.getnframes()
+                    expected = array("h", wav.readframes(samples))
+                with wave.open(str(root/(mode+" moved")/"Mix.wav")) as wav:
+                    self.assertEqual((wav.getframerate(), wav.getnchannels(), wav.getsampwidth()), (48000, 2, 2))
+                    actual = array("h", wav.readframes(samples))  # ignore Blender's trailing mix buffer
+                if sys.byteorder == "big":
+                    expected.byteswap()
+                    actual.byteswap()
+                self.assertTrue(any(expected))
+                self.assertEqual(len(actual), len(expected))
+                self.assertLessEqual(max(abs(a-b) for a, b in zip(actual, expected)), 1)
+
     def test_aac_audit_must_be_contiguous(self):
         stream = dict(codec_name="aac", sample_rate="48000", channels=2, time_base="1/48000",
                       start_pts=0, duration_ts=2800)
@@ -130,20 +213,20 @@ class JobTest(unittest.TestCase):
             folder = Path(tmp)
             work = folder/"work"
             work.mkdir()
-            files = [(work/name, folder/name) for name in ("Report.json", "Foley.wav", "Fight.mp4")]
-            for src, dest in files[:2]:
+            files = [(work/name, folder/name) for name in ("Report.json", "Foley.wav", "Fight.blend", "Fight.mp4")]
+            for src, dest in files[:-1]:
                 src.write_bytes(b"verified")
             with self.assertRaises(InterruptedError):
                 job._deliver(files, lambda: False)
             with self.assertRaises(FileNotFoundError):
                 job._deliver(files, lambda: True)
-            self.assertTrue(all(src.exists() for src, dest in files[:2]))
+            self.assertTrue(all(src.exists() for src, dest in files[:-1]))
             self.assertFalse(any(dest.exists() for src, dest in files))
             files[-1][1].write_bytes(b"keep")
             with self.assertRaises(FileExistsError):
                 job._deliver(files, lambda: True)
             self.assertEqual(files[-1][1].read_bytes(), b"keep")
-            self.assertFalse(any(dest.exists() for src, dest in files[:2]))
+            self.assertFalse(any(dest.exists() for src, dest in files[:-1]))
 
     def test_decoded_openh264_fractional_end_with_and_without_sound(self):
         """Use the bundled CAI codec build or an explicit local test installation."""
