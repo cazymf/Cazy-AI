@@ -8,6 +8,8 @@ The [paused effects check](docs/PAUSED_SEEK.md) covers a graded and sharpened vi
 
 [Static zoom](docs/PAUSED_SEEK.md#pan-crop-and-colour-controls) preserves source detail through eligible Fit crops, pan and point colour controls by sampling the output geometry once. An opaque one-to-one crop with no grade, fully covered by limited-range BT.709 YUV420P, avoids an extra RGB conversion. Live playback can sample the visible pan directly into the viewer-sized buffer. The paused software filter graph can also process Sharpen at normal scale. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. No filter identifier or project format changed.
 
+[Single-picture optical flow](docs/PAUSED_SEEK.md#single-picture-optical-flow) keeps the full input history for motion and cut analysis while computing fewer intermediate output images on eligible pauses. Early frames, temporal shutters, RIFE and movies retain their standard synthesis cadence. Neither effect IDs nor saved recipes changed.
+
 ## Precision editing
 
 - **Ultra with Anime / Vibrant** preserves the last numbered RIFE sample after grade and before Temporal mix. Tested all six filters with 60 generated pictures and an NVENC encode. Fractional source trims use the source picture before the boundary, excluding an outside marker.

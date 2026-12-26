@@ -194,7 +194,14 @@ int inspectFlow(const QString& path, const QDir& out, int fps, const QString& va
         clip.startMs = 3325;
         clip.endMs = 5101;
         clip.velocity = {{3260, .9}, {3590, .2}, {4200, .9}, {5320, 1.74}};
+    } else if (variant == "late" && length >= 4500) {
+        // After trimming through a sparse interval, the first retained
+        // sample lands beyond the entire 500 ms history at 0.10x.
+        clip.startMs = 3734;
+        clip.endMs = 4088;
+        clip.speed = .1;
     } else if (variant == "slow") {
+        clip.startMs = 84;
         clip.speed = .2;
         clip.endMs = 911;
     } else if (variant == "fast") {
@@ -218,7 +225,8 @@ int inspectFlow(const QString& path, const QDir& out, int fps, const QString& va
     const auto first = index(clip.timelineStartMs), stop = index(clip.timelineEndMs());
     QList<qint64> samples{first, first + 1, first + 2, first + fps/2 - 1, first + fps/2, first + fps/2 + 1,
                           first + fps + 3, (first + stop) / 2, stop - 3, stop - 2, stop - 1};
-    if (variant == "cut") samples += {2 * fps - 1, 2 * fps, 2 * fps + 1};
+    if (variant == "cut") samples += {2 * fps - 3, 2 * fps - 1, 2 * fps, 2 * fps + 1};
+    if (variant == "late" || variant == "slow") samples += {first + 4, first + 8};
     std::sort(samples.begin(), samples.end());
     samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
     PausedTimeline view;

@@ -1,5 +1,11 @@
 # Development log
 
+## Single-picture optical flow · development build
+
+- `src/video_export.cpp` now skips unused output cadence on eligible paused pictures while keeping all source inputs and guarding the first retained frame after a slow trim. An initial attempt changed pixels in 16 of 54 focused probes. Preserving the first full-rate phase fixed all 54. Early pictures and temporal shutters keep the full cadence.
+- [Paired benchmark](docs/PAUSED_SEEK.md#single-picture-optical-flow) using `tests/cold_seek_test.cpp` and `tests/paused_flow_benchmark.py` matched all 442 captured pictures and 3,757 decoded export frames between builds. The 640 × 360 half-speed sample settled in 361 ms compared with 1294 ms. At 192 × 108 the median across 130 target seeks went from 436 to 324 ms. Both builds show the same existing preview disagreement on a long VFR hold at 0.10×. Keep it in the comparison when testing an expanded history.
+- Native and portable Windows Release each passed the 16-test editor group in 61.10 and 64.62 s. The 480-frame zoom export comparison and the missing and incompatible filter library fallback tests also passed. No dependency or project-format change.
+
 ## First picture of a clipped speed curve · development build
 
 - Reproduced a failed FFmpeg trim at exactly 211 ms on a speed ramp. The inverse time map left a tiny negative offset, printed as `-2.84217094304e-17` and rejected by the duration parser. `src/video_export.cpp` now expands exponent-form trim and input seek durations to decimal seconds. The curve, frame rounding rules and ordinary decimal durations are unchanged.
