@@ -4,6 +4,7 @@
 #include "edit_commands.h"
 #include "editor_style.h"
 #include "gain_dialog.h"
+#include "relink_media.h"
 #include "retime.h"
 #include "video_export.h"
 #include <QApplication>
@@ -12,12 +13,14 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QProcess>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -172,7 +175,7 @@ bool ffmpeg(const QStringList& args, QByteArray* decoded = nullptr)
 }
 
 QByteArray renderSequence(const QList<EditClip>& clips, const QString& file, int firstMs = 0, int lengthMs = 0,
-                          double trackGain = 1.)
+                          double trackGain = 1., double masterGain = 1.)
 {
     VideoExport job;
     QEventLoop loop;
@@ -188,6 +191,7 @@ QByteArray renderSequence(const QList<EditClip>& clips, const QString& file, int
     settings.preview = lengthMs > 0;
     settings.rangeStartMs = firstMs;
     settings.rangeDurationMs = lengthMs;
+    settings.masterVolume = masterGain;
     settings.trackVolumes.insert(clips.first().track, trackGain);
     job.start(clips, file, settings);
     if (job.isRunning()) loop.exec();
@@ -324,6 +328,105 @@ bool verifyChangedSpeed(EditClip clip, const QTemporaryDir& dir, bool variable)
     return true;
 }
 
+bool verifyRelink(const EditClip& original, const QTemporaryDir& dir)
+{
+    // The source file is missing in normal relink use. Analyze the exact
+    // replacement streams available to the editor, including Matroska tags.
+    const auto silent = dir.filePath("silent.mkv"), brief = dir.filePath("short-audio.mkv");
+    VERIFY_GAIN(ffmpeg({"-i", original.path, "-map", "0:v:0", "-c:v", "copy", "-an", silent}));
+    VERIFY_GAIN(ffmpeg({"-i", original.path, "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
+                        "-af", "atrim=end=0.4", "-c:a", "pcm_s16le", brief}));
+    const auto inspect = [](const QString& file) {
+        QProcess probe;
+        probe.start(VideoExport::ffprobeExecutable(),
+                    {"-v", "error", "-protocol_whitelist", "file", "-show_entries",
+                     "stream=codec_type,duration:stream_disposition=attached_pic:stream_tags=DURATION:format=format_name,duration",
+                     "-of", "json", file});
+        if (!probe.waitForFinished(8000) || probe.exitCode()) return QJsonObject{};
+        return QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+    };
+    const auto full = inspect(original.path), shortSound = inspect(brief), picture = inspect(silent);
+    VERIFY_GAIN(!full.isEmpty() && !shortSound.isEmpty() && !picture.isEmpty());
+    auto edited = original;
+    edited.audioGainKeys = {{120, .5}, {600, 1.}};
+    edited.audioFadeInMs = 80;
+    edited.pan = .3;
+    RelinkUse embedded;
+    embedded.include(edited);
+    const auto missing = reviewRelink(embedded, false, false, picture);
+    const auto shortReview = reviewRelink(embedded, false, false, shortSound);
+    std::fprintf(stderr, "Embedded sound warnings, absent %d and short %d\n",
+                 !missing.warning.isEmpty(), !shortReview.warning.isEmpty());
+    VERIFY_GAIN(missing.error.isEmpty() && !missing.warning.isEmpty());
+    VERIFY_GAIN(shortReview.error.isEmpty() && !shortReview.warning.isEmpty() && shortReview.audioMs == 400);
+    auto kept = edited;
+    missing.apply(kept, silent);
+    VERIFY_GAIN(kept.path == silent && kept.audioGainKeys == edited.audioGainKeys
+                && kept.audioFadeInMs == 80 && kept.pan == .3 && kept.endMs == edited.endMs);
+    const auto valid = reviewRelink(embedded, false, false, full);
+    VERIFY_GAIN(valid.error.isEmpty() && valid.warning.isEmpty());
+    RelinkUse unknown;
+    unknown.include(original);
+    const auto optional = reviewRelink(unknown, false, false, picture);
+    VERIFY_GAIN(optional.error.isEmpty() && optional.warning.contains("If the missing video had sound"));
+    auto detached = original;
+    detached.audioLink = "linked-audio";
+    RelinkUse pictureOnly;
+    pictureOnly.include(detached);
+    VERIFY_GAIN(reviewRelink(pictureOnly, false, false, picture).warning.isEmpty());
+    RelinkUse intentional;
+    auto muted = original;
+    muted.volume = 0;
+    intentional.include(muted);
+    const auto quiet = reviewRelink(intentional, false, false, picture);
+    VERIFY_GAIN(quiet.error.isEmpty() && quiet.warning.isEmpty());
+    auto audio = edited;
+    audio.track = -1;
+    audio.endMs = 300;
+    embedded.include(audio);
+    VERIFY_GAIN(!reviewRelink(embedded, false, false, picture).error.isEmpty());
+    VERIFY_GAIN(!reviewRelink(embedded, false, false, shortSound).warning.isEmpty());
+    return true;
+}
+
+bool verifyMutedRamp(EditClip clip, const QTemporaryDir& dir)
+{
+    // Hide the optional stretcher from this process only. A master mute
+    // must be sufficient for the same visual-only result as a track mute.
+    const auto oldPath = qgetenv("PATH");
+    const auto restore = qScopeGuard([&] { qputenv("PATH", oldPath); });
+    auto paths = qEnvironmentVariable("PATH").split(QDir::listSeparator());
+    paths.removeIf([](const QString& path) {
+        return QFileInfo(QDir(path).filePath("rubberband.exe")).isFile();
+    });
+    qputenv("PATH", paths.join(QDir::listSeparator()).toLocal8Bit());
+    clip.velocity = {{100, 1.}, {550, .4}, {1100, 1.}};
+    const auto track = renderSequence({clip}, dir.filePath("gain-track-muted-ramp.mp4"), 0, 0, 0.);
+    const auto master = renderSequence({clip}, dir.filePath("gain-master-muted-ramp.mp4"), 0, 0, 1., 0.);
+    std::fprintf(stderr, "Muted ramp PCM frames, track %lld and master %lld\n",
+                 static_cast<long long>(track.size() / 4), static_cast<long long>(master.size() / 4));
+    VERIFY_GAIN(track.size() > 48000 * 4 && master == track);
+    VERIFY_GAIN(std::all_of(master.cbegin(), master.cend(), [](char sample) { return sample == 0; }));
+    QByteArray trackVideo, masterVideo;
+    for (const auto& name : {QString("track"), QString("master")}) {
+        const auto file = dir.filePath("gain-" + name + "-muted-ramp.mp4");
+        VERIFY_GAIN(ffmpeg({"-i", file, "-map", "0:v:0", "-pix_fmt", "gray", "-f", "rawvideo", "-"},
+                           name == "track" ? &trackVideo : &masterVideo));
+    }
+    constexpr int stride = 192 * 108;
+    const auto frames = masterVideo.size() / stride;
+    VERIFY_GAIN(masterVideo == trackVideo && frames > 60 && masterVideo.size() % stride == 0);
+    const auto marker = [&](int index) {
+        const auto* row = reinterpret_cast<const uchar*>(masterVideo.constData()) + index * stride + 54 * 192;
+        for (int x = 0; x < 192; ++x) if (row[x] > 180) return x;
+        return -1;
+    };
+    std::fprintf(stderr, "Muted ramp matching video %lld frames, marker %d to %d\n",
+                 static_cast<long long>(frames), marker(0), marker(int(frames - 1)));
+    VERIFY_GAIN(marker(0) >= 0 && marker(int(frames - 1)) - marker(0) > 100);
+    return true;
+}
+
 bool verifyCrossfade(const QTemporaryDir& dir)
 {
     EditProject project;
@@ -337,12 +440,15 @@ bool verifyCrossfade(const QTemporaryDir& dir)
         clip.path = dir.filePath(i ? "incoming.mkv" : "outgoing.mkv");
         const QString pulse = i ? "0|0.2*sin(2*PI*1000*t)*between(t,0.10,0.58)"
                                 : "0.2*sin(2*PI*1000*t)*between(t,0.62,1.10)|0";
-        VERIFY_GAIN(ffmpeg({"-f", "lavfi", "-i", "color=s=192x108:r=60:d=1.2", "-f", "lavfi", "-i",
+        VERIFY_GAIN(ffmpeg({"-f", "lavfi", "-i", "nullsrc=s=192x108:r=60:d=1.2,"
+                            "geq=lum='if(lte(abs(X-18-2*N),6),225,45)':cb=128:cr=128", "-f", "lavfi", "-i",
                             "aevalsrc='" + pulse + "':s=48000:d=1.2", "-c:v", "ffv1", "-threads:v", "1",
                             "-c:a", "pcm_s16le", clip.path}));
         project.clips.append(clip);
         project.media.append(clip.path);
     }
+    const bool relink = verifyRelink(project.clips.first(), dir);
+    const bool muted = verifyMutedRamp(project.clips.first(), dir);
     VERIFY_GAIN(detachGameplayAudio(project, 0) == 2 && detachGameplayAudio(project, 1) == 3);
     QString error;
     int focus = 1;
@@ -364,7 +470,7 @@ bool verifyCrossfade(const QTemporaryDir& dir)
         }
     }
     std::fprintf(stderr, "Linked transition worst RMS error %.6f, range difference %.6f\n", worst, difference);
-    return worst < .012 && difference < .01;
+    return relink && muted && worst < .012 && difference < .01;
 }
 
 bool verifyGain(const QTemporaryDir& dir)

@@ -1301,7 +1301,7 @@ void VideoExport::prepareVelocityAudio()
             ++velocityIndex;
             continue;
         }
-        const bool audible = streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
+        const bool audible = settings.masterVolume > 0 && streams.audio >= 0 && clip.builtInAudioEnabled() && clip.volume > 0
             && settings.trackVolumes.value(clip.track, 1) > 0;
         const bool ramp = !clip.velocity.isEmpty();
         const bool needsStretch = audible && (ramp || clip.speed < .5);
@@ -1750,7 +1750,7 @@ void VideoExport::render(qsizetype firstVideoLayer)
             glNextLayer = i;
         const bool hasVideo = visual && glNextLayer == 0;
         const auto trackVolume = qBound(0.0, settings.trackVolumes.value(clip.track, 1.0), 2.0);
-        const bool hasAudio = !paused && !resumeGpu && streams.audio >= 0 && clip.builtInAudioEnabled()
+        const bool hasAudio = !paused && !resumeGpu && settings.masterVolume > 0 && streams.audio >= 0 && clip.builtInAudioEnabled()
             && clip.volume > 0.0 && trackVolume > 0.0;
         if (!hasVideo && !hasAudio)
             continue;

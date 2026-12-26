@@ -69,6 +69,10 @@ Pick **Native / Duplicate**, **Optical flow** or **RIFE AI**. A mixed selection 
 
 The project stores up to 32 points per clip, at whole source milliseconds. Very short changes may need longer timings at slow speeds. The graph requires a decodable source for its blue waveform. A missing waveform leaves the controls available. Review a short timeline range to hear the mix and judge final loudness.
 
+**Silent delivery.** Set the master output to 0% to render a silent speed ramp without installing the pitch stretcher. Track and clip mutes also work. Restore the mixer when you want the soundtrack back. Unmuted variable-speed audio still requires the supported Rubber Band tool.
+
+**Replacing missing media.** If an enabled video might have used embedded sound, CAI warns before accepting a replacement with no audio or a shorter audio stream. Choose **Keep cuts** to accept the silence and preserve timing and gain points. An intentionally muted clip can remain silent. An explicit audio-track event needs a replacement with an audio stream.
+
 ## Matching shots without replacing them
 
 1. Select the clip with the desired look and copy it (Ctrl+C). Select the destination shots. Select All also works.
