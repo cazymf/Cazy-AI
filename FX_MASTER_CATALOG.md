@@ -346,7 +346,7 @@ Statuses are **Not started**, **In development**, **Implemented**, **Tested**, a
 | Automatic beat markers | Tested |
 | Beat-synchronized cuts and effects | In development |
 | Audio-reactive animation | Not started |
-| Volume automation | Not started |
+| Volume automation | Tested for clip-level gain curves, timed dips and boosts, linked crossfades and 48 kHz output |
 | Equalizer | Not started |
 | Compressor | Not started |
 | Reverb | Not started |

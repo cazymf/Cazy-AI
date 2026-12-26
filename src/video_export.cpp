@@ -1,4 +1,5 @@
 #include "video_export.h"
+#include "audio_envelope.h"
 #include "frame_reader.h"
 #include "edit_commands.h"
 #include "storage_paths.h"
@@ -2180,24 +2181,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 filters << QStringLiteral("afade=t=out:ss=0:ns=%1").arg(fadeOut.spanMs * samplesPerMs);
             }
             filters << QStringLiteral("asetpts=PTS-STARTPTS");
-            const auto gain = number(qBound(0.0, clip.volume, 2.0) * trackVolume);
+            const double gain = qBound(0.0, clip.volume, 2.0) * trackVolume;
             if (clip.audioGainKeys.isEmpty()) {
-                filters << QStringLiteral("volume=%1").arg(gain);
+                filters << QStringLiteral("volume=%1").arg(number(gain));
             } else {
-                const auto& keys = clip.audioGainKeys;
-                const auto clock = QStringLiteral("(t+%1)").arg(number(local / double(sampleRate)));
-                auto expression = number(keys.last().gain);
-                for (auto j = keys.size() - 1; j > 0; --j) {
-                    const auto& left = keys.at(j - 1);
-                    const auto& right = keys.at(j);
-                    const auto from = clip.localTimeForSource(left.sourceMs) / 1000.0;
-                    const auto to = clip.localTimeForSource(right.sourceMs) / 1000.0;
-                    if (to <= from) continue;
-                    const auto ramp = QStringLiteral("(%1+(%2)*clip((%3-(%4))/%5,0,1))")
-                        .arg(number(left.gain), number(right.gain - left.gain), clock, number(from), number(to - from));
-                    expression = QStringLiteral("if(lt(%1,%2),%3,%4)").arg(clock, number(to), ramp, expression);
-                }
-                filters << QStringLiteral("volume='%1*(%2)':eval=frame").arg(gain, expression);
+                filters << AudioEnvelope::filter(clip, gain, local, visible, sampleRate);
             }
             if (clip.pan != 0.0) {
                 const auto left = number(1.0 - qMax(0.0, clip.pan));
