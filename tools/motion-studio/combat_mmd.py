@@ -9,6 +9,7 @@ from hashlib import sha256
 import importlib.util
 from math import isfinite, sqrt
 from pathlib import Path
+import stat
 import sys
 import tomllib
 import unicodedata
@@ -27,12 +28,22 @@ _CONTENT = "b455c16850403af6c6190de0f27f38f318797ed46642d59438548ff3ccc7a84b"
 _registered = None
 
 
+def _redirected(path):
+    # Blender 4.5 can use Python 3.11, before Path.is_junction was added.
+    try:
+        item = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISLNK(item.st_mode) or
+            bool(getattr(item, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
 def _local(value, label):
     path = Path(value)
     if not path.is_absolute() or path.drive.startswith(("\\", "/")) or ":" in str(path)[2:]:
         raise ValueError(f"{label} must be an absolute path on a local drive.")
     for item in (*reversed(path.parents), path):
-        if item.is_symlink() or item.is_junction():
+        if _redirected(item):
             raise ValueError(f"{label} must be a local file or folder without redirected links.")
     return path.resolve()
 
@@ -59,7 +70,7 @@ def register(addon_folder):
         for path in folder.rglob("*"):
             if "__pycache__" in path.parts:
                 continue
-            if path.is_symlink() or path.is_junction():
+            if _redirected(path):
                 raise ValueError("Linked files in the MMD Tools package are unsupported.")
             if path.is_file():
                 files.append(path.relative_to(root).as_posix())
