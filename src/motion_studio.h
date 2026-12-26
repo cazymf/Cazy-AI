@@ -27,6 +27,7 @@ public:
     static QString blenderPath();
     explicit MotionStudio(QWidget* parent);
     ~MotionStudio() override;
+    bool busy() const { return job != Job::Idle || worker.state() != QProcess::NotRunning; }
     bool verifyReplacement(const QString& video, const QString& rig, const QString& destination);
     bool verifyViewport(const QString& animatedGlb);
 

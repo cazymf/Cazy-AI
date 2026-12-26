@@ -34,7 +34,9 @@ class FightStudio final : public QDialog {
 public:
     explicit FightStudio(QWidget* parent);
     ~FightStudio() override;
-    bool closeForExit();
+    // With a pending update, only retire recovery once Setup actually starts.
+    bool closeForExit(bool releaseDraft = true);
+    void finishUpdateExit() { forgetDraft(); }
     bool rendering() const;
     bool verify(const QDir& scratch);
     void timelineError(const QString& reason);
@@ -79,7 +81,7 @@ private:
     void remember();
     void history(int delta);
     void apply(const QJsonObject& value, int focus, int at, bool change = true);
-    bool discardChanges();
+    bool discardChanges(bool releaseDraft = true);
     void openPlan();
     bool savePlan();
     bool saveAt(const QString& path, QString& error);

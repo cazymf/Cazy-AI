@@ -1,5 +1,11 @@
 # Development log
 
+## Safer updater handoff
+
+A verified installer must wait for active renders, transfers, analysis and editor approval. Recheck after dialogs. Defer recovery cleanup until the installer really launches and avoid a second close prompt after launch. The editor now coordinates exit with the standalone workspaces and the updater reports launch failure. See [update safety](docs/UPDATE_SAFETY.md).
+
+Seven Windows integration tests passed after merging into the playback build, including cancellation, recovery, Fight Studio, playback and inspector checks. The installer call was replaced with a counter for these tests. Next run the complete suite and verify the actual signed-off public installer against the updater manifest.
+
 ## Continuous timeline review and reusable audio
 
 SequencePreview now honors render-ahead on ramps and FX. Short eligible movies can prepare while paused and survive a quality round trip. Smooth uses the real retiming and mix with a lower-cost preview. Shift+B and automatic playback can reconstruct audio without changing valid pictures. The editor stops stale sound on quality changes, preserves the presented frame on pause, and prevents rejected or cancelled mixes from re-entering indefinitely. A draft shortcut appears during long preparations. See [playback evidence](docs/PLAYBACK_REVIEW.md).
