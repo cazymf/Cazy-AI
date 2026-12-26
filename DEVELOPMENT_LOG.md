@@ -1,5 +1,11 @@
 # Development log
 
+## Lantern port stage
+
+Scene now offers a moonlit harbor with ferries, animated lights, water reflections and a clear fighting floor. The Qt resource archive includes the scene builder. Changing the stage leaves solved timing intact. Clean review keeps the neutral grid.
+
+Checked the original cast in several views, saved and reopened the Blender scene, and compared a 720p frame exactly. All 69 Python checks passed. An offscreen Windows test rendered a 180-frame clip with a sparse generated PMX fixture and one built-in character, verified the movie and exercised timeline handoff. Both stereo channels had zero sample lag versus the generated track. The set is designed for the included cameras. Check custom angles and costume clearance independently. Next run the complete Windows candidate.
+
 ## Keep stacked effects streaming and avoid scanning inactive media
 
 Smooth uses per-section picture sizes, measures available lead and gives the heavier Edge Glow pass extra room. The monitor shows the actual size. Sound keeps its clock. Rolling picture and sound preflight now resolve contributing media after split reconstruction. Source validation and export destination checks remain in effect. The editor keeps a retired blue range off the ruler when automatic preparation is disabled.

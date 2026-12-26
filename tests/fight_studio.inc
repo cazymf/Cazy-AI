@@ -168,6 +168,13 @@ bool FightStudio::verify(const QDir& scratch)
     if (!check(!ready() && wait(settled) && report.contains("holds") && snapshot("Impact"),"did not update pose holds")) return false;
     for (int i=0;i<3;++i) undoButton->click();
     if (!check(wait(settled) && document==moved,"impact controls failed to undo")) return false;
+    stage->setCurrentIndex(stage->findData("lantern"));
+    if (!check(ready() && !debounce.isActive() && active.isEmpty()
+            && document["settings"].toObject()["stage"]=="lantern" &&
+            QFileInfo(workspace.filePath("combat_lantern.py")).size()>0,
+            "night stage was absent or invalidated solved motion")) return false;
+    undoButton->click();
+    if (!check(document==moved && ready(),"undo failed to restore the original stage")) return false;
     samples->setCurrentIndex(samples->findData(16));
     if (!check(ready() && !debounce.isActive() && active.isEmpty(),"render quality re-solved unchanged poses")) return false;
     undoButton->click();
@@ -212,7 +219,7 @@ bool FightStudio::verify(const QDir& scratch)
     }
     inspector->setCurrentIndex(1);
     if (auto* clean=findChild<QPushButton*>("fightDiagnostic")) clean->click(); else return false;
-    if (!check(perspective->currentIndex()==1 && !accents->isEnabled() && !impactStyle->isEnabled()
+    if (!check(perspective->currentIndex()==1 && stage->currentData()=="neutral" && !accents->isEnabled() && !impactStyle->isEnabled()
             && foley->value()==0. && !hitStop->value() && wait(settled) && !report.contains("holds")
             && framing.value("shots").toArray().size()==1 && snapshot("Clean"),"fixed view was not stationary")) return false;
     undoButton->click();
@@ -250,6 +257,8 @@ bool FightStudio::verify(const QDir& scratch)
         performance->click();
         if (!check(modelPaths[0]==pmx,"custom MMD selection failed")) return false;
     }
+    if (qEnvironmentVariableIsSet("CAZY_TEST_FIGHT_LANTERN"))
+        stage->setCurrentIndex(stage->findData("lantern"));
     if (!check(wait(settled) && saveAt(scratch.filePath("Render.cazyfight"),error),"render plan could not be saved")) return false;
     // Start and stop a real external render after Blender has been launched.
     draw->click();

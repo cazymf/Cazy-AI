@@ -18,6 +18,12 @@ The local Ollama model supplies a constrained action outline. The local planner 
 
 **Reference timing** analyzes a chosen local interval. It separates likely camera moves and cuts from bursts of movement, then fits the contact schedule without breaking required spacing. Green frames matched a burst. Bold moves came from the outline. A match is a timing suggestion. This workflow does not extract character poses, audio or original image layers. Keep manual timing where reference detail is ambiguous.
 
+## Choose a stage
+
+In **Scene → Stage**, use **Solstice terrace** for daylight, **Lantern port** for a moonlit river, or **Neutral grid** for inspection. Lantern port includes animated river reflections, moored ferries and moving lights. These objects live in the Blender file and appear in the rendered movie. The editor poses stay on a simple grid. The port is built for the directed audience-side angles. A free camera flown behind the scenery may reveal the set edge.
+
+Stage choices are undoable and save with the plan. Switching stages retains the solved motion. **Clean review** selects the neutral stage and steady camera. Undo restores the shot, sound and previous stage.
+
 ## Read and hear the contact
 
 - **Shot camera** shows a lightweight contact accent guide. **Fixed side** and the overhead pose view stay clear for checking spacing. Automatic cameras favor a readable gap for misses, show footwork on sidesteps and can follow a final recoil. Explicit shots stay under your control.
@@ -44,7 +50,7 @@ The local Ollama model supplies a constrained action outline. The local planner 
 
 ## Verification
 
-Run the CMake test named `fight-studio` with the offscreen Qt platform. The test uses separate settings and temporary storage. Set `CAZY_TEST_FIGHT_OUTPUT` to an absent absolute directory to retain screenshots and project files. Add `CAZY_TEST_FIGHT_RENDER=1` for live cancellation, Blender, FFmpeg, playback, timeline placement, marker conflicts, save/reopen and undo/redo. `CAZY_TEST_FIGHT_SIZE` accepts 360, 720 or 1080. `CAZY_TEST_FIGHT_60=1` selects 60 fps.
+Run the CMake test named `fight-studio` with the offscreen Qt platform. The test uses separate settings and temporary storage. Set `CAZY_TEST_FIGHT_OUTPUT` to an absent absolute directory to retain screenshots and project files. Add `CAZY_TEST_FIGHT_RENDER=1` for live cancellation, Blender, FFmpeg, playback, timeline placement, marker conflicts, save/reopen and undo/redo. `CAZY_TEST_FIGHT_SIZE` accepts 360, 720 or 1080. `CAZY_TEST_FIGHT_60=1` selects 60 fps. Add `CAZY_TEST_FIGHT_LANTERN=1` to exercise the night stage with the same actions.
 
 ```powershell
 python -B tests/combat_solver_test.py

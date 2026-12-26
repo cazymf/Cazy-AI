@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Lantern port
+
+The night scene uses original painted geometry, vertex colors, material nodes, lights and animation keys. The [EEVEE transparency ordering guidance](https://docs.blender.org/manual/en/4.5/render/eevee/material_settings.html) informed the placement of the additive halo groups. Saved and reopened in Blender 5.3 on Windows, with matching 720p frame 59. No new asset packs, shaders from third parties or plugins.
+
 ## Adaptive review sections
 
 [GStreamer QoS](https://gstreamer.freedesktop.org/documentation/additional/design/qos.html) describes using timing feedback to lower the cost of later frames. CAI measures headroom on its own Qt queues. We also tried [NVIDIA FFmpeg hardware paths](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/) on Windows with an RTX 4080. Across three runs on a 1440p120 H.264 recording, four seconds of 720p60 raw frames completed in a median 1.075 seconds via CPU and 1.453 to 1.507 seconds across four GPU paths. The short CPU route remains in place. GPU paths for existing effects, seeks and delivery are separate. No GStreamer or NVIDIA components were added.
