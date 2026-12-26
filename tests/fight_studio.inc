@@ -39,6 +39,13 @@ bool FightStudio::verify(const QDir& scratch)
     trail->setChecked(true);
     if (!check(snapshot("First"),"cannot save pose view")) return false;
     perspective->setCurrentIndex(2);
+    reply->setCurrentIndex(reply->findData("evade"));
+    if (!check(wait(settled) && qAbs(report["contacts"].toArray().at(1).toObject()["lateral_shift_mm"].toDouble())>100.,
+               "sidestep did not move the guard")) return false;
+    timing->setValue(16);
+    if (!check(timing->value()==18,"sidestep spacing accepted overlapping marks")) return false;
+    undoButton->click();
+    if (!check(wait(settled) && document==initial,"sidestep did not undo")) return false;
     const auto original=canvas->grab().toImage();
     playRate->setCurrentIndex(0);
     play->click();

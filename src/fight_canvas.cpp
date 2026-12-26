@@ -213,7 +213,7 @@ void FightCanvas::paintEvent(QPaintEvent*)
         const auto contact = v.toObject();
         if (contact["frame"].toInt() != frame) continue;
         const auto pos = camera.map(vec(contact["actual"]));
-        const bool dodge = contact["response"].toString()=="dodge";
+        const bool dodge = contact["error_mm"].isNull();
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(0xffd480),2.,dodge?Qt::DashLine:Qt::SolidLine));
         p.drawEllipse(pos,14.,14.);
