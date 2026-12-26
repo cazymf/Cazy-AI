@@ -204,6 +204,15 @@ bool Studio::verifyStreamReview(const QDir& root)
         connect(&edge, &ReviewTransport::unavailable, &edge, [&](const QString&) { failed = true; });
         LIVE_CHECK(edge.cue(clips, options, {}, 0, 4000, true));
         LIVE_CHECK(wait([&]{ return !edge.busy(); }) && edge.bufferedRange().second == 1000);
+        // Let the pending neighbour start, then change quality or turn
+        // off warming. The first second must remain immediately reusable.
+        LIVE_CHECK(edge.cue(clips, options, {}, 967, 4000, false));
+        QCoreApplication::sendPostedEvents(&edge, QEvent::MetaCall);
+        LIVE_CHECK(edge.stats.videoStarts == 2);
+        edge.pause();
+        edge.stopWarming();
+        LIVE_CHECK(!edge.busy() && edge.bufferedRange().second == 1000);
+        LIVE_CHECK(!edge.cachedPicture(clips, options.canvas, 967, 30).isNull());
         QImage starting;
         bool handedOff = false;
         connect(&edge, &ReviewTransport::startingPicture, &edge, [&](const QImage& frame, qint64 at, int fps) {
