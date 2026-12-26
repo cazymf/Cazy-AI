@@ -1,5 +1,9 @@
 # Development log
 
+## Keep the wrist clear between sword beats
+
+Adjusted the reach reserve as the sword winds back and hold the low guard until the parry arc has cleared. Added grip, crossing and fast-elbow regressions in the solver suite. In one 750-frame pair, fully occluded blade samples fell from 204 to 121 in the locked view and from 159 to 108 in the directed view. Some individual angles still hide the edge. These are mesh visibility samples for the built-in cast. All 68 movement, timing, direction, job and sound checks passed on the revised implementation. Keep testing body clearance in longer imported-rig shots.
+
 ## Preserve complete windows when cancelling the next one
 
 Changing preview quality or disabling automatic preparation cancels only the unfinished tail of each queue. The source stamps still reject replaced media and clearing the review still frees completed frames. Seven targeted Windows checks passed, including a one-frame lead at the cancellation boundary. In a longer two-picture, two-audio check the first moving frame on return took 11 to 15 ms instead of 308 to 376 ms. Continue with sustained layered playback and installer validation.
