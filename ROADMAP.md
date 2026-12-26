@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Highlights and action editing
+
+The editor reliability checklist now has a combined local build. Named cue points, ranges and reversible highlight assembly are integrated. Q and W ripple trims and short delivery tests have joined the editing build. Complete reusable finishing settings for grade, mix and delivery. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+
 ## Quality Lab delivery checks
 
 The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected part of the edited timeline and keeps each result independently. Native / Duplicate now keeps exact half-frame ties for complete integer-rate timeline masters. The [delivery check](docs/QUALITY_TEST_RENDER.md#checking-delivery-cadence) compares every picture and audio window to a full render. Extend the same comparison to model-backed paths when available.
@@ -9,6 +13,8 @@ The [short test render](docs/QUALITY_TEST_RENDER.md) prepares only the selected 
 Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. The synthetic preview marker now has explicit color encoding. Check both decoding paths on Windows and repeat the full suite. Complete merged Quality Lab, audio and preview regression checks before a stable build.
 
 ## Timeline command and file browser checks
+
+Q/W trim to the playhead is implemented for unambiguous selected tracks and linked sections. Nonlinear native ramp seeks retain fractional source timing after an earlier off-grid trim. Keep the one-frame, mixed-layer, linked sound and keyboard focus regressions in release testing.
 
 The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.
 

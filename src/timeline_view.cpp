@@ -10,6 +10,8 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMenu>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
@@ -205,6 +207,85 @@ void TimelineView::setGameplayMarkers(QList<qint64> markers)
     std::sort(markers.begin(), markers.end());
     gameplayMarkers = std::move(markers);
     invalidateTracks();
+}
+
+void TimelineView::setTimelineMarkers(const QList<TimelineMarker>& markers)
+{
+    if (timelineMarkers == markers) return;
+    timelineMarkers = markers;
+    markerEdges.clear();
+    markerEdges.reserve(markers.size() * 2);
+    for (const auto& cue : markers) {
+        markerEdges.append(cue.at);
+        if (cue.range()) markerEdges.append(cue.end);
+    }
+    std::sort(markerEdges.begin(), markerEdges.end());
+    invalidateTracks();
+}
+
+qsizetype TimelineView::markerAt(const QPointF& point) const
+{
+    if (timelineMarkers.isEmpty() || point.x() < gutterWidth
+        || point.y() < rulerHeight - 11 || point.y() >= rulerHeight) return -1;
+    const auto i = TimelineMarker::find(timelineMarkers, timeAt(point.x()));
+    qsizetype best = -1;
+    double distance = 7.;
+    for (auto j : {i - 1, i}) {
+        if (j < 0 || j >= timelineMarkers.size()) continue;
+        if (timelineMarkers.at(j).at > duration) continue;
+        const auto px = positionAt(timelineMarkers.at(j).at);
+        if (px >= gutterWidth && qAbs(px - point.x()) < distance) {
+            best = j;
+            distance = qAbs(px - point.x());
+        }
+    }
+    return best;
+}
+
+bool TimelineView::viewportEvent(QEvent* event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        auto* tip = static_cast<QHelpEvent*>(event);
+        const auto i = markerAt(tip->pos());
+        if (i >= 0) {
+            const auto& cue = timelineMarkers.at(i);
+            auto text = cue.title().toHtmlEscaped() + "<br>" + TimelineMarker::clock(cue.at);
+            if (cue.range()) text += " – " + TimelineMarker::clock(cue.end);
+            QToolTip::showText(tip->globalPos(), text, viewport(), QRect(tip->pos()-QPoint(5,5), QSize(11,11)));
+            return true;
+        }
+    }
+    return QAbstractScrollArea::viewportEvent(event);
+}
+
+void TimelineView::paintMarkers(QPainter& painter, qint64 from, qint64 until, int height) const
+{
+    // Flags share the lower ticks. Keep the upper ruler and the playhead
+    // available for scrubbing and dragging the marked edit range.
+    const auto y = rulerHeight - 10;
+    const auto right = viewport()->width();
+    int last = -10;
+    painter.setPen(Qt::NoPen);
+    for (const auto& cue : timelineMarkers) {
+        if (cue.at > until) break;
+        if (cue.at < from && cue.end < from) continue;
+        const auto color = QColor::fromRgb(TimelineMarker::colors[cue.kind]);
+        if (cue.range()) {
+            const int x0 = qRound(qMax(double(gutterWidth), positionAt(cue.at)));
+            const int x1 = qRound(qMin(double(right), positionAt(cue.end)));
+            if (x1 > x0) painter.fillRect(x0, y + 6, x1-x0, 2, color);
+            if (cue.end <= until) painter.fillRect(x1-1, y+3, 2, 7, color);
+        }
+        if (cue.at < from) continue;
+        const int x = qRound(positionAt(cue.at));
+        if (x < last + 2) continue;
+        last = x;
+        auto guide = color;
+        guide.setAlpha(88);
+        painter.fillRect(x, rulerHeight, 1, height - rulerHeight, guide);
+        painter.setBrush(color);
+        painter.drawPolygon(QPolygon{{x-4,y},{x+5,y},{x+5,y+4},{x,y+9},{x-4,y+4}});
+    }
 }
 
 void TimelineView::setEditRange(qint64 start, qint64 end)
@@ -580,9 +661,14 @@ qint64 TimelineView::snapDelta(qint64 start, std::optional<qint64> end, int skip
         };
         use(0);
         use(playheadMs);
-        auto beat = std::lower_bound(beatMarkers.cbegin(), beatMarkers.cend(), edge - limit);
-        for (; beat != beatMarkers.cend() && *beat <= edge + limit; ++beat)
-            use(*beat);
+        const auto snapMarkers = [&](const QList<qint64>& times) {
+            const auto it = std::lower_bound(times.cbegin(), times.cend(), edge);
+            if (it != times.cend()) use(*it);
+            if (it != times.cbegin()) use(*std::prev(it));
+        };
+        snapMarkers(markerEdges);
+        snapMarkers(gameplayMarkers);
+        snapMarkers(beatMarkers);
         auto it = std::lower_bound(snapPoints.cbegin(), snapPoints.cend(), QPair<qint64, int>{edge - limit, -1});
         for (; it != snapPoints.cend() && it->first <= edge + limit; ++it) {
             if (it->second != skip)
@@ -1088,6 +1174,7 @@ void TimelineView::drawTracks(QPainter& painter)
         const auto y = rulerHeight - 9;
         painter.drawPolygon(QPolygon{{x - 4, y}, {x, y - 4}, {x + 4, y}, {x, y + 4}});
     }
+    paintMarkers(painter, leftTime, rightTime, height);
     painter.restore();
 
     painter.fillRect(QRect(gutterWidth - 1, 0, 1, height), divider);
@@ -1267,6 +1354,19 @@ void TimelineView::selectTrack(int track)
 
 void TimelineView::contextMenuEvent(QContextMenuEvent* event)
 {
+    if (event->pos().y() < rulerHeight && event->pos().x() >= gutterWidth) {
+        const auto hit = markerAt(event->pos());
+        const auto t = hit >= 0 ? timelineMarkers.at(hit).at : qMin(duration, timeAt(event->pos().x()));
+        QMenu menu(this);
+        auto* add = menu.addAction(tr("Add marker here"));
+        add->setEnabled(hit < 0 && duration > 0);
+        auto* manage = menu.addAction(tr("Markers and highlights…"));
+        const auto* picked = menu.exec(event->globalPos());
+        if (picked == add) emit placeMarkerRequested(t);
+        else if (picked == manage) emit manageMarkersRequested(t);
+        event->accept();
+        return;
+    }
     const auto* row = rowAt(event->pos().y(), false);
     if (row && event->pos().x() >= gutterWidth) {
         const int index = clipAt(*row, event->pos());
@@ -1317,6 +1417,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
     const auto position = event->position();
     const auto* row = rowAt(position.y(), false);
     if (position.y() < rulerHeight && position.x() >= gutterWidth) {
+        if (const auto hit = markerAt(position); hit >= 0 && event->modifiers() == Qt::NoModifier) {
+            clearGesture();
+            seek(timelineMarkers.at(hit).at);
+            event->accept();
+            return;
+        }
         pressedPosition = position.toPoint();
         dragPosition = pressedPosition;
         dragModifiers = event->modifiers();
@@ -1437,6 +1543,12 @@ void TimelineView::mousePressEvent(QMouseEvent* event)
 
 void TimelineView::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (const auto hit = markerAt(event->position()); event->button() == Qt::LeftButton && hit >= 0) {
+        clearGesture();
+        emit manageMarkersRequested(timelineMarkers.at(hit).at);
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
         const auto* row = rowAt(event->position().y(), false);
         const int index = row ? clipAt(*row, event->position()) : -1;
@@ -1490,6 +1602,11 @@ void TimelineView::mouseMoveEvent(QMouseEvent* event)
         return;
     }
     if (gesture == Gesture::None && position.y() < rulerHeight && position.x() >= gutterWidth) {
+        if (markerAt(position) >= 0 && event->modifiers() == Qt::NoModifier) {
+            viewport()->setCursor(Qt::PointingHandCursor);
+            event->accept();
+            return;
+        }
         const bool valid = rangeStart >= 0 && rangeEnd > rangeStart;
         if (valid && (qAbs(position.x() - positionAt(rangeStart)) <= 8 || qAbs(position.x() - positionAt(rangeEnd)) <= 8))
             viewport()->setCursor(Qt::SizeHorCursor);

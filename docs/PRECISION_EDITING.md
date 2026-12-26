@@ -1,10 +1,35 @@
 # Precision editing
 
+## Mark plays, beats and contact frames
+
+Press **M** while the timeline plays to flag the current frame. Press **I** at the beginning of a passage, **O** at the first frame after it and **Ctrl+M** to keep that exact range. Repeat as needed. A flag at an existing range start keeps its label. Click a flag, or use Ctrl+Left and Ctrl+Right to move between markers. Dragging with snapping includes range edges, music beats and gameplay events. Right-click the time ruler for the marker commands.
+
+Open **Shift+M** to name, recolor by type, move, add, or delete a marker. Choose **Apply markers** to save the list in your project. Use **Go to marker** to load its range and seek. Markers stay at their sequence times when you move media. If a trim leaves a marker past the end, move it, remove it or leave it unchecked.
+
+To assemble a highlights video, check the passages in this window, set Before and After for point markers, and choose **Build rough cut**. The selection applies to this assembly only. **Ctrl+Shift+H** is the quick version. It uses all ranges and Highlight points, with two seconds before and 1.5 seconds after each point. Other note types are left out unless you select them in the window. Overlapping passages merge in chronological order. CAI keeps all tracks in the chosen windows and moves their notes. **Undo** restores the previous edit and marked playback range. The source files never change.
+
+Assemble before using a project-wide motion scene. The editor rejects empty passages, an ending in a gap, cuts it cannot place at the exact project frame and results too large to save. If needed, adjust a range edge by one frame. Up to 4,096 markers can be kept. Save a copy before editing in an older version, which can drop marker data on save.
+
 ## Single-frame cuts and precise moves
 
 Choose the project's frame rate before trimming a fast burst. Move the playhead with the left and right arrows. Hold Alt to nudge the selected event by a project frame, or Alt+Shift for a second. Ripple trim moves the following events on affected tracks. Slide moves the event between touching neighbors. Slip moves the source window within its unused footage.
 
 A cut must leave an output frame on both sides. This permits a single frame at 120 fps. Project files store whole milliseconds, so some extreme rates or uneven speed curves can skip an otherwise desired source instant. Splitting cannot recover detail that the camera never recorded. Check delivery at its intended frame rate, especially when exporting at a lower rate than the project.
+
+## Ripple trim at the playhead
+
+Click the timeline, select a clip and park the playhead inside it. With no selection, CAI uses the active track. Press one key or use the matching command in **Edit**.
+
+| Key | What it removes | Where playback resumes |
+| --- | --- | --- |
+| **Q** | The part from the clip start up to the playhead | The picture at the cut moves to the original start. |
+| **W** | The part from the playhead to the end | The retained part ends at the playhead. |
+
+Later clips on participating tracks move earlier together. Existing gaps stay the same length. Exact linked audio follows automatically, including fades and volume curves. Overlays and music on other tracks stay put. If several selected clips cross the playhead, their starts must agree for **Q** or their ends for **W**. Undo restores the playhead and selection as well as the clips.
+
+Leave at least one project frame either side of the cut. CAI stops if an overlap or transition crosses the trim, a linked pair would separate, or whole milliseconds cannot represent the change while preserving every affected frame boundary. Adjust the transition first, select the matching track, or try the previous or next frame. Review rapid ramps on export. Source rounding can still change a sample near a frame boundary.
+
+The keys follow [Adobe’s documented ripple shortcuts](https://helpx.adobe.com/premiere-elements/desktop/workspace-and-workflow/default-keyboard-shortcuts.html). Premiere also supports [track sync locks](https://helpx.adobe.com/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html). CAI scopes the move to the selection, active track and linked sections.
 
 ## Exporting HDR sources to SDR
 
@@ -78,6 +103,14 @@ The project stores up to 32 points per clip, at whole source milliseconds. Very 
 **Silent delivery.** Set the master output to 0% to render a silent speed ramp without installing the pitch stretcher. Track and clip mutes also work. Restore the mixer when you want the soundtrack back. Unmuted variable-speed audio still requires the supported Rubber Band tool.
 
 **Replacing missing media.** If an enabled video might have used embedded sound, CAI warns before accepting a replacement with no audio or a shorter audio stream. Choose **Keep cuts** to accept the silence and preserve timing and gain points. An intentionally muted clip can remain silent. An explicit audio-track event needs a replacement with an audio stream.
+
+## Hearing a mix before applying it
+
+1. Put the timeline playhead at the moment you want to hear. Choose **Edit → Audio mixer** and adjust the master, individual tracks or effects. Levels are shown in tenths of a percent. Untouched faders keep the exact saved values.
+2. Use **Hear draft mix** for up to four seconds of audio at that point. Near the end, the preview starts up to half a second earlier. It pauses the monitor, mixes pending changes and plays through the selected system output. The master meter shows the decoded peak. Changing a fader or effect stops the audition. Repeat the same preview to reuse it while the media stays unchanged.
+3. **Play / pause monitor** controls normal playback with the applied settings. Individual track peaks are available during live timeline playback. **Revert edits** restores the starting mix. **Reset to defaults** stages unity gain and removes track effects. **Cancel** discards changes. **OK** saves the mix as one undo step and keeps the selected clips.
+
+The audition uses timeline audio including clip gain curves, fades, pan, speed, linked audio, track effects and the master limiter. It skips visual effects. A short excerpt can sound different at its edges from a long export, especially with compression or time stretching. Preview a longer range before final delivery.
 
 ## Matching shots without replacing them
 

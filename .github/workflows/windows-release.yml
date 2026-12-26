@@ -94,7 +94,7 @@ jobs:
           } finally { $env:PATH = $oldPath }
       - name: Bundle Qt and preview-library notices
         shell: pwsh
-        run: ./scripts/stage-ffmpeg.ps1 -StagePath stage -QtRootPath $env:QT_ROOT_DIR -SkipExportTools
+        run: ./scripts/stage-ffmpeg.ps1 -StagePath stage -QtRootPath $env:QT_ROOT_DIR -SkipExportTools -LicenseSourcePath ./licenses
       - name: Build Windows setup
         shell: pwsh
         run: |

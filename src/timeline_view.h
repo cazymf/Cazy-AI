@@ -1,6 +1,7 @@
 #pragma once
 
 #include "edit_clip.h"
+#include "timeline_marker.h"
 
 #include <QAbstractScrollArea>
 #include <QImage>
@@ -45,6 +46,7 @@ public:
     }
     void setBeatMarkers(QList<qint64> beats);
     void setGameplayMarkers(QList<qint64> markers);
+    void setTimelineMarkers(const QList<TimelineMarker>& markers);
 
 signals:
     void clipSelected(int index);
@@ -62,6 +64,8 @@ signals:
     void generatedPresetDropped(QString id, bool title, qint64 position, int track);
     void seekRequested(qint64 sequenceMs);
     void editRangeRequested(qint64 start, qint64 end);
+    void placeMarkerRequested(qint64 time);
+    void manageMarkersRequested(qint64 time);
     void trackSelected(int track);
     void trackDeletionRequested(int track);
     void trackGainRequested(int track, double gain);
@@ -71,6 +75,7 @@ signals:
     void clipSpeedRequested(int clipIndex, double speed);
 
 protected:
+    bool viewportEvent(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void hideEvent(QHideEvent* event) override;
@@ -186,6 +191,10 @@ private:
     qint64 playheadMs = 0;
     QList<qint64> beatMarkers;
     QList<qint64> gameplayMarkers;
+    QList<TimelineMarker> timelineMarkers;
+    QList<qint64> markerEdges;
+    qsizetype markerAt(const QPointF& point) const;
+    void paintMarkers(QPainter& painter, qint64 from, qint64 until, int height) const;
     qint64 rangeStart = -1;
     qint64 rangeEnd = -1;
     QList<QPair<qint64, qint64>> preRenderedRanges;

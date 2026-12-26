@@ -91,14 +91,27 @@ bool check(const QString& path, const QList<EditClip>& clips, const ExportSettin
     }
 
     QByteArray raw, meta;
-    if (!tool(VideoExport::ffprobeExecutable(), {"-select_streams", "v:0", "-show_entries",
-        "stream=color_space,color_transfer,color_primaries,color_range", "-of", "default", path}, &meta)
-        || !meta.contains("color_space=bt709") || !meta.contains("color_range=tv")
-        || !meta.contains("color_transfer=bt709") || !meta.contains("color_primaries=bt709")
+    auto signal709 = [&](const QString& video) {
+        return tool(VideoExport::ffprobeExecutable(), {"-select_streams", "v:0", "-show_entries",
+                "stream=color_space,color_transfer,color_primaries,color_range:stream_tags=encoder", "-of", "default", video}, &meta)
+            && meta.contains("color_space=bt709") && meta.contains("color_range=tv")
+            && meta.contains("color_transfer=bt709") && meta.contains("color_primaries=bt709");
+    };
+    if (!signal709(path)
+        || (settings.preferHardware && !meta.contains("h264_nvenc"))
         || !tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-i", path, "-an", "-fps_mode", "passthrough",
             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"}, &raw)
         || raw.size() != frames * frameBytes) {
         qWarning() << meta << raw.size() << frames;
+        return false;
+    }
+    // Some players use the H.264 sequence header rather than the container.
+    // Check the actual encoded VUI, even when the MP4 has a complete colr box.
+    const auto annexB = path + ".h264";
+    if (!tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-i", path, "-map", "0:v:0", "-c:v", "copy",
+            "-bsf:v", "h264_mp4toannexb", "-f", "h264", annexB})
+        || !signal709(annexB)) {
+        qWarning() << "Incomplete H.264 SDR signal" << meta;
         return false;
     }
     for (int i = 0; i < frames; ++i) {
@@ -135,6 +148,23 @@ int verifyHdrDelivery()
     high.canvas = {width, height, 24};
     high.studioEncodeProfile = "High";
     if (!chart(clip.path, false) || !check(dir.filePath("pq.mp4"), {clip}, high, 0, 12)) return 2;
+
+    // A second encode of the verified SDR master catches metadata dropped by
+    // a plain overlay graph, where there is no tone mapper to restore it.
+    auto sdr = clip;
+    sdr.path = dir.filePath("pq.mp4");
+    if (!check(dir.filePath("sdr.mp4"), {sdr}, high, 0, 12)) return 8;
+    if (tool(VideoExport::ffmpegExecutable(), {"-nostdin", "-f", "lavfi", "-i", "color=s=360x192:r=24",
+            "-frames:v", "1", "-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq",
+            "-bf", "3", "-b_ref_mode", "middle", "-f", "null", "-"})) {
+        auto nvenc = high;
+        nvenc.preferHardware = true;
+        if (!check(dir.filePath("sdr-nvenc.mp4"), {sdr}, nvenc, 0, 12)) return 9;
+        nvenc.preview = true;
+        if (!check(dir.filePath("pq-nvenc-preview.mp4"), {clip}, nvenc, 0, 12)) return 10;
+    } else {
+        qInfo() << "Skipping hardware color delivery regression, NVENC HQ unavailable";
+    }
 
     auto preview = high;
     preview.preview = true;

@@ -1,4 +1,5 @@
 #include <QMap>
+#include <QFontDatabase>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -63,6 +64,10 @@
 
 #include "audio_peak.h"
 #include "gain_dialog.h"
+#include "mixer_dialog.h"
+#include "marker_dialog.h"
+#include "highlight_edit.h"
+#include "ripple_trim.h"
 #include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -814,6 +819,45 @@ public:
             if (project != mixed || multiSelection != group || selected != 4) return false;
             history.redo();
             if (project != expected || multiSelection != group || selected != 4) return false;
+            // A pending mix must not consume the mixed selection or overwrite
+            // a newer edit delivered while the modal event loop is running.
+            enum MixCheck { ApplyMix, CancelMix, ChangedClip, ChangedTrack, ChangedFocus };
+            for (const auto scenario : {ApplyMix, CancelMix, ChangedClip, ChangedTrack, ChangedFocus}) {
+                open(expected, {});
+                selectClip(4);
+                multiSelection = group;
+                timeline->setSelectedClips(group);
+                auto changed = expected;
+                bool visited = false;
+                QTimer::singleShot(0, &modalTest, [&] {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog) return;
+                    auto* master = dialog->findChild<QDoubleSpinBox*>("mixMaster");
+                    auto* apply = dialog->findChild<QPushButton*>("applyMix");
+                    auto* cancel = dialog->findChild<QPushButton*>("cancelMix");
+                    if (!master || !apply || !cancel || apply->isEnabled()) { dialog->reject(); return; }
+                    master->setValue(42.);
+                    if (!apply->isEnabled()) { dialog->reject(); return; }
+                    if (scenario == ChangedClip) changed.clips[4].title = "Newer title";
+                    if (scenario == ChangedTrack) ++changed.audioTracks;
+                    if (scenario == ChangedClip || scenario == ChangedTrack) commit("Concurrent edit", changed, 4, group);
+                    if (scenario == ChangedFocus) selectClip(0);
+                    visited = true;
+                    (scenario == CancelMix ? cancel : apply)->click();
+                });
+                adjustMix();
+                if (!visited) return false;
+                if (scenario == ApplyMix) changed.masterVolume = .42;
+                if (project != changed || history.count() != int(scenario != CancelMix && scenario != ChangedFocus)) return false;
+                if (scenario == ChangedFocus) { if (selected != 0) return false; }
+                else if (selected != 4 || multiSelection != group) return false;
+                if (scenario == ApplyMix) {
+                    history.undo();
+                    if (project != expected || multiSelection != group || selected != 4) return false;
+                    history.redo();
+                    if (project != changed || multiSelection != group || selected != 4) return false;
+                }
+            }
             open(fixture, {});
             selectClip(0);
             playhead = 500;
@@ -2343,6 +2387,8 @@ public:
     }
 
     bool verifyTimelineIntegrity(const QDir& scratch);
+    bool verifyHighlights(const QDir& scratch);
+    bool verifyRippleShortcuts();
     bool verifyQualityTest(const QDir& scratch);
     bool verifyResponsiveEditing(const QString& folder);
 
@@ -2579,6 +2625,7 @@ public:
 
     bool verifyEditorShortcuts()
     {
+        if (!verifyRippleShortcuts()) return false;
         // Regression: S with no event selected must split both halves of a
         // linked recording on the target track and preserve the two pairs.
         EditClip linkedVideo;
@@ -3294,7 +3341,7 @@ protected:
         for (const auto& binding : shortcutBindings) {
             if (binding.keys.contains(pressed) && binding.action->isEnabled()
                 && (!binding.timelineOnly || timeline->hasFocus())) {
-                if (!key->isAutoRepeat() || binding.timelineOnly)
+                if (!key->isAutoRepeat() || (binding.timelineOnly && binding.action->autoRepeat()))
                     binding.action->trigger();
                 return true;
             }
@@ -4165,6 +4212,7 @@ private:
         trackMenu->addAction("Remove outermost empty video track", this, [this] { changeTracks(true, -1); });
         trackMenu->addAction("Remove outermost empty audio track", this, [this] { changeTracks(false, -1); });
         trackMenu->addSeparator();
+        markerMenu = trackMenu->addMenu(tr("Markers and highlights"));
         filmstrips = trackMenu->addAction(EditorStyle::icon(Symbol::Video), tr("Show timeline filmstrips"));
         filmstrips->setObjectName("timelineFilmstrips");
         filmstrips->setToolTip(tr("Show source frames along video clips. Thumbnails follow trims and speed changes."));
@@ -4236,6 +4284,11 @@ private:
             name(tracks,"Tracks"); name(title,"Title"); name(transition,"Transition"); name(velocity,"Speed");
             name(impact,"Impact"); name(copy,"Duplicate"); name(split,"Split"); name(fit,"Fit");
         });
+        auto* addMarker = EditorStyle::tool(body, Symbol::Marker, tr("Mark moment (M) · Shift+M for highlights"));
+        addMarker->setObjectName("markTimelineMoment");
+        connect(addMarker, &QToolButton::clicked, this, [this] { placeMarker(playhead); });
+        EditorStyle::watchWidth(body, [addMarker](int width) { addMarker->setVisible(width >= 850); });
+        row->addWidget(addMarker);
         row->addWidget(stripToggle);
         row->addWidget(zoom);
         row->addWidget(fit);
@@ -4862,6 +4915,16 @@ private:
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
         edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
+        const auto rippleAction = [this, edit](RippleEdge edge, const QString& id, const QString& name, const QString& key) {
+            auto* command = edit->addAction(name, this, [this, edge] { rippleTrimAtCursor(edge); });
+            command->setProperty("searchTerms", edge == RippleEdge::Head
+                ? "Q ripple trim previous edit remove head before playhead close gap"
+                : "W ripple trim next edit remove tail after playhead close gap");
+            command->setAutoRepeat(false);
+            registerShortcut(id, command, {key}, true);
+        };
+        rippleAction(RippleEdge::Head, "timeline.rippleHead", "Ripple trim start to playhead", "Q");
+        rippleAction(RippleEdge::Tail, "timeline.rippleTail", "Ripple trim end to playhead", "W");
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
         auto* changeCut = edit->addAction("Transition editor…", this, &Studio::addTransition);
@@ -4882,20 +4945,7 @@ private:
                 QSettings().setValue("director/automaticConfirmedRamps", enabled);
         });
         registerShortcut("workspace.directorOpen", copilot->addAction("Edit with local AI…", this, &Studio::planCreativeEdits), {"Ctrl+Shift+K"});
-        copilot->addAction("Set range start at playhead", this, [this] {
-            copilotContext.rangeStartMs = playhead;
-            if (copilotContext.rangeEndMs <= playhead)
-                copilotContext.rangeEndMs = -1;
-            showCopilotRange();
-        });
-        copilot->addAction("Set range end at playhead", this, [this] {
-            if (copilotContext.rangeStartMs >= 0 && playhead > copilotContext.rangeStartMs) {
-                copilotContext.rangeEndMs = playhead;
-                showCopilotRange();
-            } else {
-                statusBar()->showMessage("Set a range start before the end.", 5000);
-            }
-        });
+        setupMarkers(copilot);
         copilot->addAction("Analyze selected clip audio…", this, &Studio::analyzeSelectedMusic);
         copilot->addAction("Review gameplay events…", this, &Studio::reviewGameplayEvents);
         copilot->addAction("Clear edit range", this, [this] {
@@ -4969,6 +5019,7 @@ private:
         qualityAction->setProperty("quickRank",5);
         registerShortcut("workspace.qualityLab", qualityAction, {"Ctrl+L"});
         auto* player = menuBar()->addMenu("&Playback");
+        player->addMenu(markerMenu);
         player->addAction(filmstrips);
         registerShortcut("timeline.filmstrips", filmstrips, {"Ctrl+Alt+F"});
         player->addAction("Create preview proxy for selected source...", this, &Studio::createPreviewProxy);
@@ -5423,6 +5474,7 @@ private:
     }
 
 #include "montage_integration.inc"
+#include "marker_commands.inc"
     void requestDirector(const QString& prompt, const QStringList& files, bool regenerate)
     {
         const auto montageInstruction = prompt.toLower();
@@ -7622,50 +7674,17 @@ private:
     void adjustMix()
     {
         if (!finishInspectorEdit()) return;
-        QDialog dialog(this);
-        dialog.setWindowTitle("Audio mixer");
-        dialog.resize(315, qMin(520, 140 + 39 * (project.audioTracks + project.videoTracks)));
-        auto* panel = new QVBoxLayout(&dialog);
-        auto* controls = new QScrollArea(&dialog);
-        controls->setWidgetResizable(true);
-        auto* channels = new QWidget;
-        auto* form = new QFormLayout(channels);
-        controls->setWidget(channels);
-        panel->addWidget(controls, 1);
-        auto gain = [form, channels](const QString& name, double value) {
-            auto* field = new EditorNumberField<QSpinBox>(channels);
-            field->setRange(0, 200);
-            field->setSingleStep(5);
-            field->setValue(qRound(value * 100));
-            field->setSuffix("%");
-            form->addRow(name, field);
-            return field;
+        const auto before = project;
+        const auto file = projectPath;
+        const int focus = selected;
+        const auto group = multiSelection;
+        const auto current = [&] {
+            return projectPath == file && project == before && selected == focus
+                && multiSelection == group && !inspector->hasDraft();
         };
-        auto* master = gain("Master output", project.masterVolume);
-        QHash<int, QSpinBox*> tracks;
-        QHash<int, QComboBox*> audioEffects;
-        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
-            const auto label = track >= 0 ? QString("Video %1").arg(track + 1) : QString("Audio %1").arg(-track);
-            tracks.insert(track, gain(label, project.trackVolumes.value(track, 1)));
-            auto* effects = new QComboBox(channels);
-            effects->addItems({"None", "Bass boost", "Voice clarity", "Low-pass", "Compressor"});
-            effects->setCurrentIndex(int(project.trackAudioEffects.value(track, TrackAudioEffect::None)));
-            audioEffects.insert(track, effects);
-            form->addRow(label + " audio effect", effects);
-        }
-        auto* playbackButton = new QPushButton(tr("Play / pause preview"), &dialog);
-        connect(playbackButton, &QPushButton::clicked, &dialog, [this] { togglePlayback(); });
-        panel->addWidget(playbackButton);
-        auto* mixedPeak = new QProgressBar(channels);
-        mixedPeak->setRange(0, 100);
-        form->addRow(tr("Preview output peak"), mixedPeak);
-        QHash<int, QProgressBar*> trackPeaks;
-        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
-            auto* meter = new QProgressBar(channels);
-            meter->setRange(0, 100);
-            trackPeaks.insert(track, meter);
-            form->addRow(track < 0 ? tr("A%1 live peak").arg(-track) : tr("V%1 live peak").arg(track + 1), meter);
-        }
+        QAudioOutput speakers;
+        MixerDialog dialog(before, current, [this] { stopPlayback(); return playhead; }, &speakers, this);
+        connect(&dialog, &MixerDialog::monitorRequested, &dialog, [this] { togglePlayback(); });
         QAudioBufferOutput meterOutput;
         auto* transport = monitor->transport();
         auto* previousOutput = transport->audioBufferOutput();
@@ -7679,52 +7698,25 @@ private:
         QTimer meterRefresh;
         meterRefresh.setInterval(90);
         connect(&meterRefresh, &QTimer::timeout, &dialog, [&] {
-            const auto showingLive = monitor->showingLive();
-            mixedPeak->setEnabled(!showingLive);
-            mixedPeak->setValue(showingLive ? 0 : qBound(0, qRound(pendingPeak * 100), 100));
+            dialog.updateMeters(monitor->showingLive(), pendingPeak, livePeaks);
             pendingPeak = 0.f;
-            for (auto i = trackPeaks.cbegin(); i != trackPeaks.cend(); ++i) {
-                i.value()->setEnabled(showingLive);
-                i.value()->setValue(showingLive ? qBound(0, qRound(livePeaks.value(i.key()) * 100), 100) : 0);
-            }
             livePeaks.clear();
         });
         mixerMeterActive = true;
         if (live) live->meterAudio = true;
         meterRefresh.start();
-        bool resetGains = false;
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        EditorDefaults::add(buttons, [&] {
-            resetGains = true;
-            master->setValue(100);
-            for (auto* field : std::as_const(tracks)) field->setValue(100);
-            for (auto* effect : std::as_const(audioEffects)) effect->setCurrentIndex(0);
-        });
-        panel->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         const auto accepted = dialog.exec() == QDialog::Accepted;
         meterRefresh.stop();
         mixerMeterActive = false;
         if (live) live->meterAudio = false;
         transport->setAudioBufferOutput(previousOutput);
         livePeaks.clear();
-        if (accepted) {
-            auto next = project;
-            // Do not round imported fractional gains when the user only
-            // changes an effect or a different fader.
-            if (resetGains || master->value() != qRound(project.masterVolume * 100.))
-                next.masterVolume = master->value() / 100.0;
-            for (auto track = tracks.cbegin(); track != tracks.cend(); ++track) {
-                if (resetGains || track.value()->value() != qRound(project.trackVolumes.value(track.key(), 1.) * 100.))
-                    next.setTrackGain(track.key(), track.value()->value() / 100.0);
-            }
-            next.trackAudioEffects.clear();
-            for (auto track = audioEffects.cbegin(); track != audioEffects.cend(); ++track)
-                if (track.value()->currentIndex() > 0)
-                    next.trackAudioEffects.insert(track.key(), TrackAudioEffect(track.value()->currentIndex()));
-            commit("Audio mixer", std::move(next), selected);
+        if (!accepted) return;
+        if (!current()) {
+            statusBar()->showMessage("The timeline changed. Reopen the mixer to keep both edits.", 6500);
+            return;
         }
+        commit("Audio mixer", dialog.draft(), focus, group);
     }
 
     void trackMotion()
@@ -10054,6 +10046,7 @@ private:
                     if (marker.sourceMs >= clip.startMs && marker.sourceMs < clip.endMs)
                         confirmedEvents.append(clip.timelineStartMs + qRound64(clip.localTimeForSource(marker.sourceMs)));
         timeline->setGameplayMarkers(confirmedEvents);
+        timeline->setTimelineMarkers(project.markers);
         timeline->setSelectedClip(hasSelection() ? selected : -1);
         timeline->setSelectedClips(multiSelection);
         if (hasSelection()) {
@@ -10087,6 +10080,24 @@ private:
         const auto name = projectPath.isEmpty() ? QString("Untitled") : QFileInfo(projectPath).completeBaseName();
         setWindowTitle(name + "[*] · " CAZY_EDITION " v" CAZY_DISPLAY_VERSION);
         setWindowModified(hasUnsavedChanges());
+    }
+
+    void rippleTrimAtCursor(RippleEdge edge)
+    {
+        if (!finishInspectorEdit()) return;
+        auto candidates = multiSelection;
+        if (candidates.isEmpty() && hasSelection()) candidates.insert(selected);
+        auto next = project;
+        const auto result = rippleToPlayhead(next, candidates, targetTrack, playhead, edge);
+        if (!result) {
+            statusBar()->showMessage(result.error, 6500);
+            return;
+        }
+        commit(edge == RippleEdge::Head ? "Ripple trim start to playhead" : "Ripple trim end to playhead",
+               std::move(next), selected, multiSelection, result.cursorMs);
+        const auto removed = result.frames == 1 ? tr("1 frame") : tr("%1 frames").arg(result.frames);
+        const auto tracks = result.channels == 1 ? tr("1 track") : tr("%1 tracks").arg(result.channels);
+        statusBar()->showMessage(tr("Ripple trim removed %1 on %2.").arg(removed, tracks), 4500);
     }
 
     void rippleTrimEnd()
@@ -11312,6 +11323,7 @@ private:
     ProjectMedia* library = nullptr;
     TimelineView* timeline = nullptr;
     QAction* filmstrips = nullptr;
+    QMenu* markerMenu = nullptr;
     PreviewMonitor* monitor = nullptr;
     ClipInspector* inspector = nullptr;
     QLabel* previewTitle = nullptr;
@@ -11386,6 +11398,8 @@ private:
 
 #include "../tests/responsive_editing.inc"
 #include "../tests/timeline_integrity.inc"
+#include "../tests/highlights.inc"
+#include "../tests/ripple_shortcuts.inc"
 #include "../tests/quality_test_render.inc"
 
 int main(int argc, char** argv)
@@ -11632,6 +11646,7 @@ int main(int argc, char** argv)
     }
     if (app.arguments().contains("--project-safety-test") || app.arguments().contains("--recovery-test")
         || app.arguments().contains("--timeline-integrity-test")
+        || app.arguments().contains("--highlights-test")
         || app.arguments().contains("--inspector-draft-test")
         || app.arguments().contains("--preview-proxy-test")) {
         QTemporaryDir isolated;
@@ -11642,6 +11657,8 @@ int main(int argc, char** argv)
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolated.path());
         QSettings().setValue("storage/primary", isolated.path());
         Studio studio(false);
+        if (app.arguments().contains("--highlights-test"))
+            return studio.verifyHighlights(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--timeline-integrity-test"))
             return studio.verifyTimelineIntegrity(QDir(isolated.path())) ? 0 : 1;
         if (app.arguments().contains("--inspector-draft-test"))

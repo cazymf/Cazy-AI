@@ -580,6 +580,18 @@ qint64 EditProject::durationMs() const
 bool EditProject::save(const QString& path, QString& error, ProjectFileGuard* guard) const
 {
     if (guard) guard->conflict = false;
+    QByteArray bytes;
+    return encodeForSave(bytes, error) && ProjectFileGuard::publish(path, bytes, error, guard);
+}
+
+qsizetype EditProject::compactClipSize(const EditClip& clip)
+{
+    return QJsonDocument(encodeClip(clip)).toJson(QJsonDocument::Compact).size();
+}
+
+bool EditProject::encodeForSave(QByteArray& bytes, QString& error) const
+{
+    bytes.clear();
     if (!validProjectSettings(*this)) {
         error = "The project contains invalid track or volume settings.";
         return false;
@@ -596,6 +608,11 @@ bool EditProject::save(const QString& path, QString& error, ProjectFileGuard* gu
         {"format", "cazy-ai"}, {"schema", 4}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
         {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
     };
+    if (!TimelineMarker::valid(markers, maxTimelineMs)) {
+        error = "A timeline marker has an invalid time, name or type.";
+        return false;
+    }
+    if (!markers.isEmpty()) object.insert("timelineMarkers", TimelineMarker::encode(markers));
     if (canvas != ProjectCanvas{}) {
         object.insert("canvas", QJsonObject{{"width", canvas.width}, {"height", canvas.height},
             {"fps", canvas.fps}, {"mode", int(canvas.mode)}, {"blur", canvas.blur}, {"brightness", canvas.brightness}});
@@ -648,7 +665,7 @@ bool EditProject::save(const QString& path, QString& error, ProjectFileGuard* gu
     // Keep readable JSON when it fits and drop only whitespace before
     // rejecting a large project. Normal saves and recovery share this path.
     const QJsonDocument document(object);
-    auto bytes = document.toJson();
+    bytes = document.toJson();
     if (bytes.size() > projectFileLimit) {
         bytes.clear();
         bytes = document.toJson(QJsonDocument::Compact);
@@ -658,7 +675,7 @@ bool EditProject::save(const QString& path, QString& error, ProjectFileGuard* gu
                 "or split the timeline across projects, then save again. No file was replaced.";
         return false;
     }
-    return ProjectFileGuard::publish(path, bytes, error, guard);
+    return true;
 }
 
 bool EditProject::load(const QString& path, EditProject& project, QString& error, QByteArray* fileData)
@@ -673,6 +690,10 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
         return false;
 
     EditProject loaded;
+    if (!TimelineMarker::decode(object.value("timelineMarkers"), maxTimelineMs, loaded.markers)) {
+        error = "The timeline markers contain invalid or duplicate entries.";
+        return false;
+    }
     if (object.contains("canvas")) {
         const auto canvas = object.value("canvas").toObject();
         if (canvas.isEmpty())

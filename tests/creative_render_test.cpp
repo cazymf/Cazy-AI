@@ -523,6 +523,10 @@ int main(int argc, char** argv)
         extern int verifyFramePrecision();
         return verifyFramePrecision();
     }
+    if (app.arguments().value(1) == "--ripple-trim-regression") {
+        extern int verifyRippleTrim();
+        return verifyRippleTrim();
+    }
     if (app.arguments().value(1) == "--timeline-filmstrip-regression") {
         extern int verifyTimelineFilmstrip();
         return verifyTimelineFilmstrip();
