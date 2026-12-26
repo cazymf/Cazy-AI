@@ -6,6 +6,21 @@ Choose the project's frame rate before trimming a fast burst. Move the playhead 
 
 A cut must leave an output frame on both sides. This permits a single frame at 120 fps. Project files store whole milliseconds, so some extreme rates or uneven speed curves can skip an otherwise desired source instant. Splitting cannot recover detail that the camera never recorded. Check delivery at its intended frame rate, especially when exporting at a lower rate than the project.
 
+## Ripple trim at the playhead
+
+Click the timeline, select a clip and park the playhead inside it. With no selection, CAI uses the active track. Press one key or use the matching command in **Edit**.
+
+| Key | What it removes | Where playback resumes |
+| --- | --- | --- |
+| **Q** | The part from the clip start up to the playhead | The picture at the cut moves to the original start. |
+| **W** | The part from the playhead to the end | The retained part ends at the playhead. |
+
+Later clips on participating tracks move earlier together. Existing gaps stay the same length. Exact linked audio follows automatically, including fades and volume curves. Overlays and music on other tracks stay put. If several selected clips cross the playhead, their starts must agree for **Q** or their ends for **W**. Undo restores the playhead and selection as well as the clips.
+
+Leave at least one project frame either side of the cut. CAI stops if an overlap or transition crosses the trim, a linked pair would separate, or whole milliseconds cannot represent the change while preserving every affected frame boundary. Adjust the transition first, select the matching track, or try the previous or next frame. Review rapid ramps on export. Source rounding can still change a sample near a frame boundary.
+
+The keys follow [Adobe’s documented ripple shortcuts](https://helpx.adobe.com/premiere-elements/desktop/workspace-and-workflow/default-keyboard-shortcuts.html). Premiere also supports [track sync locks](https://helpx.adobe.com/premiere/desktop/edit-projects/change-clip-sequence/sync-lock-to-prevent-changes.html). CAI scopes the move to the selection, active track and linked sections.
+
 ## Exporting HDR sources to SDR
 
 Manual and automatic playback proxies use the same conversion as timeline exports. HDR conversion happens before downscaling. Hardware proxy encoding can still use NVENC. Unsupported sources are skipped by the automatic proxy queue. Manual creation explains the problem. Direct playback of original footage can depend on the decoder and screen.

@@ -6,6 +6,8 @@ Visible source filmstrips, variable-speed sampling and replacement invalidation 
 
 ## Timeline command and file browser checks
 
+Q/W trim to the playhead is implemented for unambiguous selected tracks and linked sections. Next compare nonlinear ramp seeks after an earlier off-grid trim. Keep the one-frame, mixed-layer, linked sound and keyboard focus regressions in release testing.
+
 The linked-edit safety cases are covered by timeline-integrity. New timeline visuals must avoid blocking seeks or adding unbounded work to long sequences. Next verify visible-source changes, speed map sampling and automatic cache expiry, plus mixed media export and app recovery.
 
 ## Editor reliability pass
