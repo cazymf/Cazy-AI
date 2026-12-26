@@ -212,6 +212,50 @@ int verifyQualityPresets()
     CHECK_PRESET(saturation->value() == 100 && contrast->value() == 100 && lab.timelineScope() == 1);
     CHECK_PRESET(!masters && !contracts && !lab.busy() && !QSettings().contains("qualityLab/lastRecipe"));
 
+    // Check the interactive selection order, separately from the worker's
+    // compatibility path for recipes saved by an older installation.
+    auto* motion = field("motion_blur_mode");
+    auto* hint = lab.findChild<QLabel*>("qualityRecipeHint");
+    CHECK_PRESET(motion && hint && field("upscale") && field("fluid_shutter") && field("fluid_gpu_quality"));
+    motion->setCurrentText("Cazy Fluid Motion / RIFE GPU");
+    field("frame_method")->setCurrentText("RIFE AI");
+    CHECK_PRESET(motion->currentText() == "Temporal mix" && field("frame_method")->currentText() == "RIFE AI");
+    motion->setCurrentText("Cazy Fluid Motion / RIFE GPU");
+    CHECK_PRESET(field("frame_method")->currentText() == "Native / Duplicate"
+                 && field("upscale")->currentText() == "Lanczos");
+    rate = 240;
+    field("fps")->setCurrentText("30");
+    field("fluid_gpu_quality")->setCurrentText("Maximum");
+    field("fluid_shutter")->setCurrentText("360");
+    CHECK_PRESET(!hint->text().contains("exceeds 16 samples")); // exactly 16
+    rate = 12;
+    field("fps")->setCurrentText("Source");
+    motion->setCurrentText("Cazy Fluid Motion / Optical Flow");
+    CHECK_PRESET(hint->text().contains("exceeds 16 samples"));
+    field("fluid_shutter")->setCurrentText("180");
+    CHECK_PRESET(!hint->text().contains("exceeds 16 samples"));
+    rate = 120;
+    reset->click();
+
+    // A bad scratch folder or impossible temporal rate must fail before
+    // timeline preparation, a destination write, or a media-tool launch.
+    for (const auto& failure : {QString("scratch folder"), QString("output rate")}) {
+        QualityLab validation;
+        validation.setTimelineProvider(prepare, describe, contract, [] { return 24; });
+        QJsonObject config{{"fps", 60}, {"motion_blur_mode", "Cazy Fluid Motion / RIFE GPU"}};
+        if (failure == "scratch folder")
+            config = {{"customScratch", scratch.filePath("missing scratch")}};
+        const auto output = scratch.filePath("missing folder/output.mp4");
+        int callbacks = 0;
+        QString reason;
+        validation.renderTimelineMaster(scratch.filePath("input.mp4"), output, config, [&](bool ok, const QString& detail) {
+            ++callbacks;
+            if (!ok) reason = detail;
+        });
+        CHECK_PRESET(!validation.busy() && callbacks == 1 && reason.contains(failure));
+        CHECK_PRESET(!masters && !contracts && !QFileInfo::exists(scratch.filePath("missing folder")));
+    }
+
     // Operations that inspect actual frames, and legacy providers lacking a
     // rate, must retain full preparation and report the provider's failure.
     inspect->click();
