@@ -94,6 +94,16 @@ double sourceAtFrame(const EditClip& clip, qint64 frame, int fps)
     return qMax(0., signedSourceAtFrame(clip, frame, fps));
 }
 
+double rampSeekRemainder(const EditClip& clip, double sourceMs, int tickMs)
+{
+    // Native ramp seeks start at fractional source times. A demuxer
+    // rounds -ss to its clock, but velocityFilter uses the exact inverse
+    // curve. Restore the remainder in filter time without altering
+    // Optical flow's interpolation phase.
+    if (clip.motionInterpolation) return 0.;
+    return (sourceMs - std::floor(sourceMs / tickMs) * tickMs) / 1000.;
+}
+
 // An edited split needs separate passes. If the right gain changed,
 // the snapped cut may be a fraction of a frame later than the source
 // trim. Keep decoding audio through that frame only on a continuous
@@ -199,7 +209,7 @@ QString mediaSeconds(double seconds)
 }
 
 QStringList velocityVideoFilters(const EditClip& clip, double startMs, double sourceLength, int fps,
-    const QSize& processingSize)
+    const QSize& processingSize, bool pausedHalfSecond = false)
 {
     // A slow ramp can hold the same source sample for many output frames.
     // Keep the preceding frame that -noaccurate_seek returns inside this
@@ -211,8 +221,23 @@ QStringList velocityVideoFilters(const EditClip& clip, double startMs, double so
             : velocityFilter(clip.velocity, startMs)};
     if (clip.motionInterpolation) {
         filters << QString("scale=%1:%2:flags=lanczos").arg(processingSize.width()).arg(processingSize.height())
-            << "format=yuv420p" << "tpad=stop_mode=clone:stop_duration=1"
-            << QString("minterpolate=fps=%1:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:me=epzs:vsbmc=1:scd=fdiff").arg(fps);
+            << "format=yuv420p" << "tpad=stop_mode=clone:stop_duration=1";
+        if (pausedHalfSecond) {
+            // Only the picture at 500 ms survives the final trim. Feed
+            // all original samples to the same predictor and scene cut
+            // detector, but synthesize just the two samples up to then.
+            // A VFR gap or slow trim may put the first input *after*
+            // 500 ms. In that case the full-rate fps filter holds the
+            // first output, whose phase is round(STARTPTS * fps) / fps.
+            // Preserve that phase using minterpolate's 1024 subdivisions
+            // per AVTB tick. No shift occurs for ordinary preroll.
+            constexpr int clock = 1024 * 1000000;
+            filters << QString("settb=1/%1").arg(clock)
+                    << QString("setpts='PTS-max(0,round(round(STARTPTS*%1/%2)*%2/%1)-%3)'")
+                           .arg(fps).arg(clock).arg(clock / 2);
+        }
+        filters << QString("minterpolate=fps=%1:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:me=epzs:vsbmc=1:scd=fdiff")
+                       .arg(pausedHalfSecond ? 2 : fps);
     }
     filters << "tpad=stop_mode=clone:stop=-1" << QString("fps=%1:start_time=0").arg(fps);
     return filters;
@@ -1564,7 +1589,8 @@ void VideoExport::prepareStudioMotion()
             auto filters = retimeFirst
                 ? velocityVideoFilters(clip, seek, length, settings.fps, {width, height})
                 : nativeVideoFilters(clip, length, settings.fps);
-            const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000. : 0.;
+            const auto remainder = clip.velocity.isEmpty() ? (seek - qMax(0., std::floor(seek))) / 1000.
+                : rampSeekRemainder(clip, seek, streams.videoSeekGridMs);
             prepareSourceFilters(filters, streams.displayFilter, remainder, settings.fps);
             job.insert("retimeSeek", number(seek / 1000. - remainder));
             job.insert("retimeFilter", filters.join(','));
@@ -1965,6 +1991,8 @@ void VideoExport::render(qsizetype firstVideoLayer)
                 // hold, keeping the same presentation time and export path.
                 const auto anchor = qMax(0., startMs - (paused && streams.reorderedVideo ? 500. : 0.));
                 seekRemainder = (startMs - std::floor(anchor / seekStep) * seekStep) / 1000.;
+            } else {
+                seekRemainder = rampSeekRemainder(clip, startMs, streams.videoSeekGridMs);
             }
             args += {"-ss", mediaSeconds(startMs / 1000.0 - seekRemainder), "-noaccurate_seek"};
         }
@@ -1994,8 +2022,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
             const bool subframes = !settings.preview && !hasMotion && !blurTransform && clip.motionInterpolation
                 && clip.motionBlurFrames > 1 && settings.fps <= 60;
             if (!streams.still && (!clip.velocity.isEmpty() || clip.motionInterpolation)) {
+                const bool pausedHalfSecond = paused && layer.frames == 1 && layer.prerollFrames * 2 == settings.fps
+                    && clip.motionInterpolation && !clip.rifeInterpolation && !hasMotion
+                    && clip.motionBlurFrames == 1 && !clip.velocityShutter && clip.transitionStyle.isEmpty();
                 filters = velocityVideoFilters(clip, startMs, sourceLength, settings.fps * (subframes ? 2 : 1),
-                    motionProcessingSize(streams.width, streams.height, settings));
+                    motionProcessingSize(streams.width, streams.height, settings), pausedHalfSecond);
             } else if (!streams.still) {
                 filters = nativeVideoFilters(clip, sourceLength, settings.fps);
             } else {

@@ -67,6 +67,7 @@
 #include "mixer_dialog.h"
 #include "marker_dialog.h"
 #include "highlight_edit.h"
+#include "ripple_trim.h"
 #include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -2387,6 +2388,7 @@ public:
 
     bool verifyTimelineIntegrity(const QDir& scratch);
     bool verifyHighlights(const QDir& scratch);
+    bool verifyRippleShortcuts();
     bool verifyResponsiveEditing(const QString& folder);
 
     bool pausedPictureMatches(const QString& media, int second, bool mirror) const
@@ -2622,6 +2624,7 @@ public:
 
     bool verifyEditorShortcuts()
     {
+        if (!verifyRippleShortcuts()) return false;
         // Regression: S with no event selected must split both halves of a
         // linked recording on the target track and preserve the two pairs.
         EditClip linkedVideo;
@@ -3337,7 +3340,7 @@ protected:
         for (const auto& binding : shortcutBindings) {
             if (binding.keys.contains(pressed) && binding.action->isEnabled()
                 && (!binding.timelineOnly || timeline->hasFocus())) {
-                if (!key->isAutoRepeat() || binding.timelineOnly)
+                if (!key->isAutoRepeat() || (binding.timelineOnly && binding.action->autoRepeat()))
                     binding.action->trigger();
                 return true;
             }
@@ -4911,6 +4914,16 @@ private:
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
         edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
+        const auto rippleAction = [this, edit](RippleEdge edge, const QString& id, const QString& name, const QString& key) {
+            auto* command = edit->addAction(name, this, [this, edge] { rippleTrimAtCursor(edge); });
+            command->setProperty("searchTerms", edge == RippleEdge::Head
+                ? "Q ripple trim previous edit remove head before playhead close gap"
+                : "W ripple trim next edit remove tail after playhead close gap");
+            command->setAutoRepeat(false);
+            registerShortcut(id, command, {key}, true);
+        };
+        rippleAction(RippleEdge::Head, "timeline.rippleHead", "Ripple trim start to playhead", "Q");
+        rippleAction(RippleEdge::Tail, "timeline.rippleTail", "Ripple trim end to playhead", "W");
         edit->addAction("Lyrics and title timing...", this, &Studio::editTitleTiming);
         edit->addAction("Transform keyframe graph...", this, &Studio::editTransformGraph);
         auto* changeCut = edit->addAction("Transition editor…", this, &Studio::addTransition);
@@ -10063,6 +10076,24 @@ private:
         setWindowModified(hasUnsavedChanges());
     }
 
+    void rippleTrimAtCursor(RippleEdge edge)
+    {
+        if (!finishInspectorEdit()) return;
+        auto candidates = multiSelection;
+        if (candidates.isEmpty() && hasSelection()) candidates.insert(selected);
+        auto next = project;
+        const auto result = rippleToPlayhead(next, candidates, targetTrack, playhead, edge);
+        if (!result) {
+            statusBar()->showMessage(result.error, 6500);
+            return;
+        }
+        commit(edge == RippleEdge::Head ? "Ripple trim start to playhead" : "Ripple trim end to playhead",
+               std::move(next), selected, multiSelection, result.cursorMs);
+        const auto removed = result.frames == 1 ? tr("1 frame") : tr("%1 frames").arg(result.frames);
+        const auto tracks = result.channels == 1 ? tr("1 track") : tr("%1 tracks").arg(result.channels);
+        statusBar()->showMessage(tr("Ripple trim removed %1 on %2.").arg(removed, tracks), 4500);
+    }
+
     void rippleTrimEnd()
     {
         if (!finishInspectorEdit()) return;
@@ -11362,6 +11393,7 @@ private:
 #include "../tests/responsive_editing.inc"
 #include "../tests/timeline_integrity.inc"
 #include "../tests/highlights.inc"
+#include "../tests/ripple_shortcuts.inc"
 
 int main(int argc, char** argv)
 {

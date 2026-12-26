@@ -310,3 +310,5 @@ int verifyFramePrecision()
     std::printf("Frame precision suite, %d failures\n", failures);
     return failures ? 1 : 0;
 }
+
+#include "ripple_trim_test.inc"

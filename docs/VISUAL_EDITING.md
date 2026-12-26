@@ -28,7 +28,7 @@ On supported Windows recordings, CAI can reuse the original frames it just decod
 
 The optional **Accelerate jumps in demanding clips (NVIDIA)** setting builds a temporary index and short-keyframe copy for eligible slow H.264 and HEVC recordings. It needs a compatible decoder and encoder, enough cache space and a matching frame clock. **Seek preview** identifies the temporary picture. A settled frame comes from original media. A first visit may still take longer while this cache builds. Switching the option off clears it. Its budget is 1.5 GiB per open editor project. Sources and exports are unchanged.
 
-For comparisons at a parked playhead, let the image settle, change the viewer size or toggle an effect, then switch back. CAI can restore completed views of the current and previous edit while the source files and frame rate still match. A further edit, a source change or pressure on the cache can require a new render. The first optical-flow calculation can still take time.
+For comparisons at a parked playhead, let the image settle, change the viewer size or toggle an effect, then switch back. CAI can restore completed views of the current and previous edit while the source files and frame rate still match. A further edit, a source change or pressure on the cache can require a new render. A single paused optical-flow picture can skip computing unused in-between images once it has a half second of history. Early frames and temporal blur still need the full calculation. Wait for the finished picture when checking a slow-motion edit.
 
 ## See and reset changes
 
