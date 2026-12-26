@@ -1,5 +1,9 @@
 # Development log
 
+## Keep an impact rhythm through cuts
+
+Impact sync, its designer and the local edit planner can target an explicit selection. The editor shows each affected picture and commits the validated group together. A single-clip request keeps its existing scope. Coverage in the impact and workspace tests includes stacked pictures, gaps, audio-only tracks, short trims, a blocked clip, cadence and undo. The decoded three-cut 30 fps fixture showed the first and third cues with mean channel changes near 60 of 255. The skipped middle cue stayed under 2. All 11 selected editor checks passed on Windows. Recheck the combined editor before shipping and retain the independent release gate.
+
 ## Guard spacing, approach steps and portable sound
 
 Combat solver now reserves clearance for a folded hilt, favors continuous wrist roll and clears the toe sooner before a stride or kick recovery. In a 750-frame paired scene, a deformed mesh check went from 87 blade-to-body frames to zero outside the deliberate gripping fingers. The largest measured hand step fell from 94 to 41 degrees. Two grip exceptions remain in a wider sweep. The fixed-camera review showed takeoff and landing without accents or camera motion.

@@ -10,6 +10,8 @@ The designs use [Riot's clarity principles](https://www.riotgames.com/en/artedu/
 
 In the **Impact designer**, choose Hits and blocks, Hits only, Blocks only, Counter markers or Highlights. All seven impact styles work with these clocks. Try “camera shake on every contact” or “anime impact on every other block without flash” with a selected video. Inspect the proposed times, skip pattern and minimum gap before applying. Contact markers represent hits and Block markers represent guards. Ordinary notes, including misses, do not fire. Each accepted pattern is a set of editable effect layers. Later marker changes do not retime those keys.
 
+Select multiple pictures, then enable **All selected clips** or ask the Director for "camera shake on every other hit across all selected clips". The pattern counts eligible times once across the selection. A stacked shot can receive the same cue on several selected layers. Gaps and audio clips receive no effect. Select each affected picture in the designer to inspect its timing before applying. The operation respects clip trims and effect limits and takes one Undo step.
+
 The rhythm regression checks velocity changes, a nonzero sample offset, 24/30/60 fps, range starts and exclusive ends, malformed patterns, undo and decoded peaks. No new renderer, shader or asset dependency.
 
 ## Interactive effect review
