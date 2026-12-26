@@ -144,3 +144,19 @@ For an additional manual check, use a two-second MP4 from `paused_edits_benchmar
 ```powershell
 & "$build\CazyCreativeTest.exe" --measure-seeks "$fixture\chart.mp4" $freshDirectory flow 60 trimmed 2000
 ```
+
+## Single-picture optical flow
+
+For an isolated paused sample with exactly a half second of history, the final trim only consumes the frame at 500 ms. FFmpeg's [motion interpolation loop](https://ffmpeg.org/doxygen/8.0/vf__minterpolate_8c_source.html) runs motion estimation and scene detection on input frames, then builds pictures at the requested output timestamps. CAI retains all those input samples but requests interpolation at half-second steps, followed by the unchanged timeline FPS and trim filters. Movies, playback, shorter histories, RIFE, transitions on the clip and temporal shutters keep the full-rate path.
+
+A direct cadence change failed 16 of 54 extra probes near a trim slowed to 0.10× or 0.20×. When a gap delays the first source picture until after the target, the original graph holds its first full-rate result. To preserve that result CAI represents each microsecond as 1024 phase ticks, matching the bundled interpolator. It shifts all input timestamps together by the positive excess of the first rounded full-rate output over 500 ms. This preserves frame differences, and ordinary preroll has zero shift. All 54 targeted filter probes matched after phase compensation. The final implementation also leaves the first half second at full cadence.
+
+Build both configurations with the current `tests/cold_seek_test.cpp` harness. For the control use the production files from `267b310` or remove only the paused cadence optimization on a matching checkout. Use the existing pinned tools in the editor, a separate libx264-enabled FFmpeg for fixture generation and independent decoding, and a fresh folder outside Git.
+
+```powershell
+python -B tests/paused_flow_benchmark.py --baseline "$control\CazyCreativeTest.exe" --test "$build\CazyCreativeTest.exe" --ffmpeg "$fixtureTools\ffmpeg.exe" --ffprobe "$mediaTools\ffprobe.exe" --output $freshDirectory
+```
+
+The Windows Release run alternated the order of the two builds across 19 projects. It covered 24/30/60/120 fps outputs, 1440p120 input, speed curves, preserved trim phase, a cut with a black-to-white patch, shutter, and VFR intervals retaining only every seventh frame. Reopened projects included early, middle and final samples. All 221 first pictures, 221 settled pictures and all 3,757 decoded movie frames per build matched the other build byte-for-byte in RGB. The patch switched without blending. The 130 sampled positions at least half a second into the local edit, excluding the shutter, had median first-picture times of 3.50 and 3.90 ms. Median settled times at 192 × 108 went from 435.58 to 324.08 ms. In a separate 640 × 360 half-speed run of `paused_edits_benchmark.py --check-spatial`, first synthesis settled in 1294.43 and 360.74 ms. Returning to the cached edit took under 0.2 ms in both. The machine also ran regression tests during part of the paired run. Treat these as observations on this host.
+
+The report separately compares each settled preview with the corresponding lossy movie frame. One mid-clip position in both 0.10× sparse VFR tests has a mean absolute RGB error near 6.76 on the 0–255 scale. At 60 fps this is frame 106, at 120 fps frame 212. The existing half-second history can omit the preceding held source frame. Both revisions give the same preview there. Inspect these cases before extending the history policy. The other positions have an error under 1.84. This benchmark establishes change parity, not the quality of every reconstructed frame.
