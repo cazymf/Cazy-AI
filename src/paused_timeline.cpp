@@ -1,6 +1,7 @@
 #include "paused_timeline.h"
 #include "edit_commands.h"
 #include "frame_reader.h"
+#include "static_zoom.h"
 #include "media_types.h"
 #include "storage_paths.h"
 #include "studio_fx.h"
@@ -120,6 +121,7 @@ void drawLayer(QPainter& painter, const EditClip& clip, QImage image, const QSiz
 
 struct PausedTimeline::Request {
     EditProject timeline;
+    quint64 edit = 0;
     qint64 position = 0;
     qint64 frame = 0;
     int fps = 0;
@@ -255,7 +257,7 @@ struct PausedTimeline::RawFrames {
         if (image.isNull()) return {};
         image.fill(Qt::black);
         QPainter painter(&image);
-        const bool capture = refine && !studio
+        const bool capture = !studio
             && std::none_of(layers.cbegin(), layers.cend(), [](const EditClip* clip) {
                 return !clip->transitionStyle.isEmpty();
             });
@@ -264,8 +266,7 @@ struct PausedTimeline::RawFrames {
             const auto& clip = *layer;
             const auto local = (item.frame - index(clip.timelineStartMs)) * 1000. / item.fps + phaseMs(clip, item.fps);
             QImage part;
-            QString source;
-            qint64 edge = 0;
+            std::shared_ptr<const PausedSourceFrame> pixels;
             bool missingHistory = false;
             const auto previousCount = result.originals.size();
             if (clip.isTitle()) {
@@ -278,7 +279,9 @@ struct PausedTimeline::RawFrames {
                 // both PreviewFileStamp and the final render plan.
                 const auto path = QFileInfo(resolveCazyAsset(clip.path, item.storage)).absoluteFilePath();
                 const auto boundary = qMax(1LL, qRound64(bound * 1000.));
-                const bool reusable = capture && !result.proxy && clip.speed == 1. && clip.velocity.isEmpty()
+                const auto zoomed = staticZoomSize(clip, item.size, edit.canvas.mode);
+                const bool reusable = (refine || zoomed.isValid()) && capture && !result.proxy
+                    && clip.speed == 1. && clip.velocity.isEmpty()
                     && !clip.sampleOffsetMs && !clip.motionInterpolation && !clip.velocityShutter
                     && previousCount + clip.motionBlurFrames <= PausedSourceFrame::maxSamples;
                 QList<qint64> history;
@@ -289,19 +292,38 @@ struct PausedTimeline::RawFrames {
                         history << qRound64(1000. * qMin(double(clip.endMs), clip.sourceForLocalTime(time)));
                     }
                 }
-                const auto frame = load(path, boundary, item.size, abort, item, history, result);
-                if (frame.displayReady && reusable) {
+                // Preserve detail in the live draft too. Bound temporary
+                // display images on very large canvases while the exact
+                // graph handles the final source geometry.
+                const bool capped = qint64(zoomed.width()) * zoomed.height() > 4096LL * 2160;
+                const auto bounds = zoomed.isValid() && !capped ? zoomed : item.size;
+                const auto frame = load(path, boundary, bounds, abort, item, history, result);
+                // The native reader never upscales. When a source is no
+                // larger than the viewer, preserve instant zoom and cache
+                // hits without scheduling an unnecessary filter pass.
+                const bool detail = zoomed.isValid() && (capped
+                    || frame.image.width() > item.size.width() || frame.image.height() > item.size.height());
+                if ((refine || detail) && frame.displayReady && reusable) {
                     missingHistory = result.originals.size() != previousCount + history.size();
                     if (missingHistory) result.originals.resize(previousCount);
-                    edge = boundary;
-                    source = path;
+                    pixels = original(path, boundary);
+                    // At a literal one-to-one crop the native picture is
+                    // already final for a lone, opaque SDR video layer.
+                    if (!refine && layers.size() == 1 && pixels && pixels->squareLimited709
+                        && frame.image.size() == pixels->size && opaqueZoom(clip)) {
+                        const auto crop = staticZoomCrop(clip, pixels->size, zoomed, item.size);
+                        if (crop.isValid()) {
+                            painter.drawImage(QPoint(), frame.image, crop);
+                            continue;
+                        }
+                    }
                 }
+                refine |= !frame.displayReady || detail;
                 part = frame.image;
-                refine |= !frame.displayReady;
             }
             if (part.isNull() || abort()) return {};
             drawLayer(painter, clip, part, item.size, local, edit.canvas.mode, refine);
-            if (!edge || abort() || !appendOriginal(result.originals, original(source, edge))) {
+            if (abort() || !appendOriginal(result.originals, std::move(pixels))) {
                 result.originals.resize(previousCount);
             } else if (missingHistory && !item.collectingHistory
                        && result.originals.last()->planes.size() * (previousCount + clip.motionBlurFrames)
@@ -405,9 +427,8 @@ void PausedTimeline::clear()
     lastRequest.invalidate();
     seeks.clear();
     recent.clear();
-    cachedClips.clear();
-    cachedFx = {};
-    cachedMotion = {};
+    currentEdit = {};
+    previousEdit = {};
     raw.reset();
 }
 
@@ -430,16 +451,23 @@ void PausedTimeline::request(const EditProject& timeline, qint64 position, const
     for (const auto& clip : timeline.clips)
         end = qMax(end, qMax(index(clip.timelineEndMs()), index(clip.timelineStartMs) + 1));
     const auto frame = qMin(end - 1, index(position));
-    if (cachedCanvas != timeline.canvas || cachedSettings != options || cachedClips != timeline.clips
-        || cachedFx != timeline.studioFx || cachedMotion != timeline.studioMotion) {
-        recent.clear();
-        cachedCanvas = timeline.canvas;
-        cachedSettings = options;
-        cachedClips = timeline.clips;
-        cachedFx = timeline.studioFx;
-        cachedMotion = timeline.studioMotion;
+    if (!currentEdit.matches(timeline)) {
+        if (previousEdit.matches(timeline)) {
+            std::swap(currentEdit, previousEdit);
+        } else {
+            if (previousEdit.id) {
+                for (const auto& key : recent.keys())
+                    if (key.edit == previousEdit.id) recent.remove(key);
+            }
+            previousEdit = std::move(currentEdit);
+            currentEdit = {++nextEdit, timeline.canvas, timeline.clips, timeline.studioFx, timeline.studioMotion};
+        }
     }
-    if (const auto* entry = recent.object(frame); entry && entry->sources.unchanged()) {
+    // Display choices that yield the same picture may share it, but the
+    // same frame number at another FPS can refer to another source sample.
+    const auto size = previewDimensions(timeline.canvas, options.longEdge);
+    const FrameKey key{currentEdit.id, frame, size, fps, options.maximum};
+    if (const auto* entry = recent.object(key); entry && entry->sources.unchanged()) {
         ++hits;
         const auto image = entry->image;
         emit picture(image, position, false);
@@ -447,10 +475,11 @@ void PausedTimeline::request(const EditProject& timeline, qint64 position, const
     }
     wanted = std::make_shared<Request>();
     wanted->timeline = timeline;
+    wanted->edit = currentEdit.id;
     wanted->position = position;
     wanted->frame = frame;
     wanted->fps = fps;
-    wanted->size = previewDimensions(timeline.canvas, options.longEdge);
+    wanted->size = size;
     wanted->maximum = options.maximum;
     wanted->rapid = rapid;
     wanted->indexed = seeks.snapshot();
@@ -495,7 +524,8 @@ void PausedTimeline::complete(const QImage& image)
 {
     const auto done = std::exchange(wanted, {});
     const QImage result = image;
-    recent.insert(done->frame, new Cached{result, done->sources}, result.sizeInBytes());
+    const FrameKey key{done->edit, done->frame, done->size, done->fps, done->maximum};
+    recent.insert(key, new Cached{result, done->sources}, result.sizeInBytes());
     emit picture(result, done->position, false);
 }
 

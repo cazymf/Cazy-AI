@@ -6,6 +6,8 @@ Seeking can display a temporary image while the production graph renders one fra
 
 The [paused effects check](docs/PAUSED_SEEK.md) covers a graded and sharpened video, a title, a second overlapping video, a four-frame shutter and a second inspector adjustment on the same frame. Matching inputs can share already decoded original planes. Mixed colour formats, missing history, retiming, Studio processing and transitions keep their file-based paths. Export still opens the original inputs independently.
 
+[Static zoom](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits) preserves detail on eligible matching-aspect Fit video by sampling the output geometry once. A one-to-one centered crop of opaque, limited-range BT.709 YUV420P avoids an extra RGB conversion. Clip effects, animated transforms, transitions, masks and non-normal blends keep the existing processing order. Live playback samples centered zoom directly into the viewer-sized buffer. No filter identifier or project format changed.
+
 ## Precision editing
 
 - **Ultra with Anime / Vibrant** preserves the last numbered RIFE sample after grade and before Temporal mix. Tested all six filters with 60 generated pictures and an NVENC encode. Fractional source trims use the source picture before the boundary, excluding an outside marker.

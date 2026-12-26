@@ -6,6 +6,8 @@
 
 The development build now reuses source samples for supported paused effects and checks reordered AVC preroll. The [cold seek benchmark](docs/PAUSED_SEEK.md) measures first pictures and final effects separately, including a 55-second recording, variable-rate and rotated material, repeated shutter edits, overlapping tracks and Maximum. Next validate a multi-minute recording and the full edit below, with special attention to retiming and transitions that still take the independent file path.
 
+Static zoom on a matching Fit canvas now preserves source detail in paused and exported video. Centered zoom also uses the visible crop during limited live playback. The viewer retains two recent edits under one image budget, including different resolutions of each. See the [zoom and playback checks](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits). Next measure the first optical-flow request and animated zoom on the same chart without moving effects across their input coordinate system.
+
 ## Precision editing release
 
 0.8.0 shipped the [updated workspace](docs/PRECISION_EDITING.md), fixes for the initial [33 regression cases](docs/EDITOR_QA_080.md), HDR source handling on SDR timelines and Character Replacement cut isolation. See the [delivery results](DEVELOPMENT_LOG.md).

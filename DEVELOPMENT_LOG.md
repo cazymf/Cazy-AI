@@ -1,5 +1,12 @@
 # Development log
 
+## Fit zoom detail and paused comparisons · development build
+
+- Reproduced lost texture in the actual paused viewer, live sampler and MP4 renderer. `src/static_zoom.h` shares the even-size geometry. The reader, paused timeline, live timeline and export graph now retain the available detail on eligible static zooms. An initial version triggered unnecessary refinement on same-size footage and lost a return seek. Limiting that pass to larger display samples restored the existing responsive-editing test.
+- A/B comparisons now retain two recent edits under one existing cache budget. Tests cover 60/120 fps, Maximum at the same size, toggling interpolation, same-path replacement, explicit clear, opacity, fade, shifted framing, rotated metadata, non-square pixels and P3 rejection. The chart checks the actual stream tags because container and bitstream declarations can differ.
+- See [the paired benchmark](docs/PAUSED_SEEK.md#static-zoom-and-repeated-edits) and `tests/paused_edits_benchmark.py`. A 1440p24 source yielded 480 independently decoded frames per build. Both one-to-one paused views matched source pixels exactly. The independent crop audit passed 13 samples and rejected the previous build. Reviewed comparison strips and the white-to-green live playback sequence. A first optical-flow request and fractional zoom refinement can still be slow.
+- The previous checkpoint also passed all 15 focused portable tests in 34.05 s. At this checkpoint 16 focused tests including responsive editing passed in 41.05 s native and 41.59 s portable. Separate screenshot stress testing found intermittent crashes during the import-thumbnail exercise, twice in 28 runs of the native build with a reused capture directory. Next isolate that dialog failure before release. No installer or updater action is part of this checkpoint.
+
 ## Paused effects and long-GOP seeks · development build
 
 - Benchmarked the unmodified production source at `0019ce0` and the local editor branch using the same test-only harness. The long pause was a second independent source decode for the effects graph. `src/frame_reader.*` now skips eligible early non-reference AVC packets conservatively. `src/paused_timeline.*` and `src/video_export.*` pass bounded, unscaled source planes to a matching paused filter graph. Timeline serialization, delivery encoders, playback and the temporary NVIDIA cache remain unchanged.

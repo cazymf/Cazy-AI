@@ -68,11 +68,36 @@ private:
     QTimer closeReaders;
     bool finalRequested = false;
     QElapsedTimer lastRequest;
-    QCache<qint64, Cached> recent{128 * 1024 * 1024};
-    QList<EditClip> cachedClips;
-    ProjectCanvas cachedCanvas;
-    PreviewSettings cachedSettings;
-    QJsonArray cachedFx;
-    QJsonObject cachedMotion;
+    // Keep just the current edit and the last alternative. Comparing
+    // the actual edit avoids stale pictures from a path- or hash-only key.
+    struct Edit {
+        quint64 id = 0;
+        ProjectCanvas canvas;
+        QList<EditClip> clips;
+        QJsonArray fx;
+        QJsonObject motion;
+
+        bool matches(const EditProject& project) const
+        {
+            return id && canvas == project.canvas && clips == project.clips
+                && fx == project.studioFx && motion == project.studioMotion;
+        }
+    };
+    struct FrameKey {
+        quint64 edit;
+        qint64 frame;
+        QSize size;
+        int fps;
+        bool maximum;
+
+        bool operator==(const FrameKey&) const = default;
+        friend size_t qHash(const FrameKey& key, size_t seed = 0) noexcept
+        {
+            return qHashMulti(seed, key.edit, key.frame, key.size.width(), key.size.height(), key.fps, key.maximum);
+        }
+    };
+    QCache<FrameKey, Cached> recent{128 * 1024 * 1024};
+    Edit currentEdit, previousEdit;
+    quint64 nextEdit = 0;
     quint64 hits = 0, accelerated = 0, reused = 0;
 };

@@ -478,6 +478,9 @@ std::shared_ptr<const PausedSourceFrame> FrameReader::original(const QString& so
     result->transfer = frame.color_trc;
     result->range = frame.color_range;
     result->chroma = frame.chroma_location;
+    result->squareLimited709 = decoder->video->sample_aspect_ratio.num > 0 && frame.color_range == AVCOL_RANGE_MPEG
+        && frame.colorspace == AVCOL_SPC_BT709 && frame.color_primaries == AVCOL_PRI_BT709
+        && frame.color_trc == AVCOL_TRC_BT709;
     result->planes.resizeForOverwrite(frame.width * frame.height * 3 / 2);
     char* dest = result->planes.data();
     for (int plane = 0; plane < 3; ++plane) {

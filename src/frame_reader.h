@@ -14,6 +14,7 @@ struct PausedSourceFrame {
     int stream = -1;
     int matrix = 0, primaries = 0, transfer = 0, range = 0, chroma = 0;
     QByteArray planes;
+    bool squareLimited709 = false;
 
     // One rawvideo input can carry a short shutter or several video
     // layers, provided every packet has the same layout and colour tags.
