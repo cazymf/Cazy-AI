@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Short timeline review
+
+Use the pinned, existing FFmpeg and Qt Multimedia runtimes. [FFmpeg stream copy](https://ffmpeg.org/ffmpeg.html#Streamcopy) preserves H.264 packets for verified mix-only changes. [minterpolate](https://ffmpeg.org/ffmpeg-filters.html#minterpolate) supports the cheaper blend used in Smooth. A [Qt media player](https://doc.qt.io/qt-6/qmediaplayer.html) load remains separate from a cache hit. Measured cold, warm, replay and invalidation cases on Windows are in [playback review](docs/PLAYBACK_REVIEW.md). No additional code, weights, or licensing changes.
+
 ## Local direction
 
 [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs), [model metadata](https://docs.ollama.com/api/show) and the [all-minilm model card](https://ollama.com/library/all-minilm) informed model eligibility. Remote entries and known embedding models are unsuitable for local editing prompts. Keep the installed loopback service and existing local model preference. Do not bundle models or download a model on behalf of a document. Tags can omit capability metadata, so the filter is conservative and calls can still fail on an unusual model.

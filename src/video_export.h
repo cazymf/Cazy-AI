@@ -40,6 +40,8 @@ struct ExportSettings {
     // Request-sized preview chunks and one-frame probes instead ask for a
     // duration, which is rounded independently from the start.
     bool absoluteRange = false;
+    bool timelinePlayback = false;    // Includes full-quality automatic playback caches.
+    bool blendPreviewMotion = false; // Only for opt-in smooth timeline movies.
     void setTimelineRange(qint64 first, qint64 endExclusive)
     {
         rangeStartMs = first;
@@ -65,6 +67,13 @@ public:
     bool isRunning() const;
     void start(const QList<EditClip>& clips, const QString& destination, bool preferHardware = true);
     void start(const QList<EditClip>& clips, const QString& destination, const ExportSettings& settings);
+    // Account for adjacency-sensitive split reconstruction before identifying
+    // a mix-only change. The caller also matches the canvas, FX and range.
+    static bool samePreviewPictures(const QList<EditClip>& a, const QList<EditClip>& b, bool smooth = false);
+    // Preview cache only. The caller must verify picture identity and exact timeline span.
+    // A false result leaves the cached preview alone. Retry with start() for a full render.
+    void startPreviewRemix(const QList<EditClip>& input, const QString& destination,
+                           const ExportSettings& options, const QString& cachedVideo);
     // Render one final, silent timeline picture at rangeStartMs. The image is
     // available after finished(true, ...), without opening a movie decoder.
     void startPausedFrame(const QList<EditClip>& input, const ExportSettings& options,
@@ -83,7 +92,7 @@ signals:
     void finished(bool success, const QString& detail);
 
 private:
-    enum class Step { Idle, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
+    enum class Step { Idle, ProbeRemix, Remix, PrepareStudioFx, Probe, CheckRubberBand, NormalizeStereo, VelocityDecode, VelocityStretch, PrepareStudioMotion,
         GpuCapture, GpuRender, StudioFxIntermediate, Render, Assemble, Transfer, EffectInput, PausedFrame };
     enum class Output { Movie, EffectInput, PausedFrame };
     enum class StretchTool { Unchecked, Missing, Unsupported, Portable, Version400 };
@@ -124,7 +133,8 @@ private:
     struct RenderWindow { qint64 firstFrame; qint64 frames; };
 
     void begin(const QList<EditClip>& input, const QString& target, const ExportSettings& options, Output mode,
-               PausedFrames originals = {});
+               PausedFrames originals = {}, const QString& cachedVideo = {});
+    bool remixing() const { return !remixSource.path.isEmpty(); }
     qint64 frameAt(qint64 milliseconds) const;
     qint64 transitionLength(const EditClip& clip) const;
     void planRenderWindows();
@@ -166,6 +176,7 @@ private:
     bool originalSent = false;
     ExportSettings settings;
     Output outputMode = Output::Movie;
+    PreviewFileStamp remixSource;
     QImage inputImage;
     QImage pausedImage;
     qsizetype pausedBytes = 0;

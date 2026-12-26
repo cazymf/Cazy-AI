@@ -1,6 +1,5 @@
 #include "sequence_preview.h"
 #include "storage_paths.h"
-#include "studio_fx.h"
 
 #include <QDir>
 #include <QFile>
@@ -143,7 +142,9 @@ SequencePreview::SequencePreview(const QString& directory, QObject* parent)
     connect(&idleDelay, &QTimer::timeout, this, [this] {
         if (!warmOnPause || !idle || job || waiting || playback || idle->revision != latestRevision
             || recentIndex(*idle) >= 0) return;
-        const Range range{idle->position, qMin(firstPlaybackMs, idle->duration - idle->position), true, idle->revision};
+        const auto remaining = idle->duration - idle->position;
+        const Range range{idle->position, idle->uninterrupted() ? remaining : qMin(firstPlaybackMs, remaining),
+            true, idle->revision};
         start(*idle, range, true);
     });
     prefetchDelay.setSingleShot(true);
@@ -167,10 +168,39 @@ bool SequencePreview::Request::sameInputs(const Request& other) const
         && proxyOrigins == other.proxyOrigins && clips == other.clips;
 }
 
+bool SequencePreview::Request::samePictures(const Request& other) const
+{
+    return duration == other.duration && canvas == other.canvas
+        && studioFx == other.studioFx && studioMotion == other.studioMotion
+        && proxyOrigins == other.proxyOrigins
+        && VideoExport::samePreviewPictures(clips, other.clips, previewSettings.smooth);
+}
+
+bool SequencePreview::Request::uninterrupted() const
+{
+    // Never break an explicit render-ahead request at an effects boundary.
+    // A short draft also fits in one movie, avoiding player changes at cuts.
+    return play && previewSettings.singleMovie(duration);
+}
+
+bool SequencePreview::Request::canWarm() const
+{
+    if (!play || previewSettings.singleFrame) return false;
+    if (!uninterrupted()) return !previewSettings.maximum;
+    // Warming must never start an unbounded full-timeline export. Also
+    // bound UHD / high-rate work using the selected output sample count.
+    const auto remaining = duration - position;
+    if (remaining <= 0 || remaining > PreviewSettings::shortEditMs) return false;
+    const auto size = previewDimensions(canvas, previewSettings.longEdge);
+    const auto fps = renderedFps(canvas, previewSettings);
+    return double(size.width()) * size.height() * fps * remaining
+        <= 1920. * 1080 * 30 * PreviewSettings::shortEditMs;
+}
+
 bool SequencePreview::Range::contains(const Request& request) const
 {
     if (request.revision != revision || request.position < start || request.position >= end()
-        || (request.play && !playable))
+        || (request.play && !playable) || (request.uninterrupted() && end() < request.duration))
         return false;
     if (!playable && request.previewSettings.singleFrame) {
         // VideoExport rounds the source position to the nearest output frame.
@@ -196,22 +226,8 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
         return;
     Request next{clips, trackVolumes, canvas, trackAudioEffects, previewSettings, studioFx, studioMotion,
         volume, position, duration, play, revision, proxyOrigins};
-    if (!latestInputs || !latestInputs->sameInputs(next)) {
-        cancel();
-        discardPrefetched();
-        if (current) {
-            retiredFiles.append(current->path);
-            current.reset();
-        }
-        for (const auto& cache : recent)
-            retiredFiles.append(cache.path);
-        recent.clear();
-        cleanRetired();
-        failedPrefetchAt.reset();
-        latestRevision = revision;
-        latestInputs = next;
-        adaptiveLongEdge = 1280;
-    }
+    if (!latestInputs || !latestInputs->sameInputs(next))
+        changeInputs(next);
     // VideoExport resolves both executables on a cache miss. A hit can
     // play immediately without scanning PATH or launching a tool.
     if (!cacheDirectory.isValid()) {
@@ -224,15 +240,75 @@ void SequencePreview::request(const QList<EditClip>& clips, qint64 duration, dou
     idleDelay.stop();
     idle.reset();
     if (warmOnly) {
-        if (warmOnPause && play && !waiting && !playback && !next.previewSettings.continuous
-            && !next.previewSettings.maximum && !(current && current->range.contains(next) && current->intact())) {
+        if (warmOnPause && !waiting && !playback && next.canWarm()
+            && !(current && current->range.contains(next) && current->intact()) && recentIndex(next) < 0) {
+            // A short edit can be replayed or scrubbed back to the start
+            // without discarding the work done while parked near its cut.
+            if (next.uninterrupted() && duration <= PreviewSettings::shortEditMs) {
+                auto whole = next;
+                whole.position = 0;
+                if (whole.canWarm()) next.position = 0;
+            }
             idle = std::move(next);
-            idleDelay.start(1200);
+            idleDelay.start(idle->previewSettings.smooth ? 400 : 1200);
         }
         return;
     }
     waiting = std::move(next);
     drive();
+}
+
+void SequencePreview::clear()
+{
+    cancel();
+    discardPrefetched();
+    if (current) retiredFiles.append(current->path);
+    current.reset();
+    for (const auto& cache : std::as_const(recent)) retiredFiles.append(cache.path);
+    for (const auto& item : std::as_const(alternatives)) retiredFiles.append(item.cache.path);
+    recent.clear();
+    alternatives.clear();
+    latestInputs.reset();
+    failedPrefetchAt.reset();
+    cleanRetired();
+}
+
+void SequencePreview::changeInputs(const Request& next)
+{
+    cancel();
+    discardPrefetched();
+    if (current) recent.append(std::exchange(current, std::nullopt).value());
+    // A stale soundtrack must never enter the playable cache. Retain a
+    // bounded number of verified picture sources separately. This also
+    // lets Full FX survive a round trip through the draft setting.
+    const bool compatible = next.play && latestInputs && latestInputs->samePictures(next);
+    for (const auto& cache : std::as_const(recent)) {
+        if (compatible && cache.range.playable && cache.output.bytes <= recentByteLimit)
+            alternatives.append({*latestInputs, cache});
+        else
+            retiredFiles.append(cache.path);
+    }
+    recent.clear();
+    auto prior = std::exchange(alternatives, {});
+    for (auto& item : prior) {
+        if (!next.play || !item.inputs.samePictures(next) || !item.cache.intact()) {
+            retiredFiles.append(item.cache.path);
+            continue;
+        }
+        // A revision can also reflect a change of preview quality. Only
+        // restore a playable movie when all picture AND mix inputs match.
+        item.inputs.revision = item.cache.range.revision = next.revision;
+        if (item.inputs.sameInputs(next))
+            recent.append(std::move(item.cache));
+        else
+            alternatives.append(std::move(item));
+    }
+    enforceBudget();
+    cleanRetired();
+    failedPrefetchAt.reset();
+    latestRevision = next.revision;
+    latestInputs = next;
+    adaptiveLongEdge = 1280;
 }
 
 void SequencePreview::stopWarming()
@@ -304,21 +380,28 @@ void SequencePreview::drive()
     qint64 requestedLength = !waiting->play ? (waiting->previewSettings.singleFrame
         ? qMax(1, 1000 / qMax(1, waiting->canvas.fps)) : scrubPlaybackMs)
         : following ? followUpLength() : firstPlaybackMs;
-    // Temporal processing can be much slower than real time. Start with
-    // a short playable segment instead of rendering an entire long sequence
-    // before the first frame. Full-quality Shift+B remains available.
-    const bool expensiveMotion = std::any_of(waiting->clips.cbegin(), waiting->clips.cend(), [](const EditClip& clip) {
-        return clip.motionInterpolation || clip.velocityShutter > 0 || !clip.velocity.isEmpty();
-    }) || activeStudioMotion(waiting->studioMotion);
-    if (waiting->play && waiting->previewSettings.continuous && !expensiveMotion)
+    if (waiting->uninterrupted())
         requestedLength = waiting->duration - waiting->position;
     const Range range{waiting->position, qMin(requestedLength, waiting->duration - waiting->position),
                       waiting->play, waiting->revision};
     start(*waiting, range, false);
 }
 
-void SequencePreview::start(const Request& request, const Range& range, bool prefetch)
+void SequencePreview::start(const Request& request, Range range, bool prefetch, bool allowRemix)
 {
+    std::optional<Cache> remix;
+    if (allowRemix && range.playable) {
+        for (auto it = alternatives.crbegin(); it != alternatives.crend(); ++it) {
+            const auto& old = it->cache;
+            if (it->inputs.previewSettings != request.previewSettings || old.range.start > range.start
+                || old.range.end() != range.end() || !old.intact()) continue;
+            // A resume after a mix change can start in the middle of the
+            // cached movie. Rebuild the soundtrack from its true origin.
+            range = old.range;
+            remix = old;
+            break;
+        }
+    }
     ExportSettings settings;
     const auto configured = request.previewSettings.longEdge;
     const auto limit = request.previewSettings.adaptive && request.play
@@ -332,17 +415,35 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
     settings.studioFx = request.studioFx;
     settings.studioMotion = request.studioMotion;
     settings.preview = !request.previewSettings.maximum;
+    settings.timelinePlayback = range.playable;
     settings.quality = request.previewSettings.maximum ? 16 : 25;
     settings.rangeStartMs = range.start;
     settings.rangeDurationMs = range.duration;
+    // Round endpoints on the timeline grid. Rounding 3,143 ms alone at
+    // 24 fps loses a picture in the range [5,600, 8,743). Preserve the
+    // one-sample fallback when a seek falls inside the last frame.
+    if (range.playable && EditFrameGrid{settings.fps}.containsFrame(range.start, range.end()))
+        settings.setTimelineRange(range.start, range.end());
     settings.masterVolume = request.volume;
     settings.trackVolumes = request.trackVolumes;
-    const auto clips = request.clips;
+    auto clips = request.clips;
+    if (range.playable && request.previewSettings.smooth && settings.preview) {
+        // Work on an implicitly shared copy. The original ramp, audio,
+        // compositing, clip grades, transforms, titles and cuts stay intact.
+        settings.blendPreviewMotion = true;
+        settings.studioFx = {};
+        settings.studioMotion = {};
+        for (auto& clip : clips) {
+            clip.rifeInterpolation = false;
+            clip.velocityShutter = 0;
+        }
+    }
     const auto destination = cacheDirectory.filePath(QString("preview-%1.mp4").arg(++renderId));
 
     auto sources = PreviewSources::capture(clips, request.studioFx, range.start, range.end(),
         settings.fps, request.proxyOrigins);
     job = Job{range, std::move(sources), {}, prefetch, false, !prefetch, request.play && request.previewSettings.adaptive};
+    job->remix = std::move(remix);
     job->elapsed.start();
     if (!prefetch)
         emit rendering();
@@ -351,7 +452,10 @@ void SequencePreview::start(const Request& request, const Range& range, bool pre
         QTimer::singleShot(0, this, &SequencePreview::drive);
         return;
     }
-    renderer.start(clips, destination, settings);
+    if (job->remix)
+        renderer.startPreviewRemix(clips, destination, settings, job->remix->path);
+    else
+        renderer.start(clips, destination, settings);
 }
 
 void SequencePreview::renderFinished(bool success, const QString& result)
@@ -366,6 +470,15 @@ void SequencePreview::renderFinished(bool success, const QString& result)
     const bool warmed = currentRevision && completed.prefetch && idle && !waiting
         && completed.range.contains(*idle) && warmOnPause;
     const bool wanted = foreground || upcoming || warmed;
+    if (completed.remix && wanted && (!success || !completed.remix->intact())) {
+        if (success) retiredFiles.append(result);
+        // Failed probes, replaced files and unsupported layouts get one
+        // ordinary render. Cancellation and superseded requests stay dead.
+        ++remixFallbacks;
+        const auto& next = foreground ? *waiting : warmed ? *idle : *playback;
+        start(next, completed.range, !foreground, false);
+        return;
+    }
     const auto output = success && wanted ? PreviewFileStamp::read(QFileInfo(result)) : PreviewFileStamp{};
     if (success && wanted && (output.bytes <= 0 || !completed.sources.unchanged())) {
         retiredFiles.append(result);
@@ -377,6 +490,7 @@ void SequencePreview::renderFinished(bool success, const QString& result)
             failedPrefetchAt = completed.range.start;
         }
     } else if (success && wanted) {
+        if (completed.remix) ++remixedCount;
         Cache cache{result, completed.range, completed.elapsed.elapsed(), output, completed.sources};
         if (completed.adaptive && cache.range.duration >= 1000) {
             if (cache.renderMs > cache.range.duration * .78)
@@ -499,11 +613,16 @@ void SequencePreview::remember(Cache cache)
         return;
     }
     recent.append(std::move(cache));
+    enforceBudget();
+}
+
+void SequencePreview::enforceBudget()
+{
     qint64 bytes = 0;
-    for (const auto& entry : recent)
-        bytes += entry.output.bytes;
-    while (recent.size() > recentLimit || bytes > recentByteLimit) {
-        const auto oldest = recent.takeFirst();
+    for (const auto& entry : std::as_const(recent)) bytes += entry.output.bytes;
+    for (const auto& item : std::as_const(alternatives)) bytes += item.cache.output.bytes;
+    while (alternatives.size() + recent.size() > recentLimit || bytes > recentByteLimit) {
+        const auto oldest = alternatives.isEmpty() ? recent.takeFirst() : alternatives.takeFirst().cache;
         bytes -= oldest.output.bytes;
         retiredFiles.append(oldest.path);
     }

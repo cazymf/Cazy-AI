@@ -57,6 +57,10 @@ bool render(const QList<EditClip>& clips, const QString& path, ExportSettings se
     return success;
 }
 
+#include "preview_remix_test.inc"
+#include "preview_reentry_test.inc"
+#include "preview_swap_test.inc"
+
 bool verifyAudioGainEnvelope(const QString& directory)
 {
     const auto fixture = QDir(directory).filePath("gain-source.wav");
@@ -507,6 +511,8 @@ int verifyGameplay(const QString& source, const QTemporaryDir& output)
 }
 }
 
+#include "ramp_transport_test.inc"
+
 int main(int argc, char** argv)
 {
     const ProjectCanvas initial{1920, 1080, 30, CanvasMode::Blurred, 37, 62};
@@ -614,6 +620,14 @@ int main(int argc, char** argv)
         extern int verifyVelocitySeek();
         return verifyVelocitySeek();
     }
+    if (app.arguments().value(1) == "--ramp-transport-regression")
+        return verifyRampTransport();
+    if (app.arguments().value(1) == "--preview-source-swap-regression")
+        return verifyPreviewSourceSwap();
+    if (app.arguments().value(1) == "--preview-reentry-regression")
+        return verifyPreviewReentry();
+    if (app.arguments().value(1) == "--preview-remix-regression")
+        return verifyPreviewRemix();
     if (app.arguments().value(1) == "--velocity-audio-regression") {
         extern int verifyVelocityAudio();
         return verifyVelocityAudio();

@@ -1,5 +1,19 @@
 # Development log
 
+## Continuous timeline review and reusable audio
+
+SequencePreview now honors render-ahead on ramps and FX. Short eligible movies can prepare while paused and survive a quality round trip. Smooth uses the real retiming and mix with a lower-cost preview. Shift+B and automatic playback can reconstruct audio without changing valid pictures. The editor stops stale sound on quality changes, preserves the presented frame on pause, and prevents rejected or cancelled mixes from re-entering indefinitely. A draft shortcut appears during long preparations. See [playback evidence](docs/PLAYBACK_REVIEW.md).
+
+A Release build on Windows passed 10 focused CTest cases including the Studio transport, HD remix, source replacement, reentrancy and the slow split. Editing a separate track, restoring the original mix and finishing playback without an extra window were exercised. The retry guard also covers a corrupt manual cache. Full FX cold startup remains expensive. Next measure an earlier first picture without skipping required effects or audible edits, integrate concurrent color and animation changes, then rerun the complete release suite. No installer was published at this checkpoint.
+
+## Preview audio remix for an unchanged picture
+
+Added `VideoExport::startPreviewRemix` for a caller that has already verified the exact picture, media and LUT stamps, sampling clock and time window. The caller must also preserve any split joins that affect picture sampling. This API accepts a single render window and an intact zero-based H.264 MP4 of the expected dimensions, frame rate and frame count. It counts video packets, reuses the existing stereo, Rubber Band, clip gain, track effect and master mix paths, and stream-copies the cached video. It publishes to a new file only. On rejection, the caller may retry with an ordinary render unless the job was cancelled. No Studio, optical-flow or GPU visual pass runs during remix. This checkpoint supplies the renderer and test only. Preview selection remains the caller's responsibility.
+
+Run `CazyCreativeTest --preview-remix-regression` with `QT_QPA_PLATFORM=offscreen` and `CAZY_TEST_PRIMARY` set to a root containing `Dependencies/RubberBand/rubberband.exe`. Set `CAZY_TEST_REMIX_HD=1` for a synthetic 2560×1440 120 fps H.264 input using OpenH264. The smaller synthetic case and three HD runs passed. A 640×360 60 fps window starting at 450 ms crossed two linked speed ramps and included optical flow. All 326,639 H.264 bytes, including an injected SEI marker, matched the cache. All 67,584 decoded stereo sample pairs matched the fresh full render including AAC padding. Adding, moving and removing a gain-keyed independent bed, master mute, cancellation, invalid duration, changed cache, protected destination and a normal render on the same worker passed.
+
+The HD test took 573/487/493 ms to remix versus 2589/2322/2371 ms for the same fresh audio with a full picture render. These are synthetic worker timings, excluding initial cache creation and player startup. Velocity audio, audio gain, stereo layout, audio automation and preview cache regressions also passed in a private offscreen build.
+
 ## Native cadence and sparse hold verification
 
 The combined 2f0afb3 build passed 18/18 focused checks. In a paired 19-case optical flow run the two builds had identical first pictures on 221 requests, identical settled pictures on 218 requests and identical movie pictures across 3,757 frames. The three changed holds were closer to the movie. Median time to the settled frame on 130 timed seeks fell from 399.01 ms to 296.67 ms. Draft medians were 2.71 and 2.44 ms. The benchmark uses a separate retained baseline build, with paths supplied by the caller.

@@ -1,5 +1,11 @@
 # Cazy AI roadmap
 
+## Timeline responsiveness
+
+- [x] Honor uninterrupted playback across retimed clips, prepare short reviews while paused and reuse unchanged video for mix edits.
+- [x] Provide a reduced-cost playback option with separate paused and export fidelity.
+- [ ] Reduce cold start latency further and compare first-picture latency, A/V timing and stalls against the saved edit. See [review checks](docs/PLAYBACK_REVIEW.md).
+
 ## Fight Studio
 
 Two-actor contact editing, pose previews, fixed and directed Blender output, local PMX/PMD selection and timeline marker handoff are integrated. Continue with faster evasive movement, local director proposals, expressive imported rigs and visual stress tests. Keep all imported assets optional.

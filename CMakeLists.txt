@@ -88,6 +88,9 @@ set_tests_properties(finishing-presets PROPERTIES TIMEOUT 150 SKIP_RETURN_CODE 7
 add_test(NAME quality-test-render COMMAND CazyAI --quality-test-render)
 set_tests_properties(quality-test-render PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME studio-defaults COMMAND CazyAI --studio-defaults-test)
+add_test(NAME playback-review COMMAND CazyAI --playback-review-test)
+set_tests_properties(playback-review PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 110
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME responsive-editing COMMAND CazyAI --responsive-editing-test)
 set_tests_properties(responsive-editing PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(studio-defaults PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -242,6 +245,12 @@ add_test(NAME audio-automation COMMAND CazyCreativeTest --audio-automation-regre
 set_tests_properties(audio-automation PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75)
 add_test(NAME lyric-alignment COMMAND CazyCreativeTest --lyric-alignment-regression)
 set_tests_properties(audio-gain lyric-alignment PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
+add_test(NAME preview-remix COMMAND CazyCreativeTest --preview-remix-regression)
+add_test(NAME ramp-transport COMMAND CazyCreativeTest --ramp-transport-regression)
+add_test(NAME preview-reentry COMMAND CazyCreativeTest --preview-reentry-regression)
+add_test(NAME preview-source-swap COMMAND CazyCreativeTest --preview-source-swap-regression)
+set_tests_properties(preview-remix ramp-transport preview-reentry preview-source-swap PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 165
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME preview-cache COMMAND CazyCreativeTest --preview-cache-regression)
 set_tests_properties(preview-cache PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 35)
 add_test(NAME reference-lyrics COMMAND CazyCreativeTest --reference-lyrics-regression)
