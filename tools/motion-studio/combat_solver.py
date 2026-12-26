@@ -623,7 +623,9 @@ def support(stage, actor):
         lift = arc * min(.087, step*.42)
         # On a shuffle, transfer via the ball of the foot, then swing the toe
         # up for landing. Avoid pitching an elevated toe below the ground.
-        pitch = clamp((u-.514)*2., -1., 1.)*lift*4.7
+        # Start the tilt after toe clearance. On a short step the old
+        # pitch cancelled most of the initial lift while the foot moved.
+        pitch = clamp((u-.514)*2., -1., 1.)*lift*4.7*ease(lift/.016)
         foot = add(mix(start, end, ease(u)), mul(Z, lift))
         yaw = from_yaw + (to_yaw-from_yaw)*ease(u)
         if not first and u == 0. and not before and not after:
@@ -871,7 +873,7 @@ def attack(t, start, hold, end):
     return ease((end-t)/(end-hold))
 
 
-def action_arms(b, dt, mark, direction, body, targets, flare):
+def action_arms(b, dt, mark, direction, body, targets, flare, weapon):
     a, s, side = b.actor, b.sign, b.side
     d = 1-a
     t = dt/b.length
@@ -902,6 +904,10 @@ def action_arms(b, dt, mark, direction, body, targets, flare):
         flare[a][side] = (.92 if hook else .34)*pulse(t, -.88, -.32, .18, .8)
     counter = offset(body[a]["shoulder."+rear], a, .219, -s*.165, -.09) if kick else offset(
         body[a]["neck"], a, .103, -s*.149, .036)
+    if not kick and weapon.get(a) == rear:
+        # A folded blade has 104 mm of grip behind the knuckles. Leave room
+        # for it when raising the free arm beside the cheek.
+        counter = offset(body[a]["neck"], a, .134, -s*.218, .036)
     targets[a][rear] = mix(targets[a][rear], counter, pulse(t, -.62, -.04, .15, .94))
     if kick:
         targets[a][side] = mix(targets[a][side], offset(body[a]["shoulder."+side], a, .052, s*.337, -.302),
@@ -915,7 +921,8 @@ def action_arms(b, dt, mark, direction, body, targets, flare):
             target = offset(body[d]["shoulder."+key], d, .17 if close else .12,
                             sign*(.078 if close else .152), .024 if close else .152)
             if close and kick:
-                target = offset(body[d]["shoulder."+key], d, .119, -.014*sign, .202)
+                lateral = .079 if weapon.get(d) == key else -.014
+                target = offset(body[d]["shoulder."+key], d, .119, lateral*sign, .202)
                 flare[d][key] = -.127*avoid
             targets[d][key] = mix(targets[d][key], target, avoid)
     elif b.response == "dodge":
@@ -999,7 +1006,9 @@ def kicking_foot(b, dt, mark, direction, body, planted, stage):
     ankle = leg_arc(hip, ankle, sub(point, strike_toe(a)), thrust)
     pitch += thrust*(.63-pitch)
     floor = SHOE-min(shoe_offset(a, yaw, pitch, k)[2] for k in (-.057, .158))
-    floor += .013*sin(pi*raise_leg)**2
+    # Lift off with the chamber. Squaring the eased phase delayed the
+    # foot's rise and dragged a low toe sideways at the end of the kick.
+    floor += .048*sin(pi*raise_leg)
     ankle = ankle[0], ankle[1], max(floor, ankle[2])
     return ankle, yaw, pitch
 
@@ -1078,6 +1087,25 @@ def blade_guard(beats, frame):
     return float(prev.move != "slash")
 
 
+def guard_grip(body, goal, blade, side, times):
+    """Keep the end of the hilt clear on the way in and out of a high guard."""
+    # A sword behind the fingers can catch the face even when the fist is
+    # clear. Leave the actual contact untouched and ease into the correction
+    # only when the pommel enters the face or shoulder envelope.
+    def reserve(depth):
+        return depth-.014*(1.-exp(-depth/.014)) if depth > 0. else 0.
+
+    freedom = min((ease(abs(dt)/(.26*b.length)) for b, dt in times), default=1.)
+    shaft = mul(blade, .104)
+    axis, face = nearest_pair(goal, sub(goal, shaft), body["head"], body["neck"])
+    clear = reserve(.145-dist(axis, face))
+    if clear:
+        goal = add(goal, mul(unit(sub(axis, face), blade), freedom*clear))
+    ray = sub(goal, body["shoulder."+side])
+    extend = reserve(.146-hypot(*sub(ray, shaft)))
+    return add(goal, mul(unit(ray), freedom*extend)) if extend else goal
+
+
 def sample(frame, fps, beats, stops, weapon):
     tick = frame*30./fps
     times = phases(beats, frame, fps)
@@ -1119,13 +1147,16 @@ def sample(frame, fps, beats, stops, weapon):
         if b.move == "slash":
             swords(b, dt, mark, body, targets, flare, blades, weapon)
         else:
-            action_arms(b, dt, mark, direction, body, targets, flare)
+            action_arms(b, dt, mark, direction, body, targets, flare, weapon)
             if b.move == "kick":
                 a, side = b.actor, b.side
                 feet[a][side] = kicking_foot(b, dt, mark, direction, body, feet[a][side], stage)
     for i in (0, 1):
         for side in SIDES:
-            arm(body[i], i, side, targets[i][side], flare[i][side])
+            goal = targets[i][side]
+            if weapon.get(i) == side:
+                goal = guard_grip(body[i], goal, blades[i], side, times)
+            arm(body[i], i, side, goal, flare[i][side])
             leg(body[i], i, side, *feet[i][side])
         if weapon:
             h = body[i]["hand."+weapon[i]]
@@ -1274,7 +1305,9 @@ def step_to(actor, start, end, t, lift):
     toe, yaw, pitch = start
     dst, end_yaw, end_pitch = end
     u = ease(t)
-    arc = sin(pi*u)**2
+    # Use elapsed step time for height. Easing it twice left the sole
+    # dragging along the floor at the start and end of a running stride.
+    arc = sin(pi*clamp(t))**2
     yaw += (end_yaw-yaw)*u
     pitch += (end_pitch-pitch)*u-(.248*arc if lift else 0.)
     toe = mix(toe, dst, u)
@@ -1748,7 +1781,8 @@ def grip_candidates(body, side):
                 shaft_cos = dot(forearm, blade)
                 bend = dot(forearm, palm)
                 cost = (.70*dist(original, elbow)**2 + .132*(1.-bend)
-                        + 1.8*max(0., .755-bend)**2 + 138.*max(0., shaft_cos-.808, -.49-shaft_cos)**2)
+                        + 1.8*max(0., .755-bend)**2 + 16.*max(0., .38-bend)**2
+                        + 138.*max(0., shaft_cos-.808, -.49-shaft_cos)**2)
                 if cost >= best.get(choice, (float("inf"),))[0]:
                     continue
                 for a, b, section in torso_capsules(body):
@@ -1777,20 +1811,25 @@ def grip_ik(frames, actor, side, fps):
         for local, elbow, wrist, palm in choices:
             total, predecessor = float("inf"), -1
             fore = unit(sub(wrist, elbow))
-            for i, (cost, prev, _, last, past, _) in enumerate(prior):
+            bend = sub(palm, fore)
+            for i, (cost, prev, _, last, past, prev_bend, _) in enumerate(prior):
                 step = dist(prev, elbow)*tempo
                 spin = dist(last, palm)*tempo
                 tilt = dist(fore, past)*tempo
+                # Opposing changes to hand and forearm add up in the wrist's
+                # local basis, even when both world swings appear modest.
+                flex = dist(bend, prev_bend)*tempo
                 path = (cost + 1.9*step*step + .085*spin*spin + .28*tilt*tilt +
+                        1.2*max(0., flex-.65)**2 + 1.2*max(0., tilt-.78)**2 +
                         17.*max(0., step-.169)**2 + .22*max(0., spin-.78)**2)
                 if path < total:
                     total, predecessor = path, i
-            current.append((local+(total if prior else 0.), elbow, wrist, palm, fore, predecessor))
+            current.append((local+(total if prior else 0.), elbow, wrist, palm, fore, bend, predecessor))
         prior = current
         history.append(current)
     chosen = min(range(len(prior)), key=lambda i: prior[i][0])
     for pair, candidates in zip(reversed(frames), reversed(history)):
-        _, elbow, wrist, _, _, chosen = candidates[chosen]
+        _, elbow, wrist, _, _, _, chosen = candidates[chosen]
         pair[actor]["elbow."+side] = point(elbow)
         pair[actor]["wrist."+side] = point(wrist)
 

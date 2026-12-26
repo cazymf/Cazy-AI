@@ -1,5 +1,11 @@
 # Development log
 
+## Guard spacing, approach steps and portable sound
+
+Combat solver now reserves clearance for a folded hilt, favors continuous wrist roll and clears the toe sooner before a stride or kick recovery. In a 750-frame paired scene, a deformed mesh check went from 87 blade-to-body frames to zero outside the deliberate gripping fingers. The largest measured hand step fell from 94 to 41 degrees. Two grip exceptions remain in a wider sweep. The fixed-camera review showed takeoff and landing without accents or camera motion.
+
+Combat scene and job now share the verified Foley take with the saved Blender scene and MP4. Only the generated sound is packed. Delivery waits for the checks. Windows with Blender 5.3 passed 65 Python checks and a live UI run with a generated expressive PMX, cancellation, 180-frame movie, timeline placement and undo. Next test the full editor and mixed camera plans, including the wider grip exceptions.
+
 ## Protect imported rig performance and head accessories
 
 Combat MMD checks the PMX or PMD attachment and actual skin weights before animating one supported rear hair or ribbon chain. The anchor stays fixed. Ambiguous connections stay at rest and the report lists the channels used. The Blender 5.3 fixtures measured 23 to 34 mm tip motion across separate 24, 30 and 60 fps examples, with body and attachment differences under 0.001 mm. These generated sparse rigs test geometry and data, not costume quality.
