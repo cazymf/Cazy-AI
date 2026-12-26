@@ -1,5 +1,11 @@
 # Development log
 
+## Rolling graphs, responsive cancellation and dense selections
+
+VideoExport appends segmented picture and sound graphs to independent review buffers, retains cumulative sample boundaries and skips duplicate title draws. Main cancels superseded work, keeps the meter tap alive and preserves the visible member during group scale changes. TimelineView requests waveform batches without a timer per clip. Release CTest passed 21 of 21 checks, including the new 29 fps review-window test, two-clip canvas keys, cancelled titles, source swaps and waveform replacement. See the [timings and limitations](docs/PLAYBACK_REVIEW.md).
+
+Next check still-frame adjustment latency after source eviction, run the integrated Windows suite and verify the packaged application.
+
 ## Impact timing from the edit
 
 The impact designer, creative tools, local commands and Director review labels share five additional timing options for markers on the project timeline. A contact means a hit or a block. Explicit hit, block, counter and highlight modes filter independently. Range starts fire once. No soundtrack lookup or music analysis is needed. Repeating exposure pulses remain opt-in. Existing beat and transient modes keep their timing.

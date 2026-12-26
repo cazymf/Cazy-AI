@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QPromise>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -118,6 +119,7 @@ TimelineView::TimelineView(QWidget* parent) : QAbstractScrollArea(parent)
     mediaWatcher = new QFileSystemWatcher(this);
     connect(mediaWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
         ++mediaRevision;
+        if (mediaJob) mediaJob->cancel();
         filmstrip->forget(path);
         for (auto it = previews.begin(); it != previews.end();) {
             if (it->resolvedPath == path || it->originalPath == path) {
@@ -136,6 +138,7 @@ void TimelineView::setClips(const QList<EditClip>& clips)
 {
     clearGesture();
     ++mediaRevision;
+    if (mediaJob) mediaJob->cancel();
     filmstrip->cancel(false);
     // Give missing or previously offline media a new chance after a relink.
     for (auto it = previews.begin(); it != previews.end();) {
@@ -472,6 +475,7 @@ void TimelineView::setFilmstrips(bool enabled)
 void TimelineView::hideEvent(QHideEvent* event)
 {
     mediaDelay.stop();
+    if (mediaJob) mediaJob->cancel();
     filmstrip->cancel(false);
     tracksDirty = true;
     QAbstractScrollArea::hideEvent(event);
@@ -1255,11 +1259,14 @@ void TimelineView::requestMedia()
         batch.append(*firstDecode);
     }
     mediaJob = new QFutureWatcher<MediaBatch>(this);
-    connect(mediaJob, &QFutureWatcher<MediaBatch>::finished, this, [this, revision = mediaRevision] {
-        const auto result = mediaJob->result();
+    connect(this, &QObject::destroyed, mediaJob, &QFutureWatcherBase::cancel);
+    const auto scrollY = verticalScrollBar()->value();
+    connect(mediaJob, &QFutureWatcher<MediaBatch>::finished, this, [this, revision = mediaRevision, left, right, scrollY] {
+        const bool fresh = revision == mediaRevision && !mediaJob->isCanceled();
+        const auto result = fresh ? mediaJob->result() : MediaBatch{};
         mediaJob->deleteLater();
         mediaJob = nullptr;
-        if (revision == mediaRevision) {
+        if (fresh) {
             QSet<QString> added;
             for (const auto& [key, tile] : result) {
                 previewOrder.removeOne(key);
@@ -1290,12 +1297,18 @@ void TimelineView::requestMedia()
                 if (!watched.contains(path)) mediaWatcher->addPath(path);
         }
         invalidateTracks();
+        // Debounce a changing view once, not every visible clip. One worker
+        // at a time rechecks the actual viewport and unfinished tiles.
+        if (fresh && left == timeAt(gutterWidth - 1) && right == timeAt(viewport()->width() + 1)
+            && scrollY == verticalScrollBar()->value())
+            requestMedia();
     });
     const auto config = cazyStorageConfig();
-    mediaJob->setFuture(QtConcurrent::run([batch, config] {
+    mediaJob->setFuture(QtConcurrent::run([batch, config](QPromise<MediaBatch>& job) {
         MediaBatch result;
         QHash<QString, MediaPreview> located;
         for (const auto& q : batch) {
+            if (job.isCanceled()) return;
             auto tile = q.tile;
             // Repeated cuts share the path lookup and still image, but
             // audio envelopes and video in-points belong to a specific trim.
@@ -1322,12 +1335,12 @@ void TimelineView::requestMedia()
             if (q.image && !tile.triedPoster && !tile.resolvedPath.isEmpty())
                 tile.poster = timelinePoster(tile.resolvedPath, q.in, false);
             if (q.audio && !tile.still && !tile.resolvedPath.isEmpty())
-                tile.peaks = readAudioWaveform(tile.resolvedPath, q.in, q.out);
+                tile.peaks = readAudioWaveform(tile.resolvedPath, q.in, q.out, 180, [&] { return job.isCanceled(); });
             tile.triedPoster |= q.image;
             tile.triedAudio |= q.audio;
             result.append({q.key, std::move(tile)});
         }
-        return result;
+        if (!job.isCanceled()) job.addResult(std::move(result));
     }));
 }
 

@@ -1,6 +1,7 @@
 // Run real Studio controls against generated media and an isolated settings store.
 #include <QAudioBufferOutput>
 #include <QThread>
+#include <QPromise>
 #include <QtEndian>
 
 bool Studio::verifyPlaybackReview(const QDir& root)
@@ -193,6 +194,56 @@ bool Studio::verifyPlaybackReview(const QDir& root)
     CHECK_REVIEW(manualPreviews.isEmpty() && manualPictures.isEmpty());
     invalidateManualPreviews();
     preview.clear();
+    // Trigger the queued startup turn only. No encoder callbacks can
+    // finish during this transition. Cancel before displaying a frame.
+    EditProject cards;
+    cards.canvas = {320, 180, 30};
+    EditClip card;
+    card.title = "CANCEL BEFORE PLAYBACK";
+    card.endMs = 1200;
+    card.titleStyle.revealMs = 900;
+    cards.clips = {card};
+    warm->setChecked(false);
+    draftPlayer.setMuted(true);
+    draftPlayer.setPictureBudget(256 * 1024 * 1024);
+    previewSettings.longEdge = PreviewSettings::smoothChoice;
+    previewSettings.maxFps = 30;
+    // Simulate a queued analysis without an installed provider. Opening
+    // a different project must release the slot before the old task exits.
+    QPromise<MusicAnalysisResult> former;
+    former.start();
+    auto prior = former.future();
+    musicJob = new QFutureWatcher<MusicAnalysisResult>(this);
+    musicJob->setFuture(prior);
+    open(cards, {});
+    const bool abandoned = !musicJob && prior.isCanceled();
+    former.finish();
+    CHECK_REVIEW(abandoned);
+    togglePlayback();
+    QCoreApplication::sendPostedEvents(&draftPlayer, QEvent::MetaCall);
+    CHECK_REVIEW(draftPlayer.requested() && draftPlayer.stats.videoStarts && !draftPlayer.playing());
+    togglePlayback();
+    CHECK_REVIEW(!draftPlayer.busy() && !draftPlayer.usingDevice());
+    // A temporary mixer output must not detach a monitor tap on close.
+    bool metered = false;
+    QTimer::singleShot(0, this, [&] {
+        if (auto* dialog = findChild<MixerDialog*>()) {
+            metered = player->audioBufferOutput() == &audio;
+            dialog->reject();
+        }
+    });
+    adjustMix();
+    CHECK_REVIEW(metered && player->audioBufferOutput() == &audio);
+    player->setAudioBufferOutput(nullptr);
+    QAudioBufferOutput replacement;
+    QTimer::singleShot(0, this, [&] {
+        if (auto* dialog = findChild<MixerDialog*>()) {
+            player->setAudioBufferOutput(&replacement);
+            dialog->reject();
+        }
+    });
+    adjustMix();
+    CHECK_REVIEW(player->audioBufferOutput() == &replacement);
     player->setAudioBufferOutput(nullptr);
     qInfo() << "Studio playback" << loads << "loads" << renders << "foreground jobs"
             << preview.remixedCount << "automatic remixes" << manualRemixes << "range remixes";

@@ -1,4 +1,5 @@
 #include "review_color.inc"
+#include "review_windows.inc"
 
 // Real editor transport with muted, isolated audio. Pattern and test tone
 // have independent clocks so a silent or stale soundtrack cannot pass.
@@ -172,6 +173,7 @@ bool Studio::verifyStreamReview(const QDir& root)
     }
 #endif
     LIVE_CHECK(verifyReviewColor(root));
+    LIVE_CHECK(verifyReviewWindows(bed));
 
     // Force non-integral millisecond seeks through five rolling windows.
     // Every other source picture is blue. A one-sample error in demux

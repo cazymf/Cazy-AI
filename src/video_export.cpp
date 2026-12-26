@@ -475,11 +475,8 @@ QString animated(const EditClip& clip, double ClipTransform::* member, const QSt
                 0, clip.keyframes.size() - 1);
 }
 
-QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFont& font, const QRect& rect,
-    double localMs, double revealDuration)
+qsizetype titleVisibleEnd(const EditClip& clip, double localMs, double revealDuration)
 {
-    QPainterPath shape;
-    shape.setFillRule(Qt::WindingFill);
     qsizetype visible = clip.title.size();
     if (revealDuration > 0 && localMs < revealDuration) {
         QList<qsizetype> ends;
@@ -489,6 +486,15 @@ QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFo
         if (!ends.isEmpty())
             visible = ends.at(qBound<qsizetype>(0, qsizetype(localMs / revealDuration * ends.size()), ends.size() - 1));
     }
+    return visible;
+}
+
+QPainterPath styledTitleShape(const EditClip& clip, QPainter& painter, const QFont& font, const QRect& rect,
+    double localMs, double revealDuration)
+{
+    QPainterPath shape;
+    shape.setFillRule(Qt::WindingFill);
+    const auto visible = titleVisibleEnd(clip, localMs, revealDuration);
     double height = 0;
     qsizetype offset = 0;
     for (const auto& paragraph : clip.title.split('\n')) {
@@ -987,11 +993,11 @@ VideoExport::VideoExport(QObject* parent) : QObject(parent)
         if (reason.isEmpty()) return;
         ramFailure = reason;
         cancelled = true;
-        if (temporary) temporary->stopDrawing = true;
         ramWatch.stop();
         // Close our job to stop its children before they consume more RAM.
         ramJob.close();
-        process.kill();
+        if (step == Step::DrawTitles) cancel();
+        else process.kill();
     });
     connect(&process, &QProcess::finished, this, &VideoExport::processFinished);
     connect(&process, &QProcess::readyReadStandardOutput, this, &VideoExport::readOutput);
@@ -1424,11 +1430,9 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
     pausedOriginals = std::move(originals);
     process.setWorkingDirectory(temporary->path());
     planRenderWindows();
-    boundGpuWindows();
-    if (review && windows.size() != 1) {
-        finish(false, tr("This layer stack needs a segmented preview."));
-        return;
-    }
+    // A transition can partition the picture without interrupting a
+    // continuous soundtrack. Only real audio inputs count towards its cap.
+    if (outputMode != Output::ReviewSound) boundGpuWindows();
     if (remixing()) {
         // Never recreate a picture or splice independent audio clocks here.
         // Reject incomplete and mismatched files before preparing ramp audio.
@@ -1479,7 +1483,15 @@ void VideoExport::cancel()
         return;
     cancelled = true;
     if (step == Step::DrawTitles) {
-        temporary->stopDrawing = true;
+        // A queued raster may be waiting behind unrelated analysis work.
+        // Acknowledge on the next GUI turn, leaving the old scratch folder
+        // owned by the detached job. Never cancel a replacement export.
+        if (!temporary->stopDrawing.exchange(true)) {
+            QTimer::singleShot(0, this, [this, scratch = temporary] {
+                if (temporary == scratch && step == Step::DrawTitles)
+                    finish(false, ramFailure.isEmpty() ? tr("Export cancelled.") : ramFailure);
+            });
+        }
         return;
     }
     if (step == Step::PrepareStudioMotion && process.state() == QProcess::Running) {
@@ -1504,10 +1516,13 @@ void VideoExport::planRenderWindows()
     // The filtergraph itself is passed in a file.
     constexpr qsizetype inputBudget = 12000;
     const auto cost = [this](const Layer& layer) {
+        if (outputMode == Output::ReviewSound && (layer.clip.isTitle() || !layer.clip.builtInAudioEnabled()
+            || settings.masterVolume <= 0. || layer.clip.volume <= 0.
+            || settings.trackVolumes.value(layer.clip.track, 1.) <= 0.)) return qsizetype(0);
         const auto base = qMax<qsizetype>(500, layer.clip.path.size() + 180);
         // Each non-normal layer creates several full-frame intermediate streams.
         // Limit how many a preview filter graph carries across the entire window.
-        return settings.preview && layer.clip.track >= 0 && layer.clip.blend != BlendMode::Normal
+        return settings.preview && outputMode != Output::ReviewSound && layer.clip.track >= 0 && layer.clip.blend != BlendMode::Normal
             ? 5 * base : base;
     };
     if (std::accumulate(layers.cbegin(), layers.cend(), qsizetype(0),
@@ -2104,7 +2119,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
 
     const auto size = QStringLiteral("%1x%2").arg(settings.width).arg(settings.height);
     const auto fps = QString::number(settings.fps);
-    const auto samples = samplesFor(renderFrames, settings.fps);
+    // Difference of rounded endpoints keeps the sum exact even for
+    // project rates that do not divide 48 kHz.
+    const auto samples = outputMode == Output::ReviewSound
+        ? samplesFor(window.firstFrame + renderFrames, settings.fps) - samplesFor(window.firstFrame, settings.fps)
+        : samplesFor(renderFrames, settings.fps);
     const auto canvas = QStringLiteral("s=%1:r=%2,trim=end_frame=%3").arg(size, fps).arg(renderFrames);
     const auto upload = gpuComposite ? QStringLiteral(",hwupload") : QString();
     bool radialGpu = false;
@@ -2175,9 +2194,10 @@ void VideoExport::render(qsizetype firstVideoLayer)
             step = Step::DrawTitles;
             ramWatch.start();
             auto* watcher = new QFutureWatcher<bool>(this);
-            connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, firstVideoLayer] {
-                const bool ok = watcher->result();
+            connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher, firstVideoLayer, scratch = temporary] {
                 watcher->deleteLater();
+                if (temporary != scratch) return;
+                const bool ok = watcher->result();
                 if (cancelled) {
                     finish(false, ramFailure.isEmpty() ? tr("Export cancelled.") : ramFailure);
                     return;
@@ -2191,12 +2211,24 @@ void VideoExport::render(qsizetype firstVideoLayer)
             });
             watcher->setFuture(QtConcurrent::run([jobs, scratch = temporary, format = settings] {
                 for (const auto& job : jobs) {
+                    qsizetype previous = -1;
                     for (qint64 i = 0; i < job.count; ++i) {
                         if (scratch->stopDrawing) return false;
                         const auto time = (job.first + i) * 1000.0 / format.fps;
+                        const auto path = scratch->filePath(job.file(i));
+                        if (job.count > 1) {
+                            // Only the reveal changes inside the title raster.
+                            // Movement and opacity are sampled downstream. Keep
+                            // one input per frame but avoid drawing an unchanged
+                            // grapheme range, including expensive soft edges.
+                            const auto visible = titleVisibleEnd(job.clip,
+                                job.clip.revealTimeMs(time, format.fps), job.clip.revealDurationMs());
+                            if (visible == previous && QFile::copy(scratch->filePath(job.file(i - 1)), path))
+                                continue;
+                            previous = visible;
+                        }
                         const auto image = rasterTitle(job.clip, format, time);
-                        if (scratch->stopDrawing || image.isNull()
-                            || !image.save(scratch->filePath(job.file(i)), "PNG")) return false;
+                        if (scratch->stopDrawing || image.isNull() || !image.save(path, "PNG")) return false;
                     }
                 }
                 return true;
@@ -2969,13 +3001,21 @@ QStringList VideoExport::deliveryEncoderSettings() const
 void VideoExport::streamReview(QStringList args)
 {
     const bool video = outputMode == Output::ReviewPicture;
-    expectedBytes = video ? totalFrames * settings.width * settings.height * 3 / 2
-                          : samplesFor(totalFrames, settings.fps) * 4;
-    if (!review || expectedBytes <= 0 || expectedBytes > (video ? 512LL : 12LL) * 1024 * 1024) {
+    // Append each bounded graph to the same lane without encoding,
+    // concatenating or restarting either playback clock.
+    const auto through = [&](qint64 frames) {
+        return video ? frames * settings.width * settings.height * 3 / 2
+                     : samplesFor(frames, settings.fps) * 4;
+    };
+    const auto& window = windows.at(renderIndex);
+    const auto budget = through(totalFrames);
+    expectedBytes = through(window.firstFrame + window.frames);
+    if (!review || budget <= 0 || budget > (video ? 512LL : 12LL) * 1024 * 1024
+        || expectedBytes > budget || through(window.firstFrame) != review->data.size()) {
         finish(false, tr("Draft exceeds the review memory budget."));
         return;
     }
-    review->data.reserve(expectedBytes);
+    review->data.reserve(budget);
     const auto progress = args.indexOf("-progress");
     if (progress >= 0) args.remove(progress, 2);
     args << "pipe:1";
@@ -3270,7 +3310,8 @@ void VideoExport::processFinished(int code, QProcess::ExitStatus status)
                 return;
             }
         }
-        finish(true, {});
+        if (++renderIndex < windows.size()) render();
+        else finish(true, {});
         return;
     }
     if (step == Step::PausedFrame) {
