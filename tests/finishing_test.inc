@@ -26,6 +26,10 @@ bool Studio::verifyFinishing(const QDir& root)
         if (result) *result = process.readAllStandardOutput();
         return true;
     };
+    setAttribute(Qt::WA_DontShowOnScreen);
+    resize(1340, 800);
+    show();
+    QApplication::processEvents();
     const auto path = root.filePath("source.mp4");
     CHECK_FINISH(run({"-f", "lavfi", "-i", "color=red:s=320x180:r=24:d=4",
         "-f", "lavfi", "-i", "sine=frequency=630:sample_rate=48000:duration=4", "-c:a", "aac",
@@ -166,6 +170,48 @@ bool Studio::verifyFinishing(const QDir& root)
     const auto marked = qualityTimelineRange(1);
     CHECK_FINISH(marked.first == 250 && marked.second == 2750);
     const auto origin = qualityLab->deliveryState();
+    // A successful export alone would miss a stale paused monitor. Once
+    // parked, exercise Apply and history without pressing Play or seeking.
+    QObject observer;
+    qint64 settled = -1;
+    connect(&paused, &PausedTimeline::picture, &observer, [&](const QImage&, qint64 at, bool refining) {
+        settled = refining ? -1 : at;
+    });
+    const auto picture = [&](bool mono, const QString& label) {
+        QElapsedTimer time;
+        time.start();
+        QColor observed;
+        qint64 first = -1;
+        while (time.elapsed() < 5500) {
+            QApplication::processEvents(QEventLoop::AllEvents, 12);
+            if (playback || monitor->transport()->isPlaying() || monitor->timelineFrameSize().isEmpty()) {
+                QThread::msleep(2);
+                continue;
+            }
+            const auto image = monitor->scopeSample();
+            if (!image.isNull()) {
+                observed = image.pixelColor(image.width() / 3, 3 * image.height() / 4);
+                const auto matches = mono
+                    ? qAbs(observed.red() - 89) < 10 && qAbs(observed.green() - 89) < 10 && qAbs(observed.blue() - 89) < 10
+                    : observed.red() > 215 && observed.green() < 15 && observed.blue() < 15;
+                if (matches && first < 0) first = time.elapsed();
+                if (matches && settled == playhead) {
+                    settled = -1;
+                    if (mono && (qAbs(observed.red() - 89) > 3 || qAbs(observed.green() - 89) > 3
+                        || qAbs(observed.blue() - 89) > 3)) return false;
+                    qInfo() << "Paused monitor" << label << playhead << observed
+                            << "first ms" << first << "settled ms" << time.elapsed();
+                    return image.save(root.filePath(label + ".png"));
+                }
+            }
+            QThread::msleep(2);
+        }
+        qWarning() << "Stale monitor" << label << playhead << observed;
+        return false;
+    };
+    framingButton->setChecked(false);
+    seek(650);
+    CHECK_FINISH(picture(false, "preview-initial"));
 
     const auto choose = [&](bool all, bool withMix, bool withDelivery, bool palette) {
         bool clicked = false;
@@ -244,12 +290,18 @@ bool Studio::verifyFinishing(const QDir& root)
         return clicked;
     };
     CHECK_FINISH(choose(true, false, false, false));
+    CHECK_FINISH(playhead == 650 && picture(true, "preview-all"));
     CHECK_FINISH(history.count() == 1 && project.clips.at(2).look == ClipLook::Monochrome
         && project.clips.at(3) == legacy.clips.at(3) && project.masterVolume == 1.
         && project.finishingRecipe.isEmpty() && qualityLab->deliveryState() == origin);
     history.undo();
-    CHECK_FINISH(project == legacy);
+    CHECK_FINISH(project == legacy && playhead == 650 && picture(false, "preview-undo"));
     CHECK_FINISH(choose(false, true, true, true));
+    CHECK_FINISH(playhead == 650 && picture(true, "preview-selected"));
+    seek(2400);
+    CHECK_FINISH(picture(false, "preview-untouched"));
+    seek(1500);
+    CHECK_FINISH(picture(true, "preview-second"));
     const auto finished = project;
     CHECK_FINISH(history.count() == 1 && finished.clips[0] == source.clips[0]
         && finished.clips[1].look == ClipLook::Monochrome && finished.clips[1].brightness == .07
@@ -264,8 +316,10 @@ bool Studio::verifyFinishing(const QDir& root)
         && QSettings().value("qualityLab/lastOutput").toString() == path);
     history.undo();
     CHECK_FINISH(project == legacy && qualityLab->deliveryState() == origin && Finishing::library(unreadable) == savedPresets);
+    CHECK_FINISH(playhead == 1500 && picture(false, "preview-second-undo"));
     history.redo();
     CHECK_FINISH(project == finished && qualityLab->deliveryState().current == expected);
+    CHECK_FINISH(playhead == 1500 && picture(true, "preview-second-redo"));
     bool unlinked = false;
     QTimer::singleShot(0, this, [&] {
         auto* dialog = findChild<QDialog*>("finishingDialog");

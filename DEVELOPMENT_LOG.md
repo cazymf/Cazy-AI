@@ -13,6 +13,10 @@
 - Both builds passed 18/18 focused editor tests in 60.01 and 58.98 s respectively. The new [reproduction steps](docs/FINISHING_PRESETS.md#verify-the-edit) check real marked-range H.264 NVENC output with a second FFmpeg decoder. Each build gave 60 ungraded pictures, then 105 selected and 45 unchanged pictures at the requested higher cadence. The 48 amplitude ratios ranged from 0.24886 to 0.25266. The external timeline check initially assumed the 24 fps canvas rate. With the requested 60 fps delivery specified, all five regional and audio conditions passed. Reviewed the title, neutral grade and untouched red clip manually because there was no approved reference.
 - Continue with full integrated and release verification. Optional restoration models, independent monitor appearance and every possible provider or codec were outside these small SDR tests.
 
+### Finishing monitor and CPU verification
+
+- `tests/finishing_test.inc` now checks the displayed color and final settled event at the unchanged playhead after Apply, Undo and Redo. The new checks passed native and portable builds, plus isolated CPU-only runs with verified OpenH264 and x264 outputs. [Timing and setup](docs/FINISHING_PRESETS.md#paused-color-and-encoder-fallback) distinguish the early response and the final color. Investigate why a native grade on an animated zoom can take longer to settle than the portable path.
+
 ## Quality Lab frame identity · development build
 
 - The old path converted the edited master's rational timestamps to microseconds before frame duplication. At 24 to 60 fps this moved 12 of 180 source changes one output frame early. A new source marker assertion failed on frame 12, where 65 replaced 64. The native delivery path now keeps the original time base for verified whole, constant integer-rate timeline masters. Other input, trim, model and sequence paths retain their existing guards.
