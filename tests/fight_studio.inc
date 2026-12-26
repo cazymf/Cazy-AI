@@ -244,6 +244,7 @@ bool FightStudio::verify(const QDir& scratch)
     if (!pmx.isEmpty()) {
         const auto runtime=qEnvironmentVariable("CAZY_TEST_FIGHT_ADDON");
         if (!runtime.isEmpty()) addonFolder=runtime;
+        inspector->setCurrentIndex(1); // The Director returned to Exchange. Cast lives in Scene.
         selectModel(0,pmx);
         if (!check(performance->isVisible() && !performance->isChecked(),"performance opt-in was not explicit")) return false;
         performance->click();

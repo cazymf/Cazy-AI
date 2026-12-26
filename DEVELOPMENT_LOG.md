@@ -1,5 +1,11 @@
 # Development log
 
+## Protect imported rig performance and head accessories
+
+Combat MMD checks the PMX or PMD attachment and actual skin weights before animating one supported rear hair or ribbon chain. The anchor stays fixed. Ambiguous connections stay at rest and the report lists the channels used. The Blender 5.3 fixtures measured 23 to 34 mm tip motion across separate 24, 30 and 60 fps examples, with body and attachment differences under 0.001 mm. These generated sparse rigs test geometry and data, not costume quality.
+
+The first UI check looked for Scene controls while Exchange was selected. After explicitly opening Scene, two 180-frame, 720p60 jobs passed with cancellation, audio, reopening and timeline handoff. The expressive one reported blink, brows, gaze, both finger curls and hair. Largest sampled contact drift was 2.46 mm or less. Next inspect the full-body weapon trajectories, then run the integrated tests.
+
 ## Direct an exchange, judge its impact and deliver sound
 
 Fight Studio now accepts guided choreography and optional local Ollama outlines with reference burst timing. The preview and Blender workers share action marks, typed contact checks, selectable accents, guarded hit stops, motion-responsive framing and original synthetic movement audio. Misses stay silent at the hit and become notes on the timeline. Use [Fight Studio](docs/FIGHT_STUDIO.md) for controls, portable plans, camera and rig limitations.

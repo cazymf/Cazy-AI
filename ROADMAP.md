@@ -4,6 +4,7 @@
 
 - [x] Propose locally, optionally use motion timing, review and undo an exchange.
 - [x] Preview hit accents, protect recovery, synthesize Foley and leave unverified contact as a review note.
+- [x] Check expressive channels, bounded rear accessories and rig refusal with PMX and PMD test data.
 - [ ] Extend the measured movement vocabulary and monitor costume clearance on imported characters.
 
 ## Fight Studio

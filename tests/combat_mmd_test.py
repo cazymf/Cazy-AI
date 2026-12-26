@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 
 
 def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.,
-             expressive=False, unsafe=False):
+             expressive=False, unsafe=False, strand=None):
     """Build a compact skinned mannequin with deliberately misleading display axes."""
     p = cast._reference()
     model = pmx.Model()
@@ -71,6 +71,31 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.,
     joint("chest", "上半身２", "spine", p["chest"])
     joint("neck", "首", "chest", p["neck"])
     joint("head", "頭", "neck", p["head"])
+    if strand:
+        points = ((-.065, 0, .085), (-.146, .008, .126), (-.226, 0, .035),
+                  (-.281, -.023, -.108), (-.332, -.036, -.209))
+        if strand == "crowded":
+            points = ((-.056, 0, .055), (-.071, 0, .106), (-.084, 0, .032),
+                      (-.094, 0, -.044), (-.103, 0, -.125))
+        positions = [p["head"]+cast.V(v) for v in points]
+        if strand != "detached":
+            joint("band", "髪留め", "head", positions[0], positions[0]+cast.X*.012)
+        parent = "head"
+        for i, (a, b) in enumerate(zip(positions, positions[1:]), 1):
+            key = f"HeadRibbon.{i:02}"
+            base = joint(key, f"後髪{i}", parent, a, b)
+            if strand == "stray" and i == 4:
+                model.vertices[base].co = point(p["ankle.L"])
+            if strand == "restricted" and i == 3:
+                model.bones[indices[key]].axis = (0., 1., 0.)
+            if strand == "fork" and i == 2:
+                joint("Fork", "分岐", parent, a+cast.Y*.05)
+            parent = key
+        if strand == "hair":
+            end = pmx.Bone()
+            end.name, end.parent = "後髪4先", indices[parent]
+            end.location = point(positions[-1])
+            model.bones.append(end)
     if expressive:
         blink = pmx.VertexMorph("Blink" if english else "まばたき", "", pmx.Morph.CATEGORY_EYE)
         brow = pmx.VertexMorph("Angry" if english else "怒り", "", pmx.Morph.CATEGORY_EYEBROW)
@@ -142,7 +167,9 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.,
             end.location = tuple(a+b for a, b in zip(bone.location, bone.displayConnection))
             model.bones.append(end)
         _pmd(folder/"LifeLegacy.pmd", model)
-    if not english and reach == 1. and not expressive:
+    if strand == "hair":
+        _pmd(path.with_suffix(".pmd"), model)
+    if not english and reach == 1. and not expressive and not strand:
         _pmd(folder/"Legacy.pmd", model)
         texture = pmx.Texture()
         texture.path = "unavailable.png"
@@ -252,6 +279,7 @@ def _round_trip(bpy, mmd, paths, frames, folder):
 
 def _textures(bpy, cast, mmd, pmx, folder):
     from unittest.mock import patch
+    from zipfile import ZipFile
     package = folder/"Model"
     palette = package/"tex"/"blue.bmp"
     palette.parent.mkdir(parents=True)
@@ -263,6 +291,7 @@ def _textures(bpy, cast, mmd, pmx, folder):
     # Reject lexical escapes before consulting any filesystem or network.
     with patch.object(mmd, "_local", side_effect=AssertionError("Probed a foreign path")):
         for value in (folder/"foreign.bmp", package/".."/"foreign.bmp", package/"notes.txt",
+                      package/"tex"/"blue.bmp.zip", package/"tex"/"blue.bmp.url",
                       r"\\unreachable.invalid\assets\test.png", "https://invalid.example/blue.bmp"):
             try:
                 mmd._texture_path(package, value)
@@ -290,6 +319,43 @@ def _textures(bpy, cast, mmd, pmx, folder):
                 assert ref == "tex/blue.bmp"
                 assert any(Path(im.filepath) == palette and tuple(im.size) == (2, 2)
                            for im in bpy.data.images if im.source == "FILE")
+    # The picker accepts only extracted models. A renamed archive must not
+    # go through the importer as a model or an image. No archive is unpacked.
+    archive = package/"fixture.zip"
+    with ZipFile(archive, "w") as zf:
+        zf.writestr("readme.txt", "Original synthetic fixture")
+    for path in (archive, package/"renamed.pmx", package/"renamed.pmd"):
+        if path != archive:
+            path.write_bytes(archive.read_bytes())
+        try:
+            mmd.preflight((path, None))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("An archive was accepted as a model")
+    good = palette.read_bytes()
+    selected.path = "tex/blue.bmp"
+    pmx.save(str(package/"Color.pmx"), model)
+    _pmd(package/"Color.pmd", model, b"tex/blue.bmp")
+    print("Testing intentionally unreadable BMPs. Blender image decode errors are expected.", flush=True)
+    for path in (package/"Color.pmx", package/"Color.pmd"):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.data.images.new("Keep", width=2, height=2)
+        before = set(bpy.data.images)
+        for data, reason in ((archive.read_bytes(), "archive"), (b"not an image", "decoded")):
+            palette.write_bytes(data)
+            try:
+                mmd.build_cast(_take(cast)[:1], models=(path, None))
+            except ValueError as exc:
+                assert reason in str(exc), exc
+            else:
+                raise AssertionError("An invalid texture was accepted")
+            assert not bpy.context.scene.objects and set(bpy.data.images) == before
+        # A failed decode must not poison a repaired file in the same process.
+        palette.write_bytes(good)
+        mmd.build_cast(_take(cast)[:1], models=(path, None))
+        assert any(Path(im.filepath) == palette and tuple(im.size) == (2, 2)
+                   for im in bpy.data.images if im.source == "FILE")
     print("Verified PMX and PMD package-local texture loading")
 
 
@@ -376,6 +442,162 @@ def _performance(bpy, cast, mmd, pmx, folder):
         raise AssertionError("A string enabled the opt-in performance pass")
 
 
+def _secondary(bpy, cast, mmd, pmx, folder):
+    frames = _take(cast)
+    # A hard change of direction tests bounded lag and a planted seam.
+    for n, (actor, _) in enumerate(frames):
+        angle = 0. if n < 3 else (.8 if n < 7 else -1.1 if n < 11 else .25)
+        facing = cast.Quaternion(cast.Z, angle)
+        actor["nose"] = list(cast.V(actor["head"])+facing @ (cast.X*.106))
+    hair = _fixture(cast, pmx, folder, "Tail", strand="hair")
+    ribbon = _fixture(cast, pmx, folder, "Ribbon", strand="ribbon", english=True)
+    for path, fps in ((hair, 30), (folder/"Tail.pmd", 60), (ribbon, 24)):
+        names = [(f"HeadRibbon.{i:02}" if path == ribbon else f"後髪{i}") for i in range(1, 5)]
+        label = "ribbon" if path == ribbon else "hair"
+        samples = []
+        closest = float("inf")
+        peak_rate = 0.
+        original = sha256(path.read_bytes()).digest()
+        for enabled in (False, True):
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            rigs, report = mmd.build_cast(frames, models=(path, None), performance=enabled, fps=fps)
+            info = report["actors"][0]
+            assert info["performance"] == ([label] if enabled else []), info
+            if not enabled:
+                drift = report["contact_drift_mm"]
+            else:
+                assert report["contact_drift_mm"] == drift
+            name = rigs[0].name
+            saved = str(folder/"check-tail.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=saved, compress=True)
+            bpy.ops.wm.open_mainfile(filepath=saved, load_ui=False, use_scripts=False)
+            scene = bpy.context.scene
+            rig = scene.objects[name]
+            mapping = dict(rig["cai_combat_mapping"])
+            mesh = next(obj for obj in scene.objects if obj.type == "MESH" and
+                        any(m.type == "ARMATURE" and m.object == rig for m in obj.modifiers))
+            groups = {g.index: g.name for g in mesh.vertex_groups}
+            links = [[v.index for v in mesh.data.vertices
+                      if any(groups[g.group] == key and g.weight > .5 for g in v.groups)] for key in names]
+            assert all(links)
+            tip, seam = links[-1], links[0]
+            head = rig.data.bones[mapping["head"]]
+            neck = rig.data.bones[mapping["neck"]]
+            back = (head.head_local-neck.head_local).cross(
+                rig.data.bones[mapping["upper_arm.L"]].head_local
+                - rig.data.bones[mapping["upper_arm.R"]].head_local).normalized()
+            protected = {head.name, neck.name, *(b.name for b in head.children if b.name not in names)}
+            guard = [v.index for v in mesh.data.vertices if
+                     any(groups[g.group] in protected and g.weight > .1 for g in v.groups)]
+            previous = None
+            rows = []
+            for j in range(len(frames)*2-1):
+                scene.frame_set(j//2+1, subframe=.5*(j%2))
+                dg = bpy.context.evaluated_depsgraph_get()
+                posed = rig.evaluated_get(dg)
+                skin = mesh.evaluated_get(dg)
+                bones = [posed.pose.bones[k] for k in names]
+                angles = [b.rotation_quaternion.copy() for b in bones]
+                assert all(q.angle < .221 for q in angles) and angles[0].angle < .0001
+                if previous:
+                    rate = max(a.rotation_difference(b).angle for a, b in zip(angles, previous))*2*fps
+                    peak_rate = max(rate, peak_rate)
+                    assert rate < 2.21, rate
+                previous = angles
+                assert all((a.tail-b.head).length < .00001 for a, b in zip(bones, bones[1:]))
+                body = [tuple(posed.matrix_world @ posed.pose.bones[k].head) for k in mapping.values()]
+                vertices = skin.data.vertices
+                frame = posed.matrix_world @ posed.pose.bones[head.name].matrix @ head.matrix_local.inverted()
+                rear = (frame.to_3x3() @ back).normalized()
+                boundary = max((skin.matrix_world @ vertices[k].co).dot(rear) for k in guard)
+                for group in links[2:]:
+                    gap = min((skin.matrix_world @ vertices[k].co).dot(rear) for k in group)-boundary
+                    closest = min(closest, gap)
+                    assert gap > .005, gap
+                rows.append([body]+[[tuple(skin.matrix_world @ vertices[k].co) for k in group]
+                                    for group in (seam, tip)])
+            samples.append(rows)
+        delta = [max(dist(a, b) for base, test in zip(*samples) for a, b in zip(base[i], test[i]))
+                 for i in range(3)]
+        assert delta[0] < .000001 and delta[1] < .000001 and .008 < delta[2] < .14, delta
+        assert max(dist(a, b) for a, b in zip(samples[0][0][2], samples[1][0][2])) < .00001
+        assert sha256(path.read_bytes()).digest() == original
+        print(path.name, fps, "body / seam / tip (mm)", [round(d*1000, 4) for d in delta],
+              "rear clearance mm", round(closest*1000, 2), "max rad/s", round(peak_rate, 4))
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _, quiet = mmd.build_cast(frames[:1]*8, models=(hair, None), performance=True)
+    assert not quiet["actors"][0]["performance"]
+    for kind, reason in (("stray", "loose"), ("crowded", "clearance"), ("fork", "Branched"),
+                         ("detached", "anchor skin"), ("restricted", "free deform")):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        path = _fixture(cast, pmx, folder, kind, strand=kind)
+        _, report = mmd.build_cast(frames, models=(path, None), performance=True)
+        info = report["actors"][0]
+        assert not info["performance"] and any(reason in s for s in info["warnings"]), info
+    _secondary_guards(bpy, cast, mmd, pmx, folder, hair, frames)
+
+
+def _secondary_guards(bpy, cast, mmd, pmx, folder, hair, frames):
+    # An optional display tail is safe only if it really is unweighted.
+    # An alias conflict, oversized segment or secondary driver must also
+    # leave the original chain untouched, including in the legacy format.
+    for case, reason in (("Weighted", "display tip"), ("Alias", "unique rear"),
+                         ("Oversize", "dimensions"), ("Driven", "free deform")):
+        model = pmx.load(str(hair))
+        names = {b.name: i for i, b in enumerate(model.bones)}
+        if case == "Weighted":
+            for v in model.vertices:
+                if v.weight.bones[0] == names["頭"]:
+                    v.weight.bones = [names["後髪4先"]]
+        elif case == "Alias":
+            model.bones[names["後髪1"]].name_e = "HeadRibbon.01"
+        elif case == "Oversize":
+            link = model.bones[names["後髪3"]]
+            link.location = tuple(a+b for a, b in zip(link.location, (0., -8., 0.)))
+        else:
+            link = model.bones[names["後髪3"]]
+            link.hasAdditionalRotate = True
+            link.additionalTransform = (names["髪留め"], 1.)
+        paths = [folder/(case+".pmx")]
+        pmx.save(str(paths[0]), model)
+        if case in ("Weighted", "Oversize"):
+            paths.append(folder/(case+".pmd"))
+            _pmd(paths[-1], model)
+        for path in paths:
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            rigs, report = mmd.build_cast(frames, models=(path, None), performance=True)
+            info = report["actors"][0]
+            assert not info["performance"] and any(reason in s for s in info["warnings"]), info
+            for n in range(len(frames)):
+                bpy.context.scene.frame_set(n+1)
+                assert all(rigs[0].pose.bones[f"後髪{i}"].rotation_quaternion.angle < .0001
+                           for i in range(1, 5))
+
+    # A blink with a hidden rear-tie offset must not pull the fastened
+    # hair away from the head. The other verified channels still animate.
+    for n, (actor, opponent) in enumerate(frames):
+        opponent["hand.L"] = list(cast.V(actor["head"])+cast.X*max(.075, .14*abs(7-n)))
+    path = _fixture(cast, pmx, folder, "Combined", strand="hair", expressive=True)
+    model = pmx.load(str(path))
+    tie = next(i for i, bone in enumerate(model.bones) if bone.name == "髪留め")
+    for mixed in (False, True):
+        if mixed:
+            for i, vertex in enumerate(model.vertices):
+                if vertex.weight.bones[0] == tie:
+                    shift = pmx.VertexMorphOffset()
+                    shift.index, shift.offset = i, (0., 0., 1.)
+                    model.morphs[0].offsets.append(shift)
+            path = folder/"MixedBlink.pmx"
+            pmx.save(str(path), model)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        _, report = mmd.build_cast(frames, models=(path, None), performance=True)
+        info = report["actors"][0]
+        expected = ["brows", "gaze", "curl.L", "curl.R", "hair"]
+        assert info["performance"] == (expected if mixed else ["blink"]+expected), info
+        assert any("blink" in s for s in info["warnings"]) == mixed
+    print("Verified display tips, secondary drivers, overextension, aliases and blink isolation")
+
+
 def main():
     import bpy
     process = sys.argv[:sys.argv.index("--")] if "--" in sys.argv else sys.argv
@@ -419,6 +641,7 @@ def main():
             assert objects == set(bpy.data.objects)
         _textures(bpy, cast, mmd, pmx, folder)
         _performance(bpy, cast, mmd, pmx, folder)
+        _secondary(bpy, cast, mmd, pmx, folder)
         assert originals == [sha256(p.read_bytes()).digest() for p in files]
         bpy.ops.wm.read_factory_settings(use_empty=True)
     print("Combat MMD regression passed")
