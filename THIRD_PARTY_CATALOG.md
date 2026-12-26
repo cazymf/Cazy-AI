@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Adaptive review sections
+
+[GStreamer QoS](https://gstreamer.freedesktop.org/documentation/additional/design/qos.html) describes using timing feedback to lower the cost of later frames. CAI measures headroom on its own Qt queues. We also tried [NVIDIA FFmpeg hardware paths](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/) on Windows with an RTX 4080. Across three runs on a 1440p120 H.264 recording, four seconds of 720p60 raw frames completed in a median 1.075 seconds via CPU and 1.453 to 1.507 seconds across four GPU paths. The short CPU route remains in place. GPU paths for existing effects, seeks and delivery are separate. No GStreamer or NVIDIA components were added.
+
 ## Paired direction and effects
 
 Local prompting uses the already supported [Ollama structured response interface](https://docs.ollama.com/capabilities/structured-outputs). Only the direction text, duration and schema go to a local endpoint. Video stays in the local FFmpeg timing analysis. No model or source media is distributed. Guided mode and editing work without Ollama. Live inference checked one installed 12B model. Model quality, license and memory use depend on the user's local installation.

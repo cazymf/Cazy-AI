@@ -133,7 +133,7 @@ QPair<qint64, qint64> ReviewTransport::bufferedRange() const
     const auto endOfLane = [this](const Lane& lane) {
         const auto& last = lane.blocks.back();
         const auto bytes = last.buffer->data.size();
-        const auto have = lane.audio ? bytes * fps / (stereoBytes * clockRate) : bytes / frameBytes();
+        const auto have = lane.audio ? bytes * fps / (stereoBytes * clockRate) : bytes / last.pictureBytes();
         return last.complete ? last.end() : last.first + qMin(last.count, qint64(have));
     };
     const auto end = qMin(endOfLane(video), endOfLane(audio));
@@ -228,13 +228,15 @@ bool ReviewTransport::cue(const QList<EditClip>& clips, const ExportSettings& se
     first = grid.index(position);
     // Idle work must not replace a usable tail from a jump to the slow
     // section. On a cold seek, warm from zero only near the start.
-    if (warm && until <= 12 * fps && until * frameBytes() <= pictureBudget
+    if (warm && onePictureBlock()
         && !video.at(first) && first <= fps / 2) first = 0;
+    pressureEdge = 1280;
+    easeAfter = 0;
     lastShown = -1;
     // Never let a seek near the end wait behind seconds of unrelated
     // decoding. A short lead is cheaper to finish than to start again.
     if (const auto* b = video.at(first); b && !b->complete
-        && first - b->first > b->buffer->data.size() / frameBytes() + fps / 2)
+        && first - b->first > b->buffer->data.size() / b->pictureBytes() + fps / 2)
         video.reset();
     for (auto* lane : {&video, &audio})
         if (lane->pending && !lane->at(first)) lane->reset();
@@ -258,23 +260,87 @@ bool ReviewTransport::cue(const QList<EditClip>& clips, const ExportSettings& se
     return true;
 }
 
+QSize ReviewTransport::pictureSize(qint64 start, qint64 stop) const
+{
+    // Plan only this upcoming section. Four consecutive cuts are cheap
+    // compared to four decoders and transforms occupying the same frames.
+    // Count overlapping frame intervals, not track numbers or project length.
+    const EditFrameGrid grid{fps};
+    QList<int> changes(stop - start + 1, 0);
+    for (const auto& clip : edit) {
+        if (clip.track < 0 || clip.isTitle() || clip.timelineStartMs >= grid.time(stop)) continue;
+        const auto from = qMax(start, grid.index(clip.timelineStartMs));
+        const auto to = qMin(stop, grid.index(clip.timelineEndMs()));
+        if (to <= from) continue;
+        // Edge glow splits the matte and runs the Canny detector on
+        // the colour planes. It can saturate a full-size shot on its own.
+        const int cost = clip.effect == ClipEffect::EdgeGlow ? 2 : 1;
+        changes[from - start] += cost;
+        changes[to - start] -= cost;
+    }
+    // The working target is roughly two 540p60 or four 360p60 inputs.
+    // Ignore momentary overlaps at a cut. Leave single shots at the
+    // requested size except for costly filters or low headroom.
+    const QSize full(options.width, options.height);
+    const auto fit = [&](int limit) {
+        ProjectCanvas canvas = options.canvas;
+        canvas.width = full.width();
+        canvas.height = full.height();
+        return previewDimensions(canvas, limit);
+    };
+    for (int edge : {1280, 960, 640}) {
+        if (edge > pressureEdge) continue;
+        const auto size = fit(edge);
+        // A distant fourth layer must not soften a single opening shot.
+        // Test the actual span of this candidate, since smaller rasters fit
+        // more time and can reach a different set of layers.
+        const auto length = qMin(stop - start, pictureCapacity(size));
+        const auto sustain = qMin(length, qint64(qMax(2, fps / 5)));
+        const qint64 rate = qint64(size.width()) * size.height() * fps;
+        int active = 0, busy = 0;
+        for (int i = 0; i < length; ++i) {
+            active += changes[i];
+            if (active >= 2 && rate * active > 64000000 && ++busy >= sustain) break;
+        }
+        if (busy < sustain) return size;
+    }
+    return fit(426);
+}
+
+qint64 ReviewTransport::pictureCapacity(QSize size) const
+{
+    if (onePictureBlock()) return until;
+    const auto bytes = qint64(size.width()) * size.height() * 3 / 2;
+    // When many decoders are active, seeking each one at short
+    // intervals costs more than retaining a longer low-resolution block.
+    const auto seconds = qMax(size.width(), size.height()) <= 640 ? 10 : 5;
+    return qMin<qint64>(seconds * fps, pictureBudget / (3 * bytes));
+}
+
 void ReviewTransport::schedule(Lane& lane, qint64 target)
 {
     if (lane.worker.isRunning() || target >= until || (!wantPlay && !warming)) return;
     const auto grid = EditFrameGrid{fps};
     const auto* current = lane.at(target);
     if (current && (!current->complete || warming || current->end() >= until)) return;
-    // Three rotating sections keep the current, previous and next picture
-    // windows resident. Short reviews can fit in a single allocation.
-    const auto unit = lane.audio ? qint64(30 * fps) :
-        until <= 12 * fps && until * frameBytes() <= pictureBudget ? until :
-        qMin<qint64>(fps * 5, pictureBudget / (3 * frameBytes()));
     // A short soundtrack is cheap to keep in full. Re-using it also
     // avoids a new stretch when seeking back across the most recent edit.
     const qint64 start = current ? current->end() :
         lane.audio && until <= 12 * fps ? 0 : target;
     if (lane.at(start)) return;
-    if (current && current->end() - target > (lane.audio ? 4 * fps : unit)) return;
+    if (current && lane.audio && start - target > 4 * fps) return;
+    // Every rotating block owns at most one third of the picture
+    // budget, even if neighbours use a different resolution. Short
+    // edits can fit in one piece. Sound always uses the same clock.
+    auto out = options;
+    qint64 unit = 30 * fps;
+    if (!lane.audio) {
+        const auto horizon = qMin(until, start + (onePictureBlock() ? until : 10LL * fps));
+        const auto raster = pictureSize(start, horizon);
+        out.width = raster.width();
+        out.height = raster.height();
+        unit = pictureCapacity(raster);
+    }
     const auto count = qMin(unit, until - start);
     if (count <= 0) return;
     if (!current) lane.blocks.clear();
@@ -282,20 +348,22 @@ void ReviewTransport::schedule(Lane& lane, qint64 target)
         if (lane.blocks.front().covers(target)) return;
         lane.blocks.pop_front();
     }
-    auto out = options;
     out.setTimelineRange(grid.time(start), grid.time(start + count));
     auto buffer = std::make_shared<VideoExport::ReviewBuffer>();
     auto inputs = edit;
     // A replaced separate WAV must invalidate the soundtrack, without
     // evicting the pictures. Linked pictures carry no embedded sound.
     inputs.removeIf([&](const EditClip& c) {
-        return lane.audio ? !c.builtInAudioEnabled() || c.isTitle() : c.track < 0;
+        return lane.audio ? !options.reviewUsesSound(c) : c.track < 0;
     });
     auto stamps = PreviewSources::capture(inputs, {}, grid.time(start), grid.time(start + count), fps, proxies);
-    lane.blocks.push_back({start, count, buffer, std::move(stamps)});
+    lane.blocks.push_back({start, count, buffer, std::move(stamps), {out.width, out.height}});
     lane.pending = true;
     if (lane.audio) ++stats.audioStarts;
-    else ++stats.videoStarts;
+    else {
+        pictureWork.start();
+        ++stats.videoStarts;
+    }
     lane.worker.startReview(edit, out, lane.audio ? VideoExport::ReviewTrack::Sound :
         VideoExport::ReviewTrack::Picture, buffer);
 }
@@ -308,7 +376,23 @@ void ReviewTransport::complete(Lane& lane, bool ok, const QString& reason)
         fail(ok ? tr("The source changed during preview.") : reason);
         return;
     }
-    lane.blocks.back().complete = true;
+    auto& block = lane.blocks.back();
+    block.complete = true;
+    if (!lane.audio && advancing && block.end() < until && block.count >= fps) {
+        // A draining queue needs help before a missing picture. Do
+        // not change the already playing section or move the audio clock.
+        // Restore detail one step at a time, only after sustained headroom.
+        const auto lead = block.end() - lastShown;
+        const auto rate = double(pictureWork.elapsed()) * fps / (1000. * block.count);
+        const auto edge = qMax(block.raster.width(), block.raster.height());
+        if (rate > .82 && lead < fps) {
+            pressureEdge = qMin(pressureEdge, edge > 960 ? 960 : edge > 640 ? 640 : 426);
+            easeAfter = block.end() + 6 * fps;
+        } else if (block.end() >= easeAfter && lead >= 2 * fps && rate < .68 && pressureEdge < 1280) {
+            pressureEdge = pressureEdge < 640 ? 640 : pressureEdge < 960 ? 960 : 1280;
+            easeAfter = block.end() + 6 * fps;
+        }
+    }
     if (warming && !video.pending && !audio.pending && video.at(first) && audio.at(first)) {
         warming = false;
         timer.stop();
@@ -327,7 +411,7 @@ bool ReviewTransport::enough(qint64 frame) const
             if (!block) return false;
             cursor = qMin(through, block->end());
             const auto count = cursor - block->first;
-            const auto bytes = lane->audio ? samples(count) * stereoBytes : count * frameBytes();
+            const auto bytes = lane->audio ? samples(count) * stereoBytes : count * block->pictureBytes();
             if (block->buffer->data.size() < bytes) return false;
         }
     }
@@ -339,9 +423,10 @@ QImage ReviewTransport::decode(qint64 frame) const
     const auto* block = video.at(frame);
     if (!block || frame < 0) return {};
     const auto& pixels = *block->buffer;
-    const auto offset = (frame - block->first) * frameBytes();
-    if (offset + frameBytes() > pixels.data.size()) return {};
-    return convertFrame(pixels.data.constData() + offset, options.width, options.height);
+    const auto bytes = block->pictureBytes();
+    const auto offset = (frame - block->first) * bytes;
+    if (offset + bytes > pixels.data.size()) return {};
+    return convertFrame(pixels.data.constData() + offset, block->raster.width(), block->raster.height());
 }
 
 void ReviewTransport::present(qint64 frame, const QImage& image)

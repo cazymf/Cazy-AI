@@ -1334,9 +1334,10 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
             emit finished(false, tr("A timeline clip has an invalid placement, trim, or speed."));
             return;
         }
-        // A still has no destination to protect. Defer file access until
-        // after the complete split clock and visible layers are known.
-        if (mode != Output::PausedFrame && !clip.isTitle() && !resolvedSources.contains(clip.path)) {
+        // Stills and rolling review windows have no destination to protect.
+        // Resolve only their contributing layers, after reconstructing the split clock.
+        if (mode != Output::PausedFrame && mode != Output::ReviewPicture && mode != Output::ReviewSound
+            && !clip.isTitle() && !resolvedSources.contains(clip.path)) {
             const auto resolved = resolveCazyAsset(clip.path, storage);
             resolvedSources.insert(clip.path, resolved);
 #ifdef Q_OS_WIN
@@ -1390,7 +1391,10 @@ void VideoExport::begin(const QList<EditClip>& input, const QString& target, con
         const auto last = qMax(first + 1, frameAt(clip.timelineEndMs()));
         const auto visibleStart = qMax(first, windowStart);
         const auto visibleEnd = qMin(last, windowEnd);
-        if (visibleEnd <= visibleStart || (pictureOnly() && clip.track < 0))
+        // Audio looks ahead farther than pictures. A linked or muted movie
+        // later in the edit must not prevent playback of this sound window.
+        if (visibleEnd <= visibleStart || (pictureOnly() && clip.track < 0)
+            || (mode == Output::ReviewSound && !settings.reviewUsesSound(clip)))
             continue;
         // Camera passes bypass the color stack and a cropped range may
         // start after the overlap. Validate every participating clip here.
@@ -1529,9 +1533,6 @@ void VideoExport::planRenderWindows()
     // The filtergraph itself is passed in a file.
     constexpr qsizetype inputBudget = 12000;
     const auto cost = [this](const Layer& layer) {
-        if (outputMode == Output::ReviewSound && (layer.clip.isTitle() || !layer.clip.builtInAudioEnabled()
-            || settings.masterVolume <= 0. || layer.clip.volume <= 0.
-            || settings.trackVolumes.value(layer.clip.track, 1.) <= 0.)) return qsizetype(0);
         const auto base = qMax<qsizetype>(500, layer.clip.path.size() + 180);
         // Each non-normal layer creates several full-frame intermediate streams.
         // Limit how many a preview filter graph carries across the entire window.

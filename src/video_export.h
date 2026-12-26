@@ -42,6 +42,11 @@ struct ExportSettings {
     bool absoluteRange = false;
     bool timelinePlayback = false;    // Includes full-quality automatic playback caches.
     bool blendPreviewMotion = false; // Only for opt-in smooth timeline movies.
+    bool reviewUsesSound(const EditClip& clip) const
+    {
+        return !clip.isTitle() && clip.builtInAudioEnabled() && masterVolume > 0
+            && clip.volume > 0 && trackVolumes.value(clip.track, 1.) > 0;
+    }
     void setTimelineRange(qint64 first, qint64 endExclusive)
     {
         rangeStartMs = first;
