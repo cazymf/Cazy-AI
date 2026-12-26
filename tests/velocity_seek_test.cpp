@@ -93,5 +93,17 @@ int verifyVelocitySeek()
     clip.velocity.clear();
     clip.speed = .2;
     if (!compare("constant", {{7, 1}, {20, 15}, {32, 1}})) return 6;
+    // Evaluating a clipped curve at its origin can return a source
+    // timestamp one floating-point step above 211 ms. Neither trimming
+    // nor starting a new render there should fail to parse a duration.
+    clip.speed = 1.;
+    clip.startMs = 211;
+    clip.velocity = {{0, 1.25}, {333, .2}, {654, .2}, {968, 1.37}};
+    for (bool flow : {false, true}) {
+        clip.motionInterpolation = flow;
+        QByteArray first;
+        if (!samples(clip, dir.filePath("origin.mp4"), 0, 1, first, true)
+            || std::abs(marker(first, 0) - 52.) > 1.0) return 7;
+    }
     return 0;
 }

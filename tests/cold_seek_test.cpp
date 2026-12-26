@@ -1,4 +1,5 @@
 #include "paused_timeline.h"
+#include "edit_commands.h"
 
 #include <QDebug>
 #include <QDir>
@@ -6,6 +7,7 @@
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QSettings>
+#include <algorithm>
 
 namespace {
 // Keep the test harness usable against the pre-optimization checkout.
@@ -164,6 +166,83 @@ bool renderMovie(const EditProject& project, const QSize& size, const QString& o
     return success;
 }
 
+// Exercise real paused interpolation on a reopened edit. The paired
+// benchmark uses this identical harness on both production revisions.
+int inspectFlow(const QString& path, const QDir& out, int fps, const QString& variant, qint64 length)
+{
+    if (length < 2000 || length > 55000) return 2;
+    EditClip clip;
+    clip.path = path;
+    clip.sourceDurationMs = length;
+    clip.endMs = 1877;
+    clip.startMs = 109;
+    clip.motionInterpolation = true;
+    if (variant == "ramp" || variant == "trimmed" || variant == "phase") {
+        clip.startMs = 0;
+        clip.velocity = {{0, 1.25}, {333, .2}, {654, .2}, {968, 1.37}, {1700, .58}};
+        if (variant != "ramp") {
+            const auto offset = qRound64(clip.localTimeForSource(211));
+            trimClip(clip, 211, 1447, variant == "phase" ? offset : 0);
+        }
+    } else if (variant == "variable" && length >= 4000) {
+        clip.startMs = 931;
+        clip.endMs = 3087;
+        clip.velocity = {{800, .9}, {1230, .2}, {1840, .9}, {2999, 1.74}};
+    } else if (variant == "sparse" && length >= 5400) {
+        // The numbered VFR chart starts retaining only every seventh
+        // source picture at 220/60 s. Cross into that interval.
+        clip.startMs = 3325;
+        clip.endMs = 5101;
+        clip.velocity = {{3260, .9}, {3590, .2}, {4200, .9}, {5320, 1.74}};
+    } else if (variant == "slow") {
+        clip.speed = .2;
+        clip.endMs = 911;
+    } else if (variant == "fast") {
+        clip.speed = 1.35;
+    } else if (variant == "shutter" || variant == "half" || variant == "cut") {
+        clip.speed = .5;
+        if (variant == "shutter") clip.motionBlurFrames = 3;
+        if (variant == "cut") clip.startMs = 0;
+    } else return 2;
+    EditProject edit, project;
+    edit.canvas = {192, 108, fps};
+    edit.media = {path};
+    edit.clips = {clip};
+    const auto file = out.filePath("flow.cazyai");
+    QString reason;
+    if (!edit.save(file, reason) || !EditProject::load(file, project, reason) || edit.clips != project.clips) {
+        qWarning() << "Flow project" << reason;
+        return 4;
+    }
+    const auto index = [fps](qint64 ms) { return qRound64(ms * (fps / 1000.)); };
+    const auto first = index(clip.timelineStartMs), stop = index(clip.timelineEndMs());
+    QList<qint64> samples{first, first + 1, first + 2, first + fps/2 - 1, first + fps/2, first + fps/2 + 1,
+                          first + fps + 3, (first + stop) / 2, stop - 3, stop - 2, stop - 1};
+    if (variant == "cut") samples += {2 * fps - 1, 2 * fps, 2 * fps + 1};
+    std::sort(samples.begin(), samples.end());
+    samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+    PausedTimeline view;
+    PreviewSettings options;
+    options.maxFps = options.longEdge = 0;
+    QJsonArray rows;
+    for (const auto sample : std::as_const(samples)) {
+        if (sample >= stop) continue;
+        const auto at = qRound64(sample * 1000. / fps);
+        const auto frame = seek(view, project, at, options);
+        if (frame.firstUs < 0 || frame.finalUs < 0 || frame.final.size() != QSize(192, 108)
+            || !frame.first.save(out.filePath(QString("%1-first.png").arg(sample)))
+            || !frame.final.save(out.filePath(QString("%1-final.png").arg(sample)))) {
+            qWarning() << "Missing flow frame" << variant << sample;
+            return 5;
+        }
+        rows.append(QJsonObject{{"frame", sample}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs}});
+    }
+    QFile timings(out.filePath("timing.json"));
+    if (!timings.open(QIODevice::WriteOnly | QIODevice::NewOnly) || timings.write(QJsonDocument(rows).toJson()) < 0
+        || !timings.flush()) return 6;
+    return renderMovie(project, {192, 108}, out.filePath("flow.mp4")) ? 0 : 7;
+}
+
 int inspectPausedEdits(const QString& path, const QDir& out, bool exportClips)
 {
     struct Step { QString name; int edge; double scale; bool grade = false, slow = false, flow = false; };
@@ -239,13 +318,15 @@ int measureSeeks(const QStringList& args)
     const auto mode = args.at(2);
     const auto rate = args.at(3).toInt();
     if (!input.isFile() || input.suffix() != "mp4" || !QList<int>{24, 30, 60, 120}.contains(rate)
-        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect", "spatial"}
+        || !QStringList{"single", "grade", "layers", "rotated", "blur", "trim", "maximum", "inspect", "spatial", "flow"}
                 .contains(mode))
         return 2;
     QDir out(args.at(1));
     if (out.exists() || !QDir().mkpath(out.absolutePath())) return 3;
     QSettings().setValue("storage/primary", out.path());
     QSettings().setValue("storage/reserveBytes", 0);
+    if (mode == "flow")
+        return inspectFlow(input.absoluteFilePath(), out, rate, args.value(4), args.value(5).toLongLong());
     if (mode == "inspect")
         return rate == 60 ? inspectPausedEdits(input.absoluteFilePath(), out, args.value(4) == "export") : 2;
     EditClip clip;

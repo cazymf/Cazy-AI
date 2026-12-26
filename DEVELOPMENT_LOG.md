@@ -1,5 +1,11 @@
 # Development log
 
+## First picture of a clipped speed curve · development build
+
+- Reproduced a failed FFmpeg trim at exactly 211 ms on a speed ramp. The inverse time map left a tiny negative offset, printed as `-2.84217094304e-17` and rejected by the duration parser. `src/video_export.cpp` now expands exponent-form trim and input seek durations to decimal seconds. The curve, frame rounding rules and ordinary decimal durations are unchanged.
+- The [origin regression](docs/PAUSED_SEEK.md#clipped-speed-curves) now checks a decoded source marker with interpolation both on and off. The same build also opened, sought and exported 17 generated projects across four output rates with the new `flow` measurement mode. The paired image comparison is a separate check.
+- Native and portable Windows Release passed paused-frame, retime-editing, velocity-seek, trim-phase and split-clock. The optional velocity-audio test skipped without a managed Rubber Band folder, then passed on both builds with an isolated local installation. No external downloads, settings or user projects changed.
+
 ## Indexed scrubbing and first filter startup · development build
 
 - A newly copied Windows runtime showed a roughly 313 ms pause on the first 169% adjustment even with the source open. `src/paused_timeline.*` now sends a draft before creating the first local graph. A new cold copy gave a 5.9 ms draft and a 311.9 ms final. The first unfiltered open of that copy still took 1.05 s. Later comparisons can use already initialized filters directly.

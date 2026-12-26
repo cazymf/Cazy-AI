@@ -132,3 +132,15 @@ python -B tests/indexed_seek_benchmark.py --test "$build\CazyCreativeTest.exe" -
 The first command generates an original 14-second, 1440p120 AVC chart. It requires the native reader and compatible NVDEC/NVENC hardware. Each step checks the visible source ID. All 35 captured pictures and 840 decoded delivery frames passed. All 13 jumps used the index and each emitted exactly one draft. The median first picture took 7.6 ms. Eight fast pointer changes took 7.2 ms median. Only the last request completed, and the temporary file was gone after exit.
 
 The second command is an optional private check on a compatible tagged 120 fps recording. Two runs on the earlier 147.8-second recording built the index in 48.5 and 43.8 s, including initial loading. It occupied about 604 MiB. First picture medians were 15.0 ms before and 15.5 ms after the handoff change. Settled medians were 295.7 and 205.9 ms. All 39 images matched between the indexed runs. All 26 settled and adjusted images also matched direct decoding. An independent timestamped decode of the expected frame and adjacent frames put the expected frame first or tied for each indexed picture. Repeated and nearly stationary frames do not establish unique identity. The synthetic IDs provide the stronger check. Workload and decoder scheduling can move the timings, so the 53 ms timer change accounts for only part of this observed difference.
+
+## Clipped speed curves
+
+The inverse of a speed ramp can place the mapped first picture one floating point step past the requested clip origin. The [FFmpeg duration syntax](https://ffmpeg.org/ffmpeg-utils.html#Time-duration) takes decimal seconds. An exponent in a negligible trim remainder could abort an entire preview or export. The renderer now formats exponent-form durations as decimal seconds for trim boundaries and input seeks. Speed expressions keep their previous precision and input clock.
+
+`velocity-seek` renders a range starting at the beginning of a curve trimmed to 211 ms. A moving white patch advances five pixels per source frame at 25 fps. Its centre at x = 52 identifies the first retained source picture at 240 ms. The test checks the decoded patch within one pixel with and without optical flow. The prior build failed before output with a rejected trim duration.
+
+For an additional manual check, use a two-second MP4 from `paused_edits_benchmark.py` and a fresh directory. The test executable reopens the edited project, records the first and final paused images, and renders an ordinary 192 × 108 video at 60 fps.
+
+```powershell
+& "$build\CazyCreativeTest.exe" --measure-seeks "$fixture\chart.mp4" $freshDirectory flow 60 trimmed 2000
+```
