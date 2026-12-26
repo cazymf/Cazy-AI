@@ -145,6 +145,7 @@ add_executable(CazyCreativeTest tests/creative_render_test.cpp src/creative_tool
   ${CAZY_PICKER_SOURCES} tests/paused_frame_test.cpp tests/media_picker_test.cpp tests/interactive_frames_test.cpp tests/cold_seek_test.cpp
   tests/timeline_focus_test.cpp tests/timeline_filmstrip_test.cpp tests/frame_precision_test.cpp src/timeline_view.cpp src/timeline_view.h
   src/timeline_filmstrip.cpp src/timeline_filmstrip.h
+  tests/project_schema_test.cpp
   tests/quality_preset_test.cpp ${CAZY_QUALITY_SOURCES} src/editor_style.cpp src/editor_style.h
   tests/retime_edit_test.cpp tests/effect_stack_test.cpp tests/clip_rife_test.cpp tests/video_scopes_test.cpp
   tests/impact_test.cpp tests/attribute_paste_test.cpp tests/color_key_test.cpp
@@ -173,6 +174,8 @@ target_link_libraries(CazyCreativeTest PRIVATE Qt6::Widgets Qt6::Network Qt6::Op
 if(WIN32)
   target_link_libraries(CazyCreativeTest PRIVATE shell32 ole32 gdi32)
 endif()
+add_test(NAME project-schema COMMAND CazyCreativeTest --project-schema-regression)
+set_tests_properties(project-schema PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME paused-frame COMMAND CazyCreativeTest --paused-frame)
 set_tests_properties(paused-frame PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 75)
 add_test(NAME import-thumbnails COMMAND CazyCreativeTest --import-thumbnails)

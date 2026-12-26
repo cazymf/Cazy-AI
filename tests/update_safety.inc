@@ -56,9 +56,15 @@ bool Studio::verifyUpdateSafety(const QDir& scratch)
     open(saved, file);
     auto changed = saved;
     changed.clips[0].title = "Uncommitted title";
+    changed.markers = {{200, 600, "Review"}};
     commit("Update test edit", changed, 0);
     writeRecovery();
     const auto snapshot = recoveryPath;
+    QByteArray snapshotBytes;
+    EditProject recovered;
+    if (!EditProject::load(snapshot, recovered, reason, &snapshotBytes) || recovered != changed
+        || QJsonDocument::fromJson(snapshotBytes).object().value("schema").toInt() != 5)
+        return fail("recovery lost a new edit or used an older file format");
     if (!ownsRecovery() || !check({Box::Yes, Box::Cancel}, true, false)
         || !check({Box::Yes, Box::Discard}, true, false, 1))
         return fail("timeline veto or late export");

@@ -18,6 +18,7 @@
 
 namespace {
 constexpr qint64 projectFileLimit = ProjectFileGuard::limit;
+constexpr int extendedEditSchema = 5;
 
 QJsonObject encodeTransform(const ClipTransform& transform)
 {
@@ -598,16 +599,20 @@ bool EditProject::encodeForSave(QByteArray& bytes, QString& error) const
         error = "The project contains invalid track or volume settings.";
         return false;
     }
+    // The 0.8.1 reader accepts schema 4 but would drop these newer edits on
+    // resave. Keep plain projects compatible, including after undo or removal.
+    int schema = markers.isEmpty() && finishingRecipe.isEmpty() ? 4 : extendedEditSchema;
     QJsonArray edits;
     for (const auto& clip : clips) {
         if (!validClip(clip, *this)) {
             error = "A clip contains invalid settings.";
             return false;
         }
+        if (clip.revealBaseMs || clip.revealAdvanceMs) schema = extendedEditSchema;
         edits.append(encodeClip(clip));
     }
     QJsonObject object{
-        {"format", "cazy-ai"}, {"schema", 4}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
+        {"format", "cazy-ai"}, {"schema", schema}, {"media", QJsonArray::fromStringList(media)}, {"clips", edits},
         {"videoTracks", videoTracks}, {"audioTracks", audioTracks}, {"masterVolume", masterVolume}
     };
     if (!TimelineMarker::valid(markers, maxTimelineMs)) {
@@ -688,7 +693,7 @@ bool EditProject::load(const QString& path, EditProject& project, QString& error
     const auto object = QJsonDocument::fromJson(bytes).object();
     const auto schema = object.value("schema").toInt();
     error = "The file is not a supported Cazy AI project.";
-    if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > 4
+    if (object.value("format").toString() != "cazy-ai" || schema < 1 || schema > extendedEditSchema
         || !object.value("media").isArray() || (schema >= 2 && !object.value("clips").isArray()))
         return false;
 
