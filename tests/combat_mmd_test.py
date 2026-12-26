@@ -156,7 +156,7 @@ def _fixture(cast, pmx, folder, name, english=False, altered=False, reach=1.,
     return path
 
 
-def _pmd(path, model):
+def _pmd(path, model, texture=b""):
     """PMD 1.0, Shift-JIS names, one material and optional facial morphs."""
     with path.open("wb") as stream:
         def write(pattern, *args):
@@ -171,7 +171,7 @@ def _pmd(path, model):
         for a, b, c in model.faces:
             write("3H", c, b, a)
         m = model.materials[0]
-        write("I11fbBI20s", 1, *m.diffuse, 0., *m.specular, *m.ambient, -1, 0, m.vertex_count, b"")
+        write("I11fbBI20s", 1, *m.diffuse, 0., *m.specular, *m.ambient, -1, 0, m.vertex_count, texture)
         write("H", len(model.bones))
         for i, bone in enumerate(model.bones):
             tail = next((j for j, b in enumerate(model.bones) if b.parent == i), 0)
@@ -248,6 +248,49 @@ def _round_trip(bpy, mmd, paths, frames, folder):
             floor = min((posed.matrix_world @ v.co).z for v in posed.data.vertices)
             assert -.0001 < floor < .002
     print("Verified", [a["kind"] for a in report["actors"]])
+
+
+def _textures(bpy, cast, mmd, pmx, folder):
+    from unittest.mock import patch
+    package = folder/"Model"
+    palette = package/"tex"/"blue.bmp"
+    palette.parent.mkdir(parents=True)
+    header = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 70, 0, 0, 54, 40, 2, 2,
+                         1, 24, 0, 16, 0, 0, 0, 0)
+    palette.write_bytes(header+(b"\xff\x66\x00"*2+b"\0\0")*2)
+    (folder/"foreign.bmp").write_bytes(palette.read_bytes())
+    (package/"notes.txt").write_bytes(palette.read_bytes())
+    # Reject lexical escapes before consulting any filesystem or network.
+    with patch.object(mmd, "_local", side_effect=AssertionError("Probed a foreign path")):
+        for value in (folder/"foreign.bmp", package/".."/"foreign.bmp", package/"notes.txt",
+                      r"\\unreachable.invalid\assets\test.png", "https://invalid.example/blue.bmp"):
+            try:
+                mmd._texture_path(package, value)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unexpected foreign image resolution")
+    model = pmx.load(str(_fixture(cast, pmx, package, "Color")))
+    model.materials[0].texture = 0
+    selected, unused = pmx.Texture(), pmx.Texture()
+    unused.path = "../foreign.bmp"
+    model.textures = [selected, unused]
+    for ref in ("tex/blue.bmp", "../foreign.bmp", "notes.txt"):
+        selected.path = ref
+        pmx.save(str(package/"Color.pmx"), model)
+        _pmd(package/"Color.pmd", model, ref.encode("ascii"))
+        for path in (package/"Color.pmd", package/"Color.pmx"):
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            try:
+                mmd._load(path, [])
+            except ValueError as exc:
+                assert ref != "tex/blue.bmp" and "textures" in str(exc), exc
+                assert not bpy.context.scene.objects
+            else:
+                assert ref == "tex/blue.bmp"
+                assert any(Path(im.filepath) == palette and tuple(im.size) == (2, 2)
+                           for im in bpy.data.images if im.source == "FILE")
+    print("Verified PMX and PMD package-local texture loading")
 
 
 def _performance(bpy, cast, mmd, pmx, folder):
@@ -374,6 +417,7 @@ def main():
             else:
                 raise AssertionError("An invalid model selection silently succeeded")
             assert objects == set(bpy.data.objects)
+        _textures(bpy, cast, mmd, pmx, folder)
         _performance(bpy, cast, mmd, pmx, folder)
         assert originals == [sha256(p.read_bytes()).digest() for p in files]
         bpy.ops.wm.read_factory_settings(use_empty=True)
