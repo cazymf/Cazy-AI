@@ -5,7 +5,7 @@
 ```python
 import combat_solver
 
-plan = combat_solver.default_plan()          # or default_plan("sword")
+plan = combat_solver.default_plan()          # or default_plan("sword"), default_plan("rush")
 plan["beats"][1].update(pressure=.35, windup=1.12)
 take = combat_solver.solve(plan)
 print(take["report"]["warnings"])
@@ -13,7 +13,7 @@ print(take["report"]["warnings"])
 
 ## Plan and coordinates
 
-The top-level object has `fps` (24, 30 or 60), `frames` (one to 30 seconds) and a list of contact `beats`. Each beat specifies a zero-based `frame`, `actor` (0 or 1), `move` (jab, cross, hook, kick, slash) and `response` (block, dodge, hit). Leave at least 1/6 second between marks. The solver sorts a copy by frame and raises `ValueError` on invalid inputs. The marked frame is the target contact or closest approach. A dodge aims into the space the defender vacates. The solver preserves contact times even when an editor asks for impossible combinations.
+The top-level object has `fps` (24, 30 or 60), `frames` (one to 30 seconds) and a list of contact `beats`. Each beat specifies a zero-based `frame`, `actor` (0 or 1), `move` (jab, cross, hook, kick, slash, air_kick) and `response` (block, dodge, hit). Leave at least 1/6 second between marks. The solver sorts a copy by frame and raises `ValueError` on invalid inputs. The marked frame is the target contact or closest approach. A dodge aims into the space the defender vacates. The solver preserves contact times even when an editor asks for impossible combinations.
 
 | Optional beat field | Bounds | Effect |
 | --- | --- | --- |
@@ -28,6 +28,24 @@ The result contains `frames` and `report`. A frame is an array of two actors. Ea
 
 One slash equips both fighters for the entire take. Each actor keeps the side of their first slash or the right hand if they never slash. A change of sword hand is rejected. Grip stays at that hand, with an 820 mm blade ending at `tip`. On unarmed beats the weapon angles away from the exchange. For best results use the free hand for punches in armed takes.
 
+## Running jump and aerial strike
+
+Use `default_plan("rush")` or add an `air_kick` to a custom plan. The attacker steps into a low load, pushes off one toe, chambers the knee, kicks during free flight and lands into a counter. The opponent remains independently grounded. The move accepts the same side, power, offset and response fields as a kick. The stance controls the lateral strike angle, windup controls the run-in crouch and pressure influences horizontal velocity.
+
+| fps | Reserved before | Reserved after | Minimum interval between air kicks |
+| --- | ---: | ---: | ---: |
+| 24 | 20 | 15 | 35 |
+| 30 | 24 | 18 | 42 |
+| 60 | 48 | 36 | 84 |
+
+Keep the reserved frames inside the take. A preceding ordinary contact may coincide with the first reserved frame and a subsequent ordinary contact may coincide with the last. The solver can shorten the run-in or exit to retain the adjacent contact hold. Jumping immediately after a kick requires the airborne foot to land before its partner lifts. The inverse rule applies to a kick on recovery.
+
+The `contacts` entry reports the actual zero-based `approach`, `launch`, `frame`, `landing` and `recovery` marks. The launch is the last toe-supported sample. Landing is the first sample back on the floor. Only the open interval between them is allowed to leave the floor, and only for the attacking actor. `apex` marks the greatest lower-boot clearance. `boot_clearance_mm`, `min_flight_clearance_mm`, `mass_arc_error_mm` and `pivot_drift_mm` measure those markers and the weighted path. They are independent of the camera.
+
+The flight follows a projectile with downward acceleration 9.81 m/s² at a weighted landmark center. This approach was informed by [PhysIK](https://graphicsinterface.org/wp-content/uploads/gi2016-19.pdf) and [Editing Dynamic Human Motions via Momentum and Force](https://la.disneyresearch.com/wp-content/uploads/Editing-Dynamic-Human-Motions-via-Momentum-and-Force-Paper.pdf). Cubic curves carry the velocity into push-off and out of landing. The free arm uses forward-kinematic arcs instead of a swiveling pole. The contact leg uses IK with a reach limit. If a weapon grip adjustment shifts an elbow, a final projection restores the center path and the contact ankle. The mass distribution is an approximation for the demonstration rig. The block animates a reaction while preserving the flight arc. It does not solve force exchange between bodies.
+
+At 30 fps the rush plan uses approach 2, takeoff 19, boot block 26, landing 33 and recovery 44, followed by a dodge at 48, block at 57 and hits at 66 and 77. In a stationary Blender check across all 90 frames the airborne character’s lowest mesh vertex rose 600.49 mm above the floor. The local contact probe showed about 2.4 mm of boot and glove overlap at frame 26. Checked the mark from side, overhead and rear views. The largest trailing-wrist direction change during the move fell from 47.63° to 27.76° per 30 fps frame. The original hand and sword sample JSON was byte-identical before and after adding flight.
+
 ## How the poses are built
 
 1. Derive spacing from joint reach, strike type and opponent stance at each contact. Advance the line of action through combinations and carry a hit into the next step.
@@ -40,13 +58,14 @@ The analytic limb solution draws on [Daniel Holden’s two-joint derivation](htt
 
 ## Review and repeat
 
-Run `python -B tests/combat_solver_test.py -v` from the repository. This covers each actor, side, move, response and three strengths across 180 isolated exchanges, both sample plans at 24/30/60 fps, mixed weapon continuity, reversed beat order, JSON round trips, malformed edits, unreachable marks, first and last frames, consecutive kicks and deliberate overspeed.
+Run `python -B tests/combat_solver_test.py -v` from the repository. This covers each actor, side, move, response and three strengths across 180 isolated exchanges, three sample plans at 24/30/60 fps, mixed weapon continuity, reversed beat order, JSON round trips, malformed edits, unreachable marks, first and last frames, consecutive kicks and deliberate overspeed.
 
 The report lists input marks, measured locations and estimated dodge clearance in mm. For blocks, error is the largest pairwise distance between proxy contact, guard and target. For hits, it measures deviation from the requested mark, which an edit may place away from the intended anatomy. For dodges, the mark has no required impact and `error_mm` is null. Inspect `fast_intervals` for edited combinations exceeding 6.5 m/s at the pelvis, 14 at an elbow, 15 at an ankle or 16 at a hand. These are editorial review thresholds. `grip_exceptions` identifies frames outside the target shaft angles of about 55–108° to the palm or 35–120° to the forearm. When warned, spread the adjacent beats or reduce the reach offset and inspect again.
 
 ### Development measurements
 
-- All 180 isolated exchanges and both sample plans passed the checks above. In a separate deliberately dense randomized run of 100 three-second sequences, 854 marks retained contact and support within 0.01 mm at the landmark level. Of these 100 sequences, 78 triggered speed or grip review. The fastest ankle step was 35.18 m/s. Do not treat the minimum beat interval as a recommendation for large pose changes.
+- All 180 isolated grounded exchanges and both ground plans passed the checks above. In a separate deliberately dense randomized run of 100 three-second sequences, 854 marks retained contact and support within 0.01 mm at the landmark level. Of these 100 sequences, 78 triggered speed or grip review. The fastest ankle step was 35.18 m/s. Do not treat the minimum beat interval as a recommendation for large pose changes.
 - Blender 5.3 workbench checks used the original cast with a stationary camera and no motion blur. Over all 90 frames of both samples, the maximum difference between the checked bone endpoints and solver positions was under 0.003 mm. The lowest deformed vertex of each actor was 0.047–0.749 mm above the floor. The most important defect was visible despite passing landmark tests. A vertex-to-triangle check near the contact showed a 33.19 mm gap between the boot and guard at frame 53. Accounting for the boot angle and closed glove reduced this to 0.33 mm. The frame 11 jab gap fell from 8.03 to 0.81 mm. The two hand dodges had local mesh separations of about 27 and 64 mm at their marks.
 - Three sword parries meet at frames 12, 44 and 59 in the 30 fps sample. The actual blades have thickness, so centerline crossings briefly overlap. The sword strike at frame 76 passed within about 4 mm of the costume. The clearance and skinned-mesh checks are observations on the sample cast. They do not guarantee other costumes, weapons or body proportions will clear each other.
+- A follow-up sweep covered 108 air kicks across the two actors, both sides, three responses, three strengths and three frame rates. All had supported launch and landing, and their center acceleration residuals were below 0.001 m/s². In 80 dense combinations of a jump and other kicks or strikes, unsupported transfers fell from 13 to zero. Three cases retained fast-ankle warnings at the minimum spacing.
 - The tool is a deterministic blocking and correction pass for two matched rigs. It does not solve arbitrary mesh collision, hand grasps, physically simulated momentum, video reconstruction or new skeletons. Review occlusion and costume contact from more than one angle before final export.
