@@ -1474,6 +1474,23 @@ def contact_event(body, contact):
                 clearance_mm=round(miss*1000., 3) if b.response == "dodge" else None)
 
 
+def hit_body_gap(body, point):
+    """Approximate distance from an applied hit mark to the opponent.
+
+    The artist can move a reachable target away from the character. Include
+    shoulders, hands and legs so an intentional limb hit remains valid.
+    """
+    parts = [("neck", "head", .106), ("spine", "neck", .134),
+             ("pelvis", "spine", .113), ("shoulder.L", "shoulder.R", .083),
+             ("hip.L", "hip.R", .096)]
+    for side in (".L", ".R"):
+        for a, b, radius in (("shoulder", "elbow", .067), ("elbow", "wrist", .056),
+                             ("wrist", "hand", .062), ("hip", "knee", .085),
+                             ("knee", "ankle", .064), ("heel", "toe", .055)):
+            parts.append((a+side, b+side, radius))
+    return min(dist(point, closest(body[a], body[b], point))-r for a, b, r in parts)
+
+
 def guard_gap(attacker, defender, beat):
     """Approximate surface gap for the active strike and the other guard."""
     suffix = "."+beat.side
@@ -1609,6 +1626,12 @@ def evaluate(frames, events, weapon, fps):
                         drift = max(drift, dist(frames[fr][i][key], frames[index][i][key]))
         if (e["error_mm"] or 0) > 12.:
             warnings.append(f'Frame {index}: contact misses the requested mark by {e["error_mm"]:.1f} mm.')
+        elif e["response"] == "hit":
+            gap = hit_body_gap(frames[index][1-e["actor"]], e["actual"])
+            if gap > .045:
+                e["hit_body_gap_mm"] = round(gap*1000., 2)
+                warnings.append(f'Frame {index}: the hit mark is about {gap*1000:.0f} mm off the other '
+                                'fighter. Check the offset or choose a miss.')
         if e["response"] == "evade":
             if e["path_clearance_mm"] < 15. or e["clearance_mm"] < 20.:
                 warnings.append(f'Frame {e["clearance_frame"]}: check clearance along the evasive step.')

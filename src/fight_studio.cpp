@@ -691,6 +691,8 @@ void FightStudio::updateReview()
             ? tr("%1 mm clear").arg(b["clearance_mm"].toDouble(),0,'f',1)
             : tr("%1 mm error").arg(b["error_mm"].toDouble(),0,'f',1);
         lines<<tr("F%1   %2   %3").arg(b["frame"].toInt()).arg(b["response"].toString(),value);
+        if (b.contains("hit_body_gap_mm"))
+            lines<<tr("Off body by about %1 mm. Check the mark.").arg(b["hit_body_gap_mm"].toDouble(),0,'f',1);
         if (b.contains("path_clearance_mm"))
             lines<<tr("Step %1   %2 cm   ·   closest pass %3 mm").arg(b["step_side"].toString()).arg(qAbs(b["lateral_shift_mm"].toDouble())*.1,0,'f',1)
                 .arg(b["path_clearance_mm"].toDouble(),0,'f',1);

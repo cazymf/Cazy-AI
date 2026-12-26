@@ -371,6 +371,19 @@ class CombatTests(unittest.TestCase):
             self.assertEqual(12, out["report"]["contacts"][0]["frame"])
             self.assertLess(out["report"]["max_contact_error_mm"], .01)
 
+    def test_hit_offset_can_be_reachable_but_off_body(self):
+        for actor in (0, 1):
+            p = single(actor=actor, move="hook", response="hit")
+            clean = c.solve(p)["report"]
+            self.assertEqual([], clean["warnings"])
+            self.assertNotIn("hit_body_gap_mm", clean["contacts"][0])
+            p["beats"][0].update(adjust=[-.2 if actor == 0 else .2, 0., 0.])
+            report = c.solve(p)["report"]
+            event = report["contacts"][0]
+            self.assertLess(event["error_mm"], .01)
+            self.assertGreater(event["hit_body_gap_mm"], 140.)
+            self.assertTrue(any("hit mark" in w and "mm" in w for w in report["warnings"]))
+
     def test_bad_input_rejected(self):
         for invalid in (None, True, [], {}, dict(fps=24, frames=24, beats=[]),
                         dict(fps=30, frames=30, beats=[1]), dict(single(), fps=25),

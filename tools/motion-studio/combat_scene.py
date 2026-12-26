@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT))
 
-from combat_camera import SENSOR, _basis, frame_shots
+from combat_camera import SENSOR, _basis, frame_shots, confirmed_impact
 from combat_stage import collection, dress
 
 
@@ -113,7 +113,7 @@ def build(plan, solution, size=(1280,720), quality=8, view="director", stage="te
         for event in solution["report"]["contacts"]:
             frame = event["frame"]
             drift = checks["contact_drift_mm"][frame]
-            if event["error_mm"] is not None and event["error_mm"] < 12 <= event["error_mm"] + drift:
+            if confirmed_impact(event) and not confirmed_impact(event, drift):
                 suppressed.append(str(frame))
         if suppressed and accents and view == "director":
             checks["warnings"].append("Impact flashes held back for rig drift at frames " + ", ".join(suppressed) + ".")

@@ -94,6 +94,19 @@ class JobTest(unittest.TestCase):
                                     x,y,z=camera.project(cam,actor[key])
                                     self.assertGreater(min(x,1-x,y,1-y,z),.045)
 
+    def test_accents_require_verified_contact(self):
+        mark=dict(actor=0,frame=15,move="hook",side="R",response="hit")
+        event=lambda:solver.solve(dict(fps=30,frames=30,beats=[mark]))["report"]["contacts"][0]
+        self.assertTrue(camera.confirmed_impact(event()))
+        self.assertFalse(camera.confirmed_impact(event(),12.))
+        mark["adjust"]=[-.2,0.,0.]
+        self.assertLess(event()["error_mm"],.01)
+        self.assertFalse(camera.confirmed_impact(event()))
+        del mark["adjust"]
+        for response in ("dodge","evade"):
+            mark["response"]=response
+            self.assertFalse(camera.confirmed_impact(event()))
+
     def test_diagnostic_poses_identical(self):
         for kind in ("hands","sword","rush"):
             diag=job.compute(document(kind,view="locked",stage="neutral",accents=0))
