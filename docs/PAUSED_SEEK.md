@@ -117,3 +117,18 @@ A separate local 147.8 s gameplay recording at 2560 × 1440 and 120 fps tested 1
 ```
 
 All 39 first, final and adjusted captures matched between builds. The median delay from first picture to the sharpened monochrome picture fell from 105.2 to 23.4 ms. A subsequent 169% zoom change at the same position took 95.7 and 16.0 ms respectively. Both local filters ran at all 13 positions. Raw CPU seeking still depends on the source's keyframes. With the temporary NVIDIA index disabled, the new build's median first picture took 204.8 ms, with some seeks exceeding half a second. These timings came from a busy shared system and exclude monitor presentation. No claim of instant cold seeking or faster interpolation follows from the parked-edit figures.
+
+## First filter and indexed scrubbing
+
+A warm decoder does not imply that the first filter library has been loaded. On a fresh copy of the Windows build, loading and initializing the first graph for 169% took about 313 ms before this change. The current build always displays a draft while the first graph is prepared. In another fresh copy, the draft took 5.9 ms and the exact picture 311.9 ms. In the ordinary build these took 6.4 and 19.1 ms. The next 101% edit needed only one picture. Initial decoder startup itself can still be expensive. The first-ever Fit picture on the fresh copy took 1.05 s.
+
+Quick seek is a separate optional NVIDIA index. A single indexed click now gives the event loop a 12 ms interval before refining from the real recording. An interrupted series of indexed seeks keeps the 65 ms coalescing interval. A local colour pass no longer sends a second ungraded draft between the indexed picture and the result. The index remains temporary. It is excluded from settled frames and exports.
+
+```powershell
+python -B tests/indexed_seek_benchmark.py --test "$build\CazyCreativeTest.exe" --ffmpeg "$fixtureTools\ffmpeg.exe" --ffprobe "$mediaTools\ffprobe.exe" --output $freshDirectory
+& "$build\CazyCreativeTest.exe" --measure-seeks $recording $privateDirectory spatial 60 indexed $durationMs
+```
+
+The first command generates an original 14-second, 1440p120 AVC chart. It requires the native reader and compatible NVDEC/NVENC hardware. Each step checks the visible source ID. All 35 captured pictures and 840 decoded delivery frames passed. All 13 jumps used the index and each emitted exactly one draft. The median first picture took 7.6 ms. Eight fast pointer changes took 7.2 ms median. Only the last request completed, and the temporary file was gone after exit.
+
+The second command is an optional private check on a compatible tagged 120 fps recording. Two runs on the earlier 147.8-second recording built the index in 48.5 and 43.8 s, including initial loading. It occupied about 604 MiB. First picture medians were 15.0 ms before and 15.5 ms after the handoff change. Settled medians were 295.7 and 205.9 ms. All 39 images matched between the indexed runs. All 26 settled and adjusted images also matched direct decoding. An independent timestamped decode of the expected frame and adjacent frames put the expected frame first or tied for each indexed picture. Repeated and nearly stationary frames do not establish unique identity. The synthetic IDs provide the stronger check. Workload and decoder scheduling can move the timings, so the 53 ms timer change accounts for only part of this observed difference.

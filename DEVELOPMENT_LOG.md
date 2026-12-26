@@ -1,5 +1,11 @@
 # Development log
 
+## Indexed scrubbing and first filter startup · development build
+
+- A newly copied Windows runtime showed a roughly 313 ms pause on the first 169% adjustment even with the source open. `src/paused_timeline.*` now sends a draft before creating the first local graph. A new cold copy gave a 5.9 ms draft and a 311.9 ms final. The first unfiltered open of that copy still took 1.05 s. Later comparisons can use already initialized filters directly.
+- A single indexed click now begins original refinement after 12 ms. Superseded indexed scrubs retain 65 ms of coalescing. The local grade no longer inserts an unnecessary second draft. [Benchmark and results](docs/PAUSED_SEEK.md#first-filter-and-indexed-scrubbing) cover 13 jumps and eight interrupts on actual 1440p120 gameplay, plus ID checks on 35 synthetic captures and all 840 exported frames. All original and delivered comparisons stayed local.
+- Added `tests/indexed_seek_benchmark.py` and extended `tests/cold_seek_test.cpp`, `tests/interactive_frames_test.cpp` and `tests/paused_edits_benchmark.py`. The 16-test group passed in both Windows Release configurations, native 60.97 s and portable 61.60 s. Paired zoom exports and optional-library failure checks also passed. Next profile first-use optical flow on a single paused picture without changing delivery clocks or predictor inputs.
+
 ## Detailed pan and colour at a parked frame · development build
 
 - Extended `src/static_zoom.h` and `src/video_export.cpp` to preserve sample detail through eligible crops, position changes and grades. `src/live_timeline.cpp` samples fully covered pans at the chosen preview resolution. The offset test caught translation being applied twice in a development revision. The direct crop now includes the translation only once.

@@ -26,6 +26,7 @@ quint64 spatialCount(const Timeline& timeline)
 struct Capture {
     QImage first, final;
     qint64 firstUs = -1, finalUs = -1;
+    int drafts = 0;
     bool usedOriginal = false;
 };
 
@@ -41,6 +42,7 @@ Capture seek(PausedTimeline& view, const EditProject& project, qint64 at, const 
             loop.quit();
             return;
         }
+        if (draft) ++result.drafts;
         if (result.firstUs < 0) {
             result.firstUs = timer.nsecsElapsed() / 1000;
             result.first = image;
@@ -64,6 +66,79 @@ Capture seek(PausedTimeline& view, const EditProject& project, qint64 at, const 
     if (!ended) loop.exec();
     result.usedOriginal = reuses(view) > before;
     return result;
+}
+
+template<class Timeline>
+qint64 primeIndex(Timeline& timeline, const EditProject& project, const PreviewSettings& options)
+{
+    if constexpr (requires { timeline.hasSeekIndex(QString{}); }) {
+        timeline.setSeekCacheEnabled(true);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        for (int percent : {50, 83, 39}) {
+            const auto first = seek(timeline, project, project.durationMs() * percent / 100, options);
+            if (first.finalUs < 0) return -1;
+            if (first.firstUs > 45000) break;
+        }
+        const auto path = project.clips.first().path;
+        QEventLoop wait;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &wait, [&] {
+            if (timeline.hasSeekIndex(path)
+                || (elapsed.elapsed() > 4000 && timeline.seekCacheSummary().isEmpty())) wait.quit();
+        });
+        poll.start(50);
+        QTimer::singleShot(180000, &wait, &QEventLoop::quit);
+        if (!timeline.hasSeekIndex(path)) wait.exec();
+        if (timeline.hasSeekIndex(path)) return elapsed.elapsed();
+    }
+    return -1;
+}
+
+// Mimic the editor's "latest pointer" handoff. Move again on the next
+// event turn after a draft. A preceding final must never be delivered
+// after its request was superseded.
+bool indexedDrag(PausedTimeline& view, const EditProject& project, const PreviewSettings& settings,
+                 const QDir& out)
+{
+    const QList<qint64> points{731, 7265, 3528, 10429, 5126, 11768, 4827, 9637};
+    QEventLoop wait;
+    QElapsedTimer elapsed;
+    QList<QImage> drafts;
+    QJsonArray trace;
+    QImage final;
+    qsizetype index = 0;
+    const auto request = [&] {
+        elapsed.start();
+        view.request(project, points.at(index), settings);
+    };
+    const auto before = view.acceleratedSeeks();
+    QObject::connect(&view, &PausedTimeline::picture, &wait, [&](const QImage& image, qint64 at, bool draft) {
+        if (points.at(index) != at || !draft || drafts.size() != index) {
+            if (!draft && index == points.size() - 1 && points.last() == at && drafts.size() == points.size())
+                final = image;
+            wait.quit();
+            return;
+        }
+        drafts.append(image);
+        trace.append(QJsonObject{{"ms", at}, {"firstUs", elapsed.nsecsElapsed() / 1000}});
+        if (drafts.size() < points.size()) {
+            QTimer::singleShot(0, &wait, [&] {
+                ++index;
+                request();
+            });
+        }
+    });
+    QObject::connect(&view, &PausedTimeline::unavailable, &wait, &QEventLoop::quit);
+    QTimer::singleShot(20000, &wait, &QEventLoop::quit);
+    request();
+    wait.exec();
+    if (final.isNull() || view.acceleratedSeeks() != before + points.size()) return false;
+    for (qsizetype i = 0; i < drafts.size(); ++i)
+        if (!drafts.at(i).save(out.filePath(QString("drag-%1.png").arg(points.at(i))))) return false;
+    QFile log(out.filePath("drag.json"));
+    return final.save(out.filePath("drag-final.png")) && log.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        && log.write(QJsonDocument(trace).toJson()) > 0 && log.flush();
 }
 
 bool renderMovie(const EditProject& project, const QSize& size, const QString& output)
@@ -126,7 +201,7 @@ int inspectPausedEdits(const QString& path, const QDir& out, bool exportClips)
             || !frame.final.save(out.filePath(step.name + "-final.png"))) return 9;
         report.append(QJsonObject{{"step", step.name}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs},
                                   {"cache", view.cacheHits() > hits}, {"original", frame.usedOriginal},
-                                  {"spatial", spatialCount(view) > filtered}});
+                                  {"spatial", spatialCount(view) > filtered}, {"drafts", frame.drafts}});
     }
     if (exportClips) {
         for (int i = 0; i < steps.size(); ++i) {
@@ -178,7 +253,9 @@ int measureSeeks(const QStringList& args)
     const auto duration = args.value(5, "14000").toLongLong();
     // Read-only long recording profiles sample across the whole clip.
     // Never accidentally export an entire multi-minute recording.
-    if (duration < 14000 || duration > 3'600'000 || (duration > 55000 && args.value(4) != "profile")) return 2;
+    const auto indexed = args.value(4) == "indexed";
+    if (duration < 14000 || duration > 3'600'000 || (duration > 55000 && !indexed && args.value(4) != "profile"))
+        return 2;
     clip.sourceDurationMs = clip.endMs = duration;
     if (mode == "trim") {
         clip.startMs = 109;
@@ -232,7 +309,10 @@ int measureSeeks(const QStringList& args)
         positions = {54887, 3908, 43178, 30038, 47208, 873, 26388, 11849, 38450, 15428, 0, 5418, 51250};
         for (auto& at : positions) at = at * duration / 55000;
     }
+    const auto indexMs = indexed ? primeIndex(view, project, settings) : 0;
+    if (indexMs < 0) return 77;
     for (const auto at : std::as_const(positions)) {
+        const auto before = view.acceleratedSeeks();
         const auto count = spatialCount(view);
         const auto frame = seek(view, project, at, settings);
         if (frame.firstUs < 0 || frame.finalUs < 0
@@ -240,6 +320,11 @@ int measureSeeks(const QStringList& args)
             || !frame.final.save(out.filePath(QString("%1-final.png").arg(at)))) return 5;
         QJsonObject sample{{"ms", at}, {"firstUs", frame.firstUs}, {"finalUs", frame.finalUs},
                            {"original", frame.usedOriginal}, {"spatial", spatialCount(view) > count}};
+        if (indexed) {
+            sample["indexMs"] = indexMs;
+            sample["drafts"] = frame.drafts;
+            sample["accelerated"] = view.acceleratedSeeks() > before;
+        }
         if (mode == "blur" || mode == "spatial") {
             auto edit = project;
             if (mode == "blur") {
@@ -260,6 +345,7 @@ int measureSeeks(const QStringList& args)
         }
         results.append(sample);
     }
+    if (indexed && mode == "spatial" && !indexedDrag(view, project, settings, out)) return 13;
     QFile report(out.filePath("timing.json"));
     if (!report.open(QIODevice::WriteOnly | QIODevice::NewOnly)
         || report.write(QJsonDocument(results).toJson()) <= 0 || !report.flush()) return 6;

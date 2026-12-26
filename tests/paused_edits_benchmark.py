@@ -143,8 +143,12 @@ def compare_optional_filter(args, source, current):
     expected = {"scale169", "scale101", "grade360", "grade720"}
     require({key for key, row in current.items() if row["spatial"]} == expected, "Unexpected spatial route")
     active = args.output / "after"
-    for key in expected:
-        require((active / f"{key}-first.png").read_bytes() == (active / f"{key}-final.png").read_bytes(),
+    # The first graph may incur DLL loading and OS screening even when
+    # the source is already decoded. Require an early draft in that case.
+    require(current["scale169"]["drafts"] == 1, "Cold filter startup blocked the first picture")
+    for key in expected - {"scale169"}:
+        require(current[key]["drafts"] == 0 and
+                (active / f"{key}-first.png").read_bytes() == (active / f"{key}-final.png").read_bytes(),
                 f"Unnecessary draft at a parked playhead for {key}")
     # Some game recorders put the sample aspect only in the video
     # bitstream. Replace the single square-pixel MP4 box of our own

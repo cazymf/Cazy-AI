@@ -27,6 +27,7 @@ public:
     bool hasRequest() const { return bool(wanted); }
     void setSeekCacheEnabled(bool enabled);
     QString seekCacheSummary() const { return seeks.summary(); }
+    bool hasSeekIndex(const QString& path) const { return seeks.snapshot().contains(path); }
     quint64 acceleratedSeeks() const { return accelerated; }
     quint64 reusedOriginals() const { return reused; }
     quint64 spatialFrames() const { return spatial; }
@@ -70,7 +71,7 @@ private:
     QTimer finalDelay;
     QTimer closeReaders;
     bool finalRequested = false;
-    QElapsedTimer lastRequest;
+    QElapsedTimer lastRequest, lastIndexedDraft;
     // Keep just the current edit and the last alternative. Comparing
     // the actual edit avoids stale pictures from a path- or hash-only key.
     struct Edit {
