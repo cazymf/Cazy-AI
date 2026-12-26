@@ -12,6 +12,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QPointer>
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QTimer>
@@ -148,6 +149,23 @@ bool browse(QFileDialog* picker, const QString& first, const QString& second, co
     return true;
 }
 
+// The views and their viewports receive Destroy events in different
+// orders. Require the shared event filter to have expired before either
+// view tears down, even when a stale pointer happens to read valid memory.
+bool watchClose(QFileDialog* picker, QObject* observer, int& safeViews)
+{
+    QPointer<QObject> controls = picker->findChild<QObject*>("mediaPickerControls");
+    if (!controls) return false;
+    for (const auto* name : {"listView", "treeView"}) {
+        auto* view = picker->findChild<QAbstractItemView*>(name);
+        if (!view) return false;
+        QObject::connect(view, &QObject::destroyed, observer, [controls, &safeViews] {
+            if (!controls) ++safeViews;
+        });
+    }
+    return true;
+}
+
 bool exercise(const QTemporaryDir& folder)
 {
     const QString first = folder.filePath("same name.mp4");
@@ -161,10 +179,15 @@ bool exercise(const QTemporaryDir& folder)
 
     const auto filters = QStringLiteral("Media (*.mp4 *.png);;All files (*)");
     bool accepted = false;
+    int safeViews = 0;
     QObject owner;
     QTimer::singleShot(0, &owner, [&] {
         auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         if (!picker) return;
+        if (!watchClose(picker, &owner, safeViews)) {
+            picker->reject();
+            return;
+        }
         accepted = browse(picker, first, second, still);
         if (accepted) static_cast<QDialog*>(picker)->accept();
         if (picker->isVisible()) picker->reject();
@@ -172,11 +195,16 @@ bool exercise(const QTemporaryDir& folder)
     const auto selected = pickMediaFiles(nullptr, "Import media", folder.path(), filters, true);
     const QStringList expected{second, still};
     PICKER_CHECK(accepted && selected == expected);
+    PICKER_CHECK(safeViews == 2);
 
     bool reopened = false;
     QTimer::singleShot(0, &owner, [&] {
         auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         if (!picker) return;
+        if (!watchClose(picker, &owner, safeViews)) {
+            picker->reject();
+            return;
+        }
         auto* view = picker->findChild<QComboBox*>("mediaPickerView");
         reopened = view && view->currentIndex() == 3 && picker->fileMode() == QFileDialog::ExistingFile
             && picker->selectedFiles() == QStringList{first};
@@ -184,6 +212,7 @@ bool exercise(const QTemporaryDir& folder)
     });
     const auto cancelled = pickMediaFiles(nullptr, "Choose source", first, filters, false);
     PICKER_CHECK(reopened && cancelled.isEmpty());
+    PICKER_CHECK(safeViews == 4);
     return true;
 }
 }
