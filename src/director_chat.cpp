@@ -630,10 +630,7 @@ void DirectorChat::discoverModels()
             for (const auto& entry : entries) {
                 const auto model = entry.toObject();
                 const auto name = model.value("name").toString();
-                const auto bytes = model.value("size").toInteger();
-                if (name.isEmpty() || name.contains("cloud", Qt::CaseInsensitive)
-                    || !model.value("remote_host").toString().isEmpty() || bytes <= 0 || bytes > 12LL * 1024 * 1024 * 1024)
-                    continue;
+                if (!cazyLocalWriter(model)) continue;
                 models->addItem(QString("%1 · %2").arg(name).arg(port), name);
                 const int index = models->count() - 1;
                 models->setItemData(index, port, Qt::UserRole + 1);

@@ -1,5 +1,9 @@
 # Development log
 
+## AI Director model list
+
+An embedding-only local installation could be offered for chat and win the smallest-model fallback. The local picker and edit planner now share an eligibility check, preserve an explicit supported choice and honor completion metadata when supplied. Repaired two garbled progress messages. The installed all-minilm entry identified itself as embedding only. Windows studio-defaults passed the combined remote, embedding, OCR, explicit and automatic choice test. Continue controlled local action drafting without transferring files or installing models.
+
 ## Imported rig performance, misses and footwork
 
 Added an opt-in PMX/PMD pass to the Fight Studio Scene tab and a summary of keyed controls. Original PMX and PMD fixtures test actual eye, brow and finger motion after reopen. Unsupported channels remain at rest. The side step now displays the measured direction and path clearance. Two 30-frame H.264 renders showed a flash on the original hook and none after moving the target 20 cm off the opponent. The missed version had zero target error but a 188.77 mm body gap. The first integrated editor build passed 15 focused checks. Next test the combined retarget worker and local direction.
