@@ -3,6 +3,7 @@
 ## 0.9 release checks
 
 - [x] Integrate adaptive review, the finishing tools and the two-character workspace in the same editor.
+- [x] Exercise the optional single-processor exclusion and verify child inheritance and reset in isolation.
 - [ ] Verify the combined Windows build, installer and updater on the stable channel.
 - [ ] Exercise additional codecs and longer sessions on other devices and look for interruptions around costly edits.
 - [ ] Expand rig coverage, contact diagnostics and secondary motion beyond the current paired actions.

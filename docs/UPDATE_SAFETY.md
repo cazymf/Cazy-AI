@@ -88,3 +88,11 @@ The project schema test exercises the 12 combinations, pre-guard drafts,
 removal of new fields, invalid timing and refusal of unknown future schemas.
 The update safety test reloads an actual recovery file with a marked range.
 All eight tests passed in 6.72 s on the local Windows build.
+
+## Processor compatibility
+
+Leave **Settings > Processor compatibility** on the Windows default for normal editing. If independent diagnostics repeatedly associate a fault with a specific logical processor, the setting can exclude that one index for Cazy AI. Use the logical processor number from Windows. Save your projects and restart Cazy AI for changes to take effect.
+
+The setting can only narrow the current process mask. Child tools normally inherit the restriction. Existing process limits remain in place. No services, firmware, power plans or system-wide settings change. There is no automatic fault detection. An exclusion is a temporary workaround. Seek system support for recurring faults outside the editor.
+
+Use **Use all processors allowed by Windows** to clear the preference, or reset the processor, RAM and storage group under **Settings > Reset to defaults**. Relaunch from Windows to regain the default. An unavailable selection, a change in the system mask or multiple processor groups leaves the existing scheduling in place. Check the number again after hardware or firmware changes, even if the processor count is unchanged.

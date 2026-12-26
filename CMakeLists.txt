@@ -47,6 +47,7 @@ qt_add_executable(CazyAI WIN32
   src/mmd_dialog.cpp src/mmd_dialog.h
   src/fight_studio.cpp src/fight_studio.h src/fight_canvas.cpp src/fight_canvas.h
   src/fight_direction.cpp src/fight_direction.h
+  src/processor_policy.cpp src/processor_policy.h tests/processor_policy_test.cpp
   src/main.cpp src/settings_defaults.cpp src/settings_defaults.h src/studio_defaults.h tests/studio_defaults_test.cpp
   src/composition_editor.cpp ${CAZY_QUALITY_SOURCES} src/director_chat.cpp src/director_chat.h src/vision_scan.cpp src/vision_scan.h
   src/live_timeline.cpp src/live_timeline.h
@@ -118,6 +119,8 @@ add_test(NAME source-slip COMMAND CazyAI --slip-test)
 set_tests_properties(title-timing source-slip PROPERTIES TIMEOUT 30)
 add_test(NAME project-recovery COMMAND CazyAI --recovery-test)
 add_test(NAME project-safety COMMAND CazyAI --project-safety-test)
+add_test(NAME processor-policy COMMAND CazyAI --processor-policy-test)
+set_tests_properties(processor-policy PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 add_test(NAME update-safety COMMAND CazyAI --update-safety-test)
 set_tests_properties(update-safety PROPERTIES TIMEOUT 45 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
 set_tests_properties(project-safety PROPERTIES TIMEOUT 45)

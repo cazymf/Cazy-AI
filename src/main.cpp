@@ -18,6 +18,7 @@
 #include "import_browser.h"
 #include "media_picker.h"
 #include "settings_defaults.h"
+#include "processor_policy.h"
 #include "clip_inspector.h"
 #include "creative_tools.h"
 #include "director_chat.h"
@@ -4796,6 +4797,8 @@ private:
             return warn(tr("Finish the render or uncheck the render and storage rules."));
 
         QSettings store;
+        const bool processorReset = persistent && groups.contains(Group::Resources)
+            && store.contains(ProcessorPolicy::key);
         // Only named preferences are reset. Never clear the settings tree.
         const auto forget = [&](const QString& key) { if (persistent) store.remove(key); };
         if (groups.contains(Group::Quality)) {
@@ -4810,6 +4813,7 @@ private:
             forget("director/automaticConfirmedRamps");
         }
         if (groups.contains(Group::Resources)) {
+            forget(ProcessorPolicy::key);
             for (const auto* key : {"render/ramBudgetGiB", "storage/autoCache",
                     "storage/reserveBytes", "storage/minimumCacheBytes"}) forget(key);
         }
@@ -4850,7 +4854,9 @@ private:
             if (store.status() != QSettings::NoError)
                 return warn(tr("Some preferences could not be saved. Check folder permissions and try again."));
         }
-        statusBar()->showMessage(tr("Selected settings restored to defaults. Your project is unchanged."), 6000);
+        statusBar()->showMessage(processorReset
+            ? tr("Selected settings restored. Restart Cazy AI to restore processor defaults.")
+            : tr("Selected settings restored to defaults. Your project is unchanged."), 6000);
     }
 
     void configureShortcuts()
@@ -5231,6 +5237,13 @@ private:
                 assetTransfer->cancel();
         });
         cancelStageAction->setEnabled(false);
+        auto* processors = settingsMenu->addAction(tr("Processor compatibility…"), this, [this] {
+            QSettings store;
+            if (ProcessorPolicy::configure(this, store))
+                statusBar()->showMessage(tr("Processor selection saved. Restart Cazy AI to use it."), 9000);
+        });
+        processors->setObjectName("processorCompatibility");
+        processors->setProperty("searchTerms", "cpu logical processor affinity compatibility stability");
         settingsMenu->addSeparator();
         auto* reset = settingsMenu->addAction("Reset to defaults…", this, &Studio::resetPreferences);
         reset->setObjectName("resetPreferences");
@@ -12111,6 +12124,12 @@ int main(int argc, char** argv)
         Studio studio;
         return studio.verifyResponsiveEditing(temp.path()) ? 0 : 1;
     }
+    if (app.arguments().value(1) == "--processor-policy-test")
+        return ProcessorPolicy::test() ? 0 : 1;
+    if (app.arguments().value(1) == "--processor-inheritance-test") {
+        if (app.arguments().size() != 3) return 1;
+        return QString::number(ProcessorPolicy::available().current,16) == app.arguments().at(2) ? 0 : 1;
+    }
     if (app.arguments().value(1) == "--studio-defaults-test") {
         extern int verifyStudioDefaults();
         return verifyStudioDefaults();
@@ -12390,8 +12409,12 @@ int main(int argc, char** argv)
         Studio studio(false);
         return studio.verifyReferenceLyricsWorkflow(app.arguments().at(2), app.arguments().at(3), app.arguments().at(4)) ? 0 : 19;
     }
+    QSettings preferences;
+    const QString processorWarning = ProcessorPolicy::apply(preferences);
+    if (!processorWarning.isEmpty()) qWarning().noquote() << processorWarning;
     Studio studio(!smoke);
     studio.show();
+    if (!processorWarning.isEmpty()) studio.statusBar()->showMessage(processorWarning, 15000);
     if (smoke)
         QTimer::singleShot(300, &app, &QCoreApplication::quit);
     else

@@ -1,5 +1,11 @@
 # Development log
 
+## Isolate a diagnosed scheduling problem without changing Windows
+
+A repeated local arithmetic failure independent of the editor motivated an opt-in compatibility control. The default does nothing. The new processor policy, editor settings, resource reset and CMake test keep inherited restrictions and check the system mask before skipping one index. Settings take effect at relaunch. No processor number is hardcoded. See docs/UPDATE_SAFETY.md. This cannot establish or fix a hardware cause.
+
+The initial 0.9 build passed 73 offscreen and eight native tests and a private setup staging check. The integrated change passed six focused checks including the real dialog, child process inheritance and clearing. All 69 local motion tests passed on the restricted process tree. Next repeat the full build and verify the PR, setup, update manifest and installed app. Continue to keep earlier project files available.
+
 ## Prepare 0.9.0 for Windows verification
 
 CMake, README, release notes, roadmap and the Windows release description now cover Smooth, editing tools and Fight Studio. The combined playback pass completed 18 checks, followed by 11 workspace checks including a real short MMD test render. In a 32.9 second layered exercise the viewer painted all 1,974 images with a largest gap of 24 ms. Loader activity can still miss a frame. A separate single-effect pass under load skipped one of 1,122 images. The lowest automatic size is for timing, with separate controls to inspect detail. These measurements are local examples.

@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Processor compatibility
+
+An optional Windows-only preference uses the existing platform APIs [GetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-getprocessaffinitymask) and [SetProcessAffinityMask](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-setprocessaffinitymask). No additional driver, service, hardware-specific defaults or redistribution. A test limits its own process and verifies the mask inherited by a child. Multiple processor groups remain under OS control.
+
 ## Lantern port
 
 The night scene uses original painted geometry, vertex colors, material nodes, lights and animation keys. The [EEVEE transparency ordering guidance](https://docs.blender.org/manual/en/4.5/render/eevee/material_settings.html) informed the placement of the additive halo groups. Saved and reopened in Blender 5.3 on Windows, with matching 720p frame 59. No new asset packs, shaders from third parties or plugins.

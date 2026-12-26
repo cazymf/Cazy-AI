@@ -47,7 +47,7 @@ QSet<EditorDefaults::Group> EditorDefaults::choose(QWidget* parent)
     append(Group::Layout, "resetLayout", QObject::tr("Workspace panels and layout"));
     append(Group::Quality, "resetQuality", QObject::tr("Quality Lab settings"));
     append(Group::Director, "resetDirector", QObject::tr("AI Director model, port, vision and automatic ramps"));
-    append(Group::Resources, "resetResources", QObject::tr("Render RAM limit and storage rules"));
+    append(Group::Resources, "resetResources", QObject::tr("Processor selection, render RAM limit and storage rules"));
     append(Group::Updates, "resetUpdates", QObject::tr("Update channel"));
     groups->addStretch();
     scroll->setWidget(list);
