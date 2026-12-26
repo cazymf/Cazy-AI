@@ -2,7 +2,7 @@
 
 ## What to expect
 
-Use Smooth to check timing and audio. It caps the long edge at 1280 and approximates optical flow and RIFE with blends. It skips Studio finishing and vector shutter. Paused stills use the saved effects at the selected paused quality. Shift+B renders a range using the project settings. Export is independent.
+Use Smooth to check timing and audio. It adjusts the long edge up to 1280 and approximates optical flow and RIFE with blends. During playback check the size above the monitor. Select a fixed resolution for a consistent view or leave the paused override on Maximum to inspect detail. It skips Studio finishing and vector shutter. Paused stills use the saved effects at the selected paused quality. Shift+B renders a range using the project settings. Export is independent.
 
 The playback cap is an upper bound. A 30 fps project with a 60 fps cap still uses 30 samples per second. A separate paused override no longer changes the playback cache key. The complete-movie route can prepare one remaining movie, including across ramps. Smooth also has a progressive route. A partial pre-render is ignored when it cannot cover a continuous request. Preparing short edits while paused is bounded by both seconds and pixels per second.
 
@@ -19,6 +19,8 @@ Smooth is the initial playback choice on new installations. Existing saved setti
 - For supported static Fit shots, the paused graph can apply Sharpen or Vignette before scaling on the decoded source planes. When a cached display has outlived those planes, the next adjustment can show the correct draft and reacquire its source for refinement. The runtime falls back to a rendered frame for unsupported graphs. Re-encoding is not part of a parked edit.
 - A seek can immediately show a matching Smooth frame, followed by the ordinary paused renderer. A different cadence, geometry, picture edit, source change or proxy mismatch prevents reuse. Beat analysis and marker notes on a picture no longer discard its pixels. The comparison reconstructs splits first, since a note can affect which time base a joined edit uses. The full-quality still can take longer with neural or vector effects.
 - Title rasterization leaves the event loop. During an animated reveal, the title designer resolves soft glow and feathered shadows on pause. Decoded playback and export keep complete styling. Selecting a key in the paused effects monitor follows its absolute timeline time, including after a trim.
+- Each picture section considers simultaneous layers, clock rate and Edge Glow cost. If the queue starts draining, the next section can step down. It can return to a larger frame after sustained headroom. Landscape steps are 720p, 540p, 360p and, for unusually demanding combinations, about 240p. Portrait projects keep their aspect. The timeline and mix keep the same clock. The progressive route supports up to 60 fps. Higher requested rates require a rendered preview.
+- A change to future clips no longer makes each queue resolve every file up front. A silent or linked picture outside the current picture range cannot block the longer audio window. Missing contributing media still fails explicitly.
 - A picture or sound section can itself require several bounded filter graphs. These append to one buffer per lane. Audio uses differences between rounded frame boundaries to keep the total sample count exact. Changing just the gain does not require building picture graphs again.
 - Complex graphs, memory pressure, slower decoding and device errors can still require a conventional rendered preview. Manual ranges remain available for finishing.
 
@@ -61,6 +63,14 @@ A private 8.743 s edit used a 2560 by 1440 H.264 120 fps source on a 1920 by 108
 One preparation removes two stops but can lengthen the initial wait. A cached request resolved within the millisecond timer tick. That is separate from decoder and display startup. The 30 fps files had 262 distinct frames each. All 87 audio windows had signal. Raw decoded audio matched the v0.8.1 continuous render at zero sample offset. The H.264 payload was unchanged after each gain edit. Average differences on 192 by 108 luma probes versus the full reference were 0.209 of 255 for Full FX and 2.709 for Smooth. Lower resolution and motion blending are visible on rapid movement. At 24 fps, rounding the endpoint once now preserves 210 pictures.
 
 A muted Qt monitor test delivered 262 pictures and 410 audio buffers in one run. Shorter preview keyframe spacing reduced a seek near the end from about 136 ms to 17–20 ms on this sample. These values do not predict performance on arbitrary hardware, projects or codecs. Cold Full FX, especially neural interpolation and long effects stacks, remains a separate workload.
+
+## Sustained layers
+
+A 32.9 s fixture used two different 2560 × 1440, 120 fps H.264 sources across a cut. Up to three extra layers had separate start times, transforms, speeds and color adjustments. On the Windows test machine, the fixed 720p60 draft exhausted its queue after 1,126 frames with two layers and 164 with four. Four consecutive instrumented runs with adaptive sections delivered 1,974 of 1,974 pictures each. First moving pictures took 234, 298, 330 and 378 ms for one to four layers respectively. An independent Qt viewer check also painted all 1,974 frames with four layers. A separate two-layer run during development work missed two pictures without stalling.
+
+Adding Edge Glow to all four pictures exposed another bottleneck. At 360p60 the draft initially stopped after 184 frames. With the revised cost estimate and longer small blocks, a 426 × 240 draft recovered to 960 × 540 as the layers ended. This run delivered 1,974 pictures with a 22 ms maximum interval. These are stress samples, not guarantees. A missed deadline, a slow device or more extensive processing can still require preparation.
+
+The automated streaming case checks 540p to 720p using a constrained buffer, a timed color change, cached seeks on both sides, an unrelated offline linked picture and the same missing file while it contributes sound. The audio tests include fallback checks with a deliberately unavailable stretch tool.
 
 ## Dense edits and cancellation
 

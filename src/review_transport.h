@@ -54,6 +54,8 @@ private:
         qint64 first, count;
         std::shared_ptr<VideoExport::ReviewBuffer> buffer;
         PreviewSources sources;
+        QSize raster;
+        qint64 pictureBytes() const { return qint64(raster.width()) * raster.height() * 3 / 2; }
         bool complete = false;
         qint64 end() const { return first + count; }
         bool covers(qint64 frame) const { return frame >= first && frame < end(); }
@@ -66,6 +68,9 @@ private:
         const Block* at(qint64 frame) const;
         void reset();
     };
+    bool onePictureBlock() const { return until <= 12 * fps && until * frameBytes() <= pictureBudget; }
+    qint64 pictureCapacity(QSize size) const;
+    QSize pictureSize(qint64 start, qint64 stop) const;
     void schedule(Lane& lane, qint64 target);
     void complete(Lane& lane, bool ok, const QString& reason);
     void tick();
@@ -93,5 +98,8 @@ private:
     QIODevice* device = nullptr;
     QTimer timer;
     QFuture<void> devices;
-    QElapsedTimer clock, sourceCheck, preparing;
+    QElapsedTimer clock, sourceCheck, preparing, pictureWork;
+    // Restrict draft resolution only while a decoder is falling behind.
+    int pressureEdge = 1280;
+    qint64 easeAfter = 0;
 };

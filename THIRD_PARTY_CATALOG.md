@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Adaptive review sections
+
+[GStreamer QoS](https://gstreamer.freedesktop.org/documentation/additional/design/qos.html) describes using timing feedback to lower the cost of later frames. CAI measures headroom on its own Qt queues. We also tried [NVIDIA FFmpeg hardware paths](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/) on Windows with an RTX 4080. Across three runs on a 1440p120 H.264 recording, four seconds of 720p60 raw frames completed in a median 1.075 seconds via CPU and 1.453 to 1.507 seconds across four GPU paths. The short CPU route remains in place. GPU paths for existing effects, seeks and delivery are separate. No GStreamer or NVIDIA components were added.
+
 ## Progressive review
 
 Kept the existing Qt 6.8 and FFmpeg tools. [Qt audio buffering](https://doc.qt.io/qt-6.8/qaudiosink.html) and [device enumeration](https://doc.qt.io/qt-6.8/qmediadevices.html) informed the push queue and overlapping discovery. Windows file checks use the [filesystem change time](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info) when available, in addition to portable stamps. No new packages or bundled code. The [Windows results](docs/PLAYBACK_REVIEW.md) include timebase, audio, stale source and color checks.

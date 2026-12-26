@@ -7,7 +7,8 @@
 - [x] Start Smooth from bounded picture and sound streams, reuse exact scrubs and measure startup and stalls. See [review checks](docs/PLAYBACK_REVIEW.md).
 - [x] Expand rolling playback to segmented compositions and stress grouped inspector changes in dense edits.
 - [x] Measure parked-frame adjustments after seeking among several filtered clips.
-- [ ] Check the tail of each warmed range, simultaneous edits and the packaged rolling player.
+- [x] Check warmed range boundaries, overlapped layers, variable picture sizes and off-range media.
+- [ ] Recheck the packaged rolling player and late-frame recovery with busy decoders.
 
 ## Fight Studio
 

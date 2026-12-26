@@ -231,6 +231,68 @@ bool Studio::verifyStreamReview(const QDir& root)
         edge.clear();
     }
 
+    {
+        // Four short overlapping pictures, then a single shot, then a
+        // cut. A 30 fps review should restore 720p at the next block.
+        // The final frame before that change is still in the 540p block.
+        ReviewTransport adaptive;
+        adaptive.setMuted(true);
+        constexpr qint64 cap = 3LL * 1280 * 720 * 3 / 2 * 30;
+        adaptive.setPictureBudget(cap);
+        ExportSettings settings{1280, 720, 30, 17, false};
+        settings.canvas = {1920, 1080, 30};
+        auto shot = a;
+        shot.endMs = 2000;
+        auto second = shot;
+        second.timelineStartMs = 2000;
+        QList<EditClip> layers{shot, second, sound};
+        for (int track = 1; track <= 3; ++track) {
+            auto pip = shot;
+            pip.endMs = 450;
+            pip.track = track;
+            pip.transform.scale = .45;
+            layers.append(pip);
+        }
+        bool failed = false, crossed = false;
+        connect(&adaptive, &ReviewTransport::unavailable, &adaptive, [&](const QString&) { failed = true; });
+        connect(&adaptive, &ReviewTransport::picture, &adaptive,
+            [&](const QImage& pic, qint64 at, int rate) {
+                failed |= rate != 30 || pic.size() != (at < 1767 ? QSize(960,540) : QSize(1280,720));
+                if (at < 2000) failed |= pic.pixelColor(pic.width()/2, pic.height()/2).blue() < 190;
+                crossed |= at >= 1767;
+            });
+        LIVE_CHECK(adaptive.cue(layers, settings, {}, 0, 4000, true));
+        LIVE_CHECK(wait([&]{return !adaptive.busy();}) && adaptive.bufferedRange().second == 1767);
+        LIVE_CHECK(adaptive.cue(layers, settings, {}, 1733, 4000, false));
+        LIVE_CHECK(wait([&]{return failed || crossed;}) && crossed && !failed);
+        adaptive.pause();
+        LIVE_CHECK(adaptive.cachedPicture(layers, settings.canvas, 1733, 30).size() == QSize(960,540));
+        LIVE_CHECK(adaptive.cachedPicture(layers, settings.canvas, 1767, 30).size() == QSize(1280,720));
+        LIVE_CHECK(!adaptive.stats.underruns && adaptive.cachedBytes() <= cap + 4 * 1024 * 1024);
+        adaptive.clear();
+        // The same stack later in the edit must not shrink the opener.
+        // Even an offline fourth shot outside the window must not block it.
+        for (auto& layer : layers)
+            if (layer.track > 0) layer.timelineStartMs = 1400;
+        auto absent = second;
+        absent.timelineStartMs = 4000;
+        absent.path = root.filePath("offline.mov");
+        absent.track = 0;
+        absent.audioLink = "detached";
+        layers.append(absent);
+        LIVE_CHECK(adaptive.cue(layers, settings, {}, 0, 6000, true));
+        LIVE_CHECK(wait([&]{return !adaptive.busy();}) && adaptive.bufferedRange().second == 1000);
+        LIVE_CHECK(adaptive.cachedPicture(layers, settings.canvas, 967, 30).size() == QSize(1280,720));
+        adaptive.clear();
+        LIVE_CHECK(adaptive.cue(layers, settings, {}, 4000, 6000, false));
+        LIVE_CHECK(wait([&]{return failed;}) && !adaptive.busy());
+        failed = false;
+        layers.last().audioLink.clear();
+        // Sound that contributes to the mix must still be resolved.
+        LIVE_CHECK(adaptive.cue(layers, settings, {}, 0, 6000, false));
+        LIVE_CHECK(wait([&]{return failed;}) && !adaptive.busy());
+    }
+
     // Force non-integral millisecond seeks through five rolling windows.
     // Every other source picture is blue. A one-sample error in demux
     // preroll changes an entire section from red to blue.

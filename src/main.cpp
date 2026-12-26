@@ -8525,7 +8525,8 @@ private:
             if (!enabled) {
                 draftWarm.stop();
                 draftPlayer.stopWarming();
-                timeline->setBufferedRange(draftPlayer.bufferedRange());
+                // A settings or edit change may already have retired this range.
+                if (draftMeter.isActive()) timeline->setBufferedRange(draftPlayer.bufferedRange());
                 preview.stopWarming();
             }
             if (persistent) QSettings().setValue("preview/warm", enabled);
@@ -9180,7 +9181,7 @@ private:
 
     QString smoothHint() const
     {
-        return tr("Smooth streams a draft up to 720p when supported. Enabled interpolation uses frame blending. "
+        return tr("Smooth streams up to 60 fps. The draft adapts from 720p down to about 240p for heavy layers or effects. Higher rates need a rendered preview. Enabled interpolation uses frame blending. "
                   "Studio FX and vector shutter wait for pause or export. Blue under the ruler shows the mix and pictures in memory. "
                   "Green marks a manual pre-render. Export settings stay intact.");
     }
@@ -9195,7 +9196,7 @@ private:
         quality->addItem("Native — project resolution", 0);
         quality->addItem("Maximum — full-quality effects", -2);
         if (playing) {
-            quality->addItem("Smooth — 720p draft", PreviewSettings::smoothChoice);
+            quality->addItem("Smooth — up to 720p", PreviewSettings::smoothChoice);
             quality->setItemData(quality->count() - 1, smoothHint(), Qt::ToolTipRole);
         }
     }

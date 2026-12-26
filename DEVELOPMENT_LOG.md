@@ -1,5 +1,11 @@
 # Development log
 
+## Keep stacked effects streaming and avoid scanning inactive media
+
+Smooth uses per-section picture sizes, measures available lead and gives the heavier Edge Glow pass extra room. The monitor shows the actual size. Sound keeps its clock. Rolling picture and sound preflight now resolve contributing media after split reconstruction. Source validation and export destination checks remain in effect. The editor keeps a retired blue range off the ruler when automatic preparation is disabled.
+
+Twelve Windows tests passed including real mixed-size playback, a missing file on an unrelated section, and the case where that same file must stop the current mix. Four serial 60 fps stress reviews showed 7,896 of 7,896 pictures. Another loaded run skipped two. The [playback report](docs/PLAYBACK_REVIEW.md) describes the test conditions, memory limits and 240p emergency draft. Next test the combined editor and packaged application. A hard decoder underrun can still require a rendered preview.
+
 ## Preserve complete windows when cancelling the next one
 
 Changing preview quality or disabling automatic preparation cancels only the unfinished tail of each queue. The source stamps still reject replaced media and clearing the review still frees completed frames. Seven targeted Windows checks passed, including a one-frame lead at the cancellation boundary. In a longer two-picture, two-audio check the first moving frame on return took 11 to 15 ms instead of 308 to 376 ms. Continue with sustained layered playback and installer validation.
