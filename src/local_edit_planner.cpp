@@ -351,33 +351,12 @@ void LocalEditPlanner::discover(const QList<int>& ports, const QByteArray& conte
         const auto available = QJsonDocument::fromJson(reply->readAll()).object().value("models").toArray();
         const auto ok = reply->error() == QNetworkReply::NoError;
         reply->deleteLater();
-        const QString preferred = requestedModel.isEmpty() ? "qwen2.5-coder:7b" : requestedModel;
-        QString model;
-        constexpr qint64 limit = 12LL * 1024 * 1024 * 1024;
-        qint64 smallest = limit;
-        if (ok) {
-            for (const auto& item : available) {
-                const auto data = item.toObject();
-                const auto name = data.value("name").toString();
-                const auto size = data.value("size").toInteger();
-                if (name.isEmpty() || name.contains("cloud", Qt::CaseInsensitive)
-                    || !data.value("remote_host").toString().isEmpty() || size <= 0 || size > limit)
-                    continue;
-                if (name == preferred) {
-                    model = name;
-                    break;
-                }
-                if (requestedModel.isEmpty() && size <= smallest) {
-                    model = name;
-                    smallest = size;
-                }
-            }
-        }
+        const auto model = ok ? cazyWriterChoice(available, requestedModel) : QString();
         if (model.isEmpty()) {
             discover(ports.mid(1), context, instruction, requestedModel);
             return;
         }
-        emit activity("Analyzing timeline context with " + model + "Ã¢â‚¬Â¦");
+        emit activity("Analyzing timeline context with " + model + "…");
         generate(port, model, context, instruction);
     });
 }
@@ -415,7 +394,7 @@ void LocalEditPlanner::generate(int port, const QString& model, const QByteArray
         if (validateCopilotPlan(snapshot, snapshotSelection, actions, validationError)) {
             emit planned(actions, model);
         } else if (retry < 2) {
-            emit activity(QString("Correcting the proposed edits (%1 of 2)â€¦").arg(retry + 1));
+            emit activity(QString("Correcting the proposed edits (%1 of 2)…").arg(retry + 1));
             generate(port, model, context, instruction, retry + 1,
                 validationError + "\nPrevious response: " + content.left(1000));
         } else {

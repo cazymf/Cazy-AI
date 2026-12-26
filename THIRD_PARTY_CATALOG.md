@@ -1,5 +1,9 @@
 # Third-party catalog
 
+## Local direction
+
+[Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs), [model metadata](https://docs.ollama.com/api/show) and the [all-minilm model card](https://ollama.com/library/all-minilm) informed model eligibility. Remote entries and known embedding models are unsuitable for local editing prompts. Keep the installed loopback service and existing local model preference. Do not bundle models or download a model on behalf of a document. Tags can omit capability metadata, so the filter is conservative and calls can still fail on an unusual model.
+
 ## Paired action scenes
 
 [InterControl](https://github.com/zhenzhiwang/intercontrol), [ReMoS](https://vcai.mpi-inf.mpg.de/projects/remos/) and [InterGen](https://tr3e.github.io/intergen-page/static/pdf/intergen.pdf) informed the comparison of explicit joint contacts with learned paired motion. Research release dependencies, external body data and model rights were unsuitable for a zero-download first shot with exact retiming. No code, data, parameters or weights from those projects were copied or installed. The in-tree solver and original cast use standard Python, with an optional local Blender process. No external assets ship in the example.
