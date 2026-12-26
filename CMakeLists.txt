@@ -16,6 +16,7 @@ set(CAZY_MUSIC_SOURCES src/music_analysis.cpp src/audio_waveform.cpp src/clip_ti
 set(CAZY_EDIT_SOURCES src/retime.cpp src/retime.h src/speed_ramp.cpp src/speed_ramp.h src/catalog_search.cpp src/catalog_search.h
   src/audio_envelope.cpp src/audio_envelope.h
   src/gain_dialog.cpp src/gain_dialog.h
+  src/mixer_dialog.cpp src/mixer_dialog.h
   src/effect_stack_dialog.cpp src/effect_stack_dialog.h src/impact_fx.cpp src/impact_fx.h
   src/effect_center_dialog.cpp src/effect_center_dialog.h src/editor_number_field.h
   src/title_editor.cpp src/title_editor.h

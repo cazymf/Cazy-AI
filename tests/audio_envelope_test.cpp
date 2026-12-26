@@ -4,10 +4,12 @@
 #include "edit_commands.h"
 #include "editor_style.h"
 #include "gain_dialog.h"
+#include "mixer_dialog.h"
 #include "relink_media.h"
 #include "retime.h"
 #include "video_export.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -17,6 +19,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -175,7 +178,7 @@ bool ffmpeg(const QStringList& args, QByteArray* decoded = nullptr)
 }
 
 QByteArray renderSequence(const QList<EditClip>& clips, const QString& file, int firstMs = 0, int lengthMs = 0,
-                          double trackGain = 1., double masterGain = 1.)
+                          double trackGain = 1., double masterGain = 1., const EditProject* mix = nullptr)
 {
     VideoExport job;
     QEventLoop loop;
@@ -193,6 +196,11 @@ QByteArray renderSequence(const QList<EditClip>& clips, const QString& file, int
     settings.rangeDurationMs = lengthMs;
     settings.masterVolume = masterGain;
     settings.trackVolumes.insert(clips.first().track, trackGain);
+    if (mix) {
+        settings.masterVolume = mix->masterVolume;
+        settings.trackVolumes = mix->trackVolumes;
+        settings.trackAudioEffects = mix->trackAudioEffects;
+    }
     job.start(clips, file, settings);
     if (job.isRunning()) loop.exec();
     QByteArray pcm;
@@ -427,6 +435,199 @@ bool verifyMutedRamp(EditClip clip, const QTemporaryDir& dir)
     return true;
 }
 
+bool verifyMixer(EditProject project, const QTemporaryDir& dir)
+{
+    // Simultaneous left and right pulses. Mix a trimmed, retimed video's
+    // embedded audio against another video's detached lane. The latter
+    // must be heard once, even with its picture's fader at 200%.
+    project.clips[0].speed = .8;
+    project.clips[0].pan = .2;
+    project.clips[0].audioGainKeys = {{100, .9}, {790, 1.}, {900, .4}, {1100, .7}};
+    project.clips[1].track = 1;
+    project.clips[1].timelineStartMs = 600;
+    VERIFY_GAIN(detachGameplayAudio(project, 1) == 2);
+    auto& audio = project.clips[2];
+    const auto lane = audio.track;
+    audio.audioFadeInMs = 160;
+    project.masterVolume = .99991;
+    project.setTrackGain(1, 2.);
+    project.setTrackGain(lane, .4237);
+    project.setTrackGain(-1, .7631);
+    project.setTrackGain(-1, 0.);
+    VERIFY_GAIN(lane == -2 && project.mutedTrackGains.value(-1) == .7631);
+    project.clips[0].rifeInterpolation = project.clips[0].motionInterpolation = true;
+    project.clips[0].velocityShutter = 165;
+    const auto baseline = project;
+    bool current = true;
+    int attempts = 0, ready = 0;
+    qint64 playhead = 350, start = -1, length = -1;
+    QString preview;
+    // QAudioBufferOutput only. Exercise Qt decoding and the peak meter
+    // without opening speakers or changing the user's system volume.
+    MixerDialog dialog(project, [&] { return current; }, [&] { ++attempts; return playhead; }, nullptr);
+    QObject::connect(&dialog, &MixerDialog::auditionReady, &dialog, [&](const QString& file, qint64 at, qint64 span) {
+        ++ready;
+        preview = file;
+        start = at;
+        length = span;
+    });
+    dialog.show();
+    QApplication::processEvents();
+    const auto button = [&](const char* id) { return dialog.findChild<QPushButton*>(id); };
+    auto* master = dialog.findChild<QDoubleSpinBox*>("mixMaster");
+    auto* video = dialog.findChild<QDoubleSpinBox*>("mixTrack0");
+    auto* detached = dialog.findChild<QDoubleSpinBox*>("mixTrack-2");
+    auto* voice = dialog.findChild<QComboBox*>("mixEffect-2");
+    auto* mixed = dialog.findChild<QProgressBar*>("mixMasterPeak");
+    auto* peak = dialog.findChild<QProgressBar*>("mixTrack-2Peak");
+    auto* status = dialog.findChild<QLabel*>("mixStatus");
+    auto* hear = button("hearMix");
+    auto* revert = button("revertMix");
+    auto* reset = button("restoreDefaults");
+    auto* apply = button("applyMix");
+    auto* monitor = button("playMonitor");
+    VERIFY_GAIN(hear && revert && reset && apply && monitor && master && video && detached && voice && status && mixed && peak);
+    VERIFY_GAIN(dialog.draft() == baseline && !apply->isEnabled() && !revert->isEnabled());
+    auto* viewport = dialog.findChild<QScrollArea*>("editorViewport");
+    const auto normal = dialog.size();
+    dialog.resize(466, 336);
+    QApplication::processEvents();
+    if (const auto destination = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !destination.isEmpty())
+        dialog.grab().save(QDir(destination).filePath("mixer-compact.png"));
+    VERIFY_GAIN(viewport && !viewport->horizontalScrollBar()->maximum() && dialog.width() <= 482);
+    dialog.resize(normal);
+    QApplication::processEvents();
+    dialog.updateMeters(true, .69f, {{lane, .41f}});
+    VERIFY_GAIN(peak->value() == 41 && peak->isEnabled() && !mixed->isEnabled());
+    dialog.updateMeters(false, .69f, {});
+    VERIFY_GAIN(mixed->value() == 69 && mixed->isEnabled() && !peak->isEnabled());
+    voice->setCurrentIndex(int(TrackAudioEffect::VoiceClarity));
+    VERIFY_GAIN(dialog.draft().trackVolumes == project.trackVolumes && apply->isEnabled()
+                && dialog.draft().masterVolume == .99991);
+    reset->click();
+    VERIFY_GAIN(dialog.draft().masterVolume == 1. && dialog.draft().trackVolumes.isEmpty()
+                && dialog.draft().mutedTrackGains.isEmpty() && dialog.draft().trackAudioEffects.isEmpty());
+    revert->click();
+    VERIFY_GAIN(dialog.draft() == baseline && !revert->isEnabled());
+    master->setValue(0.);
+    hear->click();
+    VERIFY_GAIN(!attempts && status->text().contains("muted"));
+    master->setValue(72.);
+    video->setValue(64.);
+    detached->setValue(118.);
+    voice->setCurrentIndex(int(TrackAudioEffect::VoiceClarity));
+    const auto pending = dialog.draft();
+    VERIFY_GAIN(pending.trackVolumes.value(lane) == 1.18 && pending.trackVolumes.value(0) == .64);
+    const auto waitFor = [&](const auto& done, int deadline = 5000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done() && timer.elapsed() < deadline) {
+            QApplication::processEvents();
+            dialog.updateMeters(false, 0, {});
+            QThread::msleep(5);
+        }
+        if (!done()) std::fprintf(stderr, "Mixer wait failed. %s\n", qPrintable(status->text()));
+        return done();
+    };
+    hear->click();
+    VERIFY_GAIN(attempts == 1 && !ready);
+    video->setValue(65.);
+    VERIFY_GAIN(waitFor([&] { return hear->isEnabled(); }) && !ready);
+    video->setValue(64.);
+    hear->click();
+    hear->click();
+    VERIFY_GAIN(waitFor([&] { return hear->isEnabled(); }) && !ready);
+    hear->click();
+    current = false;
+    dialog.updateMeters(false, 0, {});
+    VERIFY_GAIN(waitFor([&] { return hear->isEnabled(); }) && !ready && status->text().contains("changed"));
+    current = true;
+    QElapsedTimer timer;
+    timer.start();
+    hear->click();
+    VERIFY_GAIN(waitFor([&] { return ready == 1; }, 15000));
+    const auto delay = timer.elapsed();
+    VERIFY_GAIN(start == 350 && length == 1250 && QFileInfo::exists(preview) && dialog.draft() == pending);
+    VERIFY_GAIN(waitFor([&] { return mixed->value() > 3; }));
+    const int decodedPeak = mixed->value();
+    if (const auto dirName = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dirName.isEmpty()) {
+        dialog.grab().save(QDir(dirName).filePath("mixer.png"));
+        QFile::copy(preview, QDir(dirName).filePath("draft-mix.mp4"));
+    }
+    const auto cached = preview;
+    hear->click();
+    hear->click();
+    VERIFY_GAIN(ready == 2 && preview == cached);
+    bool requested = false;
+    QObject::connect(&dialog, &MixerDialog::monitorRequested, &dialog, [&] { requested = true; });
+    monitor->click();
+    VERIFY_GAIN(requested && dialog.draft() == pending && !status->text().contains("Preparing"));
+    QByteArray audition;
+    VERIFY_GAIN(ffmpeg({"-i", preview, "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-f", "s16le", "-"}, &audition));
+    auto source = pending.clips;
+    source[0].rifeInterpolation = source[0].motionInterpolation = false;
+    source[0].velocityShutter = 0;
+    const auto movie = renderSequence(source, dir.filePath("movie-mix.mp4"), int(start), int(length), 1., 1., &pending);
+    const auto saved = renderSequence(source, dir.filePath("saved-mix.mp4"), int(start), int(length), 1., 1., &baseline);
+    VERIFY_GAIN(movie.size() == audition.size() && saved.size() == movie.size() && movie.size() >= length * 48 * 4);
+    double difference = 0., changed = 0.;
+    for (int at = 50; at < length - 15; at += 5) {
+        for (int c : {0, 1}) {
+            const double level = rms(audition, at, 3, c);
+            difference = qMax(difference, qAbs(level - rms(movie, at, 3, c)));
+            changed = qMax(changed, qAbs(level - rms(saved, at, 3, c)));
+        }
+    }
+    std::fprintf(stderr, "Mixer ready %lld ms, Qt output peak %d%%, PCM %lld frames, movie delta %.7f, saved delta %.7f\n",
+                 static_cast<long long>(delay), decodedPeak, static_cast<long long>(audition.size() / 4), difference, changed);
+    VERIFY_GAIN(difference < .003 && changed > .03 && rms(audition, 490, 3, 0) > .03
+                && rms(audition, 490, 3, 1) > .07);
+    QFile tamper(preview);
+    VERIFY_GAIN(tamper.open(QIODevice::Append) && tamper.write("untrusted") == 9);
+    tamper.close();
+    hear->click();
+    VERIFY_GAIN(ready == 2 && waitFor([&] { return ready == 3; }, 15000) && preview != cached);
+    revert->click();
+    VERIFY_GAIN(dialog.draft() == baseline && project == baseline && !apply->isEnabled());
+    current = false;
+    hear->click();
+    VERIFY_GAIN(status->text().contains("changed") && ready == 3);
+    current = true;
+    playhead = 1600;
+    hear->click();
+    VERIFY_GAIN(waitFor([&] { return ready == 4; }, 15000) && start == 1100 && length == 500);
+    VERIFY_GAIN(waitFor([&] { return status->text().startsWith("Preview complete"); }));
+    QFile replacement(project.clips[0].path);
+    VERIFY_GAIN(replacement.open(QIODevice::ReadWrite)
+                && replacement.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-5), QFileDevice::FileModificationTime));
+    replacement.close();
+    hear->click();
+    VERIFY_GAIN(ready == 4); // A changed file must invalidate a completed audition.
+    dialog.reject();
+    EditProject longEdit;
+    longEdit.audioTracks = longEdit.videoTracks = EditProject::maxTracks;
+    auto slow = project.clips[0];
+    slow.track = longEdit.videoTracks - 1;
+    slow.speed = .2;
+    longEdit.clips = {slow};
+    longEdit.canvas = project.canvas;
+    MixerDialog longMixer(longEdit, [] { return true; }, [] { return 500; }, nullptr);
+    QObject::connect(&longMixer, &MixerDialog::auditionReady, &longMixer, [&](const QString&, qint64 at, qint64 span) {
+        ++ready;
+        start = at;
+        length = span;
+    });
+    longMixer.show();
+    QApplication::processEvents();
+    auto* scroll = longMixer.findChild<QScrollArea*>("editorViewport");
+    auto* listen = longMixer.findChild<QPushButton*>("hearMix");
+    VERIFY_GAIN(scroll && listen && scroll->verticalScrollBar()->maximum() && !scroll->horizontalScrollBar()->maximum());
+    listen->click();
+    VERIFY_GAIN(waitFor([&] { return ready == 5; }, 15000) && start == 500 && length == 4000);
+    longMixer.reject();
+    return true;
+}
+
 bool verifyCrossfade(const QTemporaryDir& dir)
 {
     EditProject project;
@@ -449,6 +650,7 @@ bool verifyCrossfade(const QTemporaryDir& dir)
     }
     const bool relink = verifyRelink(project.clips.first(), dir);
     const bool muted = verifyMutedRamp(project.clips.first(), dir);
+    const bool mixer = verifyMixer(project, dir);
     VERIFY_GAIN(detachGameplayAudio(project, 0) == 2 && detachGameplayAudio(project, 1) == 3);
     QString error;
     int focus = 1;
@@ -470,7 +672,7 @@ bool verifyCrossfade(const QTemporaryDir& dir)
         }
     }
     std::fprintf(stderr, "Linked transition worst RMS error %.6f, range difference %.6f\n", worst, difference);
-    return relink && muted && worst < .012 && difference < .01;
+    return relink && muted && mixer && worst < .012 && difference < .01;
 }
 
 bool verifyGain(const QTemporaryDir& dir)

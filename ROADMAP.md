@@ -1,5 +1,9 @@
 # Cazy AI roadmap
 
+## Highlights and action editing
+
+The editor reliability checklist now has a combined local build. Next verify named cue points and ranges, assembly of a reversible rough cut, keyboard ripple, a reusable grade, mix and delivery preset, and a short full-quality test of a demanding section. Extend action editing with coordinated poses and contact timing. Keep playback and delivered frames measurable, including a fixed view for motion checks. Retain the existing playback, director, export and MMD workflows.
+
 ## Timeline source previews
 
 Visible source filmstrips, variable-speed sampling and replacement invalidation are implemented. Single-frame edits, numeric offsets, linked media, reopening and native renders are covered at 24, 30, 60 and 120 fps. The synthetic preview marker now has explicit color encoding. Check both decoding paths on Windows and repeat the full suite. Complete merged Quality Lab, audio and preview regression checks before a stable build.

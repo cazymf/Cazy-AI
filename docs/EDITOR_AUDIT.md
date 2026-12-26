@@ -53,3 +53,27 @@ In a 1,198 × 248 offscreen widget, 13 visible cells from a 147.816-second 2560 
 | E14 | Twelve +1 steps in Ripple trim, Slide or Slip at 120 fps failed to move by 100 ms. | All three dialogs advance 100 ms and return to their original state after twelve negative steps. Check every source limit between −1,000 and +1,000 ms for each starting point and rate. |
 
 Run frame-precision and timeline-integrity. For each rate, export a half-second moving checkerboard before and after isolating the first, middle and last output frames, setting only those pieces to zero opacity and reopening the project. Compare each intended blank to black and the other pictures to the uncut render. On Windows the largest per-picture mean absolute gray error across the 117 pairs was 0.727 on a scale of 0–255. An additional visual check of frames 0, 1, 29, 30, 31 and 59 at 120 fps confirmed the three isolated blanks. This checks the native timeline clock and excludes interpolation quality.
+
+## E15–E31 · Integrated regression checklist
+
+The first 30 confirmed defects include 13 of E01–E14 and E15–E31. E11 is a usability improvement. Repeated failures and different frame rates are counted once per defect. New polish, additional benchmarks, test-fixture failures and problems discovered only in an unreleased implementation are excluded.
+
+| ID | Reproduction or symptom | How to verify |
+| --- | --- | --- |
+| E15 | A 200% Fit crop discards source stripes before zooming. | Compare the chart in paused preview, live preview and decoded export using [paused seek](PAUSED_SEEK.md). |
+| E16 | A direct Quality Lab range starts during a held picture and misses that picture. | Inspect a variable-frame-rate fixture across the hold. |
+| E17 | A short selection with exactly one native picture was rejected. | Verify one native picture and reject an insufficient AI interval. |
+| E18 | The picture ends before the measured sound tail. | Count pictures through the audio tail and decode the final sound. |
+| E19 | A locked or changed destination can discard a completed encode. | Keep both the original file and a playable recovery copy. Follow [Quality Lab delivery](QUALITY_LAB_RELIABILITY.md). |
+| E20 | Brief volume dips could fit inside a single packet and vanish. | Inspect stereo samples on both sides of each gain key, at full speed, half speed and on a ramp. |
+| E21 | A stereo waveform could disappear when its channels cancelled during analysis. | Verify opposing channels and high-frequency source pulses in audio-automation. |
+| E22 | Muting the master still required the optional stretcher for ramps. | Remove the stretcher from the isolated test path. Compare video and silence with track mute. |
+| E23 | Relinking a video could silently drop or shorten embedded audio. | Warn on a missing or short replacement track. Reject a missing required audio-only track. |
+| E24 | Saving over another writer could replace unrelated edits. | Simulate an external change after open and during the overwrite prompt. |
+| E25 | Undo could remove an autosave replaced by another writer. | Keep a same-length, same-timestamp replacement intact. |
+| E26 | The project could change during the unsaved-work prompt and open stale content. | Replace the target and verify the current bytes or preserve the previous project. See [project safety](PROJECT_SAFETY.md). |
+| E27 | A portrait transition retained the previous shot in the margins. | Decode the fade over black and a moving lower track. |
+| E28 | A dip could resurrect the outgoing picture after reaching black. | Inspect the entire second half in [transition tests](TRANSITION_CHECKS.md). |
+| E29 | A marked range could include the next shot or miss a picture. | Compare the saved range with the same absolute frame numbers in a full export. |
+| E30 | A cropped ramp passed an exponent to FFmpeg and failed at its first frame. | Check the 211 ms trim with and without flow in velocity-seek. |
+| E31 | Editing the master volume cleared a mixed selection. | Change the master level with a title, sound and picture selected, then check undo and redo. |

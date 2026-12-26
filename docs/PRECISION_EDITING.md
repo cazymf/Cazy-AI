@@ -79,6 +79,14 @@ The project stores up to 32 points per clip, at whole source milliseconds. Very 
 
 **Replacing missing media.** If an enabled video might have used embedded sound, CAI warns before accepting a replacement with no audio or a shorter audio stream. Choose **Keep cuts** to accept the silence and preserve timing and gain points. An intentionally muted clip can remain silent. An explicit audio-track event needs a replacement with an audio stream.
 
+## Hearing a mix before applying it
+
+1. Put the timeline playhead at the moment you want to hear. Choose **Edit → Audio mixer** and adjust the master, individual tracks or effects. Levels are shown in tenths of a percent. Untouched faders keep the exact saved values.
+2. Use **Hear draft mix** for up to four seconds of audio at that point. Near the end, the preview starts up to half a second earlier. It pauses the monitor, mixes pending changes and plays through the selected system output. The master meter shows the decoded peak. Changing a fader or effect stops the audition. Repeat the same preview to reuse it while the media stays unchanged.
+3. **Play / pause monitor** controls normal playback with the applied settings. Individual track peaks are available during live timeline playback. **Revert edits** restores the starting mix. **Reset to defaults** stages unity gain and removes track effects. **Cancel** discards changes. **OK** saves the mix as one undo step and keeps the selected clips.
+
+The audition uses timeline audio including clip gain curves, fades, pan, speed, linked audio, track effects and the master limiter. It skips visual effects. A short excerpt can sound different at its edges from a long export, especially with compression or time stretching. Preview a longer range before final delivery.
+
 ## Matching shots without replacing them
 
 1. Select the clip with the desired look and copy it (Ctrl+C). Select the destination shots. Select All also works.

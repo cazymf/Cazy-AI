@@ -63,6 +63,7 @@
 
 #include "audio_peak.h"
 #include "gain_dialog.h"
+#include "mixer_dialog.h"
 #include <QAudioBufferOutput>
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -814,6 +815,45 @@ public:
             if (project != mixed || multiSelection != group || selected != 4) return false;
             history.redo();
             if (project != expected || multiSelection != group || selected != 4) return false;
+            // A pending mix must not consume the mixed selection or overwrite
+            // a newer edit delivered while the modal event loop is running.
+            enum MixCheck { ApplyMix, CancelMix, ChangedClip, ChangedTrack, ChangedFocus };
+            for (const auto scenario : {ApplyMix, CancelMix, ChangedClip, ChangedTrack, ChangedFocus}) {
+                open(expected, {});
+                selectClip(4);
+                multiSelection = group;
+                timeline->setSelectedClips(group);
+                auto changed = expected;
+                bool visited = false;
+                QTimer::singleShot(0, &modalTest, [&] {
+                    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dialog) return;
+                    auto* master = dialog->findChild<QDoubleSpinBox*>("mixMaster");
+                    auto* apply = dialog->findChild<QPushButton*>("applyMix");
+                    auto* cancel = dialog->findChild<QPushButton*>("cancelMix");
+                    if (!master || !apply || !cancel || apply->isEnabled()) { dialog->reject(); return; }
+                    master->setValue(42.);
+                    if (!apply->isEnabled()) { dialog->reject(); return; }
+                    if (scenario == ChangedClip) changed.clips[4].title = "Newer title";
+                    if (scenario == ChangedTrack) ++changed.audioTracks;
+                    if (scenario == ChangedClip || scenario == ChangedTrack) commit("Concurrent edit", changed, 4, group);
+                    if (scenario == ChangedFocus) selectClip(0);
+                    visited = true;
+                    (scenario == CancelMix ? cancel : apply)->click();
+                });
+                adjustMix();
+                if (!visited) return false;
+                if (scenario == ApplyMix) changed.masterVolume = .42;
+                if (project != changed || history.count() != int(scenario != CancelMix && scenario != ChangedFocus)) return false;
+                if (scenario == ChangedFocus) { if (selected != 0) return false; }
+                else if (selected != 4 || multiSelection != group) return false;
+                if (scenario == ApplyMix) {
+                    history.undo();
+                    if (project != expected || multiSelection != group || selected != 4) return false;
+                    history.redo();
+                    if (project != changed || multiSelection != group || selected != 4) return false;
+                }
+            }
             open(fixture, {});
             selectClip(0);
             playhead = 500;
@@ -7621,50 +7661,17 @@ private:
     void adjustMix()
     {
         if (!finishInspectorEdit()) return;
-        QDialog dialog(this);
-        dialog.setWindowTitle("Audio mixer");
-        dialog.resize(315, qMin(520, 140 + 39 * (project.audioTracks + project.videoTracks)));
-        auto* panel = new QVBoxLayout(&dialog);
-        auto* controls = new QScrollArea(&dialog);
-        controls->setWidgetResizable(true);
-        auto* channels = new QWidget;
-        auto* form = new QFormLayout(channels);
-        controls->setWidget(channels);
-        panel->addWidget(controls, 1);
-        auto gain = [form, channels](const QString& name, double value) {
-            auto* field = new EditorNumberField<QSpinBox>(channels);
-            field->setRange(0, 200);
-            field->setSingleStep(5);
-            field->setValue(qRound(value * 100));
-            field->setSuffix("%");
-            form->addRow(name, field);
-            return field;
+        const auto before = project;
+        const auto file = projectPath;
+        const int focus = selected;
+        const auto group = multiSelection;
+        const auto current = [&] {
+            return projectPath == file && project == before && selected == focus
+                && multiSelection == group && !inspector->hasDraft();
         };
-        auto* master = gain("Master output", project.masterVolume);
-        QHash<int, QSpinBox*> tracks;
-        QHash<int, QComboBox*> audioEffects;
-        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
-            const auto label = track >= 0 ? QString("Video %1").arg(track + 1) : QString("Audio %1").arg(-track);
-            tracks.insert(track, gain(label, project.trackVolumes.value(track, 1)));
-            auto* effects = new QComboBox(channels);
-            effects->addItems({"None", "Bass boost", "Voice clarity", "Low-pass", "Compressor"});
-            effects->setCurrentIndex(int(project.trackAudioEffects.value(track, TrackAudioEffect::None)));
-            audioEffects.insert(track, effects);
-            form->addRow(label + " audio effect", effects);
-        }
-        auto* playbackButton = new QPushButton(tr("Play / pause preview"), &dialog);
-        connect(playbackButton, &QPushButton::clicked, &dialog, [this] { togglePlayback(); });
-        panel->addWidget(playbackButton);
-        auto* mixedPeak = new QProgressBar(channels);
-        mixedPeak->setRange(0, 100);
-        form->addRow(tr("Preview output peak"), mixedPeak);
-        QHash<int, QProgressBar*> trackPeaks;
-        for (int track = project.videoTracks - 1; track >= -project.audioTracks; --track) {
-            auto* meter = new QProgressBar(channels);
-            meter->setRange(0, 100);
-            trackPeaks.insert(track, meter);
-            form->addRow(track < 0 ? tr("A%1 live peak").arg(-track) : tr("V%1 live peak").arg(track + 1), meter);
-        }
+        QAudioOutput speakers;
+        MixerDialog dialog(before, current, [this] { stopPlayback(); return playhead; }, &speakers, this);
+        connect(&dialog, &MixerDialog::monitorRequested, &dialog, [this] { togglePlayback(); });
         QAudioBufferOutput meterOutput;
         auto* transport = monitor->transport();
         auto* previousOutput = transport->audioBufferOutput();
@@ -7678,52 +7685,25 @@ private:
         QTimer meterRefresh;
         meterRefresh.setInterval(90);
         connect(&meterRefresh, &QTimer::timeout, &dialog, [&] {
-            const auto showingLive = monitor->showingLive();
-            mixedPeak->setEnabled(!showingLive);
-            mixedPeak->setValue(showingLive ? 0 : qBound(0, qRound(pendingPeak * 100), 100));
+            dialog.updateMeters(monitor->showingLive(), pendingPeak, livePeaks);
             pendingPeak = 0.f;
-            for (auto i = trackPeaks.cbegin(); i != trackPeaks.cend(); ++i) {
-                i.value()->setEnabled(showingLive);
-                i.value()->setValue(showingLive ? qBound(0, qRound(livePeaks.value(i.key()) * 100), 100) : 0);
-            }
             livePeaks.clear();
         });
         mixerMeterActive = true;
         if (live) live->meterAudio = true;
         meterRefresh.start();
-        bool resetGains = false;
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-        EditorDefaults::add(buttons, [&] {
-            resetGains = true;
-            master->setValue(100);
-            for (auto* field : std::as_const(tracks)) field->setValue(100);
-            for (auto* effect : std::as_const(audioEffects)) effect->setCurrentIndex(0);
-        });
-        panel->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         const auto accepted = dialog.exec() == QDialog::Accepted;
         meterRefresh.stop();
         mixerMeterActive = false;
         if (live) live->meterAudio = false;
         transport->setAudioBufferOutput(previousOutput);
         livePeaks.clear();
-        if (accepted) {
-            auto next = project;
-            // Do not round imported fractional gains when the user only
-            // changes an effect or a different fader.
-            if (resetGains || master->value() != qRound(project.masterVolume * 100.))
-                next.masterVolume = master->value() / 100.0;
-            for (auto track = tracks.cbegin(); track != tracks.cend(); ++track) {
-                if (resetGains || track.value()->value() != qRound(project.trackVolumes.value(track.key(), 1.) * 100.))
-                    next.setTrackGain(track.key(), track.value()->value() / 100.0);
-            }
-            next.trackAudioEffects.clear();
-            for (auto track = audioEffects.cbegin(); track != audioEffects.cend(); ++track)
-                if (track.value()->currentIndex() > 0)
-                    next.trackAudioEffects.insert(track.key(), TrackAudioEffect(track.value()->currentIndex()));
-            commit("Audio mixer", std::move(next), selected);
+        if (!accepted) return;
+        if (!current()) {
+            statusBar()->showMessage("The timeline changed. Reopen the mixer to keep both edits.", 6500);
+            return;
         }
+        commit("Audio mixer", dialog.draft(), focus, group);
     }
 
     void trackMotion()
