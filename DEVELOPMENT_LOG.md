@@ -1,5 +1,11 @@
 # Development log
 
+## Parked filtered edits and title scratch work
+
+PausedTimeline now recovers a previously verified spatial source after its original planes have been evicted. StaticZoom and VideoExport keep fit, Sharpen or Vignette and the transform in export order. Unsupported combinations use the previous route. Temporary preview titles use faster lossless compression.
+
+On one dense Windows fixture, returning to a sharpened clip gave a 10 ms median draft. Refinement after eviction was 143 ms versus 374 ms. The next two scale edits settled within 21 ms instead of 372 to 394 ms. All 39 still comparisons and 1,003 decoded delivery frames matched. Fifteen offscreen checks passed. The skipped OpenGL case passed with three other native GPU checks. Eight follow-up checks passed after the title change. Test cold play from the last few buffered frames before release.
+
 ## Integrate Fight Studio direction with editor playback and updates
 
 Merged the optional direction entry point and the update guard in FightStudio. The stable installer must start before the last recovery copy is retired. Windows Release passed 12 editor and render checks followed by seven startup, workspace, project and updater checks. All 61 local Python checks passed using the installed codecs. Windows packaging now runs the reference and movie checks against the test installation, plus the director and Foley suites.

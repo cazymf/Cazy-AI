@@ -934,17 +934,25 @@ QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSiz
                              clip.cropTop, clip.cropBottom, clip.brightness, clip.contrast, clip.saturation})
         if (!std::isfinite(value) || std::abs(value) > 8.) return {};
     const auto zoomed = sourceZoomTarget(clip, source, canvas, CanvasMode::Fit);
-    if (clip.keyframes.isEmpty()) {
+    const bool transformAfterFit = !clip.keyframes.isEmpty() || clip.effect != ClipEffect::None;
+    if (!transformAfterFit) {
         sourceFrame = 0;
         if ((clip.transform.scale > 1 && !zoomed.isValid()) || zoomed.width() > 8192 || zoomed.height() > 8192
             || qint64(zoomed.width()) * zoomed.height() > 4096LL * 2160) return {};
     } else {
         // Match the paused layer clock. Reject missing clocks and any
         // curve whose extrema could exceed the static workspace budget.
-        if (sourceFrame < 0 || sourceFrame >= 24LL * 3600 * fps) return {};
-        for (const auto& key : clip.keyframes) {
-            const auto w = canvas.width() * key.transform.scale, h = canvas.height() * key.transform.scale;
-            if (w > 8192 || h > 8192 || w * h > 4096LL * 2160) return {};
+        const auto fits = [canvas](double scale) {
+            const auto w = canvas.width() * scale, h = canvas.height() * scale;
+            return w <= 8192 && h <= 8192 && w * h <= 4096LL * 2160;
+        };
+        if (clip.keyframes.isEmpty()) {
+            if (!fits(clip.transform.scale)) return {};
+            sourceFrame = 0;
+        } else {
+            if (sourceFrame < 0 || sourceFrame >= 24LL * 3600 * fps) return {};
+            for (const auto& key : clip.keyframes)
+                if (!fits(key.transform.scale)) return {};
         }
     }
 
@@ -956,7 +964,7 @@ QString pausedSpatialGraph(const EditClip& clip, const QSize& source, const QSiz
     settings.preview = true;
     const auto crop = staticZoomCrop(clip, source, zoomed, canvas);
     auto filters = inputImageFilters(clip, settings, sourceFrame, false, crop, zoomed, limited709);
-    if (!clip.keyframes.isEmpty()) filters += transformFilters(clip, settings, sourceFrame);
+    if (transformAfterFit) filters += transformFilters(clip, settings, sourceFrame);
     filters << QStringLiteral("format=yuva420p");
     const auto overlay = normalOverlay(crop.isValid() ? "x=0:y=0" : positionOptions(clip, sourceFrame, fps), false);
     return QStringLiteral("buffer@picture=video_size=%1x%2:pix_fmt=yuv420p:sar=1/1:time_base=1/%3:"
@@ -2228,7 +2236,11 @@ void VideoExport::render(qsizetype firstVideoLayer)
                             previous = visible;
                         }
                         const auto image = rasterTitle(job.clip, format, time);
-                        if (scratch->stopDrawing || image.isNull() || !image.save(path, "PNG")) return false;
+                        // PNG remains lossless. On Qt the quality argument here only
+                        // changes compression time and size for these scratch files.
+                        // Avoid uncompressed output on high-resolution reviews.
+                        if (scratch->stopDrawing || image.isNull()
+                            || !image.save(path, "PNG", format.preview ? 80 : -1)) return false;
                     }
                 }
                 return true;

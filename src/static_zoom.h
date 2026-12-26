@@ -7,19 +7,20 @@
 
 // Coordinate-dependent effects and animated transforms retain their
 // existing order. Point colour controls can operate on the detailed crop.
-inline bool simpleLayer(const EditClip& clip, CanvasMode mode, bool allowSharpen)
+inline bool simpleLayer(const EditClip& clip, CanvasMode mode, bool allowFittedEffects)
 {
     return mode == CanvasMode::Fit && !clip.isTitle() && !isStillImage(clip.path)
         && clip.transform.rotation == 0
-        && (clip.effect == ClipEffect::None || (allowSharpen && clip.effect == ClipEffect::Sharpen))
+        && (clip.effect == ClipEffect::None || (allowFittedEffects && (clip.effect == ClipEffect::Sharpen
+            || (clip.keyframes.isEmpty() && clip.effect == ClipEffect::Vignette))))
         && clip.creativeEffects.isEmpty() && clip.transitionStyle.isEmpty()
         && clip.mask == MaskShape::None && clip.blend == BlendMode::Normal && clip.motionBlurFrames == 1
         && !clip.motionInterpolation && !clip.velocityShutter && clip.velocity.isEmpty();
 }
 
-inline bool simpleGeometry(const EditClip& clip, CanvasMode mode, bool allowSharpen = false)
+inline bool simpleGeometry(const EditClip& clip, CanvasMode mode, bool allowFittedEffects = false)
 {
-    return clip.keyframes.isEmpty() && simpleLayer(clip, mode, allowSharpen);
+    return clip.keyframes.isEmpty() && simpleLayer(clip, mode, allowFittedEffects);
 }
 
 inline bool opaqueZoom(const EditClip& clip)
@@ -40,11 +41,13 @@ inline bool hasGrade(const EditClip& clip)
 
 inline bool spatialCandidate(const EditClip& clip, CanvasMode mode)
 {
-    // Unsharp operates on the fitted image. Only use it here when no
-    // separate post-effect transform is needed.
-    return simpleGeometry(clip, mode, clip.transform.scale == 1.) && opaqueZoom(clip)
-        && clip.speed == 1. && !clip.sampleOffsetMs && clip.transform.scale >= 1. && clip.transform.scale <= 4.
-        && (clip.transform.scale > 1. || hasCrop(clip) || hasGrade(clip) || clip.effect == ClipEffect::Sharpen);
+    // Sharpen and vignette are evaluated on the fitted picture. They may
+    // use the paused graph, never the fused source-size crop below.
+    const bool fitted = clip.effect != ClipEffect::None;
+    return simpleGeometry(clip, mode, true) && opaqueZoom(clip)
+        && clip.speed == 1. && !clip.sampleOffsetMs
+        && clip.transform.scale >= (fitted ? .05 : 1.) && clip.transform.scale <= 4.
+        && (clip.transform.scale > 1. || hasCrop(clip) || hasGrade(clip) || fitted);
 }
 
 // A paused keyframed edit takes the normal fit, grade, then transform

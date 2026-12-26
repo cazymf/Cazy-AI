@@ -524,7 +524,25 @@ bool verifySpatial(EditClip clip, const QTemporaryDir& dir)
     clip.transform.x = .65;
     if (!check(17, "exposed edge")) return false;
     clip.effect = ClipEffect::Sharpen;
-    if (!check(17, "scale after sharpen", false)) return false;
+    if (!check(17, "scale after sharpen")) return false;
+    clip.effect = ClipEffect::Vignette;
+    clip.transform.scale = .73;
+    if (!check(17, "scale after vignette")) return false;
+    // The display image survives more edits than the original YUV planes.
+    // On return, show that draft once and recover the verified original
+    // for the current edit, then reuse it on the next inspector change.
+    if (!check(18, "move") || !check(19, "move") || !check(20, "move")) return false;
+    drafts = 0;
+    clip.transform.scale = .74;
+    if (!check(17, "recover while parked") || (native && drafts != 1)) return false;
+    clip.transform.scale = 1.6;
+    if (!check(17, "reuse after recovery") || (native && drafts != 1)) return false;
+    clip.keyframes = {{0, {}}, {500, {.07, .03, 1.2}}};
+    if (!check(17, "keyed vignette", false)) return false;
+    clip.keyframes.clear();
+    clip.transform.scale = 4.;
+    if (!pausedSpatialGraph(clip, {2560, 1440}, {1920, 1080}, fps, 0, true).isEmpty()) return false;
+    clip.effect = ClipEffect::Sharpen;
     clip.transform = {};
     if (!check(17, "sharpen crop")) return false;
     clip.effect = ClipEffect::None;

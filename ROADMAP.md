@@ -18,7 +18,8 @@
 - [x] Provide a reduced-cost playback option with separate paused and export fidelity.
 - [x] Start Smooth from bounded picture and sound streams, reuse exact scrubs and measure startup and stalls. See [review checks](docs/PLAYBACK_REVIEW.md).
 - [x] Expand rolling playback to segmented compositions and stress grouped inspector changes in dense edits.
-- [ ] Measure parked-frame adjustments after seeking among several filtered clips and recheck the rolling player on the packaged build.
+- [x] Measure parked-frame adjustments after seeking among several filtered clips.
+- [ ] Check the tail of each warmed range, simultaneous edits and the packaged rolling player.
 
 ## Fight Studio
 
