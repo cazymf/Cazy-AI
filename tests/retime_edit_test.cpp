@@ -10,8 +10,10 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -19,6 +21,7 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <cmath>
 #include <cstdio>
 
@@ -152,6 +155,187 @@ static int verifyRampSelection()
     return 0;
 }
 
+static int verifySourceStepClock()
+{
+    for (int fps : {60, 24, 25, 30, 50, 120}) {
+        EditProject edit;
+        edit.canvas.fps = fps;
+        EditClip clip;
+        clip.path = "source-step.mp4";
+        clip.startMs = 203;
+        clip.endMs = clip.sourceDurationMs = 4203;
+        clip.velocity = {{203, 1.}, {1203, 1.}, {4203, 1.}};
+        edit.clips = {clip};
+        SpeedRampDialog dialog(edit, 0, 1000, false);
+        auto* graph = dialog.findChild<QWidget*>("speedGraph");
+        auto* time = dialog.findChild<QDoubleSpinBox*>("rampTime");
+        CHECK_EDIT(graph && time && time->value() == 1.203);
+        const auto step = [&](int key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QKeyEvent press(QEvent::KeyPress, key, modifiers);
+            QApplication::sendEvent(graph, &press);
+        };
+        for (int i = 0; i < fps; ++i) step(Qt::Key_Right);
+        if (time->value() != 2.203)
+            std::fprintf(stderr, "%d frame steps ended at %.3f instead of 2.203 s\n", fps, time->value());
+        CHECK_EDIT(time->value() == 2.203);
+        for (int i = 0; i < fps; ++i) step(Qt::Key_Left);
+        CHECK_EDIT(dialog.resultProject() == edit);
+        step(Qt::Key_Right, Qt::ShiftModifier);
+        CHECK_EDIT(time->value() == 1.204);
+        for (int i = 0; i < fps; ++i) time->stepUp();
+        CHECK_EDIT(time->value() == 2.204);
+        for (int i = 0; i < fps; ++i) time->stepDown();
+        CHECK_EDIT(time->value() == 1.204);
+    }
+    return 0;
+}
+
+static int verifySectionMath()
+{
+    EditClip clip;
+    clip.path = "section.mp4";
+    clip.startMs = 250;
+    clip.endMs = 3600;
+    clip.sourceDurationMs = 4300;
+    clip.velocity = {{0, .7}, {490, .83}, {1000, 1.25}, {1850, 1.6},
+                     {2250, .18}, {3300, 1.6}, {4250, 1.}};
+    const auto original = clip;
+    QString error;
+    QList<VelocityKey> next;
+    const SpeedSection section{1250, 1750, 180, .2};
+    CHECK_EDIT(insertSpeedSection(clip, section, next, error) && error.isEmpty());
+    CHECK_EDIT(clip == original && next.size() <= 24 && next.first() == clip.velocity.first()
+               && next.last() == clip.velocity.last());
+    auto revised = clip;
+    revised.velocity = next;
+    CHECK_EDIT(qAbs(revised.sourceSpan(1250, 1750) - 2500.) < .0001);
+    for (int t = 0; t <= clip.sourceDurationMs; ++t) {
+        if (t > 1070 && t < 1930) continue;
+        const auto before = sourceRateAt(clip.velocity, clip.speed, t);
+        const auto after = sourceRateAt(next, revised.speed, t);
+        CHECK_EDIT(qAbs(before - after) < 1.e-10);
+    }
+    // A second local slow section must keep the first plateau and any hidden trim keys.
+    QList<VelocityKey> second;
+    CHECK_EDIT(insertSpeedSection(revised, {2650, 2850, 120, .35}, second, error));
+    CHECK_EDIT(sourceRateAt(second, 1., 2700) == .35 && sourceRateAt(second, 1., 1550) == .2);
+    CHECK_EDIT(second.first() == original.velocity.first() && second.last() == original.velocity.last());
+    auto crowded = clip;
+    crowded.velocity.clear();
+    for (int i = 0; i < 24; ++i) crowded.velocity.append({i * 20, 1.});
+    auto untouched = next;
+    CHECK_EDIT(!insertSpeedSection(crowded, section, next, error) && !error.isEmpty() && next == untouched);
+    CHECK_EDIT(!insertSpeedSection(clip, {500, 499, 80, .2}, next, error) && next == untouched);
+    CHECK_EDIT(!insertSpeedSection(clip, {50, 880, 150, .2}, next, error) && next == untouched);
+    CHECK_EDIT(!insertSpeedSection(clip, {400, 500, 150, 4.1}, next, error) && next == untouched);
+    auto badTrim = clip;
+    badTrim.endMs = EditProject::maxMediaMs + 1;
+    CHECK_EDIT(!insertSpeedSection(badTrim, section, next, error) && next == untouched);
+    clip.velocity.clear();
+    clip.speed = .65;
+    CHECK_EDIT(insertSpeedSection(clip, {251, 3598, 220, .15}, next, error));
+    CHECK_EDIT(next.size() == 5 && next.first().rate == .65 && next.last().rate == .65);
+    CHECK_EDIT(insertSpeedSection(clip, {250, 3600, 1, .2}, next, error));
+    CHECK_EDIT(next.size() == 2 && next.first().rate == .2 && next.last().rate == .2);
+    return 0;
+}
+
+static int verifySelectionAndSectionUi(const EditProject& linked)
+{
+    auto mixed = linked;
+    mixed.clips[0].motionInterpolation = true;
+    mixed.clips[0].rifeInterpolation = true;
+    mixed.clips[0].velocityShutter = 120;
+    mixed.clips[2].motionInterpolation = true; // Unselected, adjacent video.
+    mixed.clips[2].velocityShutter = 270;
+    const QList<VelocityKey> keys{{500, 1.}, {1000, .2}, {1500, 1.}};
+    mixed.clips[1].velocity = mixed.clips[4].velocity = keys;
+    EditClip title;
+    title.title = "Retain";
+    title.track = 1;
+    title.endMs = 600;
+    mixed.clips.append(title);
+    EditClip image = title;
+    image.title.clear();
+    image.path = "framing.PNG";
+    mixed.clips.append(image);
+    const auto selection = expandedClipSelection(mixed, {0, 4, 6, 7}, 6);
+    FrameInterpolationDialog dialog(mixed, selection);
+    auto* combo = dialog.findChild<QComboBox*>("frameMethod");
+    auto* apply = dialog.findChild<QPushButton*>("applyFrameMethod");
+    auto* skipped = dialog.findChild<QLabel*>("frameSkipped");
+    CHECK_EDIT(combo && apply && skipped && combo->currentIndex() == -1 && !apply->isEnabled());
+    CHECK_EDIT(skipped->text().contains("Audio 2") && skipped->text().contains("Stills 1")
+               && skipped->text().contains("Titles 1"));
+    CHECK_EDIT(dialog.resultProject() == mixed);
+    combo->setCurrentIndex(2);
+    if (combo->currentText().contains("Setup needed")) {
+        CHECK_EDIT(!apply->isEnabled() && dialog.resultProject() == mixed);
+    } else {
+        auto withRife = mixed;
+        withRife.clips[1].motionInterpolation = withRife.clips[1].rifeInterpolation = true;
+        CHECK_EDIT(apply->isEnabled() && dialog.resultProject() == withRife);
+    }
+    combo->setCurrentIndex(1);
+    auto expected = mixed;
+    expected.clips[0].rifeInterpolation = false;
+    expected.clips[1].motionInterpolation = true;
+    CHECK_EDIT(apply->isEnabled() && dialog.resultProject() == expected);
+    combo->setCurrentIndex(0);
+    expected.clips[0].motionInterpolation = expected.clips[1].motionInterpolation = false;
+    CHECK_EDIT(dialog.resultProject() == expected);
+    dialog.reject();
+    CHECK_EDIT(mixed.clips[0].rifeInterpolation && !mixed.clips[1].motionInterpolation);
+    FrameInterpolationDialog none(mixed, {3, 6, 7});
+    CHECK_EDIT(!none.findChild<QComboBox*>("frameMethod")->isEnabled()
+               && !none.findChild<QPushButton*>("applyFrameMethod")->isEnabled());
+    SpeedRampDialog ramp(linked, 4, 1500, true);
+    auto* open = ramp.findChild<QPushButton*>("rampSection");
+    CHECK_EDIT(open);
+    bool confirmed = false;
+    QTimer::singleShot(0, &ramp, [&] {
+        auto* editor = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!editor) return;
+        auto* in = editor->findChild<QDoubleSpinBox*>("sectionFrom");
+        auto* out = editor->findChild<QDoubleSpinBox*>("sectionTo");
+        auto* ease = editor->findChild<QSpinBox*>("sectionEase");
+        auto* accept = editor->findChild<QPushButton*>("insertSection");
+        auto* summary = editor->findChild<QLabel*>("sectionSummary");
+        auto* flow = editor->findChild<QCheckBox*>("sectionFlow");
+        if (!in || !out || !ease || !accept || !summary || !flow) { editor->reject(); return; }
+        in->setValue(.75);
+        out->setValue(.6);
+        if (accept->isEnabled()) { editor->reject(); return; }
+        out->setValue(1.25);
+        ease->setValue(150);
+        confirmed = accept->isEnabled() && flow->isChecked() && summary->text().contains("2.500 s");
+        if (const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dir.isEmpty())
+            editor->grab().save(QDir(dir).filePath("slow-section.png"));
+        if (confirmed) accept->click();
+        else editor->reject();
+    });
+    open->click();
+    auto* commit = ramp.findChild<QPushButton*>("applyRamp");
+    auto* ripple = ramp.findChild<QCheckBox*>("rampRipple");
+    auto* flow = ramp.findChild<QCheckBox*>("rampInterpolation");
+    auto* undo = ramp.findChild<QPushButton*>("rampUndo");
+    auto* redo = ramp.findChild<QPushButton*>("rampRedo");
+    CHECK_EDIT(confirmed && commit && ripple && flow && undo && redo && flow->isChecked());
+    CHECK_EDIT(!commit->isEnabled()); // Next video touches this clip.
+    undo->click();
+    CHECK_EDIT(!flow->isChecked() && ramp.resultProject() == linked && !undo->isEnabled());
+    redo->click();
+    ripple->setChecked(true);
+    const auto changed = ramp.resultProject();
+    CHECK_EDIT(commit->isEnabled() && changed.clips[1].motionInterpolation
+               && !changed.clips[4].motionInterpolation && changed.clips[1].velocity == changed.clips[4].velocity);
+    CHECK_EDIT(qAbs(changed.clips[1].sourceSpan(750, 1250) - 2500.) < .0001);
+    CHECK_EDIT(changed.clips[2].timelineStartMs == changed.clips[1].timelineEndMs()
+               && changed.clips[5].timelineStartMs == changed.clips[4].timelineEndMs());
+    CHECK_EDIT(changed.clips[0] == linked.clips[0] && changed.clips[3] == linked.clips[3]);
+    return 0;
+}
+
 static int verifyRampSource(const QTemporaryDir& scratch)
 {
     // Removing sample 7 makes the white sample at 250 ms last until 333 ms.
@@ -191,6 +375,23 @@ static int verifyRampSource(const QTemporaryDir& scratch)
         CHECK_EDIT(image.width() == 208 && (point.coarseTimebase || qAbs(image.height() - 59) <= 1));
         const int level = image.pixelColor(image.rect().center()).red();
         CHECK_EDIT(point.white ? level > 230 : level < 25);
+        if (point.ms == 0) {
+            dialog.findChild<QPushButton*>("rampKeyHere")->click();
+            auto* clock = dialog.findChild<QDoubleSpinBox*>("rampTime");
+            clock->setValue(.042);
+            CHECK_EDIT(frame->pixmap().isNull());
+            clock->setValue(0.);
+            CHECK_EDIT(frame->pixmap().toImage() == image);
+            // A changed source at the same path must invalidate this cache.
+            QFile fixture(file);
+            CHECK_EDIT(fixture.open(QIODevice::ReadWrite));
+            CHECK_EDIT(fixture.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-120),
+                                           QFileDevice::FileModificationTime));
+            fixture.close();
+            clock->setValue(.042);
+            clock->setValue(0.);
+            CHECK_EDIT(frame->pixmap().isNull());
+        }
     }
     return 0;
 }
@@ -198,6 +399,8 @@ static int verifyRampSource(const QTemporaryDir& scratch)
 int verifyRetimeEditing()
 {
     CHECK_EDIT(verifyTimelineIndex() == 0);
+    CHECK_EDIT(verifySourceStepClock() == 0);
+    CHECK_EDIT(verifySectionMath() == 0);
     QTemporaryDir scratch;
     CHECK_EDIT(scratch.isValid());
     CHECK_EDIT(verifyRampSelection() == 0);
@@ -221,6 +424,7 @@ int verifyRetimeEditing()
     base.media = {file};
     base.clips = {makeClip(0), makeClip(1000), makeClip(2000)};
     for (int i = 0; i < 3; ++i) CHECK_EDIT(detachGameplayAudio(base, i) >= 0);
+    CHECK_EDIT(verifySelectionAndSectionUi(base) == 0);
     QString error;
     const auto roundTrip = [&](const EditProject& p) {
         const auto destination = scratch.filePath("edited.cazyai");

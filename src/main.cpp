@@ -718,12 +718,94 @@ public:
         auto* ramp = page->findChild<QPushButton*>("openClipRamp");
         if (!shortcuts || !ramp || !input || QPixmap(":/branding/down.xpm").isNull()
             || QPixmap(":/branding/check.xpm").isNull()) return false;
-        for (const auto* query : {"slow", "FLOW", "speed ramp", "slo-mo", "frame interpolation", "RIFE"}) {
+        for (const auto* query : {"slow", "FLOW", "speed ramp", "slo-mo", "frame interpolation", "RIFE",
+                                  "time warp", "framegen", "keyframes", "slowdown", "time stretch"}) {
             input->setText(query);
             if (shortcuts->isHidden()) return false;
         }
         bool entered = false;
         QObject modalTest;
+        // Changing controls in the simple dialog, then switching to the
+        // curve, must preserve one draft and make one undoable change.
+        auto* simple = page->findChild<QPushButton*>("openClipSpeed");
+        auto* batch = page->findChild<QPushButton*>("openFrameInterpolation");
+        if (!simple || !batch) return false;
+        bool transferred = false;
+        QTimer::singleShot(0, &modalTest, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* percent = dialog->findChild<QSpinBox*>("simpleSpeedPercent");
+            auto* method = dialog->findChild<QComboBox*>("speedInterpolation");
+            auto* shutter = dialog->findChild<QSpinBox*>("simpleShutter");
+            auto* ripple = dialog->findChild<QCheckBox*>("simpleRipple");
+            auto* advance = dialog->findChild<QPushButton*>("openAdvancedSpeed");
+            if (!percent || !method || !shutter || !ripple || !advance) { dialog->reject(); return; }
+            percent->setValue(20);
+            method->setCurrentIndex(1);
+            shutter->setValue(135);
+            ripple->setChecked(true);
+            QTimer::singleShot(0, &modalTest, [&] {
+                auto* curve = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!curve) return;
+                auto* rate = curve->findChild<QDoubleSpinBox*>("rampRate");
+                auto* flow = curve->findChild<QCheckBox*>("rampInterpolation");
+                auto* blur = curve->findChild<QSpinBox*>("rampShutter");
+                auto* shift = curve->findChild<QCheckBox*>("rampRipple");
+                auto* confirm = curve->findChild<QPushButton*>("applyRamp");
+                transferred = project == fixture && rate && rate->value() == 20 && flow && flow->isChecked()
+                    && blur && blur->value() == 135 && shift && shift->isChecked() && confirm && confirm->isEnabled();
+                if (transferred) confirm->click();
+                else curve->reject();
+            });
+            advance->click();
+        });
+        simple->click();
+        if (!transferred || history.count() != 1 || project.clips[0].speed != .2
+            || !project.clips[0].motionInterpolation || project.clips[0].velocityShutter != 135) return false;
+        history.undo();
+        if (project != fixture || playhead != 500) return false;
+        {
+            auto mixed = fixture;
+            auto adjacent = clip;
+            adjacent.timelineStartMs = 1000;
+            mixed.clips.append(adjacent);
+            if (detachGameplayAudio(mixed, 0) != 2 || detachGameplayAudio(mixed, 1) != 3) return false;
+            EditClip title;
+            title.title = "Keep me";
+            title.track = 1;
+            title.endMs = 800;
+            mixed.clips.append(title);
+            open(mixed, {});
+            selectClip(4); // Focus on a title, select a linked audio peer and the next video.
+            const QSet<int> group{4, 2, 1};
+            multiSelection = group;
+            timeline->setSelectedClips(group);
+            bool applied = false;
+            QTimer::singleShot(0, &modalTest, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                auto* method = dialog->findChild<QComboBox*>("frameMethod");
+                auto* confirm = dialog->findChild<QPushButton*>("applyFrameMethod");
+                if (!method || !confirm) { dialog->reject(); return; }
+                method->setCurrentIndex(1);
+                applied = confirm->isEnabled();
+                if (const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dir.isEmpty())
+                    dialog->grab().save(QDir(dir).filePath("styled-frame-selection.png"));
+                if (applied) confirm->click();
+                else dialog->reject();
+            });
+            batch->click();
+            auto expected = mixed;
+            expected.clips[0].motionInterpolation = expected.clips[1].motionInterpolation = true;
+            if (!applied || history.count() != 1 || project != expected || multiSelection != group) return false;
+            history.undo();
+            if (project != mixed || multiSelection != group || selected != 4) return false;
+            history.redo();
+            if (project != expected || multiSelection != group || selected != 4) return false;
+            open(fixture, {});
+            selectClip(0);
+            playhead = 500;
+        }
         QTimer::singleShot(0, &modalTest, [&] {
             auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
@@ -733,8 +815,25 @@ public:
             entered = true;
             burst->click();
             dialog->layout()->activate();
-            if (const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dir.isEmpty())
+            if (const auto dir = qEnvironmentVariable("CAZY_TEST_SCREENSHOTS"); !dir.isEmpty()) {
+                auto* frame = dialog->findChild<QLabel*>("rampSource");
+                QElapsedTimer clock;
+                clock.start();
+                while (frame && frame->pixmap().isNull() && clock.elapsed() < 2500) {
+                    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+                    QThread::msleep(6);
+                }
                 dialog->grab().save(QDir(dir).filePath("styled-speed.png"));
+                if (auto* section = dialog->findChild<QPushButton*>("rampSection")) {
+                    QTimer::singleShot(0, &modalTest, [&] {
+                        auto* child = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if (!child) return;
+                        child->grab().save(QDir(dir).filePath("styled-section.png"));
+                        child->reject();
+                    });
+                    section->click();
+                }
+            }
             if (accept->isEnabled()) accept->click();
             else dialog->reject();
         });
@@ -3752,13 +3851,17 @@ private:
             smooth->setToolTip("Change clip speed or generate intermediate frames with optical flow.");
             auto* ramp = new QPushButton("Speed ramp…", shortcuts);
             ramp->setObjectName("openClipRamp");
-            ramp->setToolTip("Open the velocity curve to edit speed keyframes");
-            auto* lab = new QPushButton("Frame generation…", shortcuts);
+            ramp->setToolTip("Edit speed keyframes or insert a timed slow section.");
+            auto* flow = new QPushButton("Optical flow / Selected clips…", shortcuts);
+            flow->setObjectName("openFrameInterpolation");
+            flow->setToolTip("Set frame interpolation across selected videos without changing their speed.");
+            auto* lab = new QPushButton("Frame generation / Final output…", shortcuts);
             lab->setToolTip("RIFE frame generation for the finished timeline");
             lab->setObjectName("openFrameGeneration");
-            for (auto* action : {smooth, ramp, lab}) access->addWidget(action);
+            for (auto* action : {smooth, ramp, flow, lab}) access->addWidget(action);
             connect(smooth, &QPushButton::clicked, this, &Studio::editSimpleSpeed);
             connect(ramp, &QPushButton::clicked, this, &Studio::editVelocityCurve);
+            connect(flow, &QPushButton::clicked, this, &Studio::editFrameInterpolation);
             connect(lab, &QPushButton::clicked, this, &Studio::openQualityLab);
             shortcuts->hide();
             connect(search, &QLineEdit::textChanged, shortcuts, [shortcuts](const QString& query) {
@@ -3827,7 +3930,7 @@ private:
                 if (query.isEmpty() || matchesCatalogQuery(keywords->at(i), query))
                     visible.append(entry);
             }
-            const int matches = int(visible.size()) + (effectPage && isSpeedQuery(query) ? 3 : 0);
+            const int matches = int(visible.size()) + (effectPage && isSpeedQuery(query) ? 4 : 0);
             total->setText(matches ? QString::number(matches) : "0");
             total->setAccessibleName(matches ? QString("%1 results").arg(matches) : "No results");
             grid->setTiles(visible);
@@ -4035,6 +4138,7 @@ private:
         auto* speeds = new QMenu(velocity);
         speeds->addAction("Speed ramp…",this,&Studio::editVelocityCurve);
         speeds->addAction("Speed / Smooth slow motion…",this,&Studio::editSimpleSpeed);
+        speeds->addAction("Frame interpolation for selection…",this,&Studio::editFrameInterpolation);
         velocity->setMenu(speeds);
         auto* impact = new QPushButton("Impact");
         impact->setObjectName("timelineImpact");
@@ -4679,6 +4783,8 @@ private:
         auto* curve = edit->addAction("Speed ramp / Velocity curve…", this, &Studio::editVelocityCurve);
         curve->setProperty("searchTerms","rife optical flow slowmo 20 burst retime time remapping speed keyframes");
         curve->setProperty("quickRank",10);
+        auto* frames = edit->addAction("Frame interpolation for selection…", this, &Studio::editFrameInterpolation);
+        frames->setProperty("searchTerms","optical flow rife smooth slow motion all selected clips frame generation");
         edit->addAction("Slip clip source...", this, &Studio::slipClipSource);
         edit->addAction("Slide clip between neighbors...", this, &Studio::slideClip);
         edit->addAction("Ripple trim clip end...", this, &Studio::rippleTrimEnd);
@@ -6874,7 +6980,7 @@ private:
             const auto& updated = next.clips.at(index);
             head = updated.timelineStartMs + qBound<qint64>(0, qRound64(updated.localTimeForSource(source)), updated.durationMs() - 1);
         }
-        commit(title, std::move(next), index, {}, head);
+        commit(title, std::move(next), index, multiSelection.contains(index) ? multiSelection : QSet<int>{}, head);
     }
 
     void trimSelection(int index, qint64 sourceIn, qint64 sourceOut, qint64 position)
@@ -6970,6 +7076,30 @@ private:
         applyClipSpeed(selected, speed, 0, -1);
     }
 
+    void editFrameInterpolation()
+    {
+        // A mixed selection can have a title as focus. The operation targets
+        // eligible videos in the selection, independent of the inspector tab.
+        if (!finishInspectorEdit()) return;
+        const auto targets = selectedClipIndices();
+        if (targets.isEmpty()) {
+            statusBar()->showMessage("Select one or more videos to change frame interpolation.", 5000);
+            return;
+        }
+        stopPlayback();
+        const auto before = project;
+        const auto group = multiSelection;
+        const int focus = selected;
+        FrameInterpolationDialog dialog(before, targets, this);
+        if (dialog.exec() != QDialog::Accepted) return;
+        if (project != before || selected != focus || multiSelection != group || inspector->hasDraft()) {
+            statusBar()->showMessage("The selection changed. Reopen frame interpolation to keep both edits.", 6500);
+            return;
+        }
+        auto next = dialog.resultProject();
+        if (next != before) commit("Change frame interpolation", std::move(next), focus, group);
+    }
+
     void editSimpleSpeed()
     {
         if (!finishInspectorEdit()) return;
@@ -6988,10 +7118,12 @@ private:
             return;
         }
         const auto before = project;
+        const auto group = multiSelection;
         QDialog dialog(this);
         dialog.setWindowTitle("Speed / Smooth slow motion");
         auto* form = new QFormLayout(&dialog);
         auto* speed = new EditorNumberField<QSpinBox>(&dialog);
+        speed->setObjectName("simpleSpeedPercent");
         speed->setRange(10, 400);
         speed->setSuffix("%");
         speed->setValue(qRound(clip.speed * 100));
@@ -7032,8 +7164,10 @@ private:
         setupHint->setWordWrap(true);
         form->addRow(setupHint);
         auto* rippleAfter = new QCheckBox("Ripple following clips and their linked audio", &dialog);
+        rippleAfter->setObjectName("simpleRipple");
         form->addRow(rippleAfter);
         auto* shutter = new EditorNumberField<QSpinBox>(&dialog);
+        shutter->setObjectName("simpleShutter");
         shutter->setRange(0, 360);
         shutter->setSpecialValueText("Off");
         shutter->setSuffix("°");
@@ -7070,20 +7204,30 @@ private:
         connect(interpolation, &QComboBox::currentIndexChanged, &dialog, checkMethod);
         checkMethod();
         auto* ramp = buttons->addButton("Speed ramp…", QDialogButtonBox::ActionRole);
+        ramp->setObjectName("openAdvancedSpeed");
+        ramp->setToolTip("Carry these settings into the speed curve without applying them yet.");
         connect(ramp, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(2); });
         const auto choice = dialog.exec();
-        if (choice != QDialog::Rejected && (project != before || selected != index || inspector->hasDraft())) {
+        if (choice != QDialog::Rejected && (project != before || selected != index
+            || multiSelection != group || inspector->hasDraft())) {
             statusBar()->showMessage("The timeline changed. Reopen the speed editor to keep both edits.", 6500);
             return;
         }
-        if (choice == 2) editVelocityCurve();
+        const double pending = !resetSpeed && speed->value() == qRound(clip.speed * 100) ? clip.speed : speed->value() / 100.;
+        if (choice == 2)
+            editVelocityCurveFrom(SpeedDraft{pending, interpolation->currentIndex(), shutter->value(), rippleAfter->isChecked()});
         else if (choice == QDialog::Accepted)
-            applyClipSpeed(index, !resetSpeed && speed->value() == qRound(clip.speed * 100) ? clip.speed : speed->value() / 100.,
+            applyClipSpeed(index, pending,
                 interpolation->currentIndex(), shutter->value(),
                 rippleAfter->isChecked() ? FollowMode::RippleTrack : FollowMode::KeepPositions);
     }
 
     void editVelocityCurve()
+    {
+        editVelocityCurveFrom(std::nullopt);
+    }
+
+    void editVelocityCurveFrom(std::optional<SpeedDraft> draft)
     {
         if (!finishInspectorEdit()) return;
         if (!hasSelection() || project.clips.at(selected).isTitle() || isStillImage(project.clips.at(selected).path)) {
@@ -7097,9 +7241,10 @@ private:
         stopPlayback();
         const auto before = project;
         const auto index = selected;
-        SpeedRampDialog dialog(before, index, sourceMode ? -1 : playhead, true, this);
+        const auto group = multiSelection;
+        SpeedRampDialog dialog(before, index, sourceMode ? -1 : playhead, true, this, draft);
         if (dialog.exec() != QDialog::Accepted) return;
-        if (project != before || index != selected || inspector->hasDraft()) {
+        if (project != before || index != selected || multiSelection != group || inspector->hasDraft()) {
             statusBar()->showMessage("The project changed. Reopen the speed editor to keep both edits.", 6500);
             return;
         }

@@ -3,14 +3,18 @@
 #include "editor_viewport.h"
 
 #include "retime.h"
+#include "media_types.h"
 #include "studio_fx.h"
 #include "video_export.h"
 
+#include <QCache>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -35,22 +39,24 @@
 #endif
 
 namespace {
+// Forward button, wheel and keyboard steps to the source-time ruler. The
+// numeric field displays integer milliseconds, not a rounded frame interval.
+class SourceClockField : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+    std::function<void(int)> shift;
+protected:
+    void stepBy(int steps) override
+    {
+        if (!shift) return QDoubleSpinBox::stepBy(steps);
+        interpretText();
+        shift(steps);
+    }
+};
+
 QString seconds(qint64 ms)
 {
     return QString::number(ms / 1000., 'f', 3) + " s";
-}
-
-double rateAt(const QList<VelocityKey>& keys, double fallback, qint64 ms)
-{
-    if (keys.isEmpty()) return fallback;
-    if (ms <= keys.first().sourceMs) return keys.first().rate;
-    for (qsizetype i = 1; i < keys.size(); ++i) {
-        const auto& a = keys.at(i - 1);
-        const auto& b = keys.at(i);
-        if (ms <= b.sourceMs)
-            return std::lerp(a.rate, b.rate, double(ms - a.sourceMs) / (b.sourceMs - a.sourceMs));
-    }
-    return keys.last().rate;
 }
 
 // The horizontal axis is source time. The vertical scale gives a full
@@ -59,13 +65,14 @@ class SpeedGraph final : public QWidget {
 public:
     SpeedGraph(const EditClip& clip, qint64 point, int fps, QWidget* parent)
         : QWidget(parent), first(clip.startMs), last(clip.endMs), cursor(point), normal(clip.speed),
-          step(qMax(1, qRound(1000. / fps))), keys(clip.velocity)
+          frameRate(fps), keys(clip.velocity)
     {
         setObjectName("speedGraph");
         setMinimumSize(290, 170);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(tr("Speed keys by source time"));
-        setToolTip(tr("Click to add a point. Drag to change time and speed. Arrow keys move a point. Delete removes it."));
+        setToolTip(tr("Drag to edit. Left and Right move one project frame on the source ruler. "
+                      "Hold Shift for 1 ms. Delete removes the selected point."));
         // Controls describe the cursor time. Binding them to a nearby key
         // instead would move that key on the first speed-only edit.
         const int candidate = nearest(cursor);
@@ -75,7 +82,7 @@ public:
     const qint64 first, last;
     qint64 cursor;
     const double normal;
-    const int step;
+    const int frameRate;
     QList<VelocityKey> keys;
     int active = -1;
     struct Settings {
@@ -110,19 +117,21 @@ public:
         return best;
     }
 
-    void replace(QList<VelocityKey> next, int focus)
+    void replace(QList<VelocityKey> next, int focus, std::optional<Settings> processing = {})
     {
         if (!validVelocityKeys(next)) {
             notice(tr("Use 2 to 24 ordered points with speeds from 10% to 400%."));
             return;
         }
-        if (next != keys) saveStep();
+        if (next != keys || (processing && *processing != settings)) saveStep();
+        if (processing) settings = *processing;
         keys = std::move(next);
         select(focus);
     }
 
     void select(int index)
     {
+        stepped = -1;
         active = index >= 0 && index < keys.size() ? index : -1;
         if (active >= 0) cursor = qBound(first, keys.at(active).sourceMs, last);
         refresh();
@@ -185,6 +194,22 @@ public:
         keys[active] = point;
         cursor = point.sourceMs;
         refresh();
+    }
+
+    void stepFrames(int count)
+    {
+        if (!visibleSelection() || !count) return;
+        if (stepped != active || cursor != stepPrevious) {
+            stepOrigin = cursor;
+            stepCount = 0;
+        }
+        // Round once from the original source time. 60 * round(1000/60)
+        // is 1020 ms and drifts by more than one frame in a second.
+        stepCount += count;
+        const auto target = stepOrigin + qRound64(stepCount * 1000. / frameRate);
+        movePoint(target, keys.at(active).rate);
+        stepped = cursor == target ? active : -1;
+        stepPrevious = cursor;
     }
 
     // A held low-speed plateau and sampled ease on both sides. Relative
@@ -277,9 +302,9 @@ protected:
                        Qt::AlignCenter, seconds(time));
         }
         QPainterPath path;
-        path.moveTo(box.left(), yFor(rateAt(keys, normal, first)));
+        path.moveTo(box.left(), yFor(sourceRateAt(keys, normal, first)));
         qint64 lastTime = first;
-        double lastRate = rateAt(keys, normal, first);
+        double lastRate = sourceRateAt(keys, normal, first);
         const auto segment = [&](qint64 time, double rate) {
             if ((lastRate - 1) * (rate - 1) < 0)
                 path.lineTo(std::lerp(xFor(lastTime), xFor(time), (1. - lastRate) / (rate - lastRate)), yFor(1.));
@@ -289,7 +314,7 @@ protected:
         };
         for (const auto& key : keys)
             if (key.sourceMs > first && key.sourceMs < last) segment(key.sourceMs, key.rate);
-        segment(last, rateAt(keys, normal, last));
+        segment(last, sourceRateAt(keys, normal, last));
         auto fill = path;
         fill.lineTo(box.right(), box.bottom());
         fill.lineTo(box.left(), box.bottom());
@@ -342,8 +367,13 @@ protected:
             const auto key = keys.at(active);
             const bool fine = e->modifiers().testFlag(Qt::ShiftModifier);
             switch (e->key()) {
-            case Qt::Key_Left: movePoint(key.sourceMs - (fine ? 1 : step), key.rate); return;
-            case Qt::Key_Right: movePoint(key.sourceMs + (fine ? 1 : step), key.rate); return;
+            case Qt::Key_Left:
+            case Qt::Key_Right: {
+                const int direction = e->key() == Qt::Key_Right ? 1 : -1;
+                if (fine) movePoint(key.sourceMs + direction, key.rate);
+                else stepFrames(direction);
+                return;
+            }
             case Qt::Key_Up: movePoint(key.sourceMs, key.rate + (fine ? .01 : .05)); return;
             case Qt::Key_Down: movePoint(key.sourceMs, key.rate - (fine ? .01 : .05)); return;
             }
@@ -353,6 +383,8 @@ protected:
 private:
     struct State { QList<VelocityKey> keys; int active; qint64 cursor; Settings settings; };
     QList<State> history, future;
+    int stepped = -1;
+    qint64 stepOrigin = 0, stepPrevious = 0, stepCount = 0;
     bool dragging = false, savedDrag = false;
     State state() const { return {keys, active, cursor, settings}; }
     void saveStep() {
@@ -362,6 +394,7 @@ private:
     }
     void restore(QList<State>& from, QList<State>& to) {
         if (from.isEmpty()) return;
+        stepped = -1;
         to.append(state());
         auto old = from.takeLast();
         keys = std::move(old.keys);
@@ -397,8 +430,19 @@ public:
             timeout.stop();
             const auto image = QPixmap::fromImage(QImage::fromData(process.readAllStandardOutput(), "PNG"));
             process.readAllStandardError();
-            if (requested != decoding) { timer.start(1); return; }
-            if (status == QProcess::NormalExit && !code && !image.isNull()) setPixmap(image);
+            if (decodeStamp != stamp()) {
+                cache.clear();
+                requested = -1;
+                setText(tr("Source changed. Reopen the speed editor."));
+                return;
+            }
+            const bool valid = status == QProcess::NormalExit && !code && !image.isNull();
+            if (valid) cache.insert(decoding, new QPixmap(image));
+            if (requested != decoding) {
+                if (!cache.contains(requested)) timer.start(1);
+                return;
+            }
+            if (valid) setPixmap(image);
             else setText(tr("Source frame unavailable"));
         });
         connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
@@ -416,17 +460,42 @@ public:
         }
     }
     void showTime(qint64 ms) {
-        if (requested == ms) return;
+        const auto current = stamp();
+        if (current != cacheStamp) {
+            cache.clear();
+            cacheStamp = current;
+        } else if (requested == ms) return;
         requested = ms;
+        if (const auto* thumbnail = cache.object(ms)) {
+            timer.stop();
+            setPixmap(*thumbnail);
+            return;
+        }
         setText(tr("Loading frame…"));
-        timer.start(110);
+        timer.start(45);
     }
 private:
+    struct Stamp {
+        qint64 bytes = -1;
+        QDateTime modified, created;
+        bool operator==(const Stamp&) const = default;
+    };
+    Stamp stamp() const {
+        const QFileInfo file(path);
+        return {file.size(), file.lastModified(), file.birthTime()};
+    }
+    Stamp cacheStamp, decodeStamp;
+    QCache<qint64, QPixmap> cache{20}; // At most 20 small thumbnails per open dialog.
     void decode()
     {
         if (process.state() != QProcess::NotRunning) return;
         if (!QFileInfo(path).isFile()) { setText(tr("Source unavailable")); return; }
         decoding = requested;
+        decodeStamp = stamp();
+        if (decodeStamp != cacheStamp) {
+            cache.clear();
+            cacheStamp = decodeStamp;
+        }
         timeout.start(8000);
         // A normal accurate seek drops the frame covering a between-frame
         // timestamp. Seek slightly early (even coarse MP4 clocks can round
@@ -448,6 +517,113 @@ private:
     QProcess process;
     qint64 requested = -1, decoding = -1;
 };
+
+void insertSection(SpeedGraph* graph, bool video)
+{
+    QDialog dialog(graph);
+    dialog.setWindowTitle(QObject::tr("Slow section"));
+    dialog.setObjectName("speedSectionEditor");
+    EditorViewport viewport(&dialog, {475, 350});
+    viewport.body->setSpacing(10);
+    auto* intro = new QLabel(QObject::tr("Set a speed between two source times. The curve outside "
+                                        "the section and its easing stays intact."), &dialog);
+    intro->setWordWrap(true);
+    viewport.body->addWidget(intro);
+    auto* controls = new QFormLayout;
+    controls->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    const qint64 span = graph->last - graph->first;
+    const qint64 hold = qMin<qint64>(500, qMax<qint64>(1, span / 3));
+    const qint64 start = qBound(graph->first, graph->cursor - hold / 2, graph->last - hold);
+    const auto field = [&](const char* id, const QString& label, qint64 value) {
+        auto* time = new EditorNumberField<QDoubleSpinBox>(&dialog);
+        time->setObjectName(id);
+        time->setDecimals(3);
+        time->setRange(graph->first / 1000., graph->last / 1000.);
+        time->setSingleStep(.01);
+        time->setSuffix(QObject::tr(" s"));
+        time->setValue(value / 1000.);
+        controls->addRow(label, time);
+        return time;
+    };
+    auto* in = field("sectionFrom", QObject::tr("Slow from"), start);
+    auto* out = field("sectionTo", QObject::tr("Return after"), start + hold);
+    auto* rate = new EditorNumberField<QDoubleSpinBox>(&dialog);
+    rate->setObjectName("sectionRate");
+    rate->setRange(10, 400);
+    rate->setDecimals(2);
+    rate->setSuffix("%");
+    rate->setSingleStep(5);
+    rate->setValue(20);
+    controls->addRow(QObject::tr("Section speed"), rate);
+    auto* ease = new EditorNumberField<QSpinBox>(&dialog);
+    ease->setObjectName("sectionEase");
+    ease->setRange(1, int(qMin<qint64>(span, 10000)));
+    ease->setValue(180);
+    ease->setSingleStep(10);
+    ease->setSuffix(QObject::tr(" ms"));
+    ease->setToolTip(QObject::tr("Time on each side for the speed change, clipped at the trim."));
+    controls->addRow(QObject::tr("Ease on each side"), ease);
+    viewport.body->addLayout(controls);
+    auto* flow = new QCheckBox(QObject::tr("Use Optical flow for this clip"), &dialog);
+    flow->setObjectName("sectionFlow");
+    flow->setChecked(video && !graph->settings.rife);
+    flow->setToolTip(QObject::tr("Leave this off to keep the clip’s current interpolation method."));
+    flow->setVisible(video);
+    viewport.body->addWidget(flow);
+    auto* summary = new QLabel(&dialog);
+    summary->setObjectName("sectionSummary");
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    viewport.body->addWidget(summary);
+    viewport.body->addStretch();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto* insert = buttons->addButton(QObject::tr("Insert section"), QDialogButtonBox::AcceptRole);
+    insert->setProperty("primary", true);
+    insert->setObjectName("insertSection");
+    viewport.frame->addWidget(buttons);
+    EditClip current;
+    current.startMs = graph->first;
+    current.endMs = graph->last;
+    current.speed = graph->normal;
+    current.velocity = graph->keys;
+    QList<VelocityKey> keys;
+    const auto update = [&] {
+        const SpeedSection section{qRound64(in->value() * 1000), qRound64(out->value() * 1000),
+                                   ease->value(), rate->value() / 100.};
+        QString reason;
+        const bool ok = insertSpeedSection(current, section, keys, reason);
+        insert->setEnabled(ok);
+        if (!ok) {
+            summary->setText(reason);
+            return;
+        }
+        auto after = current;
+        after.velocity = keys;
+        const auto inside = after.sourceSpan(section.inMs, section.outMs);
+        summary->setText(QObject::tr("%1 of source becomes %2 at %3%.\nClip duration %4    ·    %5 / 24 points")
+            .arg(seconds(section.outMs - section.inMs), seconds(qRound64(inside)))
+            .arg(rate->value(), 0, 'g', 5).arg(seconds(after.durationMs())).arg(keys.size()));
+    };
+    for (auto* f : {in, out, rate})
+        QObject::connect(f, &QDoubleSpinBox::valueChanged, &dialog, update);
+    QObject::connect(ease, &QSpinBox::valueChanged, &dialog, update);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        update();
+        if (!insert->isEnabled()) return;
+        auto settings = graph->settings;
+        if (video && flow->isChecked()) {
+            settings.interpolate = true;
+            settings.rife = false;
+        }
+        const auto at = qRound64(in->value() * 1000);
+        const auto key = std::find_if(keys.cbegin(), keys.cend(), [at](const auto& p) { return p.sourceMs == at; });
+        graph->replace(keys, int(key - keys.cbegin()), settings);
+        dialog.accept();
+    });
+    update();
+    dialog.exec();
+}
 
 void editAsText(SpeedGraph* graph, qint64 mediaEnd)
 {
@@ -498,7 +674,7 @@ void editAsText(SpeedGraph* graph, qint64 mediaEnd)
 }
 
 SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 playheadMs,
-                                 bool video, QWidget* parent)
+                                 bool video, QWidget* parent, std::optional<SpeedDraft> draft)
     : QDialog(parent), initial(project), edited(project)
 {
     setWindowTitle(tr("Speed ramp / Velocity curve"));
@@ -531,7 +707,9 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         layout->addWidget(result);
         return result;
     };
-    auto* graph = new SpeedGraph(clip, playTime, fps, this);
+    auto staged = clip;
+    if (draft) staged.speed = draft->speed;
+    auto* graph = new SpeedGraph(staged, playTime, fps, this);
     auto* tools = new QHBoxLayout;
     auto* burst = button(tools, tr("20% burst"), "burst20");
     auto* exit = button(tools, tr("20% → 100%"), "return100");
@@ -541,10 +719,10 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     auto* redo = button(tools, tr("Redo"), "rampRedo");
     auto* reset = button(tools, tr("Reset curve"), "rampReset");
     outer->addLayout(tools);
-    burst->setToolTip(tr("Ease into 20% around the cursor, hold briefly, then return to normal."));
-    exit->setToolTip(tr("Start at 20% and accelerate back to normal at the cursor."));
-    rush->setToolTip(tr("Ramp to 250% at the cursor and return to normal."));
-    reset->setToolTip(tr("Remove the curve and restore the clip's constant speed of %1%.").arg(clip.speed * 100));
+    burst->setToolTip(tr("Replace the curve with a short 20% hold around the cursor. Insert slow section keeps surrounding points."));
+    exit->setToolTip(tr("Replace the curve. Start at 20% and accelerate back to normal at the cursor."));
+    rush->setToolTip(tr("Replace the curve. Ramp to 250% at the cursor and return to normal."));
+    reset->setToolTip(tr("Remove the curve and restore the clip's constant speed of %1%.").arg(graph->normal * 100));
     auto* center = new QHBoxLayout;
     center->addWidget(graph, 1);
     auto* panel = new QVBoxLayout;
@@ -559,19 +737,25 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     add->setToolTip(tr("Add or select a point at the original timeline playhead. Outside the clip this uses the midpoint."));
     add->setAutoDefault(false);
     panel->addWidget(add);
+    auto* section = new QPushButton(tr("Insert slow section…"), this);
+    section->setObjectName("rampSection");
+    section->setToolTip(tr("Set a duration and speed near the cursor without replacing the rest of the curve."));
+    section->setAutoDefault(false);
+    panel->addWidget(section);
     panel->addStretch();
     center->addLayout(panel);
     outer->addLayout(center, 1);
-    auto* guide = new QLabel(tr("Click to add a point. Drag to change speed. Shift-click to place the cursor for a preset."), this);
+    auto* guide = new QLabel(tr("Click to add a point. Drag to edit. Shift-click to place the cursor without changing the curve."), this);
     guide->setWordWrap(true);
     outer->addWidget(guide);
     auto* point = new QHBoxLayout;
     point->addWidget(new QLabel(tr("Source"), this));
-    auto* time = new EditorNumberField<QDoubleSpinBox>(this);
+    auto* time = new EditorNumberField<SourceClockField>(this);
     time->setObjectName("rampTime");
     time->setSuffix(tr(" s"));
     time->setDecimals(3);
     time->setSingleStep(1. / fps);
+    time->shift = [graph](int steps) { graph->stepFrames(steps); };
     time->setKeyboardTracking(false);
     point->addWidget(time);
     point->addWidget(new QLabel(tr("Speed"), this));
@@ -615,6 +799,10 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         motion->addWidget(shutter);
         outer->addLayout(motion);
     } else { interpolation->hide(); method->hide(); shutter->hide(); }
+    if (draft) {
+        graph->settings = {visual >= 0 && draft->method > 0, visual >= 0 && draft->method == 2,
+                           visual >= 0 ? draft->shutter : 0, draft->ripple};
+    }
     auto* ripple = new QCheckBox(tr("Ripple following clips on this track and their linked audio"), this);
     ripple->setObjectName("rampRipple");
     outer->addWidget(ripple);
@@ -656,9 +844,10 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         time->setRange((selected ? graph->minimumTime() : graph->first) / 1000.,
                        (selected ? graph->maximumTime() : graph->last) / 1000.);
         time->setValue(graph->cursor / 1000.);
-        const auto value = rateAt(graph->keys, graph->normal, graph->cursor);
+        const auto value = sourceRateAt(graph->keys, graph->normal, graph->cursor);
         rate->setValue(value * 100.);
         auto timing = clip;
+        timing.speed = graph->normal;
         timing.velocity = graph->keys;
         const auto elapsed = qRound64(timing.localTimeForSource(graph->cursor));
         summary->setText(tr("%1 → %2    ·    %3 / 24 points").arg(seconds(clip.durationMs()),
@@ -668,7 +857,8 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         if (frame) frame->showTime(qMin(graph->cursor, clip.endMs - 1));
         QString reason;
         edited = initial;
-        if (graph->keys != clip.velocity && !retimeClip(edited, index, clip.speed, graph->keys, clip.timelineStartMs,
+        if ((graph->keys != clip.velocity || graph->normal != clip.speed)
+            && !retimeClip(edited, index, graph->normal, graph->keys, clip.timelineStartMs,
                 ripple->isChecked() ? FollowMode::RippleTrack : FollowMode::RequireSpace, reason)) {
             message->setText(reason);
             apply->setEnabled(false);
@@ -698,8 +888,9 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
         graph->movePoint(graph->cursor, value / 100.);
     });
     connect(add, &QPushButton::clicked, graph, [graph, playTime] {
-        graph->add(playTime, rateAt(graph->keys, graph->normal, playTime));
+        graph->add(playTime, sourceRateAt(graph->keys, graph->normal, playTime));
     });
+    connect(section, &QPushButton::clicked, graph, [graph, visual] { insertSection(graph, visual >= 0); });
     connect(remove, &QPushButton::clicked, graph, &SpeedGraph::removeActive);
     connect(reset, &QPushButton::clicked, graph, [graph] { graph->replace({}, -1); });
     connect(raw, &QPushButton::clicked, graph, [graph, clip] { editAsText(graph, qMax(clip.endMs, clip.sourceDurationMs)); });
@@ -724,4 +915,104 @@ SpeedRampDialog::SpeedRampDialog(const EditProject& project, int index, qint64 p
     connect(apply, &QPushButton::clicked, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     graph->changed();
+}
+
+FrameInterpolationDialog::FrameInterpolationDialog(const EditProject& project, const QList<int>& selected,
+                                                 QWidget* parent)
+    : QDialog(parent), initial(project), edited(project)
+{
+    setWindowTitle(tr("Frame interpolation"));
+    setObjectName("frameInterpolationEditor");
+    EditorViewport surface(this, {488, 288});
+    surface.body->setSpacing(10);
+    QList<int> targets;
+    int audio = 0, stills = 0, titles = 0;
+    int counts[3] = {};
+    const auto methodOf = [](const EditClip& clip) {
+        return !clip.motionInterpolation ? 0 : clip.rifeInterpolation ? 2 : 1;
+    };
+    QSet<int> seen;
+    for (const int i : selected) {
+        if (i < 0 || i >= initial.clips.size() || seen.contains(i)) continue;
+        seen.insert(i);
+        const auto& clip = initial.clips.at(i);
+        if (clip.track < 0) ++audio;
+        else if (clip.isTitle()) ++titles;
+        else if (clip.path.isEmpty() || isStillImage(clip.path)) ++stills;
+        else {
+            targets.append(i);
+            ++counts[methodOf(clip)];
+        }
+    }
+    const int total = int(targets.size());
+    const auto hint = [&](const QString& text, const char* id) {
+        auto* label = new QLabel(text, this);
+        label->setObjectName(id);
+        label->setWordWrap(true);
+        label->setTextFormat(Qt::PlainText);
+        surface.body->addWidget(label);
+        return label;
+    };
+    auto* heading = hint(tr("%1 video clips in selection").arg(total), "frameScope");
+    heading->setProperty("role", "section");
+    auto headingFont = heading->font();
+    headingFont.setBold(true);
+    headingFont.setPointSizeF(qMax(12., headingFont.pointSizeF() + 2));
+    heading->setFont(headingFont);
+    if (total == 1) heading->setText(tr("1 video clip in selection"));
+    hint(tr("Native %1    ·    Optical flow %2    ·    RIFE %3")
+        .arg(counts[0]).arg(counts[1]).arg(counts[2]), "frameCounts");
+    if (audio || stills || titles)
+        hint(tr("Skipped    Audio %1    ·    Stills %2    ·    Titles %3").arg(audio).arg(stills).arg(titles),
+             "frameSkipped");
+    const bool ready = total && !studioRifeExecutable().isEmpty() && !studioMotionPython().isEmpty();
+    auto* method = new QComboBox(this);
+    method->setObjectName("frameMethod");
+    method->setAccessibleName(tr("Frame interpolation for the selected videos"));
+    method->addItems({tr("Native / Duplicate"), tr("Optical flow"),
+                      ready ? tr("RIFE AI · GPU") : tr("RIFE AI · Setup needed")});
+    method->setPlaceholderText(total ? tr("Mixed methods · Choose one") : tr("No video selected"));
+    method->setCurrentIndex(-1);
+    if (total)
+        for (int i = 0; i < 3; ++i)
+            if (counts[i] == total) method->setCurrentIndex(i);
+    method->setEnabled(total > 0);
+    surface.body->addWidget(method);
+    auto* summary = hint({}, "frameDescription");
+    summary->setMinimumHeight(2 * summary->fontMetrics().lineSpacing() + 4);
+    hint(tr("Speed curves, shutter, clip positions and audio stay unchanged."), "frameUnchanged");
+    surface.body->addStretch();
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+    auto* apply = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
+    apply->setMinimumWidth(qMax(108, apply->fontMetrics().horizontalAdvance(tr("Apply to %1").arg(total)) + 34));
+    apply->setObjectName("applyFrameMethod");
+    apply->setProperty("primary", true);
+    surface.frame->addWidget(buttons);
+    const auto refresh = [=, this] {
+        edited = initial;
+        const int choice = method->currentIndex();
+        const bool usable = total > 0 && choice >= 0 && (choice != 2 || ready);
+        int changes = 0;
+        if (usable) {
+            for (const int i : targets) {
+                if (methodOf(initial.clips.at(i)) == choice) continue;
+                ++changes;
+                auto& clip = edited.clips[i];
+                clip.motionInterpolation = choice > 0;
+                clip.rifeInterpolation = choice == 2;
+            }
+        }
+        if (!total) summary->setText(tr("Select a video or its linked audio on the timeline."));
+        else if (choice < 0) summary->setText(tr("Choose a method to use on every selected video."));
+        else if (!usable) summary->setText(tr("RIFE needs its local model and Vector Motion runtime. Optical flow works without them."));
+        else if (choice == 0) summary->setText(tr("Use source frames as recorded. Slow sections can repeat frames."));
+        else if (choice == 1) summary->setText(tr("Estimate motion between frames. Check fast edges and cuts."));
+        else summary->setText(tr("Generate intermediate frames locally on the GPU. Review rapid movement before delivery."));
+        apply->setText(changes ? tr("Apply to %1").arg(changes) : tr("Apply"));
+        apply->setEnabled(changes > 0);
+    };
+    connect(method, &QComboBox::currentIndexChanged, this, refresh);
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    refresh();
 }
